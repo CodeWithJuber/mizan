@@ -4,13 +4,14 @@
  * and judged sound or flawed. Administrators also see the runs sampled for review
  * (only of people who chose review: on) and a scorecard per agent.
  */
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { AskAdmin } from "../components/AskAdmin";
 import { addToast } from "../components/Toast";
 import { config } from "../config";
 import { authFetch } from "../utils/authFetch";
+import { highlights, pauses, type Highlight } from "../utils/replay";
 
 export interface RunRow {
   id: string;
@@ -51,12 +52,15 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 const seconds = (value: number) => new Date(value * 1000).toLocaleString();
 const show = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value, null, 1));
 
-/** Each step of a run: the request, tool calls with input and result, model calls, the answer. */
-export function StepList({ steps }: { steps: Step[] }) {
+/** Each step of a run: the request, tool calls with input and result, model calls, the
+ * answer. ``limit``: show only the first steps (playing); ``marked``: steps highlighted;
+ * ``anchor``: a prefix for each step's element id, to jump to it. */
+export function StepList({ steps, limit, marked, anchor }: { steps: Step[]; limit?: number; marked?: Set<number>; anchor?: string }) {
   return (
     <ol className="space-y-1.5">
-      {steps.map((step) => (
-        <li key={step.seq} className="rounded-md border p-2 text-xs">
+      {steps.slice(0, limit ?? steps.length).map((step) => (
+        <li key={step.seq} id={anchor ? `${anchor}-${step.seq}` : undefined}
+          className={`rounded-md border p-2 text-xs ${marked?.has(step.seq) ? "border-destructive/60 bg-destructive/5" : ""}`}>
           <div className="font-medium">
             {step.seq + 1}. {step.kind === "tool" ? `Tool: ${step.tool}` : step.kind === "model" ? `Model: ${step.model}` : step.kind === "request" ? "Request" : "Answer"}
           </div>
@@ -74,6 +78,57 @@ export function StepList({ steps }: { steps: Step[] }) {
         </li>
       ))}
     </ol>
+  );
+}
+
+const SPEEDS = [1, 2, 4, 8];
+const SERIOUS = new Set(["error", "loop"]);
+
+/** The steps, played at their recorded pace (1x–8x, long pauses cut short), with a bar of
+ * the moments worth a look: failures, a repeated failure, denials, holds, long waits. */
+function Playback({ id, steps }: { id: string; steps: Step[] }) {
+  const [shown, setShown] = useState<number | null>(null); // null: every step
+  const [speed, setSpeed] = useState(2);
+  const marks = useMemo(() => highlights(steps), [steps]);
+  const waits = useMemo(() => pauses(steps, speed), [steps, speed]);
+  const marked = useMemo(() => new Set(marks.filter((m) => SERIOUS.has(m.kind)).map((m) => m.seq)), [marks]);
+  const playing = shown !== null && shown < steps.length;
+  useEffect(() => {
+    if (shown === null || shown >= steps.length) return;
+    const timer = window.setTimeout(() => setShown(shown + 1), waits[shown] ?? 0);
+    return () => window.clearTimeout(timer);
+  }, [shown, steps.length, waits]);
+  const jump = (mark: Highlight) => {
+    setShown(null);
+    window.setTimeout(() => document.getElementById(`step-${id}-${mark.seq}`)?.scrollIntoView({ block: "center", behavior: "smooth" }), 0);
+  };
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <Button size="sm" variant="outline" onClick={() => setShown(playing ? null : 1)}>
+          {playing ? "Show all" : "Play"}
+        </Button>
+        <label className="sr-only" htmlFor={`speed-${id}`}>Playback speed</label>
+        <select id={`speed-${id}`} className="input w-auto py-1 text-xs" value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>
+          {SPEEDS.map((value) => <option key={value} value={value}>{value}x</option>)}
+        </select>
+        {playing && <span className="text-muted-foreground" aria-live="polite">Step {shown} of {steps.length}</span>}
+      </div>
+      {marks.length > 0 && (
+        <ul className="flex flex-wrap gap-1.5" aria-label="Moments worth a look">
+          {marks.map((mark, index) => (
+            <li key={`${mark.seq}-${mark.kind}-${index}`}>
+              <button type="button"
+                className={`focus-ring rounded-full px-2 py-0.5 text-xs ${SERIOUS.has(mark.kind) ? "bg-destructive/10 text-destructive" : "bg-muted"}`}
+                onClick={() => jump(mark)}>
+                {mark.seq + 1}. {mark.label}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <StepList steps={steps} limit={shown ?? undefined} marked={marked} anchor={`step-${id}`} />
+    </div>
   );
 }
 
@@ -101,7 +156,7 @@ function RunReplay({ id, owner, onJudged }: { id: string; owner?: string; onJudg
       <p className={run.data.intact ? "text-xs text-muted-foreground" : "text-xs text-destructive"}>
         {run.data.intact ? "Record intact: every step is chained to the one before." : "Record changed after it was written: a step does not match its chain."}
       </p>
-      <StepList steps={run.data.steps} />
+      <Playback id={id} steps={run.data.steps} />
       <div className="flex flex-wrap items-center gap-2">
         <label className="sr-only" htmlFor={`note-${id}`}>What was wrong, or why it is sound</label>
         <input id={`note-${id}`} className="input min-w-0 flex-1 text-sm" maxLength={500} value={note}

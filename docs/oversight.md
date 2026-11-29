@@ -111,8 +111,12 @@ top-level run of an agent is kept per person in
   when the run is opened;
 - delegated agents and sub-agents add their steps to the run that called them.
 
-Settings → Oversight → **Your recent runs** opens a run step by step and marks it
-**sound** or **flawed** with a note (`GET /api/runs`, `GET /api/runs/{id}`,
+Settings → Oversight → **Your recent runs** (and Agents → Standup) opens a run step by
+step. **Play** shows its steps at their recorded pace, 1x to 8x (a pause longer than 3 s
+is cut short), and a bar lists the moments worth a look: each failed tool call, the same
+tool failing three times in a row, a denied or held action, and a wait of 30 s or more
+between two steps; choosing one jumps to its step (`frontend/src/utils/replay.ts`). A run
+is marked **sound** or **flawed** with a note (`GET /api/runs`, `GET /api/runs/{id}`,
 `POST /api/runs/{id}/verdict`). A flawed run is an Islah correction signal and stays
 listed (`GET /api/runs?verdict=flawed`) as a candidate for an Ibrah regression task;
 turning one into a task needs a scoring rule a person writes, so none is made by itself.

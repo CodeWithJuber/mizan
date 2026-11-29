@@ -38,3 +38,19 @@ test("the standup shows each run's status, its sub-agents and what needs you", a
   const scan = await new AxeBuilder({ page }).include("main").analyze();
   expect(scan.violations.filter((v) => v.impact === "critical" || v.impact === "serious")).toEqual([]);
 });
+
+test("a run replays step by step with the moments worth a look", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/agents/standup");
+  const recent = page.getByRole("region", { name: "Earlier today (12 hours)" });
+  await recent.getByRole("button", { name: /Fix the login test/ }).click();
+  const moments = recent.getByRole("list", { name: "Moments worth a look" });
+  await expect(moments.getByRole("button", { name: /workspace_run failed 3 times in a row/ })).toBeVisible();
+  await expect(moments.getByRole("button", { name: /workspace_write denied/ })).toBeVisible();
+  await expect(moments.getByRole("button", { name: /Waited 1m 30s/ })).toBeVisible();
+  await recent.getByLabel("Playback speed").selectOption("8");
+  await recent.getByRole("button", { name: "Play" }).click();
+  await expect(recent.getByText(/Step \d of 6/)).toBeVisible();
+  await expect(recent.getByText("The login test passes now.")).toBeVisible({ timeout: 15_000 });
+  await expect(recent.getByRole("button", { name: "Play" })).toBeVisible(); // played to the end
+});

@@ -570,6 +570,23 @@ async function connectorsApi(req, res, url) {
 // The person's saved choices (learning, training, reply preferences).
 const preferences = new Map();
 
+// A run record to replay: a failure three times in a row, a denial and a long wait.
+function replay() {
+  const t = Date.now() / 1000 - 7200;
+  const tool = (seq, at, result, name = "workspace_run") => ({ seq, at: t + at, kind: "tool", tool: name, input: { command: "pytest -q" }, result, receipt: "f".repeat(64) });
+  return {
+    id: "a".repeat(32), session: "chat-old", agent: "coder", request: "Fix the login test", started: t, status: "complete", verdict: null, note: null, intact: true,
+    steps: [
+      { seq: 0, at: t, kind: "request", text: "Fix the login test" },
+      tool(1, 2, { exit_code: 1, stdout: "1 failed" }),
+      tool(2, 3, { exit_code: 1, stdout: "1 failed" }),
+      tool(3, 4, { exit_code: 1, stdout: "1 failed" }),
+      tool(4, 5, { error: "Denied by you", declined: true }, "workspace_write"),
+      { seq: 5, at: t + 95, kind: "answer", text: "The login test passes now." },
+    ],
+  };
+}
+
 // Standup: one run per status, a sub-agent under its caller; the admin view has no words.
 function standup(own) {
   const now = Date.now() / 1000;
@@ -625,6 +642,7 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { ok: true });
   }
   if (path === "/api/standup" || path === "/api/admin/standup") return json(res, 200, standup(path === "/api/standup"));
+  if (path === `/api/runs/${"a".repeat(32)}`) return json(res, 200, replay());
   if (path === "/api/memory/list") return json(res, 200, { results: [] });
   if (path === "/api/chat/preferences") return json(res, 200, { preferences: [...preferences.values()] });
   if (path === "/api/tadrib/lessons") return json(res, 200, { lessons: [], total: 0, limit: 20, offset: 0 });
