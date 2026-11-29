@@ -208,6 +208,15 @@ The session formats are not published by either vendor; the reporter reads what 
 files hold today and leaves out what it cannot read. Every text a report carries is
 covered by Satr on the server, and reports live only in memory.
 
+**In VS Code.** `vscode-extension/` is a small extension (plain JavaScript, no
+dependencies) that shows the same Standup in a VS Code sidebar, with a status bar count
+of what needs you ("MIZAN: 1 needs you · 2 working"). Set the server (**MIZAN: Set server
+address**; https, http only for localhost) and the key (**MIZAN: Set API key**, kept in
+VS Code's secret storage); it reads `GET /api/standup` every 5 s, refuses redirects, and
+"Answer in the chat" opens that chat in the browser. Build it with `npm run package`
+(`@vscode/vsce`, a `.vsix` to install with **Extensions: Install from VSIX…**); it is not
+published to the Marketplace. `npm test` runs its tests with Node's own runner.
+
 Below the live runs are your runs of the last 12 hours from their records (Katib), each
 replayable. Nothing is written to disk by the standup; evaluation runs are not shown.
 Administrators see everyone's live runs (`GET /api/admin/standup`) as status, agent,

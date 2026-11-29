@@ -1,0 +1,93 @@
+{
+  "name": "mizan-standup",
+  "displayName": "MIZAN Standup",
+  "description": "Your MIZAN agents live in a VS Code sidebar: what each is doing and whether it needs you.",
+  "version": "0.1.0",
+  "publisher": "codewithjuber",
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/CodeWithJuber/mizan"
+  },
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "MIZAN Standup sends your API key to your server; it stays off in folders you have not trusted."
+    }
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "mizan",
+          "title": "MIZAN",
+          "icon": "media/mizan.svg"
+        }
+      ]
+    },
+    "views": {
+      "mizan": [
+        {
+          "type": "webview",
+          "id": "mizan.standup",
+          "name": "Standup"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "mizan.setServer",
+        "title": "MIZAN: Set server address"
+      },
+      {
+        "command": "mizan.setApiKey",
+        "title": "MIZAN: Set API key"
+      },
+      {
+        "command": "mizan.forgetApiKey",
+        "title": "MIZAN: Forget API key"
+      },
+      {
+        "command": "mizan.refresh",
+        "title": "MIZAN: Refresh Standup"
+      },
+      {
+        "command": "mizan.openInBrowser",
+        "title": "MIZAN: Open Standup in the browser"
+      }
+    ],
+    "configuration": {
+      "title": "MIZAN",
+      "properties": {
+        "mizan.url": {
+          "type": "string",
+          "default": "",
+          "description": "Your MIZAN server, e.g. https://mizan.example.com (http:// only for localhost). A user setting only: no workspace can change where your key goes.",
+          "scope": "machine"
+        },
+        "mizan.refreshSeconds": {
+          "type": "number",
+          "default": 5,
+          "minimum": 2,
+          "maximum": 300,
+          "description": "How often the Standup is refreshed.",
+          "scope": "machine"
+        }
+      }
+    }
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.js\"",
+    "package": "npx --yes @vscode/vsce@4.1.1 package --no-dependencies --skip-license"
+  }
+}
