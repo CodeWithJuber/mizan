@@ -21,7 +21,8 @@ groups (`backend/runtime_settings.py`) are:
   (`MIZAN_CHAT_PER_MINUTE`, 60). Each agent's own settings win for its runs
   ([personal-agents.md](personal-agents.md))
 - API keys: Anthropic, OpenRouter, OpenAI, xAI (Grok, `XAI_API_KEY`), Meta (Muse
-  Spark, `META_API_KEY`), the hybrid base model, Hugging Face, ARC
+  Spark, `META_API_KEY`), Google (Gemini, `GEMINI_API_KEY`), the hybrid base model,
+  Hugging Face, ARC
 - Chat limits, including the tool schema window (`MIZAN_TOOL_CATALOG_LIMIT` 16,
   `MIZAN_TOOL_CATALOG_BYTES` 32768)
 - Learning & memory

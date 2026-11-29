@@ -70,16 +70,46 @@ registry answer is over 4 MB, such as `boto3`, is therefore downloaded up to 4 M
 install that names it). At most eight packages are probed per
 command; more are noted as not checked.
 
+## A downloaded script run unread
+
+`curl … | bash` runs whatever the server sends at that moment. No one reads it, no
+version pins it, and there is no registry to ask about it. So a command line that
+runs a script it downloads is always a person's decision (`wara.fetched_script`,
+shlex, no shell is run):
+
+- a download (`curl`, `wget`, `fetch`, HTTPie's `http`/`https`, `xh`) piped, through
+  any stages such as `tee`, into a shell (`sh`, `bash`, `zsh`, `dash`, `ash`, `ksh`,
+  `mksh`, `fish`) or an interpreter (`python`, `perl`, `ruby`, `node`, `php`) that
+  runs its stdin: no script operand, `-`, or a shell's `-s`. `sudo`/`env`
+  wrappers and `VAR=x` prefixes are read through;
+- `bash <(curl …)`, `source <(curl …)`, `. <(curl …)`;
+- `sh -c "$(curl …)"` (Homebrew's form; also `python -c`, `node -e` and the like) and
+  `eval "$(curl …)"`;
+- any of these inside `bash -c '…'` or `eval`.
+
+It reads the same command tools as the package check, with their lines composed the
+same way. Such a call asks the person in every permission mode, `auto` and "Always"
+included, as a protected path does. It is held for the owner when no one is watching
+(even `workspace_run`, which otherwise runs unattended) and refused when no one can
+be asked. Reading a download is not running it: `curl … | jq .`, `curl … | python3 -c
+'…'`, `curl -o file …` and `cat install.sh | bash` run as the mode decides. This check
+reads the line only, so `MIZAN_WARA=off` does not turn it off. The bundled
+`gemini-api-cli` skill's install line is one such command
+([agent-skills.md](agent-skills.md#googles-gemini-skills-vendored-pinned)).
+
 ## Settings
 
 `MIZAN_WARA` = `on` (default) | `off`, in Settings → Developer → System settings
-(Agents). Tests run with it off (`tests/conftest.py`); `tests/test_wara.py` turns it on
-with recorded registry answers (`httpx.MockTransport`), so no test reaches a registry.
+(Agents). It turns the package check off, not the downloaded-script check above.
+Tests run with it off (`tests/conftest.py`); `tests/test_wara.py` turns it on with
+recorded registry answers (`httpx.MockTransport`), so no test reaches a registry.
 
 ## Limits
 
 - It reads the command line, not what a program does: Python code that calls
-  `subprocess.run(["pip", "install", …])` is not vetted.
+  `subprocess.run(["pip", "install", …])` is not vetted, and a download saved to a
+  file and run by a later command (`curl -o i.sh … && bash i.sh`) is an ordinary
+  command.
 - A brand-new legitimate package asks once per six hours until it is about a month old.
 - The popular list is small and fixed; a squat of a package outside it shows only
   through youth and a thin history.

@@ -154,8 +154,14 @@ target-version = "py311"
 line-length = 100
 src = ["backend"]
 # One-off research experiment scripts, not served code (backend/research's
-# integration layer — paths, schemas, loader, findings — stays checked).
-extend-exclude = ["backend/research/experiments", "backend/research/analyzer"]
+# integration layer — paths, schemas, loader, findings — stays checked), and Google's
+# Gemini skills, vendored byte for byte at a pinned commit (scripts/sync_gemini_skills.py
+# --check verifies them; reformatting them would break the pin).
+extend-exclude = [
+    "backend/research/experiments",
+    "backend/research/analyzer",
+    "backend/agent_skills/library/gemini-*",
+]
 
 [tool.ruff.lint.isort]
 known-first-party = ["nlp"]
@@ -199,8 +205,8 @@ addopts = "-v --tb=short"
 [tool.mypy]
 python_version = "3.12"
 explicit_package_bases = true
-# Same scope as ruff's extend-exclude: research experiment scripts.
-exclude = ["^backend/research/(experiments|analyzer)/"]
+# Same scope as ruff's extend-exclude: research experiment scripts, vendored skills.
+exclude = ["^backend/research/(experiments|analyzer)/", "^backend/agent_skills/library/gemini-"]
 warn_return_any = true
 warn_unused_configs = true
 ignore_missing_imports = true

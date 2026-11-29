@@ -397,6 +397,169 @@ def tool_targets(tool_name: str, params: dict) -> list[tuple[str, str]]:
     return tool_install(tool_name, params).checked
 
 
+# ── A downloaded script run unread ─────────────────────────────────────────
+# ``curl … | bash`` runs whatever the server sends at that moment: no one reads it, no
+# version pins it. Unlike a package name there is nothing to ask a registry about, so
+# such a command always asks a person (the ``_doubt`` step), whatever the mode.
+
+_DOWNLOADERS = frozenset({"curl", "wget", "fetch", "http", "https", "xh"})
+_ALL_SHELLS = _SHELLS | {"ksh", "mksh", "fish"}
+_PYTHON = re.compile(r"python(?:\d+(?:\.\d+)?)?|pypy3?")
+# Per runner: flags whose next word is code (stdin is then data), flags that take a value.
+_CODE_FLAGS = {
+    "shell": ({"-c"}, {"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}),
+    "python": ({"-c", "-m"}, {"-W", "-X"}),
+    "perl": ({"-e", "-E"}, set()),
+    "ruby": ({"-e"}, set()),
+    "node": ({"-e", "--eval", "-p", "--print"}, {"-r", "--require", "--import"}),
+    "php": ({"-r"}, {"-c", "-d"}),
+}
+_WRAPPER_VALUES = {"sudo": {"-u", "-g", "-C"}, "doas": {"-u", "-C"}, "env": {"-u"}, "nice": {"-n"}}
+_DL = r"(?:sudo\s+)?(?:[\w./-]*/)?(?:curl|wget|fetch|xh|https?)\b"
+_RUNNER = r"(?:[\w./-]*/)?(?:(?:ba|z|da|k|mk|a)?sh|python[\d.]*|perl|ruby|node|php)"
+# Substitutions that run what they download: ``bash <(curl …)``, ``. <(curl …)``,
+# ``sh -c "$(curl …)"`` (the Homebrew form), ``eval "$(curl …)"``.
+_SUBSTITUTED = (
+    (
+        re.compile(
+            r"(?:^|[\s;&|(])(?:[\w./-]*/)?((?:ba|z|da|k|mk|a)?sh|source|\.)\s+"
+            r"(?:-[\w-]+\s+)*<\(\s*" + _DL
+        ),
+        "{} <(… download …)",
+    ),
+    (
+        re.compile(
+            r"(?:^|[\s;&|(])(" + _RUNNER + r")\s+(?:-[\w-]+\s+)*?-[cer]\s+[\"']?(?:\$\(|`)\s*" + _DL
+        ),
+        '{} … "$(… download …)"',
+    ),
+    (re.compile(r"(?:^|[\s;&|(])(eval)\s+[\"']?(?:\$\(|`)\s*" + _DL), '{} "$(… download …)"'),
+)
+
+
+def _pipelines(command: str) -> list[list[list[str]]]:
+    """Each pipeline of a shell line, as the words of its commands; redirection targets
+    dropped (``2>&1``, ``> log``)."""
+    text = command.replace("\\\n", " ").replace("\r", "").replace("\n", " ; ")
+    text = re.sub(r"(?<![\w.-])\d+(?=[<>])", "", text)
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    pipelines: list[list[list[str]]] = [[[]]]
+    redirect = False
+    for token in lexer:
+        if token and set(token) <= _PUNCT:
+            if token in {"|", "|&"}:
+                pipelines[-1].append([])
+            elif "<" in token or ">" in token:
+                redirect = True
+            else:
+                pipelines.append([[]])
+            continue
+        if redirect:
+            redirect = False
+            continue
+        pipelines[-1][-1].append(token)
+    return [[words for words in line if words] for line in pipelines if any(line)]
+
+
+def _program(words: list[str]) -> list[str]:
+    """The words from the program on: ``VAR=x``, ``sudo -u root`` and the like dropped."""
+    index = 0
+    while index < len(words):
+        if _ASSIGNMENT.match(words[index]):
+            index += 1
+            continue
+        wrapper = _tool_name(words[index])
+        if wrapper not in _WRAPPERS:
+            break
+        index += 1
+        while index < len(words) and words[index].startswith("-"):
+            index += 2 if words[index] in _WRAPPER_VALUES.get(wrapper, ()) else 1
+    return words[index:]
+
+
+def _kind(tool: str) -> str:
+    """Which runner a program is ("" for one that never runs its stdin as code)."""
+    if tool in _ALL_SHELLS:
+        return "shell"
+    if _PYTHON.fullmatch(tool):
+        return "python"
+    if tool in {"node", "nodejs"}:
+        return "node"
+    return tool if tool in {"perl", "ruby", "php"} else ""
+
+
+def _runs_stdin(kind: str, args: list[str]) -> bool:
+    """Whether a shell or interpreter with these arguments runs what it reads on stdin:
+    no script operand, or ``-`` as the script, or a shell's ``-s``."""
+    code, values = _CODE_FLAGS[kind]
+    index = 0
+    while index < len(args):
+        word = args[index]
+        if word == "-":
+            return True
+        if word == "--":  # the next word, if any, is the script
+            return index + 1 >= len(args) or args[index + 1] == "-"
+        if not word.startswith(("-", "+")):
+            return False  # a script file: stdin is its data
+        if word in code:
+            return False  # code given on the line: stdin is its data
+        # Combined short flags (``-ec``, ``-uc``, ``-xs``); a longer word is one flag
+        # with its value attached (``-Wignore``).
+        letters = word[1:] if word[1:].isalpha() and len(word) <= 5 else ""
+        if any(f"-{letter}" in code for letter in letters):
+            return False
+        if kind == "shell" and "s" in letters:
+            return True  # ``bash -s -- args``
+        index += 2 if word in values else 1
+    return True
+
+
+def fetched_script(command: str, depth: int = 0) -> str:
+    """How a shell command line runs a script it downloads without anyone reading it
+    (``curl … | bash``, ``wget -qO- … | sudo sh -``, ``bash <(curl …)``,
+    ``sh -c "$(curl …)"``, ``eval "$(curl …)"``), or "" when it does not. A download
+    saved to a file and run later on the line is an ordinary command."""
+    if not isinstance(command, str) or not command.strip() or depth > 2:
+        return ""
+    for pattern, label in _SUBSTITUTED:
+        match = pattern.search(command)
+        if match:
+            return label.format(_tool_name(match.group(1)))
+    try:
+        pipelines = _pipelines(command)
+    except ValueError:  # unbalanced quotes: nothing can be read
+        return ""
+    for line in pipelines:
+        downloader = ""
+        for words in line:
+            program = _program(words)
+            if not program:
+                continue
+            tool, args = _tool_name(program[0]), program[1:]
+            if tool == "eval" and args:
+                found = fetched_script(" ".join(args), depth + 1)
+                if found:
+                    return found
+            kind = _kind(tool)
+            if kind == "shell" and "-c" in args[:-1]:
+                found = fetched_script(args[args.index("-c") + 1], depth + 1)
+                if found:
+                    return found
+            if downloader and kind and _runs_stdin(kind, args):
+                return f"{downloader} … | {tool}"
+            if tool in _DOWNLOADERS:
+                downloader = tool
+    return ""
+
+
+def tool_fetched_script(tool_name: str, params: dict) -> str:
+    """:func:`fetched_script` of the command line a tool would run."""
+    compose = _COMMAND_LINES.get(tool_name)
+    command = compose(params if isinstance(params, dict) else {}) if compose else ""
+    return fetched_script(command) if isinstance(command, str) else ""
+
+
 # ── Typosquats ─────────────────────────────────────────────────────────────
 
 

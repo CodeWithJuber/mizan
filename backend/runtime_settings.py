@@ -60,6 +60,7 @@ _PROVIDERS = (
     "mizan-minimind",
     "xai",
     "meta",
+    "gemini",
 )
 _BOOL = ("true", "false")
 
@@ -245,7 +246,8 @@ SETTINGS: tuple[Setting, ...] = (
             "the work first.", "0.7", (), 0.05, 0.99),
     # ── Model ──
     Setting("LLM_PROVIDER", "Model", "Provider", "choice",
-            "auto picks Anthropic, then OpenRouter, then OpenAI from the configured keys.",
+            "auto picks Anthropic, then OpenRouter, OpenAI, xAI, Meta and Google (Gemini) from "
+            "the configured keys.",
             "auto", _PROVIDERS, apply="provider"),
     Setting("DEFAULT_MODEL", "Model", "Default model", "text",
             "Model ID for agents, e.g. claude-opus-5-5 or anthropic/claude-opus-5.5 on "
@@ -277,6 +279,10 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("META_API_KEY", "API keys", "Meta (Muse Spark) API key", "secret",
             "A Meta Model API key (Model API dashboard, API keys; Meta's own docs call it "
             "MODEL_API_KEY). Muse models are listed live from api.meta.ai.", apply="provider"),
+    Setting("GEMINI_API_KEY", "API keys", "Google (Gemini) API key", "secret",
+            "A Gemini API key from Google AI Studio. Gemini models are listed live from "
+            "generativelanguage.googleapis.com. Kept on the server: the code sandbox never "
+            "gets it.", apply="provider"),
     Setting("MIZAN_BASE_API_KEY", "API keys", "Hybrid base model API key", "secret",
             "Key for the OpenAI-compatible base model endpoint.", apply="restart"),
     Setting("HF_TOKEN", "API keys", "Hugging Face token", "secret",

@@ -53,10 +53,10 @@ export type SettingsSection = "system" | "spending" | "receipts" | "providers" |
 
 /** With `section`, one section is shown inside the Settings layout (no own header or menu). */
 /** Providers whose API key is entered here (saved as `<NAME>_API_KEY`). */
-const KEY_PROVIDERS = ["anthropic", "openrouter", "openai", "ollama", "xai", "meta"];
+const KEY_PROVIDERS = ["anthropic", "openrouter", "openai", "ollama", "xai", "meta", "gemini"];
 const KEY_PROVIDER_LABELS: Record<string, string> = {
   anthropic: "Anthropic", openrouter: "OpenRouter", openai: "OpenAI", ollama: "Ollama",
-  xai: "xAI (Grok)", meta: "Meta (Muse Spark)",
+  xai: "xAI (Grok)", meta: "Meta (Muse Spark)", gemini: "Google (Gemini)",
 };
 
 export default function SettingsPage({ api, section }: { api: ApiClient; section?: SettingsSection }) {
