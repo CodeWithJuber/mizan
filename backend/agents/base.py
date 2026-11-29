@@ -34,7 +34,7 @@ from typing import Any, cast
 
 import httpx
 
-from agents import agent_settings
+from agents import agent_settings, harness
 from agents.events import emit as emit_event
 from agents.events import summarize as summarize_event
 from agents.execution_contract import completion_metadata, prepare_tool_call, tool_result_failed
@@ -42,7 +42,9 @@ from agents.perpetual_rotation import PerpetualRotation
 from agents.provider_limits import (
     ProviderDeadlineExceeded,
     buffered_first_progress,
+    chat_run_seconds,
     provider_limits,
+    run_window,
 )
 from agents.shura_council import ShuraCouncil
 from agents.tool_catalog import DISCOVER_TOOL, ToolCatalog, schema_snapshot, window_limits
@@ -75,7 +77,7 @@ from core.ruh_engine import RuhEngine
 from core.sabr import SabrEngine
 from core.self_healing import LawwamaHealingSystem
 from core.shukr import ShukrSystem
-from core.tawbah import TawbahLoop, TawbahProtocol
+from core.tawbah import EDIT_TOOLS, TawbahLoop, TawbahProtocol
 
 # Living Memory + 24/7 Multi-Agent Collaboration
 from memory.living_memory import LivingMemorySystem
@@ -87,6 +89,7 @@ from providers import (
     BaseLLMProvider,
     IncompleteToolCall,
     ProviderRefusal,
+    anthropic_effort,
     assistant_turn_content,
     configured_provider_name,
     create_provider,
@@ -449,7 +452,9 @@ WORKSPACE_AGENT_TOOLS = frozenset(
     {"workspace_tree", "workspace_read", "workspace_glob", "workspace_grep", "workspace_edit",
      "workspace_write", "workspace_run", "workspace_sandbox", "workspace_git", "workspace_diff",
      "workspace_checkpoint", "workspace_artifact", "todo_write",
-     "workspace_verify", "workspace_impact", "workspace_docs_check"}
+     "workspace_verify", "workspace_impact", "workspace_docs_check",
+     # A skill's steps for the work, and a long tool result the run shortened (harness).
+     "activate_skill", "read_result"}
 )  # fmt: skip
 # Their results are the project's text (files, program output): data, never instructions.
 _WORKSPACE_READS = frozenset(
@@ -598,6 +603,8 @@ class BaseAgent:
         self.hawa = HawaDetector()  # Lower-pull / adversarial restraint (25:43, 79:40)
         self.hikmah_engine = HikmahEngine()  # Wisdom distillation → applicable counsel (2:269)
         self._faculty_guidance: str = ""  # Per-task guidance injected into the system prompt
+        # One loop's tool results shortened to excerpts, whole by ref (harness offload).
+        self._result_store: harness.ResultStore | None = None
         self._runtime_state_note: str = ""  # Per-call telemetry sent with the request context
 
         # QALB-7 extension modules
@@ -664,6 +671,7 @@ class BaseAgent:
             "read_skill_file": self._tool_read_skill_file,
             "skill_write": self._tool_skill_write,
             "record_decision": self._tool_record_decision,
+            "read_result": self._tool_read_result,
         }
         # Phase 2 (mizan.nlp, IP-2): native sense tool -- registered only when
         # the flag is on, so flag-off behavior stays bit-for-bit identical.
@@ -895,6 +903,9 @@ class BaseAgent:
             },
         ]
         schemas.append(RECORD_DECISION_SCHEMA)
+        if harness.enabled(harness.RESULT_OFFLOAD):
+            # Found through discovery when an excerpt names a ref; never pinned.
+            schemas.append(harness.READ_RESULT_SCHEMA)
         own = agent_settings.of(getattr(self, "config", None))
         if own["learn_skills"] and current_user_id():
             schemas.append(SKILL_WRITE_SCHEMA)
@@ -1114,6 +1125,7 @@ class BaseAgent:
             "compact_context": BaseAgent._tool_compact_context,
             "skill_write": BaseAgent._tool_skill_write,
             "record_decision": BaseAgent._tool_record_decision,
+            "read_result": BaseAgent._tool_read_result,
             "delegate_task": BaseAgent._tool_delegate_task,
             # The host tools: for a non-admin each runs in their own sandbox project
             # (commands, files) or through net_guard (HTTP), never on this host.
@@ -1326,6 +1338,11 @@ class BaseAgent:
             except Exception as e:
                 logger.debug("[MEMORY] recall/inject failed for %s: %s", self.name, e)
 
+        project = await self._local_context(tool_schemas)
+        if project:
+            # LocalContext: the project as fenced data, just before the request.
+            messages.insert(-1, {"role": "user", "content": project})
+
         if self.ai_client:
             try:
                 async for chunk in self._agentic_loop(
@@ -1341,6 +1358,72 @@ class BaseAgent:
             raise RuntimeError("No response model is configured")
 
         self.state = "resting"
+
+    async def _local_context(self, tool_schemas: list[dict]) -> str | None:
+        """LocalContext for a run on a project with tools: its tree, manifests, test
+        command and sandbox tools, read once at the start (never in the system prompt)."""
+        if not tool_schemas or _language_only.get() or not harness.enabled(harness.LOCAL_CONTEXT):
+            return None
+        from workspace.context import bound_workspace_id
+
+        workspace_id = _workspace_only.get() or bound_workspace_id()
+        owner = current_user_id()
+        if not workspace_id or not owner:
+            return None
+        try:
+            return cast(str | None, await harness.local_context(owner, workspace_id))
+        except Exception:  # noqa: BLE001 - the context is advisory; the run goes on
+            logger.warning("Project context unavailable", exc_info=True)
+            return None
+
+    async def _edit_diagnostics(self, params: Any, result: Any) -> Any:
+        """A successful edit's result with fast diagnostics of the edited file, from the
+        project's sandbox (never this host); the result unchanged when none ran."""
+        if not isinstance(result, dict) or tool_result_failed(result):
+            return result
+        owner = current_user_id()
+        path = result.get("path") or (params.get("path") if isinstance(params, dict) else None)
+        if not owner or not isinstance(path, str) or not path:
+            return result
+        from fastapi import HTTPException
+
+        from workspace.context import selected_workspace
+
+        try:
+            workspace_id = selected_workspace(
+                params.get("workspace_id") if isinstance(params, dict) else None
+            )
+            found = await harness.edit_diagnostics(owner, workspace_id, path)
+        except HTTPException:
+            return result  # no project bound or owned: nothing to check
+        except Exception:  # noqa: BLE001 - diagnostics are a note, never the edit's fate
+            logger.warning("Edit diagnostics unavailable", exc_info=True)
+            return result
+        return {**result, "diagnostics": found} if found is not None else result
+
+    def _sandwich_effort(self) -> str | None:
+        """The reasoning sandwich's level for a planning or verification call: one step
+        above the run's effort, clamped to the model; None where it would not change the
+        call. Only Anthropic models get a base effort from MIZAN, so only they are raised."""
+        if not harness.enabled(harness.EFFORT_SANDWICH):
+            return None
+        if getattr(self.ai_client, "provider_name", "") != "anthropic":
+            return None
+        model = str(getattr(self, "ai_model", "") or "")
+        base = anthropic_effort(model)
+        if base is None:
+            return None
+        from providers import raise_effort
+
+        raised = anthropic_effort(model, raise_effort(base))
+        return raised if raised != base else None
+
+    async def _tool_read_result(self, ref: str = "", start: int = 0, length: int | None = None):
+        """A tool result of this run that was shortened to an excerpt, whole or a slice."""
+        store = getattr(self, "_result_store", None)
+        if store is None:
+            return {"error": "No tool result of this run was shortened"}
+        return store.read(ref, start, length)
 
     @property
     def adaptive(self) -> AdaptiveStateStore:
@@ -1390,6 +1473,9 @@ class BaseAgent:
                 for block in message["content"]
             )
         ]
+        offload = harness.enabled(harness.RESULT_OFFLOAD)
+        if offload and getattr(self, "_result_store", None) is None:
+            self._result_store = harness.ResultStore()
         for index in tool_turns[:-2]:
             blocks = []
             for block in messages[index]["content"]:
@@ -1400,11 +1486,15 @@ class BaseAgent:
                     and len(content) > 600
                     # Skill instructions are durable guidance, never excerpted.
                     and "<skill_content" not in content
+                    # An excerpt is never excerpted again (its ref would name the excerpt).
+                    and not content.startswith('{"compacted": true')
                 ):
-                    block = {
-                        **block,
-                        "content": json.dumps({"compacted": True, "excerpt": content[:500]}),
-                    }
+                    excerpt: dict[str, Any] = {"compacted": True, "excerpt": content[:500]}
+                    if offload and self._result_store is not None:
+                        # The whole result stays in this run: read_result(ref) reads it.
+                        excerpt["ref"] = self._result_store.keep(content)
+                        excerpt["whole"] = "read_result with this ref returns the full result"
+                    block = {**block, "content": json.dumps(excerpt)}
                 blocks.append(block)
             messages[index] = {**messages[index], "content": blocks}
             total = sum(message_tokens(m) for m in messages)
@@ -1588,16 +1678,45 @@ class BaseAgent:
         wrapping_up = False
         turn = 0  # tool rounds completed
         model_calls = 0
+        # Harness nudges (agents/harness.py): notes for the model, never blocks.
+        run_state = harness.run_state()  # PreCompletion: once per execution
+        changed_something = False  # a write or execute tool ran in this loop
+        # The run's own clock where the chat route bound one, else MIZAN_CHAT_RUN_SECONDS
+        # from this loop's start.
+        started = harness.now()
+        run_start, deadline = run_window() or (started, started + chat_run_seconds())
+        budget = (
+            harness.BudgetWatch(step_budget, run_start, deadline)
+            if harness.enabled(harness.BUDGET_WARNINGS)
+            else None
+        )
+        lawwama_note: dict | None = None  # this turn's checkpoint, a budget note joins it
+        sandwich = self._sandwich_effort()
+        raise_next = sandwich is not None  # the planning call
+        self._result_store = harness.ResultStore()
 
         while True:
             model_calls += 1
-            if model_calls > step_budget + max_continuations + _MAX_TOOL_CUTOFF_RETRIES + 2:
+            # The slack covers the wrap-up, a capability nudge or PreCompletion, the
+            # low-effort retry and one more.
+            if model_calls > step_budget + max_continuations + _MAX_TOOL_CUTOFF_RETRIES + 3:
                 raise RuntimeError("The agent exceeded its model-call budget")
             if turn >= step_budget and not wrapping_up and not continuations:
                 # Out of steps: one tool-less turn reports progress instead of
                 # failing the whole run.
                 wrapping_up = True
                 messages.append({"role": "user", "content": _WRAP_UP_PROMPT})
+            elif budget is not None and not wrapping_up and not continuations:
+                note = budget.note(turn, harness.now())
+                if note and lawwama_note is not None and messages and messages[-1] is lawwama_note:
+                    # One note per turn: the budget joins the Lawwama checkpoint.
+                    messages[-1] = {**lawwama_note, "content": f"{lawwama_note['content']}\n{note}"}
+                elif note:
+                    # After the turn's tool results, never between a call and its result.
+                    messages.append({"role": "user", "content": note})
+            lawwama_note = None
+            # The reasoning sandwich: plan and verify one effort step above the run's own.
+            self._call_effort = sandwich if raise_next else None
             # Tone can vary; the configured economic/output limit does not.
             qalb_params = getattr(self, "_qalb_params", {})
             _context, model_cap = self._model_limits()
@@ -1649,6 +1768,7 @@ class BaseAgent:
                     raise
                 tool_cutoffs += 1
                 output_boost *= 2
+                raise_next = False  # the call completed; its re-request is not planning
                 partial_text = "".join(
                     block.text for block in cutoff.partial.content if block.type == "text"
                 )
@@ -1686,11 +1806,14 @@ class BaseAgent:
                 )
                 await asyncio.sleep(delay)
                 continue
+            finally:
+                self._call_effort = None  # never carried past this call
 
             # Collect text output and tool calls from this turn. In streaming
             # mode the text was already yielded live above.
             if response is None:
                 raise ValueError("Provider returned no response")
+            raise_next = False
             tool_blocks = []
 
             for block in response.content:
@@ -1761,6 +1884,24 @@ class BaseAgent:
 
                 tool_results = []
                 for block, tool_result in zip(tool_blocks, tool_results_raw, strict=True):
+                    if tool_category(
+                        block.name, self._read_only_hint(block.name), block.input
+                    ) != "read" and not (
+                        isinstance(tool_result, dict)
+                        and str(tool_result.get("error", "")).startswith("Tool definition was not")
+                    ):
+                        changed_something = True
+                    if block.name in EDIT_TOOLS:
+                        if harness.enabled(harness.EDIT_DIAGNOSTICS):
+                            # Fast checks of the edited file, in the project's sandbox.
+                            tool_result = await self._edit_diagnostics(block.input, tool_result)
+                        edit_loop = (
+                            loop_guard.observe_edit(block.name, block.input, tool_result)
+                            if harness.enabled(harness.EDIT_LOOP)
+                            else None
+                        )
+                        if edit_loop:
+                            tool_result = loop_guard.edit_note(tool_result, edit_loop)
                     diagnosis = loop_guard.observe(block.name, tool_result)
                     if diagnosis is not None:
                         tool_result = loop_guard.stop_note(tool_result, diagnosis)
@@ -1800,7 +1941,10 @@ class BaseAgent:
                     )
 
                     content = bounded_tool_result(tool_result, tool_result_chars)
-                    if _workspace_only.get() and block.name in _WORKSPACE_READS:
+                    if block.name == "read_result":
+                        # An earlier result read again: still data, whoever produced it.
+                        content = amanah.fence(content, "an earlier tool result")
+                    elif _workspace_only.get() and block.name in _WORKSPACE_READS:
                         # The project's own text: fenced as data, its bytes unchanged (the
                         # model writes them back); an instruction in it taints the run.
                         amanah.guard_value(tool_result, block.name)
@@ -1829,7 +1973,8 @@ class BaseAgent:
                         "Pause and self-assess: Are you making progress toward the goal? "
                         "Is there a more efficient approach? Correct course if needed."
                     )
-                    messages.append({"role": "user", "content": lawwama_prompt})
+                    lawwama_note = {"role": "user", "content": lawwama_prompt}
+                    messages.append(lawwama_note)
                     logger.info(
                         "[LAWWAMA] Self-correction checkpoint at turn %d for %s",
                         turn,
@@ -1893,6 +2038,26 @@ class BaseAgent:
                     {"role": "user", "content": _CAPABILITY_NUDGE if denial else _EXECUTION_NUDGE}
                 )
                 accumulated_text = ""
+                yield _RETRACT_MARKER
+                continue
+
+            if (
+                changed_something
+                and not run_state["precompleted"]
+                and not wrapping_up
+                and not truncated
+                and not continuations
+                and harness.enabled(harness.PRECOMPLETION)
+            ):
+                # PreCompletion: the run changed something, so its draft is withdrawn
+                # for one checklist turn (tools still offered); the answer after it is
+                # the one kept. Once per execution, never at the step budget.
+                run_state["precompleted"] = True
+                logger.info("[FIKR] Final answer after a change; one checklist turn first")
+                messages.append({"role": "assistant", "content": assistant_turn_content(response)})
+                messages.append({"role": "user", "content": harness.PRECOMPLETION_PROMPT})
+                accumulated_text = ""
+                raise_next = sandwich is not None  # the verification call
                 yield _RETRACT_MARKER
                 continue
 
@@ -2208,7 +2373,8 @@ class BaseAgent:
         started = time.perf_counter()
         outcome = "failed"
         self._provider_attempt_started = True
-        lowered = REASONING_EFFORT.set("low") if getattr(self, "_lower_effort", False) else None
+        effort = self._effort_for_call()
+        effort_token = REASONING_EFFORT.set(effort) if effort else None
         try:
             deadline = asyncio.timeout(provider_limits().total)
             try:
@@ -2234,9 +2400,16 @@ class BaseAgent:
             outcome = "cancelled"
             raise
         finally:
-            if lowered is not None:
-                REASONING_EFFORT.reset(lowered)
+            if effort_token is not None:
+                REASONING_EFFORT.reset(effort_token)
             self._record_provider_attempt(started, "create", outcome)
+
+    def _effort_for_call(self) -> str | None:
+        """This call's own reasoning effort: low for the retry after an empty answer (it
+        wins), else the reasoning sandwich's level for a planning or verification call."""
+        if getattr(self, "_lower_effort", False):
+            return "low"
+        return cast(str | None, getattr(self, "_call_effort", None))
 
     def _completion_metadata(self) -> dict:
         call = getattr(self, "_last_llm_call", None)
@@ -2372,10 +2545,12 @@ class BaseAgent:
                 active_stream.clear()
             publish("done", final)
 
-        lowered = REASONING_EFFORT.set("low") if getattr(self, "_lower_effort", False) else None
+        # The call's effort travels with the copied context into the provider thread.
+        effort = self._effort_for_call()
+        effort_token = REASONING_EFFORT.set(effort) if effort else None
         runner_context = copy_context()
-        if lowered is not None:
-            REASONING_EFFORT.reset(lowered)
+        if effort_token is not None:
+            REASONING_EFFORT.reset(effort_token)
         runner_future = loop.run_in_executor(None, runner_context.run, _runner)
         completed = False
         outcome = "failed"
@@ -3097,6 +3272,13 @@ class BaseAgent:
                 )
             except Exception:  # noqa: BLE001 - the card is advisory
                 capability_card = ""
+        if not _language_only.get() and harness.enabled(harness.BUILD_VERIFY):
+            from workspace.context import bound_workspace_id
+
+            if _workspace_only.get() or bound_workspace_id():
+                # A run on a project: plan, build, verify, fix. Fixed text for the
+                # whole run, so the system prompt stays byte-stable.
+                capability_card += harness.BUILD_VERIFY_NOTE
 
         base_prompt = f"""You are {self.name}, a specialized AI agent in the MIZAN (ميزان) system.
 
@@ -3501,6 +3683,7 @@ Match the requested depth and self-correct errors."""
         own = agent_settings.of(getattr(self, "config", None))
         mode_binding = _agent_mode.set(own.get("orchestration"))
         effort_binding = AGENT_EFFORT.set(own.get("effort"))
+        harness_binding = harness.bind_run()  # PreCompletion once in this execution
         self._fitrah_advisories: list[dict] = []
         self._tawbah_loops: list[dict] = []
         from tadbir import amanah
@@ -3754,6 +3937,7 @@ Match the requested depth and self-correct errors."""
             _workspace_only.reset(workspace_binding)
             _agent_mode.reset(mode_binding)
             AGENT_EFFORT.reset(effort_binding)
+            harness.reset_run(harness_binding)
             _execution_stack.reset(stack_binding)
             _execution_provider.reset(binding)
 

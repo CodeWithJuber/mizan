@@ -44,6 +44,7 @@ Interactive version, with every component linked to its source: [`diagrams/runti
    - **Furqan** rejects wording that adds numbers or drops a tool's warning.
    - **Hifz** keeps only checked programs and re-runs them later with no model call.
 7. **Words only.** When Fahm recognises no action, `Tadbir.handle` returns nothing, and the agent answers in words with no tools.
+   - Where the model drives the agent loop instead (`hybrid`'s tool chains, `llm`, the coding hand-off), it gets harness notes that never block: a checklist turn before the final answer of a run that changed something, budget warnings, the project's context, diagnostics after an edit ([harness.md](harness.md)).
 8. **Answer checks** (for answers MIZAN did not verify).
    - **Sidq** corrects wrong arithmetic, restores altered Quran and hadith quotes from the source, removes fabricated actions and citations, and drops dead links.
    - **Isnad** grades every claim: sahih, hasan, da'if or mawdu'.

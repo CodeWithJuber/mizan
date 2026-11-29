@@ -97,6 +97,56 @@ SETTINGS: tuple[Setting, ...] = (
             "popular name asks a person, in every permission mode. A registry that cannot "
             "be reached never blocks an install. off checks nothing.",
             "on", ("on", "off")),
+    # ── The agent loop's harness nudges (agents/harness.py, docs/harness.md): notes for
+    # the model, never blocks.
+    Setting("MIZAN_PRECOMPLETION", "Agents", "Check before finishing (PreCompletion)", "choice",
+            "on: once per run, when the model gives its final answer after a tool that writes "
+            "or runs something, MIZAN withdraws that draft for one turn in which the model "
+            "re-reads the request, checks each part against what the tools returned, runs the "
+            "project's tests if it changed code, and then answers. Never for read-only or "
+            "conversational runs, never twice, never at the step budget. off: the first final "
+            "answer is kept.",
+            "on", ("on", "off")),
+    Setting("MIZAN_EDIT_LOOP", "Agents", "Note on repeated edits of one file", "choice",
+            "on: the 4th, 8th, … successful edit of the same file in one run carries a note "
+            "to reconsider the approach instead of making another small variation. Nothing "
+            "is blocked. off: no note.",
+            "on", ("on", "off")),
+    Setting("MIZAN_BUDGET_WARNINGS", "Agents", "Budget warnings in a run", "choice",
+            "on: when a run has used 50%, 75% and 90% of its step budget or of its time "
+            "(MIZAN_CHAT_RUN_SECONDS), the model is told once each how many steps and "
+            "minutes are left and to finish and verify the required work. off: no warning.",
+            "on", ("on", "off")),
+    Setting("MIZAN_EFFORT_SANDWICH", "Agents", "More effort to plan and verify", "choice",
+            "on: on Claude models, the first model call of a run (planning) and the call "
+            "after the PreCompletion checklist (verification) use one effort level above the "
+            "run's own (MIZAN_CHAT_EFFORT or the agent's effort), clamped to what the model "
+            "supports; the tool turns between use the run's own. off: one level throughout.",
+            "on", ("on", "off")),
+    Setting("MIZAN_BUILD_VERIFY", "Agents", "Build and verify guidance", "choice",
+            "on: a run on a project is told, in its system prompt, to plan and look first, "
+            "write tests where none exist, run them and compare the result with the request, "
+            "then fix; and that its work is checked by running it, with the request's exact "
+            "paths and names. off: no guidance.",
+            "on", ("on", "off")),
+    Setting("MIZAN_LOCAL_CONTEXT", "Agents", "Project context at the start (LocalContext)",
+            "choice",
+            "on: a run on a project starts with one data block: the project's files to depth "
+            "2, its manifests (package.json scripts, pyproject sections, requirements), the "
+            "test command they imply and which tools its sandbox has (probed once per project "
+            "session). off: the model looks for itself.",
+            "on", ("on", "off")),
+    Setting("MIZAN_EDIT_DIAGNOSTICS", "Agents", "Diagnostics after an edit", "choice",
+            "on: after a successful edit or write of a Python, JavaScript or TypeScript file, "
+            "MIZAN runs a fast check of that file in the project's sandbox (ruff, node "
+            "--check, tsc with a tsconfig.json), at most 10 seconds, and adds the first 30 "
+            "lines to the result. Skipped when the tool or the runner is missing. off: none.",
+            "on", ("on", "off")),
+    Setting("MIZAN_RESULT_OFFLOAD", "Agents", "Keep shortened tool results whole", "choice",
+            "on: when a long run's older tool results are shortened to excerpts to fit the "
+            "model's window, each excerpt names a ref and the read-only read_result tool "
+            "returns the whole result (found through tool discovery). off: excerpts only.",
+            "on", ("on", "off")),
     Setting("MIZAN_TOOL_CALLS_PER_MINUTE", "Agents", "Tool calls per minute", "int",
             "How often one agent may call the same tool per minute.", "120", (), 1, 10000),
     Setting("MIZAN_CHAT_PER_MINUTE", "Agents", "Chat messages per minute", "int",

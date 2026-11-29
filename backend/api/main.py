@@ -2997,7 +2997,7 @@ async def stream_chat(
                 result = {"success": True, "result": cmd_result["response"], "usage": {}}
             else:
                 await channel.emit("typing", agent=agent.name)
-                from agents.provider_limits import chat_run_seconds
+                from agents.provider_limits import chat_run_seconds, run_clock
 
                 async def phase_cb(phase: str):
                     nonlocal execution_stage, execution_started
@@ -3036,9 +3036,11 @@ async def stream_chat(
                         if req.plan_approved
                         else {"fix": req.fix.model_dump() if req.fix else {}}
                     )
-                run_deadline = asyncio.timeout(chat_run_seconds())
+                run_seconds = chat_run_seconds()
+                run_deadline = asyncio.timeout(run_seconds)
                 try:
-                    async with run_deadline:
+                    # The agent loop's budget warnings read this run's deadline.
+                    async with run_deadline, run_clock(run_seconds):
                         from memory import stateless
 
                         with stateless.bind(req.stateless):

@@ -35,8 +35,9 @@ load_dotenv(Path(__file__).parent.parent / ".env")
 logger = logging.getLogger("mizan.providers")
 
 
-# A lower reasoning effort for one call, set by the agent when the model's
-# reasoning used the whole output limit and no answer text came back.
+# One call's reasoning effort, set by the agent: low when the model's reasoning used the
+# whole output limit and no answer text came back, one step above the run's effort for
+# the planning and verification calls of the reasoning sandwich (Anthropic only).
 REASONING_EFFORT: ContextVar[str | None] = ContextVar("mizan_reasoning_effort", default=None)
 # An agent's own Claude effort (its settings.effort), bound for one run; it stands in
 # for MIZAN_CHAT_EFFORT.
@@ -348,8 +349,24 @@ def claude_version(model: str) -> tuple[str, float] | None:
     return family, int(major) + minor_value / 10
 
 
-def anthropic_effort(model: str) -> str | None:
-    """Configured effort for models that accept ``output_config.effort``."""
+def configured_effort() -> str:
+    """The run's base effort: the agent's own (``settings.effort``), else
+    ``MIZAN_CHAT_EFFORT``, else high."""
+    level = str(AGENT_EFFORT.get() or os.getenv("MIZAN_CHAT_EFFORT") or "high").strip().lower()
+    return level if level in _EFFORT_LEVELS else "high"
+
+
+def raise_effort(level: str) -> str:
+    """One step up the ladder low < medium < high < xhigh < max (max stays max); an
+    unknown level counts as high."""
+    value = str(level or "").strip().lower()
+    index = _EFFORT_LEVELS.index(value) if value in _EFFORT_LEVELS else 2
+    return _EFFORT_LEVELS[min(index + 1, len(_EFFORT_LEVELS) - 1)]
+
+
+def anthropic_effort(model: str, requested: str | None = None) -> str | None:
+    """Effort for models that accept ``output_config.effort``: ``requested`` (one call's
+    level) or the configured one, clamped to what the model supports."""
     version = claude_version(model)
     if version is None:
         return None
@@ -362,9 +379,9 @@ def anthropic_effort(model: str) -> str | None:
     )
     if not supported:
         return None
-    level = str(AGENT_EFFORT.get() or os.getenv("MIZAN_CHAT_EFFORT") or "high").strip().lower()
+    level = str(requested or "").strip().lower()
     if level not in _EFFORT_LEVELS:
-        level = "high"
+        level = configured_effort()
     # xhigh arrived with 4.7; Opus 4.5 knows only low/medium/high.
     if level == "xhigh" and family in {"opus", "sonnet"} and number < 4.7:
         level = "high"
@@ -508,9 +525,11 @@ class AnthropicProvider(BaseLLMProvider):
             kwargs["tools"] = (
                 [{**tool, "eager_input_streaming": True} for tool in tools] if streaming else tools
             )
-        effort = anthropic_effort(model)
+        # One call's own level (the low retry, the reasoning sandwich) is clamped like
+        # the configured one: an older model never receives a level it rejects.
+        effort = anthropic_effort(model, REASONING_EFFORT.get())
         if effort:
-            kwargs["output_config"] = {"effort": REASONING_EFFORT.get() or effort}
+            kwargs["output_config"] = {"effort": effort}
         if _env_flag("MIZAN_ANTHROPIC_PROMPT_CACHE", True):
             kwargs["cache_control"] = {"type": "ephemeral"}
         betas: list[str] = []

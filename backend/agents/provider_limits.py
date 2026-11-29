@@ -2,6 +2,8 @@
 
 import math
 import os
+import time
+from contextvars import ContextVar, Token
 from dataclasses import dataclass
 
 
@@ -50,3 +52,43 @@ class ProviderDeadlineExceeded(TimeoutError):
 
 def chat_run_seconds() -> float:
     return bounded_seconds("MIZAN_CHAT_RUN_SECONDS", 1800, minimum=30, maximum=7200)
+
+
+# When the run that is executing started and must end (``time.monotonic()``), bound where
+# the chat route sets its ``asyncio.timeout``: the agent loop's budget warnings read it.
+_RUN_WINDOW: ContextVar[tuple[float, float] | None] = ContextVar("mizan_run_window", default=None)
+
+
+def run_window() -> tuple[float, float] | None:
+    """(start, deadline) of the executing run on the monotonic clock, None when unbound."""
+    return _RUN_WINDOW.get()
+
+
+def run_deadline() -> float | None:
+    """The executing run's deadline on the monotonic clock, or None when unbound."""
+    window = _RUN_WINDOW.get()
+    return window[1] if window else None
+
+
+class run_clock:  # noqa: N801 - used like a function: ``with run_clock(seconds):``
+    """Bind the run's deadline, ``seconds`` from now, for ``with`` or ``async with``."""
+
+    def __init__(self, seconds: float):
+        self.seconds = float(seconds)
+        self._token: Token[tuple[float, float] | None] | None = None
+
+    def __enter__(self) -> "run_clock":
+        start = time.monotonic()
+        self._token = _RUN_WINDOW.set((start, start + self.seconds))
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        if self._token is not None:
+            _RUN_WINDOW.reset(self._token)
+            self._token = None
+
+    async def __aenter__(self) -> "run_clock":
+        return self.__enter__()
+
+    async def __aexit__(self, *exc: object) -> None:
+        self.__exit__(*exc)

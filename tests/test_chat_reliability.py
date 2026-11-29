@@ -195,6 +195,122 @@ class TestParallelTools:
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
+# PRECOMPLETION — one checklist turn before a run that changed something ends
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+class RecordingProvider(FakeProvider):
+    """Keeps a copy of every request's messages and tools."""
+
+    def __init__(self, responses):
+        super().__init__(responses)
+        self.requests: list[dict] = []
+
+    def create(self, model, max_tokens, system, messages, tools=None, temperature=None):
+        import copy
+
+        self.requests.append({"messages": copy.deepcopy(messages), "tools": tools})
+        return super().create(model, max_tokens, system, messages, tools, temperature)
+
+
+def tool_resp(n, name):
+    return LLMResponse(
+        content=[ContentBlock(type="tool_use", id=f"p{n}", name=name, input={"path": "a.py"})],
+        stop_reason="tool_use",
+    )
+
+
+SCHEMAS = [
+    {"name": name, "description": "d", "input_schema": {"type": "object"}}
+    for name in ("workspace_edit", "workspace_read", "bash")
+]
+
+
+class TestPreCompletion:
+    @pytest.fixture(autouse=True)
+    def on(self, monkeypatch):
+        monkeypatch.setenv("MIZAN_PRECOMPLETION", "on")
+        monkeypatch.setenv("MIZAN_BUDGET_WARNINGS", "off")
+
+    async def run(self, agent, task="fix a.py"):
+        async def run_tool(name, params):
+            return {"ok": True, "path": params.get("path")}
+
+        agent._execute_tool_safe = run_tool
+        return await collect(
+            agent._agentic_loop("sys", [{"role": "user", "content": task}], SCHEMAS, False, task)
+        )
+
+    async def test_a_run_that_changed_code_checks_its_work_once_before_answering(self):
+        from agents.base import _RETRACT_MARKER
+
+        agent = make_test_agent()
+        provider = RecordingProvider(
+            [tool_resp(1, "workspace_edit"), text_resp("Fixed."), text_resp("Checked: fixed.")]
+        )
+        agent.ai_client = provider
+        chunks = await self.run(agent)
+        assert provider.create_calls == 3
+        assert _RETRACT_MARKER in chunks  # the draft is withdrawn
+        assert "".join(chunks).split(_RETRACT_MARKER)[-1].endswith("Checked: fixed.")
+        last = provider.requests[-1]["messages"]
+        assert last[-2]["role"] == "assistant"  # the draft, kept as history
+        assert last[-1]["role"] == "user"
+        assert last[-1]["content"].startswith("[System: Before you finish: re-read the request")
+        assert "workspace_verify" in last[-1]["content"]
+        assert provider.requests[-1]["tools"]  # it may still run the tests
+
+    async def test_an_execute_tool_counts_and_a_read_only_run_is_never_checked(self):
+        agent = make_test_agent()
+        agent.ai_client = RecordingProvider(
+            [tool_resp(1, "bash"), text_resp("Ran."), text_resp("Checked.")]
+        )
+        await self.run(agent)
+        assert agent.ai_client.create_calls == 3
+        reader = make_test_agent()
+        reader.ai_client = RecordingProvider(
+            [tool_resp(1, "workspace_read"), text_resp("It says x.")]
+        )
+        chunks = await self.run(reader)
+        assert reader.ai_client.create_calls == 2
+        assert "".join(chunks).endswith("It says x.")
+
+    async def test_never_twice_in_one_run(self):
+        agent = make_test_agent()
+        agent.ai_client = RecordingProvider(
+            [
+                tool_resp(1, "workspace_edit"),
+                text_resp("Fixed."),
+                tool_resp(2, "workspace_edit"),
+                text_resp("Fixed again, checked."),
+            ]
+        )
+        chunks = await self.run(agent)
+        assert agent.ai_client.create_calls == 4
+        assert "".join(chunks).endswith("Fixed again, checked.")
+
+    async def test_never_while_wrapping_up_at_the_step_budget(self):
+        agent = make_test_agent()
+        agent.config["max_steps"] = 1
+        agent.ai_client = RecordingProvider(
+            [tool_resp(1, "workspace_edit"), text_resp("Partial: edited a.py.")]
+        )
+        chunks = await self.run(agent)
+        assert agent.ai_client.create_calls == 2
+        assert "Partial: edited a.py." in "".join(chunks)
+
+    async def test_conversational_runs_and_the_setting_off_are_untouched(self, monkeypatch):
+        agent = make_test_agent()
+        agent.ai_client = RecordingProvider([text_resp("Salaam!")])
+        await self.run(agent, task="salaam")
+        assert agent.ai_client.create_calls == 1
+        monkeypatch.setenv("MIZAN_PRECOMPLETION", "off")
+        agent.ai_client = RecordingProvider([tool_resp(1, "workspace_edit"), text_resp("Fixed.")])
+        chunks = await self.run(agent)
+        assert agent.ai_client.create_calls == 2 and "".join(chunks).endswith("Fixed.")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
 # ISSUE 9 — TRUE STREAMING + FALLBACK
 # ═══════════════════════════════════════════════════════════════════════════════
 
