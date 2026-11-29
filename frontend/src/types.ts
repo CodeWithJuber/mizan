@@ -452,7 +452,11 @@ export interface ScheduledJob {
   cron: string;
   task: string;
   agent_id?: string;
+  /** The person it runs as; null only for a job made before jobs had owners. */
+  owner_id?: string | null;
   enabled: boolean;
+  /** Why MIZAN switched it off, when it did. */
+  note?: string | null;
   run_count: number;
   next_run?: string;
 }
@@ -460,9 +464,17 @@ export interface ScheduledJob {
 export interface Webhook {
   id: string;
   name: string;
+  /** The route a caller sends it to: public when signed, else an admin-only route. */
   path: string;
   task_template: string;
   agent_id?: string;
+  owner_id?: string | null;
+  enabled?: boolean;
+  note?: string | null;
+  /** Calls must be signed with its secret (HMAC-SHA256 of the raw body). */
+  signed: boolean;
+  /** Masked in listings; in full only in the answer that made it. */
+  secret?: string | null;
   trigger_count: number;
 }
 

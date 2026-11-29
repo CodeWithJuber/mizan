@@ -246,16 +246,8 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.warning(f"Could not restore provider preference: {exc}")
 
-    # Initialize scheduler executor
-    async def execute_scheduled_task(task: str, agent_id: str | None = None):
-        aid = agent_id or (choose_agent_for_task(task) if active_agents else None)
-        if aid and aid in active_agents:
-            agent = active_agents[aid]
-            return await _run_unattended(agent, task, None, "schedule")
-        return {"error": "No agent available"}
-
-    scheduler.set_executor(execute_scheduled_task)
-    trigger_manager.set_executor(execute_scheduled_task)
+    # Qadr: saved jobs and webhook triggers, each run as its owner.
+    _start_automation()
     await scheduler.start()
 
     # Load built-in skills
@@ -1068,11 +1060,35 @@ class ScheduleJobRequest(BaseModel):
     agent_id: str | None = None
 
 
+class JobUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    cron: str | None = Field(default=None, min_length=1, max_length=100)
+    task: str | None = Field(default=None, min_length=1, max_length=10000)
+    agent_id: str | None = None
+    enabled: bool | None = None
+
+
 class WebhookCreateRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
     task_template: str = Field(..., min_length=1, max_length=10000)
     agent_id: str | None = None
-    secret: str | None = None
+    # Calls must then be signed with it (HMAC-SHA256 of the raw body). Your own
+    # (e.g. the one a GitHub webhook has), or `signed: true` for MIZAN to make one.
+    secret: str | None = Field(default=None, min_length=16, max_length=256)
+    signed: bool = False
+
+    @field_validator("secret", mode="before")
+    @classmethod
+    def _blank_is_no_secret(cls, value):
+        # Clients that sent "" for "no secret" before keep working.
+        return None if isinstance(value, str) and not value.strip() else value
+
+
+class WebhookUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    task_template: str | None = Field(default=None, min_length=1, max_length=10000)
+    agent_id: str | None = None
+    enabled: bool | None = None
 
 
 class SkillInstallRequest(BaseModel):
@@ -4459,35 +4475,69 @@ def _owner_token(owner_id: str) -> TokenPayload | None:
 
 
 def _unattended_principal(owner_id: str | None) -> TokenPayload | None:
-    """Who an unattended run acts for: its creator, else the first administrator."""
-    if owner_id:
-        token = _owner_token(owner_id)
-        if token is not None:
-            return token
-    for record in auth.list_users():
-        if "admin" in record["roles"] and record["enabled"]:
-            return _owner_token(record["id"])
-    return None
+    """Who an unattended run acts for: its owner, and no one else. ``None`` when it
+    has no owner or the owner's account is gone or switched off; such a run is
+    refused, never handed to an administrator."""
+    if not owner_id:
+        return None
+    record = auth.get_user(owner_id)
+    if record is None or not record.enabled:
+        return None
+    return _owner_token(owner_id)
 
 
 async def _run_unattended(agent, task: str, owner_id: str | None, origin: str) -> dict:
     """A run no one is watching (a schedule, a trigger, the queue): it acts as its
-    owner, through that owner's gates, and every action that needs a person is
-    held for them instead of run."""
+    owner, through that owner's own agent and gates, and every action that needs
+    a person is held for them instead of run."""
     from security import approvals
 
     user = _unattended_principal(owner_id)
     if user is None:
+        logger.warning("An unattended %s run has no owner to act for: not run", origin)
         return {"error": "No owner to act for"}
+    own = await chat_agent_for(user, agent)
     binding = bind_principal(user)
     try:
         with (
             approvals.unattended(user.user_id, f"unattended:{origin}", origin),
             await owner_consent(user.user_id),
         ):
-            return cast(dict, await agent.execute(task))
+            return cast(dict, await own.execute(task))
     finally:
         reset_principal(binding)
+
+
+async def _automation_run(task: str, agent_id: str | None, owner_id: str | None, origin: str):
+    """A scheduled job's or a webhook trigger's run, as its owner."""
+    aid = agent_id or (choose_agent_for_task(task) if active_agents else None)
+    if aid and aid in active_agents:
+        return await _run_unattended(active_agents[aid], task, owner_id, origin)
+    return {"error": "No agent available"}
+
+
+async def _scheduled_run(task: str, agent_id: str | None, owner_id: str | None):
+    return await _automation_run(task, agent_id, owner_id, "schedule")
+
+
+async def _triggered_run(task: str, agent_id: str | None, owner_id: str | None):
+    return await _automation_run(task, agent_id, owner_id, "trigger")
+
+
+def _start_automation():
+    """Give Qadr its executors and its saved jobs and triggers. An unwritable data
+    directory leaves them in memory (the store warns); startup never fails on it."""
+    from automation import store as automation_store
+
+    store = automation_store.default_store()
+    scheduler.set_executor(_scheduled_run)
+    trigger_manager.set_executor(_triggered_run)
+    try:
+        scheduler.load(store)
+        trigger_manager.load(store)
+    except Exception as exc:  # noqa: BLE001 - a bad row must not stop the server
+        logger.warning("Saved automations could not be loaded: %s", exc)
+    return store
 
 
 async def _watcher_task(owner_id: str, task: str) -> str:
@@ -7232,10 +7282,8 @@ async def whatsapp_webhook(request: Request):
     bot = _whatsapp_bot
     if bot is None:
         raise HTTPException(404, "MIZAN is not on WhatsApp")
-    if int(request.headers.get("content-length") or 0) > 1_000_000:
-        raise HTTPException(413, "Too large")
-    body = await request.body()
-    if len(body) > 1_000_000 or not whatsapp.signed(
+    body = await _webhook_body(request)  # streamed, capped at 1 MB, before the signature
+    if not whatsapp.signed(
         body, request.headers.get("x-hub-signature-256", ""), bot.config.app_secret
     ):
         _open_rate_limit(request)  # unsigned callers are limited; Meta is not
@@ -7245,6 +7293,35 @@ async def whatsapp_webhook(request: Request):
     except ValueError:
         raise HTTPException(400, "Not JSON") from None
     return {"accepted": bot.accept(payload) if isinstance(payload, dict) else 0}
+
+
+@app.post("/api/public/webhooks/{webhook_id}", status_code=202)
+async def public_webhook(webhook_id: str, request: Request, background_tasks: BackgroundTasks):
+    """A webhook call from outside (GitHub, a CI, a form): accepted only when the raw
+    body is signed with the webhook's secret (`X-Mizan-Signature` or GitHub's
+    `X-Hub-Signature-256`, `sha256=<hex HMAC-SHA256>`); runs as its owner, after the answer."""
+    from automation.triggers import WebhookRefused
+
+    body = await _webhook_body(request)
+    try:
+        trigger, payload = trigger_manager.accept(
+            webhook_id[:64], body, request.headers, public=True
+        )
+    except WebhookRefused as refused:
+        if refused.status == 401:
+            _open_rate_limit(request)  # unsigned callers are limited per address
+        raise HTTPException(refused.status, refused.detail) from None
+    # A leaked secret still cannot start runs without limit.
+    found = wali.check_rate_limit(f"webhook:{trigger.id}")
+    if not found["allowed"]:
+        raise HTTPException(
+            429,
+            "Too many calls to this webhook; try again in a minute",
+            headers={"Retry-After": str(found["retry_after"])},
+        )
+    # The run's answer belongs to the owner, not to the caller: it is not returned.
+    background_tasks.add_task(trigger_manager.fire, trigger, payload)
+    return {"accepted": True, "webhook_id": trigger.id}
 
 
 @app.get("/api/public/reliability")
@@ -7377,25 +7454,102 @@ async def imtihan_arc3_play(req: Arc3PlayRequest, user: TokenPayload = Depends(r
 # === AUTOMATION (Qadr) ===
 
 
+def _automation_visible(user: TokenPayload, owner_id: str | None) -> bool:
+    """A job or trigger is its owner's; administrators see and change every one."""
+    return user.has_role("admin") or (bool(owner_id) and owner_id == user.user_id)
+
+
+def _owned_job(user: TokenPayload, job_id: str):
+    job = scheduler.get_job(job_id)
+    if job is None or not _automation_visible(user, job.owner_id):
+        raise HTTPException(404, "Job not found")
+    return job
+
+
+def _owned_trigger(user: TokenPayload, webhook_id: str):
+    trigger = trigger_manager.get(webhook_id)
+    if trigger is None or not _automation_visible(user, trigger.owner_id):
+        raise HTTPException(404, "Webhook not found")
+    return trigger
+
+
+def _checked_cron(cron: str) -> str:
+    from automation.qadr import valid_cron
+
+    if not valid_cron(cron):
+        raise HTTPException(
+            422, "Enter 5 cron fields: minute hour day month weekday (for example 0 9 * * *)"
+        )
+    return cron
+
+
+_WEBHOOK_MAX_BODY = 1_000_000
+
+
+async def _webhook_body(request: Request) -> bytes:
+    """The raw bytes, exactly as sent: the signature covers these, not a re-encoding."""
+    try:
+        declared = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        declared = 0
+    if declared > _WEBHOOK_MAX_BODY:
+        raise HTTPException(413, "Webhook payloads are limited to 1 MB")
+    # Read as a stream and stop at the cap: a chunked upload sends no
+    # Content-Length, and buffering it whole first would let anyone fill memory.
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > _WEBHOOK_MAX_BODY:
+            raise HTTPException(413, "Webhook payloads are limited to 1 MB")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 @app.get("/api/automation/jobs")
-async def list_jobs(user: TokenPayload | None = Depends(get_current_user)):
-    """List all scheduled jobs"""
-    return {"jobs": scheduler.list_jobs()}
+async def list_jobs(user: TokenPayload = Depends(require_auth)):
+    """Your scheduled jobs (administrators: everyone's), each with its owner"""
+    return {
+        "jobs": [job for job in scheduler.list_jobs() if _automation_visible(user, job["owner_id"])]
+    }
 
 
 @app.post("/api/automation/jobs")
-async def create_job(
-    req: ScheduleJobRequest, user: TokenPayload | None = Depends(get_current_user)
-):
-    """Create a new scheduled job"""
-    job = await scheduler.add_job(req.name, req.cron, req.task, req.agent_id)
-    wali.audit.log("job_created", {"name": req.name, "cron": req.cron})
+async def create_job(req: ScheduleJobRequest, user: TokenPayload = Depends(require_auth)):
+    """Create a scheduled job; it runs as you, and what needs you is held for you"""
+    _checked_cron(req.cron)
+    if req.agent_id:
+        _visible_agent(user, req.agent_id)
+    job = await scheduler.add_job(req.name, req.cron, req.task, req.agent_id, owner_id=user.user_id)
+    wali.audit.log("job_created", {"name": req.name, "cron": req.cron, "owner": user.user_id})
     return job.to_dict()
 
 
+@app.patch("/api/automation/jobs/{job_id}")
+async def update_job(
+    job_id: str, req: JobUpdateRequest, user: TokenPayload = Depends(require_auth)
+):
+    """Change or pause one of your jobs. An administrator saving a job that has no
+    owner (made before jobs had owners) becomes its owner."""
+    job = _owned_job(user, job_id)
+    changes = req.model_dump(exclude_none=True)
+    if "cron" in changes:
+        _checked_cron(changes["cron"])
+    if changes.get("agent_id"):
+        _visible_agent(user, changes["agent_id"])
+    if job.owner_id is None:
+        changes["owner_id"] = user.user_id  # only an administrator reaches an ownerless job
+    updated = await scheduler.update_job(job_id, **changes)
+    if updated is None:
+        raise HTTPException(404, "Job not found")
+    wali.audit.log("job_updated", {"id": job_id, "owner": updated.owner_id})
+    return updated.to_dict()
+
+
 @app.delete("/api/automation/jobs/{job_id}")
-async def delete_job(job_id: str, user: TokenPayload | None = Depends(get_current_user)):
-    """Remove a scheduled job"""
+async def delete_job(job_id: str, user: TokenPayload = Depends(require_auth)):
+    """Remove one of your scheduled jobs"""
+    _owned_job(user, job_id)
     removed = await scheduler.remove_job(job_id)
     if not removed:
         raise HTTPException(404, "Job not found")
@@ -7403,32 +7557,78 @@ async def delete_job(job_id: str, user: TokenPayload | None = Depends(get_curren
 
 
 @app.get("/api/automation/webhooks")
-async def list_webhooks(user: TokenPayload | None = Depends(get_current_user)):
-    """List all webhook triggers"""
-    return {"webhooks": trigger_manager.list_webhooks()}
+async def list_webhooks(user: TokenPayload = Depends(require_auth)):
+    """Your webhook triggers (administrators: everyone's); secrets are masked"""
+    return {
+        "webhooks": [
+            hook
+            for hook in trigger_manager.list_webhooks()
+            if _automation_visible(user, hook["owner_id"])
+        ]
+    }
 
 
 @app.post("/api/automation/webhooks")
-async def create_webhook(
-    req: WebhookCreateRequest, user: TokenPayload | None = Depends(get_current_user)
-):
-    """Create a new webhook trigger"""
+async def create_webhook(req: WebhookCreateRequest, user: TokenPayload = Depends(require_auth)):
+    """Create a webhook trigger that runs as you. With a secret (yours, or
+    `signed: true` for a new one) it is called at /api/public/webhooks/{id} and
+    accepts only calls signed with it; the secret is in this answer only."""
+    from automation import webhooks
+
+    if req.agent_id:
+        _visible_agent(user, req.agent_id)
+    secret = req.secret or (webhooks.new_secret() if req.signed else None)
     webhook = await trigger_manager.register_webhook(
-        req.name, req.task_template, req.agent_id, req.secret
+        req.name, req.task_template, req.agent_id, secret, owner_id=user.user_id
     )
-    wali.audit.log("webhook_created", {"name": req.name})
-    return webhook.to_dict()
+    wali.audit.log(
+        "webhook_created", {"name": req.name, "signed": webhook.signed, "owner": user.user_id}
+    )
+    return {**webhook.to_dict(), "secret": secret}
+
+
+@app.patch("/api/automation/webhooks/{webhook_id}")
+async def update_webhook(
+    webhook_id: str, req: WebhookUpdateRequest, user: TokenPayload = Depends(require_auth)
+):
+    """Change or pause one of your webhooks. An administrator saving one that has
+    no owner becomes its owner."""
+    trigger = _owned_trigger(user, webhook_id)
+    changes = req.model_dump(exclude_none=True)
+    if changes.get("agent_id"):
+        _visible_agent(user, changes["agent_id"])
+    if trigger.owner_id is None:
+        changes["owner_id"] = user.user_id
+    updated = trigger_manager.update(webhook_id, **changes)
+    if updated is None:
+        raise HTTPException(404, "Webhook not found")
+    wali.audit.log("webhook_updated", {"id": webhook_id, "owner": updated.owner_id})
+    return updated.to_dict()
+
+
+@app.delete("/api/automation/webhooks/{webhook_id}")
+async def delete_webhook(webhook_id: str, user: TokenPayload = Depends(require_auth)):
+    """Remove one of your webhooks"""
+    _owned_trigger(user, webhook_id)
+    if not trigger_manager.remove(webhook_id):
+        raise HTTPException(404, "Webhook not found")
+    return {"deleted": webhook_id}
 
 
 @app.post("/api/automation/webhooks/{webhook_id}/trigger")
-async def trigger_webhook(webhook_id: str, request: Request):
-    """Handle an incoming webhook trigger"""
+async def trigger_webhook(
+    webhook_id: str, request: Request, user: TokenPayload = Depends(require_auth)
+):
+    """Run one of your webhooks now, as its owner (a signed one still needs its signature)"""
+    from automation.triggers import WebhookRefused
+
+    _owned_trigger(user, webhook_id)
+    body = await _webhook_body(request)
     try:
-        payload = await request.json()
-    except Exception:
-        payload = {}
-    result = await trigger_manager.handle_webhook(webhook_id, payload)
-    return result
+        trigger, payload = trigger_manager.accept(webhook_id, body, request.headers, public=False)
+    except WebhookRefused as refused:
+        raise HTTPException(refused.status, refused.detail) from None
+    return await trigger_manager.fire(trigger, payload)
 
 
 # === SKILLS (Hikmah) ===
