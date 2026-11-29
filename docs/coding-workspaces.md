@@ -227,6 +227,17 @@ model understands image attachments or can generate images.
 
 See also `agentic-coding.md` for the agent coding tools, approvals and the in-browser preview.
 
+## Project conventions (AGENTS.md)
+
+A chat bound to a project reads the project's own instructions for coding agents: the
+first of `AGENTS.md`, `CLAUDE.md` or `GEMINI.md` at the project's root goes into the
+system prompt (at most 8 KB, as `<context-file path="…">`), to be followed where it does
+not conflict with MIZAN's own rules. A conventions file in a folder below is shown once
+a run, with the first file the agent reads under that folder (`context_notes` on the
+`workspace_read` result). Each file is read through Amanah's rules first: one holding an
+instruction aimed at overriding the AI, hidden text or an exfiltration link is not
+loaded, and the agent is told so (`backend/workspace/conventions.py`).
+
 ## Niyyah: the project's goal
 
 "Actions are judged by intentions" (Bukhari 1). A project keeps its goal: the

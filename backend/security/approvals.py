@@ -117,6 +117,8 @@ def tool_category(tool_name: str, read_only_hint: bool = False, params: dict | N
         return "read"
     if tool_name in READ_ACTIONS and _action(params) in READ_ACTIONS[tool_name]:
         return "read"
+    if tool_name == "subtask" and str((params or {}).get("profile") or "explore") == "explore":
+        return "read"  # an explore sub-agent runs in plan mode: it can only read
     if tool_name in EDIT_TOOLS:
         return "edit"
     return "execute"

@@ -65,6 +65,13 @@ whatever its words (`loader.hold`), and the list marks it `earned`
 
 Typing `/skill-name your request` activates a skill directly.
 
+**Skills for some files only.** A SKILL.md may name the files it is for in its
+frontmatter (`paths: ['db/*.sql', 'migrations/*']`, at most 20 relative globs). Such a
+skill is not listed in `activate_skill`'s description; the first time a run reads a
+project file matching one of its globs, the read's result says once
+`[skill available for this file: <name>: <description> — load it with activate_skill]`
+(`agent_skills.loader.skills_for_path`).
+
 ## Installing
 
 Open **Skills → Agent Skills (SKILL.md)**, or use the API:

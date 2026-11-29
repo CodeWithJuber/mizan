@@ -288,6 +288,31 @@ saves nothing. Changed TypeScript, TSX and JSX files are parsed by esbuild in
 the sandbox (the project's own copy, else the one in the runtime image); where
 there is none the check says "not run".
 
+## Sub-agents and hooks
+
+**`subtask`** (offered through `mizan_discover_tools`, never in every request) starts a
+sub-agent: a fresh MIZAN run with no chat history for one self-contained part of the
+work. Only its final report comes back (`{status, profile, report}`), so what it read
+does not fill the conversation. `profile: "explore"` (the default) runs in plan mode:
+it can only read, so it is a read itself (no prompt, allowed in plan mode, run beside
+other reads). `"worker"` keeps the chat's permission mode, rules and grants, and asks
+like any change. A sub-agent cannot start sub-agents, at most 3 of one run's run at
+once, each gets 25 steps, it shares the run's Iqtisad count (and the agent's
+`max_run_tokens`/`max_run_usd`) and is cancelled with it. Ported from the Harness
+Engineering reference harness; Majlis still routes whole parts to other agents.
+
+**Plugin hooks** (`core/hooks.py`, registered by plugins) now act in every run:
+
+| Hook | Data | What a handler may return |
+|---|---|---|
+| `chat.input` | `{prompt, agent}` | `deny` (the run is refused, `error_code: hook_denied`) or `context` (added after the person's words) |
+| `agent.tool.before` | `{tool, params, agent}` | `deny` (the call is refused, `hook_denied`) or new `params`; rewritten arguments meet every later check (the floor, rules, approvals) |
+| `agent.tool.after` | `{tool, params, result, agent}` | a new `result`, or `context` (a `hook_note` on the result for the model) |
+| `agent.stop` | `{answer, agent}` | `again`: the model is sent back to work with that message, at most 3 times a run |
+
+A hook cannot grant what MIZAN refuses. There are no shell-command hooks: a hook is a
+plugin's code, installed by an administrator.
+
 ## Coding beyond MIZAN's recipes
 
 A React or Next.js app, a server, or a change to a project that installs and

@@ -46,6 +46,8 @@ class AgentSkill:
     files: list[str] = field(default_factory=list)
     diagnostics: list[str] = field(default_factory=list)
     reader: Callable[[str], bytes] | None = None
+    # Path-gated: not listed up front, offered once a file matching one is read.
+    paths: list[str] = field(default_factory=list)
 
     @property
     def digest(self) -> str:
@@ -171,7 +173,37 @@ def _skill_from_text(
         files=files[:MAX_LISTED_FILES],
         diagnostics=diagnostics,
         reader=reader,
+        paths=_paths(data.get("paths")),
     )
+
+
+def _paths(value: Any) -> list[str]:
+    """A skill's ``paths:`` (one glob or a list), checked: relative, at most 20."""
+    items = [value] if isinstance(value, str) else value if isinstance(value, list) else []
+    kept = []
+    for item in items[:20]:
+        text = str(item).strip()
+        if text and len(text) <= 200 and not text.startswith("/") and ".." not in text:
+            kept.append(text)
+    return kept
+
+
+def skills_for_path(skills: dict[str, AgentSkill], path: str, announced: set[str]) -> list[str]:
+    """Path-gated skills whose ``paths`` match this project file and that this run has
+    not offered yet, as one line each."""
+    from fnmatch import fnmatchcase
+
+    lines = []
+    for name, skill in skills.items():
+        if not skill.paths or name in announced:
+            continue
+        if any(fnmatchcase(path, pattern) for pattern in skill.paths):
+            announced.add(name)
+            lines.append(
+                f"[skill available for this file: {name}: {skill.description} — load it with "
+                "activate_skill]"
+            )
+    return lines
 
 
 def _disk_files(root: Path) -> list[str]:

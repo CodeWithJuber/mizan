@@ -443,6 +443,17 @@ _model_directed: ContextVar[bool] = ContextVar("mizan_model_directed", default=F
 # Set while a tool MIZAN chose runs with arguments Lisan filled (Amal): Tabayyun reads
 # those arguments as it reads the model's; Amanah's taint does not apply.
 _arguments_proposed: ContextVar[bool] = ContextVar("mizan_arguments_proposed", default=False)
+# A sub-agent's run (the subtask tool): its depth (it starts none of its own) and its
+# own step cap.
+_SUBTASK_DEPTH: ContextVar[int] = ContextVar("mizan_subtask_depth", default=0)
+_SUBTASK_STEPS: ContextVar[int] = ContextVar("mizan_subtask_steps", default=0)
+SUBTASK_STEPS = 25
+SUBTASK_PARALLEL = 3
+SUBTASK_PREFIX = (
+    "You are a sub-agent. Do only the task below with the tools you have. Your final "
+    "message is your report to the agent that started you: what you found or did, "
+    "with file paths and evidence, in a few short paragraphs.\n\nTask: "
+)
 _AMANAH_REASON = (
     "Content read earlier in this run tried to instruct the AI. MIZAN asks before any "
     "action that changes something: confirm this is what you want."
@@ -711,6 +722,7 @@ class BaseAgent:
             "compact_context": self._tool_compact_context,
             "recall_memory": self._tool_recall_memory,
             "delegate_task": self._tool_delegate_task,
+            "subtask": self._tool_subtask,
             "query_knowledge": self._tool_query_knowledge,
             "todo_write": self._tool_todo_write,
             "activate_skill": self._tool_activate_skill,
@@ -911,6 +923,28 @@ class BaseAgent:
                         },
                     },
                     "required": ["query"],
+                },
+            },
+            {
+                "name": "subtask",
+                "description": (
+                    "Start a sub-agent with a fresh context for one self-contained part of the "
+                    "work; only its final report comes back, so its reading does not fill this "
+                    "conversation. profile 'explore' (default) may only read; 'worker' may also "
+                    "change things under this chat's permission mode. Up to 3 run at once; a "
+                    "sub-agent cannot start sub-agents."
+                ),
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "prompt": {
+                            "type": "string",
+                            "description": "The task, complete on its own: the sub-agent sees "
+                            "nothing else",
+                        },
+                        "profile": {"type": "string", "enum": ["explore", "worker"]},
+                    },
+                    "required": ["prompt"],
                 },
             },
             {
@@ -1223,6 +1257,7 @@ class BaseAgent:
             "skill_write": BaseAgent._tool_skill_write,
             "record_decision": BaseAgent._tool_record_decision,
             "delegate_task": BaseAgent._tool_delegate_task,
+            "subtask": BaseAgent._tool_subtask,
             # The host tools: for a non-admin each runs in their own sandbox project
             # (commands, files) or through net_guard (HTTP), never on this host.
             "bash": BaseAgent._tool_bash,
@@ -1472,7 +1507,9 @@ class BaseAgent:
 
     def _step_budget(self) -> int:
         """Tool rounds per run (agent config or MIZAN_CHAT_MAX_STEPS), not Nafs-bound."""
-        return self._bounded_generation_config("max_steps", _DEFAULT_MAX_STEPS, 1, 1000)
+        budget = self._bounded_generation_config("max_steps", _DEFAULT_MAX_STEPS, 1, 1000)
+        cap = _SUBTASK_STEPS.get()
+        return min(budget, cap) if cap else budget
 
     def _compact_run_messages(self, messages: list[dict]) -> None:
         """Keep one long run inside the model window (non-Anthropic providers).
@@ -1719,6 +1756,7 @@ class BaseAgent:
         output_boost = 1
         wrapping_up = False
         stopped_by = "steps"  # why the run stopped taking steps: steps | repeat | budget
+        stop_pushes = 0  # times a stop hook sent the model back to work
         turn = 0  # tool rounds completed
         model_calls = 0
 
@@ -2085,6 +2123,18 @@ class BaseAgent:
                 accumulated_text = ""
                 yield _RETRACT_MARKER
                 continue
+
+            if not truncated and not wrapping_up and stop_pushes < 3:
+                again = await self._stop_hook(accumulated_text)
+                if again:
+                    # A plugin's check of the answer (tests still fail, a file missing):
+                    # back to work with what it said, at most three times.
+                    stop_pushes += 1
+                    messages.append(
+                        {"role": "assistant", "content": assistant_turn_content(response)}
+                    )
+                    messages.append({"role": "user", "content": again})
+                    continue
 
             # Furqan: Validate final output before delivery
             if accumulated_text:
@@ -2658,16 +2708,113 @@ class BaseAgent:
         except (HTTPException, ValueError, TypeError):
             return None
 
-    def _note_file_seen(self, tool_name: str, params: Any, result: Any) -> None:
-        """Remember the content (SHA-256) of a project file this run read or wrote."""
+    def _note_file_seen(self, tool_name: str, params: Any, result: Any) -> Any:
+        """Remember the content (SHA-256) of a project file this run read or wrote; on a
+        first read under a folder, add that folder's conventions file and the skills
+        made for files like it (each once a run)."""
         if tool_name not in self._FILE_SEEN or not isinstance(result, dict):
-            return
+            return result
         digest, path = result.get("sha256"), result.get("path") or (params or {}).get("path")
         key = self._file_key(params or {}, path) if isinstance(digest, str) else None
-        if key is not None:
-            if not isinstance(getattr(self, "_file_reads", None), dict):
-                self._file_reads: dict[tuple[str, str], str] = {}
-            self._file_reads[key] = str(digest)
+        if key is None:
+            return result
+        if not isinstance(getattr(self, "_file_reads", None), dict):
+            self._file_reads: dict[tuple[str, str], str] = {}
+        self._file_reads[key] = str(digest)
+        if tool_name != "workspace_read":
+            return result
+        notes = self._first_touch_notes(*key)
+        return {**result, "context_notes": notes} if notes else result
+
+    def _first_touch_notes(self, workspace_id: str, path: str) -> list[str]:
+        from agent_skills.loader import available_skills, skills_for_path
+        from workspace import conventions
+        from workspace.store import WorkspaceStore
+
+        user = current_user_id() or ""
+        if not isinstance(getattr(self, "_announced", None), dict):
+            self._announced: dict[str, set[str]] = {"dirs": set(), "skills": set()}
+        notes: list[str] = []
+        try:
+            notes += conventions.nested_for(
+                WorkspaceStore(user), workspace_id, path, self._announced["dirs"]
+            )
+        except Exception:  # noqa: BLE001 - conventions are help, never a failure
+            logger.debug("Conventions not read for %s", path, exc_info=True)
+        try:
+            notes += skills_for_path(
+                available_skills(user, workspace_id), path, self._announced["skills"]
+            )
+        except Exception:  # noqa: BLE001
+            logger.debug("Path skills not read for %s", path, exc_info=True)
+        return notes
+
+    async def _hook_before(self, tool_name: str, params: dict) -> tuple[dict, str]:
+        """Plugin hooks before a tool runs (``agent.tool.before``): {"deny": why} refuses
+        it, {"params": {...}} rewrites its arguments."""
+        from core.hooks import hook_registry
+
+        if not hook_registry.has_hooks("agent.tool.before"):
+            return params, ""
+        try:
+            data = await hook_registry.apply(
+                "agent.tool.before",
+                {"tool": tool_name, "params": dict(params), "agent": self.name},
+                strict=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - a guard that cannot answer refuses
+            logger.warning("[TA'LIQ] agent.tool.before failed for %s: %s", tool_name, exc)
+            return params, "a hook that checks this tool failed, so it did not run"
+        if not isinstance(data, dict):
+            return params, ""
+        rewritten = data.get("params")
+        return (
+            rewritten if isinstance(rewritten, dict) else params,
+            str(data.get("deny") or "")[:300],
+        )
+
+    async def _hook_after(self, tool_name: str, params: dict, result: Any) -> Any:
+        """Plugin hooks after a tool ran (``agent.tool.after``): {"context": text} adds a
+        note for the model; a changed "result" replaces the result."""
+        from core.hooks import hook_registry
+
+        if not hook_registry.has_hooks("agent.tool.after"):
+            return result
+        data = await hook_registry.apply(
+            "agent.tool.after",
+            {"tool": tool_name, "params": dict(params), "result": result, "agent": self.name},
+        )
+        if not isinstance(data, dict):
+            return result
+        result = data.get("result", result)
+        context = str(data.get("context") or "")[:2000]
+        if context and isinstance(result, dict):
+            result = {**result, "hook_note": context}
+        return result
+
+    async def _prompt_hook(self, task: Any) -> tuple[Any, str]:
+        """Plugin hooks on the request before a run (``chat.input``): {"deny": why}
+        refuses it, {"context": text} adds a note after the person's words."""
+        from core.hooks import hook_registry
+
+        if not isinstance(task, str) or not hook_registry.has_hooks("chat.input"):
+            return task, ""
+        data = await hook_registry.apply("chat.input", {"prompt": task, "agent": self.name})
+        if not isinstance(data, dict):
+            return task, ""
+        denied = str(data.get("deny") or "")[:300]
+        context = str(data.get("context") or "")[:2000]
+        return (f"{task}\n\n{context}" if context else task), denied
+
+    async def _stop_hook(self, answer: str) -> str:
+        """Plugin hooks when the model ends its turn (``agent.stop``): {"again": text}
+        sends it back to work with that message (an outer verification loop)."""
+        from core.hooks import hook_registry
+
+        if not hook_registry.has_hooks("agent.stop"):
+            return ""
+        data = await hook_registry.apply("agent.stop", {"answer": answer, "agent": self.name})
+        return str(data.get("again") or "")[:2000] if isinstance(data, dict) else ""
 
     def _unread_change(self, tool_name: str, params: Any) -> str | None:
         """Why a model may not change this existing project file yet: it has not read
@@ -2792,6 +2939,12 @@ class BaseAgent:
 
         result: Any = {"error": "raised"}
         try:
+            # Plugin hooks (agent.tool.before) may refuse a call or rewrite its arguments:
+            # first, so every check below and the receipt see what actually runs.
+            params, refused_by_hook = await self._hook_before(tool_name, params)
+            if refused_by_hook:
+                result = {"error": f"Refused by a hook: {refused_by_hook}", "hook_denied": True}
+                return result
             result = satr.cover(await self._execute_tool_checked(tool_name, params))
             return result
         finally:
@@ -3011,7 +3164,8 @@ class BaseAgent:
             if stale:
                 return {"error": stale, "read_first": True}
         result = await self._dispatch_tool(tool_name, params)
-        self._note_file_seen(tool_name, params, result)
+        result = self._note_file_seen(tool_name, params, result)
+        result = await self._hook_after(tool_name, params, result)
         if wara_note and isinstance(result, dict):
             # Allowed with what could not be checked (or a mild doubt) said on the receipt.
             result = {**result, "wara": wara_note}
@@ -3282,6 +3436,26 @@ class BaseAgent:
         """Fallback reasoning without AI"""
         return f"Task received: {task}\nContext: {json.dumps(context or {}, indent=2)}\nStatus: Processing without AI provider configured."
 
+    @staticmethod
+    def _project_conventions() -> str:
+        """The bound project's AGENTS.md / CLAUDE.md / GEMINI.md for the system prompt
+        (docs/coding-workspaces.md), or ""."""
+        from workspace.context import bound_workspace_id
+
+        workspace_id = bound_workspace_id()
+        if not workspace_id or not current_user_id():
+            return ""
+        from workspace import conventions
+        from workspace.store import WorkspaceStore
+
+        try:
+            return str(
+                conventions.for_prompt(WorkspaceStore(current_user_id() or ""), workspace_id)
+            )
+        except Exception:  # noqa: BLE001 - conventions are help, never a failure
+            logger.debug("Project conventions not read", exc_info=True)
+            return ""
+
     async def _build_system_prompt(self, qalb_reading=None) -> str:
         # Merge in-memory hikmah with DB-persisted hikmah
         db_hikmah = []
@@ -3475,6 +3649,7 @@ Match the requested depth and self-correct errors."""
                 f"\n\n[YOUR PERSONA AND INSTRUCTIONS — set for {self.name} by its owner; follow "
                 "them]\n" + str(custom_prompt)
             )
+        base_prompt += self._project_conventions()
         if getattr(self.ai_client, "provider_name", "") == "mizan-owned":
             from mizan_owned.prompt import owned_system_prompt
 
@@ -3703,6 +3878,9 @@ Match the requested depth and self-correct errors."""
             settle_reviews(reviews, answer)
             base._finish_run(run)
 
+    # The subtask tool's slots for sub-agents running at once, per run (set on the
+    # run's own copy of the agent).
+    _subtask_slots: asyncio.Semaphore | None = None
     # Counters a run adds to; added back to the agent when the run ends.
     _RUN_COUNTERS = (
         "total_tasks",
@@ -3822,6 +4000,9 @@ Match the requested depth and self-correct errors."""
         self._tawbah_loops: list[dict] = []
         self._run_budget = None
         self._file_reads = {}
+        self._announced = {"dirs": set(), "skills": set()}
+        # Sub-agents of this run only: never shared with another run or chat.
+        self._subtask_slots = asyncio.Semaphore(SUBTASK_PARALLEL)
         from api import iqtisad
         from tadbir import amanah
 
@@ -3862,9 +4043,18 @@ Match the requested depth and self-correct errors."""
             ):
                 if not stack:
                     khatimah.before_run(task, context)
-                result = await self._execute_impl(
-                    task, context, shown, tool_callback, thinking_callback
-                )
+                task, refused_by_hook = await self._prompt_hook(task)
+                if refused_by_hook:
+                    result: dict[str, Any] = {
+                        "success": False,
+                        "result": "",
+                        "error": f"Refused by a hook: {refused_by_hook}",
+                        "error_code": "hook_denied",
+                    }
+                else:
+                    result = await self._execute_impl(
+                        task, context, shown, tool_callback, thinking_callback
+                    )
             from api.usage import build_usage_summary, teacher_calls
 
             removed = 0
@@ -5742,6 +5932,72 @@ Match the requested depth and self-correct errors."""
                 header += f" ({tags})"
             results.append(f"{header}\n{content_str}")
         return "\n---\n".join(results)
+
+    async def _tool_subtask(self, prompt: str, profile: str = "explore") -> dict:
+        """A sub-agent (Harness Engineering, orchestration): a fresh MIZAN run with no
+        history, its own step cap, this run's budget (Iqtisad counts it with this run)
+        and cancellation; only its final report comes back. ``explore`` runs in plan
+        mode (reads only); ``worker`` keeps this chat's mode and rules. Depth 1, at most
+        SUBTASK_PARALLEL at once."""
+        if _SUBTASK_DEPTH.get() >= 1:
+            return {"error": "A sub-agent cannot start sub-agents; do this part yourself"}
+        if profile not in ("explore", "worker"):
+            return {"error": "profile is 'explore' or 'worker'"}
+        if not isinstance(prompt, str) or not prompt.strip():
+            return {"error": "Give the sub-agent its task in prompt"}
+        from dataclasses import replace
+
+        from security.approvals import ApprovalContext, bind_approvals
+
+        approvals = current_approvals()
+        if profile == "explore":
+            child_approvals = (
+                replace(approvals, mode="plan", always=set(approvals.always))
+                if approvals is not None
+                else ApprovalContext(current_user_id() or "", "", "plan")
+            )
+        else:
+            child_approvals = approvals
+        base = getattr(self, "_run_base", self)
+        # Per parent run (this run's own copy of the agent), never across chats.
+        slots = self._subtask_slots
+        if slots is None:
+            slots = self._subtask_slots = asyncio.Semaphore(SUBTASK_PARALLEL)
+        async with slots:
+            depth, steps = _SUBTASK_DEPTH.set(1), _SUBTASK_STEPS.set(SUBTASK_STEPS)
+            try:
+                with bind_approvals(child_approvals):
+                    result = await base.execute(SUBTASK_PREFIX + prompt.strip(), {"history": []})
+            except Exception as exc:  # noqa: BLE001 - a failed sub-agent is a result
+                logger.warning("[SUBTASK] %s sub-agent failed: %s", profile, exc)
+                return {"status": "error", "profile": profile, "error": str(exc)[:500]}
+            finally:
+                _SUBTASK_STEPS.reset(steps)
+                _SUBTASK_DEPTH.reset(depth)
+        report = str(result.get("result") or result.get("error") or "")
+        found = (result.get("amanah") or {}) if isinstance(result.get("amanah"), dict) else {}
+        if found.get("ignored"):
+            from tadbir import amanah
+
+            # The sub-agent read outside text that tried to instruct the AI: this run
+            # is tainted as if it had read it itself (a change it chooses then asks).
+            amanah.taint(
+                [
+                    {
+                        "kind": kind,
+                        "excerpt": "found by a sub-agent",
+                        "hidden": bool(found.get("hidden")),
+                        "source": "subtask",
+                    }
+                    for kind in found.get("kinds") or ["instruction"]
+                ]
+            )
+        return {
+            "status": "done" if result.get("success", True) else "error",
+            "profile": profile,
+            "report": report[:8000],
+            **({"stopped": result["run_budget"]} if result.get("run_budget") else {}),
+        }
 
     async def _tool_delegate_task(self, task: str, preferred_role: str = "general") -> dict:
         """Delegate a task to another agent via the federation."""
