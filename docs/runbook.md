@@ -98,6 +98,9 @@ A client must not resend the same message with a fresh `request_id` after a drop
 | What you see | Why | What to do |
 | --- | --- | --- |
 | "Held for the owner's approval" | An unattended run (watcher, schedule, trigger, queue or channel message) wanted to change something | `GET /api/chat/held` lists the actions; decide each once with `POST /api/chat/held/{id}` before it expires (24 h) |
+| A webhook call answers 401 | Unknown webhook, a trigger without a secret on the public route, or a signature that does not match the raw body (or a timestamp more than 300 s off) | The backend log says which (`[TRIGGER] Refused a call to webhook <id>: unsigned / mismatch / stale / malformed`, never the secret); sign as in [automation.md](automation.md#signing-a-call) |
+| A scheduled job or webhook is switched off with a note | It was saved before jobs had owners, or its sealed secret no key opens (`connectors.key` changed) | An administrator saves it again (`PATCH /api/automation/jobs/{id}` or `/webhooks/{id}`) and becomes its owner; for a lost key restore it, or make the webhook again ([automation.md](automation.md)) |
+| "No owner to act for" in the log | A scheduled, triggered or queued run has no owner, or the owner's account is gone or switched off | Nothing runs for it; re-create the job under a person who should own it |
 | "Plan mode is read-only" | The chat is in `plan` mode | Switch the chat's permission mode |
 | `error_code: budget_exhausted` | Iqtisad's daily or monthly limit is reached | Settings → Spending, or `MIZAN_BUDGET_DAILY_USD` / `MIZAN_BUDGET_MONTHLY_USD` ([iqtisad.md](iqtisad.md)) |
 
