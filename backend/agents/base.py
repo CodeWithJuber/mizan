@@ -29,12 +29,12 @@ from collections.abc import AsyncGenerator, Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar, copy_context
 from dataclasses import replace
-from types import MethodType
+from types import MappingProxyType, MethodType
 from typing import Any, cast
 
 import httpx
 
-from agents import agent_settings
+from agents import agent_settings, tool_args
 from agents.events import emit as emit_event
 from agents.events import summarize as summarize_event
 from agents.execution_contract import completion_metadata, prepare_tool_call, tool_result_failed
@@ -97,6 +97,7 @@ from providers import (
     note_overflow,
     provider_retry_delay,
     token_scale,
+    weak_tier,
 )
 from qca.cognitive_methods import CognitiveMethod, IjmaEngine, select_method
 from qca.engine import QCAEngine
@@ -1869,7 +1870,11 @@ class BaseAgent:
                 self._tool_invocation_started = True
                 tool_started = time.perf_counter()
 
-                async def run_block(block, offered):
+                schemas_offered = MappingProxyType(
+                    {schema["name"]: schema for schema in request_tools}
+                )
+
+                async def run_block(block, offered, schemas=schemas_offered):
                     if tool_catalog is not None:
                         if block.name not in offered:
                             return {
@@ -1877,9 +1882,19 @@ class BaseAgent:
                             }
                         if block.name == DISCOVER_TOOL:
                             return tool_catalog.discover(block.input)
+                    params = block.input
+                    offered_schema = schemas.get(block.name)
+                    if offered_schema is not None:
+                        # The model's arguments against the tool's own schema: harmless
+                        # drift repaired, anything else told back, nothing run.
+                        params, wrong = tool_args.check(
+                            offered_schema.get("input_schema") or {}, params
+                        )
+                        if wrong:
+                            return tool_args.problem(wrong)
                     directed = _model_directed.set(True)
                     try:
-                        return await self._execute_tool_safe(block.name, block.input)
+                        return await self._execute_tool_safe(block.name, params)
                     finally:
                         _model_directed.reset(directed)
 
@@ -1907,7 +1922,6 @@ class BaseAgent:
                 # row, will not change the result. A note at the 3rd; the 8th is not
                 # run and the run stops taking steps.
                 repeats = loop_guard.repeats([(b.name, b.input) for b in tool_blocks])
-                approvals = current_approvals()
                 try:
                     if repeats >= TawbahLoop.HALT_REPEATS:
                         tool_results_raw = [
@@ -1918,16 +1932,8 @@ class BaseAgent:
                             }
                             for _ in tool_blocks
                         ]
-                    elif (approvals is not None and approvals.mode != "auto") or any(
-                        b.name.startswith("workspace_") or b.name == DISCOVER_TOOL
-                        for b in tool_blocks
-                    ):
-                        # A model can emit write/run/publish together. Preserve
-                        # order for project mutations instead of racing the files;
-                        # approval prompts are likewise asked one at a time.
-                        tool_results_raw = [await dispatch(b) for b in tool_blocks]
                     else:
-                        tool_results_raw = await asyncio.gather(*(dispatch(b) for b in tool_blocks))
+                        tool_results_raw = await self._run_batch(tool_blocks, dispatch)
                 finally:
                     self._add_execution_time("tool_ms", tool_started)
 
@@ -2637,6 +2643,94 @@ class BaseAgent:
         # or turn the preceding tool preamble into a successful final answer.
         self._require_answer_progress(response)
 
+    _FILE_CHANGES = frozenset({"workspace_write", "workspace_edit"})
+    _FILE_SEEN = frozenset({"workspace_read", "workspace_write", "workspace_edit"})
+
+    @staticmethod
+    def _file_key(params: dict, path: Any) -> tuple[str, str] | None:
+        from fastapi import HTTPException
+
+        from workspace.context import selected_workspace
+        from workspace.store import parts
+
+        try:
+            return selected_workspace(params.get("workspace_id")), "/".join(parts(str(path)))
+        except (HTTPException, ValueError, TypeError):
+            return None
+
+    def _note_file_seen(self, tool_name: str, params: Any, result: Any) -> None:
+        """Remember the content (SHA-256) of a project file this run read or wrote."""
+        if tool_name not in self._FILE_SEEN or not isinstance(result, dict):
+            return
+        digest, path = result.get("sha256"), result.get("path") or (params or {}).get("path")
+        key = self._file_key(params or {}, path) if isinstance(digest, str) else None
+        if key is not None:
+            if not isinstance(getattr(self, "_file_reads", None), dict):
+                self._file_reads: dict[tuple[str, str], str] = {}
+            self._file_reads[key] = str(digest)
+
+    def _unread_change(self, tool_name: str, params: Any) -> str | None:
+        """Why a model may not change this existing project file yet: it has not read
+        it in this run, or the file changed since it did (Harness Engineering: a change
+        needs a fresh read). A new file needs no read."""
+        if tool_name not in self._FILE_CHANGES or not isinstance(params, dict):
+            return None
+        key = self._file_key(params, params.get("path"))
+        if key is None:
+            return None  # the tool refuses a bad path itself
+        from fastapi import HTTPException
+
+        from workspace.store import WorkspaceStore
+
+        try:
+            current = WorkspaceStore(current_user_id() or "").read(*key)["sha256"]
+        except HTTPException:
+            return None  # no such file (a new one), or not this person's: the tool says so
+        seen = (getattr(self, "_file_reads", None) or {}).get(key)
+        if seen is None:
+            return (
+                f"Read {key[1]} with workspace_read before changing it: a change made without "
+                "reading the file would overwrite what you have not seen."
+            )
+        if seen != current:
+            return f"{key[1]} changed since you read it; read it again before changing it."
+        return None
+
+    def _parallel_read(self, tool_name: str, params: Any) -> bool:
+        """A call that only observes and never asks anyone, so it may run beside the
+        other reads of its batch: not discovery (it changes what is offered), not a
+        read that carries data out or that a connector or the admin may make ask."""
+        from security.approvals import always_ask_tools
+
+        if (
+            tool_name == DISCOVER_TOOL
+            or tool_name in EXFILTRATING_READS
+            or tool_name.startswith("mcp__")
+            or tool_name in always_ask_tools()
+        ):
+            return False
+        params = params if isinstance(params, dict) else {}
+        read_only = self._read_only_hint(tool_name) or self._shell_reads_only(tool_name, params)
+        return bool(tool_category(tool_name, read_only, params) == "read")
+
+    async def _run_batch(self, tool_blocks: list, dispatch: Callable) -> list:
+        """One turn's tool calls: consecutive reads run together, each call that may
+        change something runs alone, and results keep the order the model asked
+        (Harness Engineering: read-only calls in parallel, writes split the batch)."""
+        results: list = []
+        reads: list = []
+        for block in tool_blocks:
+            if self._parallel_read(block.name, block.input):
+                reads.append(block)
+                continue
+            if reads:
+                results.extend(await asyncio.gather(*(dispatch(read) for read in reads)))
+                reads = []
+            results.append(await dispatch(block))
+        if reads:
+            results.extend(await asyncio.gather(*(dispatch(read) for read in reads)))
+        return results
+
     def _repeat_stop(self, tool_blocks: list, count: int) -> None:
         """The same calls were asked for HALT_REPEATS times in a row: keep why the
         run stopped taking steps (``result.tawbah_loops``)."""
@@ -2912,7 +3006,12 @@ class BaseAgent:
                 if decision == "deny":
                     return {"error": "The user declined this action", "declined": True}
 
+        if _model_directed.get():
+            stale = self._unread_change(tool_name, params)
+            if stale:
+                return {"error": stale, "read_first": True}
         result = await self._dispatch_tool(tool_name, params)
+        self._note_file_seen(tool_name, params, result)
         if wara_note and isinstance(result, dict):
             # Allowed with what could not be checked (or a mild doubt) said on the receipt.
             result = {**result, "wara": wara_note}
@@ -3701,6 +3800,11 @@ Match the requested depth and self-correct errors."""
                 raise ValueError("Requested model provider is unavailable")
             model = normalize_model_for_provider(model_override, provider.provider_name)
         binding = _execution_provider.set((id(self), model, provider))
+        from workspace.store import FUZZY_EDITS
+
+        # A local (weak-tier) model's project edits may land on the one block they
+        # clearly mean when their text is not found exactly (Harness Engineering, R5).
+        fuzzy_binding = FUZZY_EDITS.set(weak_tier(provider))
         stack_binding = _execution_stack.set((*stack, id(getattr(self, "_run_base", self))))
         from workspace.context import bind_chat_session, reset_chat_session
 
@@ -3717,6 +3821,7 @@ Match the requested depth and self-correct errors."""
         self._fitrah_advisories: list[dict] = []
         self._tawbah_loops: list[dict] = []
         self._run_budget = None
+        self._file_reads = {}
         from api import iqtisad
         from tadbir import amanah
 
@@ -3975,6 +4080,7 @@ Match the requested depth and self-correct errors."""
             _agent_mode.reset(mode_binding)
             AGENT_EFFORT.reset(effort_binding)
             _execution_stack.reset(stack_binding)
+            FUZZY_EDITS.reset(fuzzy_binding)
             _execution_provider.reset(binding)
 
     async def _niyyah_and_handoff(

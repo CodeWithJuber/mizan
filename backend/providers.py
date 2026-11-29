@@ -1891,6 +1891,16 @@ def note_overflow(model: str) -> float:
     return _OVERFLOW_SCALE[model]
 
 
+# Providers whose models are a weaker tier than the frontier hosted models: local
+# models (Ollama, MIZAN's own). Their project edits get a fuzzy fallback.
+WEAK_TIER_PROVIDERS = frozenset({"ollama", "ruh", "mizan-owned"})
+
+
+def weak_tier(provider: Any) -> bool:
+    """The model this provider serves is in the weak tier (Harness Engineering, R5)."""
+    return str(getattr(provider, "provider_name", "") or "") in WEAK_TIER_PROVIDERS
+
+
 def context_overflow(exc: BaseException) -> bool:
     """The provider rejected the request because the prompt is larger than its window
     (HTTP 400/413 saying so): nothing was generated, and a smaller prompt may pass."""

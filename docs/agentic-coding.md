@@ -19,10 +19,10 @@ When a chat is bound to a project (`workspace_id`), the agent gets these tools:
 | Tool | What it does |
 |------|--------------|
 | `workspace_read` | Read a file. `offset`/`limit` return numbered lines for large files. |
-| `workspace_edit` | Replace an exact snippet. It must match once unless `replace_all` is set. A hash lock refuses an edit if the file changed in between. Returns the diff. |
+| `workspace_edit` | Replace an exact snippet. It must match once unless `replace_all` is set. A hash lock refuses an edit if the file changed in between. Returns the diff. A file with CRLF line endings keeps them; text not found says which lines come closest. For a local (weak-tier) model, served by Ollama or MIZAN's own model, text not found exactly may still land on the one block it clearly means (whitespace squashed, or similarity ≥ 0.8 and 0.05 ahead of the next block, re-indented to fit); two candidates are refused, never guessed. |
 | `workspace_write` | Create or overwrite a whole file. |
 | `workspace_glob` | Find files by pattern (`src/**/*.tsx`). |
-| `workspace_grep` | Regex search across the project. Bounded: 300 matches, no nested quantifiers, binary files skipped. |
+| `workspace_grep` | Regex search across the project. Bounded: 300 matches, no nested quantifiers, binary files skipped. Like `workspace_glob` it never follows a symlink or reads a special file (skipped, not an error) and skips `node_modules`, `__pycache__`, `.venv`, `venv`, `dist`, `build`, `.next` and `.cache` unless the pattern names that folder. |
 | `workspace_run` | Run a command in the isolated runner (see `coding-workspaces.md`). Without a selected project it runs in the user's private Scratch project. |
 | `workspace_sandbox` | Start, stop or inspect the project's server sandbox session; run a dev server and get its preview URL (see below). |
 | `workspace_checkpoint`, `workspace_diff` | Keep a checkpoint (the 30 latest are kept; see `coding-workspaces.md`) and review changes against one. |
@@ -34,6 +34,22 @@ When a chat is bound to a project (`workspace_id`), the agent gets these tools:
 | `workspace_list`, `workspace_tree`, `workspace_create` | List projects, show a project's files, create one. `workspace_hardware` (administrators) reports the backend's CPU, memory and disk. |
 | `todo_write` | Keep a short plan. It is saved per chat and shown live in the UI. |
 | `web_search`, `web_browse` | Search the web and read a page. Fetches resolve DNS and refuse private, loopback and metadata addresses on every redirect. |
+
+Three rules hold for every tool call the model chooses (Harness Engineering port):
+
+- **Arguments are checked against the tool's own schema** before it runs
+  (`agents/tool_args.py`): harmless drift is repaired (`"42"` to 42, `"true"` to
+  true, 7 to `"7"`); a missing or unknown argument, a wrong type or a value outside
+  an `enum` goes back to the model as an error result and nothing runs.
+- **A file is read before it is changed.** `workspace_edit` or `workspace_write` of
+  an existing project file needs a `workspace_read` of it in the same run (its own
+  earlier write or edit counts), and the file must not have changed since (SHA-256);
+  otherwise the model is told to read it first (`read_first`). A new file needs no
+  read, and MIZAN's own recipes are not held to it.
+- **Reads run together, changes one at a time.** Consecutive calls that only observe
+  (and never ask anyone) run at once in every mode; each call that may change
+  something, discovery, a connector tool and a read that carries data out
+  (`http_get`) runs alone. Results keep the order the model asked.
 
 The tool window grows while a project is bound, to every project tool plus
 discovery and one more (at least 16 tools) within 32 KB. An ordinary chat still

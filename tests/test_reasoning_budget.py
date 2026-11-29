@@ -326,7 +326,9 @@ async def test_continuation_cannot_repeat_completed_action_even_if_model_request
 
 async def test_reasoning_only_tool_summary_is_not_retried_or_treated_as_answer(agent, monkeypatch):
     action = LLMResponse(
-        [ContentBlock(type="tool_use", id="read", name="read_file", input={})], "tool_use", MODEL
+        [ContentBlock(type="tool_use", id="read", name="read_file", input={"path": "notes.txt"})],
+        "tool_use",
+        MODEL,
     )
     agent.ai_client = ScriptedProvider([action, receipt(), receipt(finish="max_tokens")])
     tool = AsyncMock(return_value={"content": "fixture result"})

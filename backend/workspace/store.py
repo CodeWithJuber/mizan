@@ -17,6 +17,7 @@ import uuid
 import zipfile
 from collections.abc import Iterable
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -61,6 +62,11 @@ _DIGEST = re.compile(r"[0-9a-f]{64}")
 GIT_DIR = ".git"
 # Agent search bounds (glob/grep) and line reads.
 MAX_GLOB_RESULTS = 500
+# Folders a search does not read unless its pattern names them: dependencies,
+# caches and build output (Harness Engineering: deterministic retrieval skips them).
+SEARCH_SKIP_DIRS = frozenset(
+    {"node_modules", "__pycache__", ".venv", "venv", "dist", "build", ".next", ".cache"}
+)
 MAX_GREP_MATCHES = 300
 MAX_GREP_PATTERN = 500
 MAX_LINE_CHARS = 2000
@@ -243,18 +249,129 @@ def user_path(path: str) -> builtins.list[str]:
     return components
 
 
+# Bound for a run whose model is in the weak tier (a local model): an edit whose text
+# is not found exactly may still land on the one block it clearly means.
+FUZZY_EDITS: ContextVar[bool] = ContextVar("mizan_fuzzy_edits", default=False)
+
+
+def closest_lines(text: str, old_string: str) -> str:
+    """The file's lines most like the first line the edit quoted, as a hint."""
+    first = next((line.strip() for line in old_string.splitlines() if line.strip()), "")
+    near = difflib.get_close_matches(
+        first, [line.strip() for line in text.splitlines()], n=3, cutoff=0.6
+    )
+    return " Closest lines in the file: " + " | ".join(near) if near else ""
+
+
+def _reindent(new: str, quoted_first: str, file_first: str) -> str:
+    """Shift the replacement by the indentation gap between what the model quoted
+    and what the file has."""
+
+    def lead(line: str) -> str:
+        return line[: len(line) - len(line.lstrip(" \t"))]
+
+    quoted, actual = lead(quoted_first), lead(file_first)
+    if quoted == actual:
+        return new
+    shifted = []
+    for line in new.split("\n"):
+        if not line.strip():
+            shifted.append(line)
+        elif actual.startswith(quoted):
+            shifted.append(actual[len(quoted) :] + line)
+        elif quoted.startswith(actual):
+            cut = len(quoted) - len(actual)
+            shifted.append(line[cut:] if not line[:cut].strip() else line.lstrip(" \t"))
+        else:
+            shifted.append(line)
+    return "\n".join(shifted)
+
+
+def _fuzzy_span(
+    text: str, old_string: str, new_string: str, threshold: float = 0.8, margin: float = 0.05
+) -> tuple[int, int, str]:
+    """For a weak model (Harness Engineering, R5): the one run of lines that equals the
+    quoted text once whitespace is squashed, else the one clearly most similar run
+    (ratio ≥ threshold, ahead of the next by ≥ margin), with the replacement
+    re-indented to fit. Ambiguity is refused, never guessed."""
+    wanted = old_string.strip("\n").splitlines()
+    lines = text.splitlines(keepends=True)
+    if not wanted or len(lines) > 5000:
+        raise HTTPException(404, "old_string was not found; read the file and copy the exact text")
+    size = len(wanted)
+    starts = [0]
+    for line in lines:
+        starts.append(starts[-1] + len(line))
+
+    def squash(value: str) -> str:
+        return " ".join(value.split())
+
+    windows = range(len(lines) - size + 1)
+    hits = [
+        i for i in windows if all(squash(lines[i + j]) == squash(wanted[j]) for j in range(size))
+    ]
+    if len(hits) > 1:
+        raise HTTPException(
+            409,
+            f"old_string matches {len(hits)} places once whitespace is ignored; add "
+            "surrounding lines",
+        )
+    if not hits:
+        target = "\n".join(wanted)
+        scored = sorted(
+            (
+                (
+                    difflib.SequenceMatcher(
+                        None, "".join(lines[i : i + size]).rstrip("\n"), target, autojunk=False
+                    ).ratio(),
+                    -i,
+                )
+                for i in windows
+            ),
+            reverse=True,
+        )[:2]
+        if (
+            not scored
+            or scored[0][0] < threshold
+            or (len(scored) > 1 and scored[0][0] - scored[1][0] < margin)
+        ):
+            raise HTTPException(
+                404,
+                "old_string was not found, and no single block is similar enough."
+                + closest_lines(text, old_string),
+            )
+        hits = [-scored[0][1]]
+    index = hits[0]
+    block = "".join(lines[index : index + size])
+    body = _reindent(new_string.strip("\n"), wanted[0], lines[index])
+    replacement = (body + ("\n" if block.endswith("\n") else "")) if body.strip() else ""
+    return starts[index], starts[index + size], replacement
+
+
 def replaced(
     before: str, old_string: str, new_string: str, replace_all: bool = False
 ) -> tuple[str, int]:
     """The text after an exact replacement and how many places changed; ambiguity
-    is refused rather than guessed."""
+    is refused rather than guessed. A file with CRLF line endings keeps them; text
+    not found says which lines come closest."""
     if not isinstance(old_string, str) or not old_string:
         raise HTTPException(422, "old_string must be non-empty exact text from the file")
     if not isinstance(new_string, str) or new_string == old_string:
         raise HTTPException(422, "new_string must differ from old_string")
+    if "\r\n" in before and "\r\n" not in old_string:
+        # Reads show lines without their \r; the edit is meant in the file's own endings.
+        old_string = old_string.replace("\n", "\r\n")
+        new_string = new_string.replace("\n", "\r\n")
     matches = before.count(old_string)
     if matches == 0:
-        raise HTTPException(404, "old_string was not found; read the file and copy the exact text")
+        if not replace_all and FUZZY_EDITS.get():
+            start, end, replacement = _fuzzy_span(before, old_string, new_string)
+            return before[:start] + replacement + before[end:], 1
+        raise HTTPException(
+            404,
+            "old_string was not found; read the file and copy the exact text"
+            + closest_lines(before, old_string),
+        )
     if matches > 1 and not replace_all:
         raise HTTPException(
             409,
@@ -600,12 +717,47 @@ class WorkspaceStore:
             "new_file": new_file,
         }
 
+    def searchable(self, workspace_id: str, pattern: str | None = None) -> builtins.list[dict]:
+        """The project's regular files a search reads: never through a symlink or a
+        special file (they are skipped, not an error), and not inside dependency or
+        build folders unless the pattern names that folder."""
+        first = (pattern or "").split("/", 1)[0]
+        skipped = SEARCH_SKIP_DIRS - {first}
+        found: builtins.list[dict] = []
+
+        def visit(fd: int, prefix: str) -> None:
+            for name in sorted(os.listdir(fd)):
+                if name in skipped or (not prefix and name == GIT_DIR):
+                    continue
+                info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                path = f"{prefix}/{name}" if prefix else name
+                if stat.S_ISREG(info.st_mode):
+                    if len(found) >= MAX_FILES:
+                        raise HTTPException(413, "Workspace contains too many entries")
+                    found.append({"path": path, "kind": "file", "size": info.st_size})
+                elif stat.S_ISDIR(info.st_mode):
+                    child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                    try:
+                        visit(child, path)
+                    finally:
+                        os.close(child)
+
+        with _LOCK:
+            root_fd = os.open(
+                self.project(workspace_id) / "files", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            )
+            try:
+                visit(root_fd, "")
+            finally:
+                os.close(root_fd)
+        return found
+
     def glob(self, workspace_id: str, pattern: str) -> dict:
         matcher = glob_regex(pattern)
         files = [
             entry
-            for entry in self.tree(workspace_id)["files"]
-            if entry["kind"] == "file" and matcher.match(entry["path"])
+            for entry in self.searchable(workspace_id, pattern)
+            if matcher.match(entry["path"])
         ]
         return {
             "pattern": pattern,
@@ -635,8 +787,8 @@ class WorkspaceStore:
         limit = max(1, min(int(max_matches or 100), MAX_GREP_MATCHES))
         matches: builtins.list[dict] = []
         files_with_matches = 0
-        for entry in self.tree(workspace_id)["files"]:
-            if entry["kind"] != "file" or (matcher and not matcher.match(entry["path"])):
+        for entry in self.searchable(workspace_id, path_glob):
+            if matcher and not matcher.match(entry["path"]):
                 continue
             try:
                 data = self.read_bytes(workspace_id, entry["path"])

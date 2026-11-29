@@ -138,6 +138,8 @@ class TestParallelTools:
 
         agent.tools["tool_a"] = tool_a
         agent.tools["tool_b"] = tool_b
+        # Calls that only observe run together; one that may change something runs alone.
+        agent._read_only_hint = lambda name: name in {"tool_a", "tool_b"}
         agent.ai_client = FakeProvider(
             [
                 LLMResponse(
