@@ -85,6 +85,18 @@ EDIT_TOOLS = frozenset(
 # Outward-facing actions a person decides every time, in every mode, never "always":
 # a pull request speaks for the person on GitHub (workspace/github.py).
 ALWAYS_ASK = frozenset({"workspace_pull_request"})
+# Approval fatigue: this many allows in a row, each within FAST_ALLOW seconds of the
+# question, and the next question says so (a hint only; nothing is blocked).
+FAST_ALLOW = 3.0
+FATIGUE_STREAK = 10
+
+
+def dual_control_tools() -> frozenset[str]:
+    """Tools two different people must allow: the owner and an administrator
+    (``MIZAN_DUAL_CONTROL_TOOLS``, comma-separated; none by default). They never run
+    inside the live run: they are held for both decisions."""
+    raw = os.getenv("MIZAN_DUAL_CONTROL_TOOLS", "")
+    return frozenset(name.strip() for name in raw.split(",") if name.strip())
 
 
 def always_ask_tools() -> frozenset[str]:
@@ -294,6 +306,7 @@ class _Pending:
     tool: str
     future: asyncio.Future
     created: float
+    reason: str = ""  # what the person said with a Deny, for the agent to read
 
 
 class ApprovalBroker:
@@ -301,6 +314,8 @@ class ApprovalBroker:
 
     def __init__(self) -> None:
         self._pending: dict[str, _Pending] = {}
+        # Per person: allows in a row, each given within FAST_ALLOW seconds.
+        self._quick: dict[str, int] = {}
 
     def open(self, context: ApprovalContext, tool: str) -> tuple[str, asyncio.Future]:
         approval_id = uuid.uuid4().hex
@@ -310,14 +325,26 @@ class ApprovalBroker:
         )
         return approval_id, future
 
-    def resolve(self, user_id: str, approval_id: str, decision: str) -> bool:
+    def resolve(self, user_id: str, approval_id: str, decision: str, reason: str = "") -> bool:
         pending = self._pending.get(approval_id)
         if pending is None or pending.user_id != user_id or pending.future.done():
             return False
         if decision not in {"allow", "deny", "always"}:
             return False
+        if decision == "deny":
+            pending.reason = " ".join(str(reason or "").split())[:500]
+        quick = decision != "deny" and time.time() - pending.created <= FAST_ALLOW
+        self._quick[user_id] = self._quick.get(user_id, 0) + 1 if quick else 0
         pending.future.set_result(decision)
         return True
+
+    def reason(self, approval_id: str) -> str:
+        pending = self._pending.get(approval_id)
+        return pending.reason if pending is not None else ""
+
+    def quick_allows(self, user_id: str) -> int:
+        """Allows in a row this person gave within seconds of being asked."""
+        return self._quick.get(user_id, 0)
 
     def close(self, approval_id: str) -> None:
         pending = self._pending.pop(approval_id, None)
@@ -349,14 +376,31 @@ async def request_approval(
     timeout: float | None = None,
     preview: dict | None = None,
 ) -> str:
-    """Ask the user through the run's event sink; returns allow | deny | always.
-    ``preview`` (a file change's diff) is shown on the prompt."""
+    """Ask the user through the run's event sink; returns allow | deny | always."""
+    decision, _said = await request_decision(
+        context, tool_name, params, reason=reason, timeout=timeout, preview=preview
+    )
+    return decision
+
+
+async def request_decision(
+    context: ApprovalContext,
+    tool_name: str,
+    params: dict,
+    *,
+    reason: str = "",
+    timeout: float | None = None,
+    preview: dict | None = None,
+) -> tuple[str, str]:
+    """Ask the user through the run's event sink: (allow | deny | always, the reason
+    they gave with a Deny). ``preview`` (a file change's diff) is shown on the prompt."""
     from agents.events import emit, has_event_sink
 
     if not has_event_sink():
-        return "deny"
+        return "deny", ""
     timeout = APPROVAL_TIMEOUT_SECONDS if timeout is None else timeout
     approval_id, future = broker.open(context, tool_name)
+    streak = broker.quick_allows(context.user_id)
     try:
         await emit(
             "approval_request",
@@ -368,6 +412,8 @@ async def request_approval(
                 "reason": reason,
                 "expires_in": int(timeout),
                 **({"preview": preview} if preview else {}),
+                # Approval fatigue: the prompt suggests "Always" or a project rule.
+                **({"fatigue": {"quick_allows": streak}} if streak >= FATIGUE_STREAK else {}),
             },
         )
         try:
@@ -379,8 +425,9 @@ async def request_approval(
                 context.always.add(key)
                 if context.persist_always:
                     chat_always_store().add(context.user_id, context.session_id, key)
+        said = broker.reason(approval_id) if decision == "deny" else ""
         await emit("approval_resolved", {"approval_id": approval_id, "decision": decision})
-        return decision
+        return decision, said
     finally:
         broker.close(approval_id)
 
@@ -497,7 +544,11 @@ class HeldActions:
 
     Each is stored with the exact parameters and their SHA-256; a decision is
     accepted once, by the owner, before it expires, and only if the stored
-    parameters still match their digest."""
+    parameters still match their digest. One past its time is marked ``expired``
+    (kept, never silently dropped), and its owner is reminded once at half its time.
+
+    Dual control (``needs`` 2): the owner AND a different administrator must allow
+    it, in either order; a Deny by either ends it."""
 
     def __init__(self, path: str | None = None):
         directory = Path(os.getenv("MIZAN_DATA_DIR", "/data/mizan"))
@@ -516,6 +567,15 @@ class HeldActions:
                 CREATE INDEX IF NOT EXISTS idx_held_owner ON held(owner_id, status);
                 """
             )
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(held)")}
+            for column, kind in (
+                ("needs", "INTEGER NOT NULL DEFAULT 1"),
+                ("approvals", "TEXT NOT NULL DEFAULT '[]'"),
+                ("reminded", "INTEGER NOT NULL DEFAULT 0"),
+                ("denied_reason", "TEXT"),
+            ):
+                if column not in columns:
+                    conn.execute(f"ALTER TABLE held ADD COLUMN {column} {kind}")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=10)
@@ -526,15 +586,24 @@ class HeldActions:
         with self._lock, self._connect() as conn:
             return conn.execute(sql, params).fetchall()
 
-    def hold(self, context: ApprovalContext, tool: str, params: dict, reason: str = "") -> str:
+    def hold(
+        self,
+        context: ApprovalContext,
+        tool: str,
+        params: dict,
+        reason: str = "",
+        *,
+        needs: int = 1,
+    ) -> str:
         held_id = uuid.uuid4().hex
         now = datetime.now(UTC)
         self._run(
             "INSERT INTO held (id, owner_id, origin, session_id, tool, params, params_sha256, "
-            "reason, created, expires, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')",
+            "reason, created, expires, status, needs) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
             (held_id, context.user_id, context.origin or "unattended", context.session_id, tool,
              json.dumps(params, ensure_ascii=False, default=str), params_digest(params),
-             reason[:300], now.isoformat(), (now + HELD_TTL).isoformat()),
+             reason[:300], now.isoformat(), (now + HELD_TTL).isoformat(), 2 if needs == 2 else 1),
         )  # fmt: skip
         return held_id
 
@@ -543,13 +612,75 @@ class HeldActions:
         item = dict(row)
         item["params"] = json.loads(item["params"])
         item["result"] = json.loads(item["result"]) if item.get("result") else None
+        item["approvals"] = json.loads(item.get("approvals") or "[]")
         return item
+
+    def expire(self) -> int:
+        """Mark what passed its time ``expired``: kept and listed, never run."""
+        now = datetime.now(UTC).isoformat()
+        with self._lock, self._connect() as conn:
+            return conn.execute(
+                "UPDATE held SET status = 'expired' WHERE status = 'pending' AND expires <= ?",
+                (now,),
+            ).rowcount
+
+    def expired(self, owner_id: str, limit: int = 50) -> list[dict]:
+        self.expire()
+        rows = self._run(
+            "SELECT * FROM held WHERE owner_id = ? AND status = 'expired' "
+            "ORDER BY created DESC LIMIT ?",
+            (owner_id, limit),
+        )
+        return [self._public(row) for row in rows]
+
+    def backlog(self, owner_id: str) -> dict:
+        self.expire()
+        rows = self._run(
+            "SELECT COUNT(*) AS n, MIN(created) AS oldest FROM held "
+            "WHERE owner_id = ? AND status = 'pending'",
+            (owner_id,),
+        )
+        return {"pending": int(rows[0]["n"]), "oldest": rows[0]["oldest"]}
+
+    def due_reminders(self) -> dict[str, list[str]]:
+        """Owners with actions waiting past half their time and not yet reminded: their
+        ids. ``reminded`` marks them once the reminder was sent."""
+        self.expire()
+        half = (datetime.now(UTC) - HELD_TTL / 2).isoformat()
+        rows = self._run(
+            "SELECT id, owner_id FROM held WHERE status = 'pending' AND reminded = 0 "
+            "AND created <= ?",
+            (half,),
+        )
+        owners: dict[str, list[str]] = {}
+        for row in rows:
+            owners.setdefault(row[1], []).append(row[0])
+        return owners
+
+    def reminded(self, held_ids: list[str]) -> None:
+        with self._lock, self._connect() as conn:
+            conn.executemany("UPDATE held SET reminded = 1 WHERE id = ?", [(i,) for i in held_ids])
+
+    def checks(self, checker: str, limit: int = 100) -> list[dict]:
+        """Dual-control actions of other people still waiting for an administrator."""
+        self.expire()
+        rows = self._run(
+            "SELECT * FROM held WHERE status = 'pending' AND needs = 2 AND owner_id != ? "
+            "ORDER BY created LIMIT ?",
+            (checker, limit),
+        )
+        return [
+            item
+            for item in (self._public(row) for row in rows)
+            if not any(a.get("role") == "checker" for a in item["approvals"])
+        ]
 
     def get(self, owner_id: str, held_id: str) -> dict | None:
         rows = self._run("SELECT * FROM held WHERE id = ? AND owner_id = ?", (held_id, owner_id))
         return self._public(rows[0]) if rows else None
 
     def pending(self, owner_id: str) -> list[dict]:
+        self.expire()
         now = datetime.now(UTC).isoformat()
         rows = self._run(
             "SELECT * FROM held WHERE owner_id = ? AND status = 'pending' AND expires > ? "
@@ -565,33 +696,62 @@ class HeldActions:
         decision: str,
         via: str = "web",
         seen: str | None = None,
+        *,
+        checker: str | None = None,
+        reason: str = "",
     ) -> dict | None:
         """Take one pending action for a decision (allow | deny), at most once.
         ``seen`` is the start of the SHA-256 of the parameters the person was
-        shown; given, the decision holds only for exactly those parameters."""
+        shown; given, the decision holds only for exactly those parameters.
+
+        ``checker``: an administrator deciding someone else's dual-control action
+        (``owner_id`` is then ignored). With two needed, the first Allow comes back
+        with status ``waiting`` and the action runs only after the second."""
         if decision not in {"allow", "deny"}:
             return None
         now = datetime.now(UTC)
         with self._lock, self._connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM held WHERE id = ? AND owner_id = ? AND status = 'pending'",
-                (held_id, owner_id),
-            ).fetchone()
+            if checker is None:
+                row = conn.execute(
+                    "SELECT * FROM held WHERE id = ? AND owner_id = ? AND status = 'pending'",
+                    (held_id, owner_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM held WHERE id = ? AND owner_id != ? AND status = 'pending' "
+                    "AND needs = 2",
+                    (held_id, checker),
+                ).fetchone()
             if row is None or row["expires"] <= now.isoformat():
                 return None
             if params_digest(json.loads(row["params"])) != row["params_sha256"]:
                 return None  # changed after it was held: never run it
             if seen is not None and (len(seen) < 12 or not row["params_sha256"].startswith(seen)):
                 return None  # not what the person was shown
+            role = "checker" if checker is not None else "owner"
+            given = json.loads(row["approvals"] or "[]")
+            if decision == "allow" and int(row["needs"] or 1) == 2:
+                if any(a.get("role") == role for a in given):
+                    return None  # this side already allowed it
+                given.append(
+                    {"role": role, "by": checker or owner_id, "via": via, "at": now.isoformat()}
+                )
+                if {a.get("role") for a in given} != {"owner", "checker"}:
+                    conn.execute(
+                        "UPDATE held SET approvals = ? WHERE id = ? AND status = 'pending'",
+                        (json.dumps(given), held_id),
+                    )
+                    return {**self._public(row), "approvals": given, "status": "waiting"}
             status = "allowed" if decision == "allow" else "denied"
             updated = conn.execute(
-                "UPDATE held SET status = ?, decided = ?, decided_via = ? "
-                "WHERE id = ? AND status = 'pending'",
-                (status, now.isoformat(), via, held_id),
-            ).rowcount
+                "UPDATE held SET status = ?, decided = ?, decided_via = ?, approvals = ?, "
+                "denied_reason = ? WHERE id = ? AND status = 'pending'",
+                (status, now.isoformat(), via, json.dumps(given),
+                 " ".join(reason.split())[:500] if decision == "deny" else None, held_id),
+            ).rowcount  # fmt: skip
             if not updated:
                 return None
-        return {**self._public(row), "status": status}
+        return {**self._public(row), "approvals": given, "status": status}
 
     def finish(self, held_id: str, result: dict) -> None:
         self._run(
@@ -638,8 +798,10 @@ def shown(params: dict, limit: int = SHOWN_CHARS) -> dict:
     }
 
 
-def hold_action(context: ApprovalContext, tool: str, params: dict, reason: str = "") -> str:
-    held_id = held_store().hold(context, tool, params, reason)
+def hold_action(
+    context: ApprovalContext, tool: str, params: dict, reason: str = "", *, needs: int = 1
+) -> str:
+    held_id = held_store().hold(context, tool, params, reason, needs=needs)
     found = _collected.get()
     if found is not None:
         view = shown(params)
@@ -651,6 +813,7 @@ def hold_action(context: ApprovalContext, tool: str, params: dict, reason: str =
                 "shown": view["text"],
                 "complete": view["complete"],
                 "params_sha256": view["params_sha256"],
+                "needs": needs,
             }
         )
     return held_id

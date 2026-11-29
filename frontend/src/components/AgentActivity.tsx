@@ -15,7 +15,7 @@ export type ApprovalDecision = "allow" | "deny" | "always";
 
 interface Props {
   activity: Activity;
-  onDecision?: (approvalId: string, decision: ApprovalDecision) => Promise<void> | void;
+  onDecision?: (approvalId: string, decision: ApprovalDecision, reason?: string) => Promise<void> | void;
   /** History view: collapsed by default, no approval buttons. */
   compact?: boolean;
 }

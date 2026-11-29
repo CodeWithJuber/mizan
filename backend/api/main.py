@@ -432,6 +432,10 @@ async def lifespan(app: FastAPI):
                     )
                 except Exception as exc:
                     logger.warning("Muraqabah pass failed: %s", exc)
+            try:
+                await _remind_held()
+            except Exception as exc:  # noqa: BLE001 - the held actions stay listed in MIZAN
+                logger.warning("Held-action reminders not sent: %s", exc)
             await asyncio.sleep(60)
 
     watch_task = asyncio.create_task(watch_for_users())
@@ -2472,6 +2476,9 @@ def chat_failure_payload(result: dict) -> dict:
     code = result.get("error_code")
     if code == "provider_unavailable" and result.get("provider_status") == 429:
         code = "provider_rate_limited"
+    if code == "paused":
+        # Waqf: the pause's own words (an administrator's reason), never internals.
+        public_errors["paused"] = str(result.get("error") or "Paused")[:400]
     budget = result.get("budget") if code == "budget_exhausted" else None
     if isinstance(budget, dict):
         public_errors["budget_exhausted"] = _budget_message(budget)
@@ -3656,6 +3663,8 @@ async def delete_chat_preference(key: str, user: TokenPayload = Depends(require_
 
 class ApprovalDecision(BaseModel):
     decision: str = Field(..., pattern=r"^(allow|deny|always)$")
+    # With a Deny: why, in the person's words; the agent reads it and changes course.
+    reason: str | None = Field(None, max_length=500)
 
 
 @app.post("/api/chat/approvals/{approval_id}")
@@ -3670,7 +3679,7 @@ async def resolve_chat_approval(
     from security.approvals import broker
 
     if not re.fullmatch(r"[0-9a-f]{32}", approval_id) or not broker.resolve(
-        user.user_id, approval_id, body.decision
+        user.user_id, approval_id, body.decision, body.reason or ""
     ):
         raise HTTPException(404, "No pending approval with that id")
     from security import sakk
@@ -3735,14 +3744,156 @@ class HeldDecision(BaseModel):
     # The SHA-256 (or its first 12+ characters) of the parameters you were
     # shown; given, the decision applies only to exactly those parameters.
     params_sha256: str | None = Field(None, pattern=r"^[0-9a-f]{12,64}$")
+    reason: str | None = Field(None, max_length=500)
 
 
 @app.get("/api/chat/held")
 async def list_held_actions(user: TokenPayload = Depends(require_auth)):
-    """Actions your watchers and other unattended runs held for your approval."""
+    """Actions your watchers and other unattended runs held for your approval, the
+    ones that expired undecided, and how many wait and since when."""
     from security.approvals import held_store
 
-    return {"held": held_store().pending(user.user_id)}
+    store = held_store()
+    return {
+        "held": store.pending(user.user_id),
+        "expired": store.expired(user.user_id),
+        "backlog": store.backlog(user.user_id),
+    }
+
+
+async def _remind_held() -> None:
+    """Once per action, at half its time: tell its owner something waits for them."""
+    from security.approvals import HELD_TTL, held_store
+
+    hours = int(HELD_TTL.total_seconds() // 7200)
+    store = held_store()
+    for owner, ids in (await asyncio.to_thread(store.due_reminders)).items():
+        count = len(ids)
+        await _bab_notify(
+            owner,
+            f"{count} action{'s' if count != 1 else ''} MIZAN held for you "
+            f"{'are' if count != 1 else 'is'} still waiting (Held actions). Undecided, "
+            f"{'they expire' if count != 1 else 'it expires'} in about {hours} hours.",
+            {},
+        )
+        # Marked only once sent: a failed notice is tried again next minute.
+        store.reminded(ids)
+
+
+class PauseRequest(BaseModel):
+    scope: Literal["all", "user", "agent", "user_agent", "unattended"]
+    # A person's user id (scope user) or an agent's id (scope agent).
+    target: str = Field("", max_length=200)
+    reason: str = Field(..., min_length=1, max_length=300)
+
+
+@app.get("/api/admin/pause")
+async def list_pauses(user: TokenPayload = Depends(require_auth)):
+    """Waqf: every pause in force (administrators)."""
+    from security import waqf
+
+    _require_admin(user)
+    return {"pauses": waqf.pauses()}
+
+
+@app.post("/api/admin/pause")
+async def add_pause(body: PauseRequest, user: TokenPayload = Depends(require_auth)):
+    """Waqf: pause everything, one person's runs, one agent or every unattended run.
+    Runs stop before their next step; only a person resumes them."""
+    from security import waqf
+
+    _require_admin(user)
+    try:
+        return waqf.pause(body.scope, body.target, body.reason, user.user_id)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@app.post("/api/admin/pause/repair")
+async def repair_pauses(user: TokenPayload = Depends(require_auth)):
+    """Replace an unreadable pause list with one pause of everything (audited); resume
+    it once checked. Refused while the list reads fine."""
+    from security import waqf
+
+    _require_admin(user)
+    if waqf.readable():
+        raise HTTPException(409, "The pause list reads fine; nothing to repair")
+    return waqf.repair(user.user_id)
+
+
+@app.delete("/api/admin/pause/{pause_id}")
+async def lift_pause(pause_id: str, user: TokenPayload = Depends(require_auth)):
+    from security import waqf
+
+    _require_admin(user)
+    resumed = waqf.resume(pause_id, user.user_id)
+    if resumed is None:
+        raise HTTPException(404, "No pause with that id")
+    return {"resumed": resumed}
+
+
+class OwnPauseRequest(BaseModel):
+    reason: str = Field("Paused by me", max_length=300)
+
+
+@app.get("/api/me/pause")
+async def my_pauses(user: TokenPayload = Depends(require_auth)):
+    """The pauses that stop your runs now: your own, or an administrator's."""
+    from security import waqf
+
+    mine = []
+    for item in waqf.pauses():
+        scope, target = item.get("scope"), item.get("target")
+        if (
+            scope in {"all", "unattended"}
+            or (scope in {"user", "own_unattended"} and target == user.user_id)
+            or (scope == "user_agent" and str(target).startswith(f"{user.user_id}|"))
+        ):
+            mine.append({k: item.get(k) for k in ("id", "scope", "reason", "at", "auto")})
+    return {"pauses": mine}
+
+
+@app.post("/api/me/pause")
+async def pause_my_unattended(body: OwnPauseRequest, user: TokenPayload = Depends(require_auth)):
+    """Pause your own watchers, schedules and other unattended runs until you resume."""
+    from security import waqf
+
+    return waqf.pause("own_unattended", user.user_id, body.reason, user.user_id)
+
+
+@app.delete("/api/me/pause/{pause_id}")
+async def resume_my_unattended(pause_id: str, user: TokenPayload = Depends(require_auth)):
+    from security import waqf
+
+    resumed = waqf.resume(pause_id, user.user_id, owner_only=user.user_id)
+    if resumed is None:
+        raise HTTPException(404, "No pause of yours with that id")
+    return {"resumed": resumed}
+
+
+@app.get("/api/admin/held/checks")
+async def held_checks(user: TokenPayload = Depends(require_auth)):
+    """Dual control: other people's held actions that need an administrator's decision
+    (``MIZAN_DUAL_CONTROL_TOOLS``), with their exact parameters."""
+    from security.approvals import held_store
+
+    _require_admin(user)
+    return {"held": held_store().checks(user.user_id)}
+
+
+@app.post("/api/admin/held/{held_id}")
+async def decide_held_check(
+    held_id: str, body: HeldDecision, user: TokenPayload = Depends(require_auth)
+):
+    """Dual control: an administrator's decision on someone else's held action. It runs
+    once, as its owner, only when the owner has allowed it too."""
+    _require_admin(user)
+    outcome = await _decide_held(
+        user, held_id, body.decision, seen=body.params_sha256, checker=True, reason=body.reason
+    )
+    if outcome is None:
+        raise HTTPException(404, "No action is waiting for a second decision with that id")
+    return outcome
 
 
 @app.post("/api/chat/held/{held_id}")
@@ -3751,7 +3902,9 @@ async def decide_held_action(
 ):
     """Allow or deny one held action. Allowed, it runs exactly once, as it was
     held, through your own agent and its gates; the result is posted to the chat."""
-    outcome = await _decide_held(user, held_id, body.decision, seen=body.params_sha256)
+    outcome = await _decide_held(
+        user, held_id, body.decision, seen=body.params_sha256, reason=body.reason
+    )
     if outcome is None:
         raise HTTPException(404, "No action is waiting for you with that id and those parameters")
     return outcome
@@ -3764,47 +3917,79 @@ async def _decide_held(
     *,
     seen: str | None = None,
     via: str = "web",
+    checker: bool = False,
+    reason: str | None = None,
 ) -> dict | None:
     """Claim one held action for its owner and, if allowed, run it once.
     None when nothing is waiting for this owner under that id (or, with
-    ``seen``, not with the parameters the owner was shown)."""
+    ``seen``, not with the parameters the owner was shown).
+
+    ``checker``: ``user`` is an administrator deciding someone else's dual-control
+    action; it runs, as its owner, only once the owner allowed it too."""
     import re
 
     from security.approvals import ApprovalContext, bind_approvals, held_store, params_digest
 
     store = held_store()
     item = (
-        store.claim(user.user_id, held_id, decision, via=via, seen=seen)
+        store.claim(
+            user.user_id,
+            held_id,
+            decision,
+            via=via,
+            seen=seen,
+            checker=user.user_id if checker else None,
+            reason=reason or "",
+        )
         if re.fullmatch(r"[0-9a-f]{32}", held_id)
         else None
     )
     if item is None:
         return None
+    owner_id = str(item["owner_id"])
     from security import sakk
 
     sakk.record(
-        user.user_id,
+        owner_id,
         "held_decision",
         {
             "held": held_id,
             "tool": item["tool"],
             "decision": decision,
-            # The receipt names exactly what was decided on.
+            # The receipt names exactly what was decided on, and by whom.
             "params_sha256": item["params_sha256"],
             "via": via,
+            "role": "checker" if checker else "owner",
+            **({"by": user.user_id} if checker else {}),
         },
-        f"{item['tool']} · {'allowed' if decision == 'allow' else 'denied'} by you",
+        f"{item['tool']} · {'allowed' if decision == 'allow' else 'denied'} by "
+        f"{'an administrator' if checker else 'you'}",
     )
+    if item["status"] == "waiting":
+        # Dual control: one of the two allowed it; it runs after the other does.
+        return {
+            "held_id": held_id,
+            "status": "waiting",
+            "waiting_for": "an administrator" if not checker else "its owner",
+        }
     session = item["session_id"]
     if session.startswith("unattended:"):
-        session = muraqabah_session(user.user_id)
+        session = muraqabah_session(owner_id)
     if decision == "deny":
-        store.finish(held_id, {"declined": True})
-        # Islah: the person refused what the answer of that chat needed.
-        from tadbir import khatimah
+        store.finish(held_id, {"declined": True, **({"reason": reason} if reason else {})})
+        if not checker:
+            # Islah: the person refused what the answer of that chat needed (an
+            # administrator's refusal is not the person correcting MIZAN).
+            from tadbir import khatimah
 
-        khatimah.signal(user.user_id, "denied", chat=session)
+            khatimah.signal(user.user_id, "denied", chat=session)
         return {"held_id": held_id, "status": "denied"}
+    if checker:
+        owner = _owner_token(owner_id)
+        if owner is None:
+            store.finish(held_id, {"error": "The owner's account is not available"})
+            raise HTTPException(409, "The action's owner is not available")
+        user = owner  # it runs as the person it belongs to, never as the checker
     template = _tadbir_coordinator()
     if template is None:
         store.finish(held_id, {"error": "No agent available"})
@@ -4697,6 +4882,8 @@ async def _bab_decide(
         return "Already decided, expired, or changed since you were shown it."
     if outcome["status"] == "denied":
         return "Denied: it will not run."
+    if outcome["status"] == "waiting":
+        return "Allowed by you. It runs once an administrator allows it too (two people decide it)."
     result = outcome.get("result") or {}
     if isinstance(result, dict) and result.get("error"):
         return f"Allowed, but {outcome['tool']} failed: {str(result['error'])[:300]}"

@@ -40,6 +40,16 @@ describe("approval preview", () => {
     });
     expect(state.approvals[0].preview).toBeUndefined();
   });
+
+  it("keeps a pull request's file list and the fast-allow count", () => {
+    const state = reduceActivity(emptyActivity(), {
+      type: "approval_request", approval_id: "a3", tool: "workspace_pull_request",
+      preview: { path: "acme/shop (pull request)", diff: "A new.py", truncated: false, new_file: false },
+      fatigue: { quick_allows: 12 },
+    });
+    expect(state.approvals[0].preview?.diff).toBe("A new.py");
+    expect(state.approvals[0].quickAllows).toBe(12);
+  });
 });
 
 describe("MIZAN's question before acting", () => {

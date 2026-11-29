@@ -1,0 +1,93 @@
+# Oversight: people in the loop
+
+Autonomy is earned, not granted. These controls keep a person in charge of what MIZAN
+does; Settings → **Oversight** shows them. They sit beside the gates described elsewhere:
+approvals and permission modes ([agentic coding](agentic-coding.md)), Amanah, Wara',
+protected paths, Satr, Sakk receipts and Iqtisad's spending limits.
+
+| Control | Where | What it does |
+|---|---|---|
+| Approval gate | `security/approvals.py` | The agent proposes; a person allows, allows always in the chat, or denies **with a reason** |
+| Confidence routing | Fahm, Tabayyun | A request MIZAN does not read decisively, or an action whose reference no one gave, asks a question instead of guessing ([fahm](fahm.md), [tabayyun](tabayyun.md)) |
+| Sampled review | Tadqiq | A random 2–5% of zero-call answers is re-asked of a teacher and watched by an e-CUSUM ([tadqiq](tadqiq.md)) |
+| Exception queue | held actions | What an unattended run could not do alone waits for its owner, then expires visibly |
+| Dual control | `MIZAN_DUAL_CONTROL_TOOLS` | Two different people (the owner and an administrator) allow one action |
+| Audit | Sakk | Every tool call, decision, pause and resume is a signed receipt ([sakk](sakk.md)) |
+| Kill switch | Waqf, `security/waqf.py` | Pause everything, a person, an agent or unattended runs; a circuit breaker pulls it |
+
+## Waqf: the kill switch
+
+*Waqf* (وقف) is the pause in recitation. A pause stops runs and hands the work back to
+people.
+
+- **Who pauses what.** Administrators: everything (`all`), one person's runs (`user`, by
+  user id), one agent (`agent`: every person's copy of it) or every unattended run
+  (`unattended`: watchers, schedules, triggers, the queue). Any person: their own
+  unattended runs (`own_unattended`).
+- **What stops.** A paused run is refused before it starts (`error_code: paused`, the
+  pause's reason shown). A run already working stops before its next step: no further
+  model call, every tool call refused, and the answer ends with what was done and that a
+  person must resume it. Tadbir's recipes go through the same tool path, so they stop too.
+- **Resume.** Only a person: an administrator lifts any pause; a person lifts their own
+  pause of their unattended runs and the breaker's pause of their own copy of an agent.
+  Each pause, resume and repair is a Sakk receipt (kind `waqf`).
+- **Circuit breaker.** Counted per person and agent: when 10 or more of the last 20
+  top-level runs of one person's copy of an agent failed (an error; a spending limit, a
+  pause, a cancel or a person's refusal is not a failure), that copy alone is paused
+  (scope `user_agent`, `auto: true`), so one person's failing runs never stop anyone
+  else's. The person and the administrators get a note in Sijill. Counts live in memory,
+  restart from nothing on resume, and AGI-test runs never count. An unattended run is
+  matched to its owner through its approval context.
+- **Storage.** `$MIZAN_DATA_DIR/waqf.json`. Anything but a readable list of pauses (bad
+  JSON, another shape, an unknown scope, a permission error) pauses everything; it never
+  reads as "nothing is paused". While it is unreadable no new pause is written over it:
+  an administrator repairs it (`POST /api/admin/pause/repair`), which replaces it with one
+  pause of everything to resume once checked.
+
+| Route | Who | Purpose |
+|---|---|---|
+| `GET /api/admin/pause` | admins | Every pause in force |
+| `POST /api/admin/pause` | admins | `{scope, target?, reason}` |
+| `DELETE /api/admin/pause/{id}` | admins | Resume |
+| `POST /api/admin/pause/repair` | admins | Replace an unreadable list with one pause of everything |
+| `GET /api/me/pause` | everyone | The pauses that stop your runs |
+| `POST /api/me/pause` | everyone | Pause your own unattended runs |
+| `DELETE /api/me/pause/{id}` | everyone | Resume your own pause |
+
+## A Deny with a reason
+
+`POST /api/chat/approvals/{id}` and `POST /api/chat/held/{id}` take `reason` (≤ 500
+characters) with a Deny. In a live run the agent reads "The user declined this action.
+Their reason: …" and changes course; for a held action the reason is kept with it. The
+web chat's **Deny…** opens a box for it.
+
+**Approval fatigue.** When a person has allowed 10 questions in a row, each within 3
+seconds of being asked, the next question says so and suggests **Always in this chat**
+or a project rule ([rules](coding-workspaces.md#rules)). Nothing is blocked; it is a hint.
+
+## Held actions: an exception queue that never loses a case
+
+- An action past its 24 hours is marked `expired`: it is kept and listed, never run.
+- At half its time, its owner gets one reminder (Web Push, Telegram, Slack, WhatsApp);
+  an action is marked reminded only once the notice went out.
+- `GET /api/chat/held` gives `held` (pending), `expired` (recent) and `backlog`
+  (`pending`, `oldest`).
+
+## Dual control
+
+Tools named in `MIZAN_DUAL_CONTROL_TOOLS` (System settings; none by default) run only
+after **two different people** allow them: the owner and an administrator, in either
+order.
+
+- They never run inside the live run: the call is held with `needs: 2`, even in `auto`
+  mode, and refused when no one can be asked.
+- The owner decides in the chat or on Telegram/Slack ("Allowed by you. It runs once an
+  administrator allows it too"). Administrators see other people's waiting actions,
+  with their exact parameters and fingerprint, in Settings → Oversight
+  (`GET /api/admin/held/checks`, `POST /api/admin/held/{id}`). No one checks their own.
+- A Deny by either ends it. When both allowed, it runs once, **as its owner**, never as
+  the administrator.
+- Each decision is a Sakk receipt in the owner's chain naming its role (`owner`,
+  `checker`) and, for a checker, who it was.
+
+Keep dual control for the top risk tier: it is slow by design.

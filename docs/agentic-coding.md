@@ -217,13 +217,15 @@ gates. Every action that needs a person is **held** instead of run:
 - What is held: host commands, outside writes, connector actions, anything
   Izn asks about, and anything Amanah marked tainted.
 - Each held action is stored with its exact parameters and their SHA-256
-  (`$MIZAN_DATA_DIR/held_actions.db`) and expires after 24 hours.
+  (`$MIZAN_DATA_DIR/held_actions.db`) and expires after 24 hours. One past its time is
+  marked `expired` (kept and listed, never run), and its owner is reminded once at
+  half its time ([oversight](oversight.md)).
 - A watcher's notice says what waits and shows **Allow once / Deny** under the
   message, with **what it will do**: the exact parameters and the first 12
   characters of their SHA-256 (the fingerprint). Allow is offered only once
   every parameter can be read there. `GET /api/chat/held` lists your held
   actions with their parameters.
-- `POST /api/chat/held/{id}` with `{"decision": "allow" | "deny"}` decides one.
+- `POST /api/chat/held/{id}` with `{"decision": "allow" | "deny", "reason"?}` decides one.
   Add `"params_sha256"` (the fingerprint or the full digest) and the decision
   holds only for exactly the parameters you were shown; the web app and
   Telegram always send it. The Sakk receipt of the decision names the digest.

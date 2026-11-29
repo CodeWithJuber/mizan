@@ -458,7 +458,13 @@ def preview(owner: str, workspace_id: str) -> dict | None:
     lines += [f"D {path}" for path in found["deleted"][:80]]
     if found["workflows"]:
         lines.append("! changes GitHub Actions workflows (.github/workflows)")
-    return {"diff": "\n".join(lines), "truncated": False, "files": _count(found)}
+    return {
+        "path": f"{found['repo']} (pull request)",
+        "diff": "\n".join(lines),
+        "truncated": False,
+        "new_file": False,
+        "files": _count(found),
+    }
 
 
 def _count(found: dict) -> int:

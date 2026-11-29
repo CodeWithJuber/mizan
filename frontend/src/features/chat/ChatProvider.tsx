@@ -171,7 +171,7 @@ export interface ChatActions {
   stopGeneration: () => void;
   continueAnswer: () => void;
   dismissContinue: () => void;
-  decideApproval: (approvalId: string, decision: ApprovalDecision) => Promise<void>;
+  decideApproval: (approvalId: string, decision: ApprovalDecision, reason?: string) => Promise<void>;
   /** Answer a connector's question (MCP elicitation) shown in the run timeline. */
   answerElicitation: (id: string, action: ElicitationAction, content?: Record<string, unknown>) => Promise<void>;
   startNewSession: () => void;
@@ -247,11 +247,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     activityRef.current = emptyActivity();
     setActivity(activityRef.current);
   }, []);
-  const decideApproval = useCallback(async (approvalId: string, decision: ApprovalDecision) => {
+  const decideApproval = useCallback(async (approvalId: string, decision: ApprovalDecision, reason?: string) => {
     const response = await authFetch(`${config.API_URL}/chat/approvals/${approvalId}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ decision }),
+      body: JSON.stringify(reason ? { decision, reason } : { decision }),
     });
     if (!response.ok) applyActivity({ type: "approval_resolved", approval_id: approvalId, decision: "expired" });
   }, [applyActivity]);
@@ -1610,7 +1610,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       void latest.current.requestContinuation();
     },
     dismissContinue: () => setTruncatedContinue(null),
-    decideApproval: (id, decision) => latest.current.decideApproval(id, decision),
+    decideApproval: (id, decision, reason) => latest.current.decideApproval(id, decision, reason),
     answerElicitation: (id, action, content) => latest.current.answerElicitation(id, action, content),
     startNewSession: () => latest.current.startNewSession(),
     switchSession: (sid) => latest.current.switchSession(sid),

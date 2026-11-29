@@ -24,6 +24,7 @@ const LoginPage = lazy(() => import("../pages/LoginPage"));
 const WelcomePage = lazy(() => import("../pages/WelcomePage"));
 const CodePage = lazy(() => import("../pages/code/CodePage"));
 const AgentsPage = lazy(() => import("../pages/AgentsPage"));
+const OversightPage = lazy(() => import("../pages/OversightPage"));
 const MajlisPage = lazy(() => import("../pages/MajlisPage"));
 const MemoryPage = lazy(() => import("../pages/MemoryPage"));
 const KnowledgePage = lazy(() => import("../pages/KnowledgePage"));
@@ -197,6 +198,7 @@ export const router = createBrowserRouter([
           { path: "skills", ...page(<WithApi page={SkillsPage} />) },
           { path: "spending", element: <SpendingRoute /> },
           { path: "receipts", element: <ReceiptsRoute /> },
+          { path: "oversight", element: <OversightPage /> },
           // Debug compare: administrators, and everyone when MIZAN_DEBUG_MODE=users.
           { path: "developer/debug", element: <Panel><DebugPage /></Panel> },
           {

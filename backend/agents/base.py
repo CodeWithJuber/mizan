@@ -118,7 +118,7 @@ from response_policy import (
     RESPONSE_POLICY,
     reply_defaults,
 )
-from security.approvals import current_approvals, request_approval, tool_category
+from security.approvals import current_approvals, request_decision, tool_category
 from security.auth import current_user_id, request_has_role
 from security.izn import PermissionLevel
 from security.validation import (
@@ -1779,6 +1779,17 @@ class BaseAgent:
                 # failing the whole run.
                 wrapping_up = True
                 messages.append({"role": "user", "content": _WRAP_UP_PROMPT})
+            if turn:
+                from security import waqf
+
+                stopped = self._paused or waqf.current(self._waqf_agent())
+                if stopped is not None:
+                    # Waqf: no further model call; what was done is handed back.
+                    self._paused = stopped
+                    notice = f"\n\n_[{waqf.notice(stopped)} The work above is partial.]_"
+                    accumulated_text += notice
+                    yield notice
+                    return
             over_budget = (
                 self._run_limit_reached()
                 if turn and not wrapping_up and not continuations
@@ -2953,6 +2964,13 @@ class BaseAgent:
 
         result: Any = {"error": "raised"}
         try:
+            from security import waqf
+
+            stopped = waqf.current(self._waqf_agent())
+            if stopped is not None:
+                self._paused = stopped
+                result = {"error": waqf.notice(stopped), "paused": True}
+                return result
             # Plugin hooks (agent.tool.before) may refuse a call or rewrite its arguments:
             # first, so every check below and the receipt see what actually runs.
             params, refused_by_hook = await self._hook_before(tool_name, params)
@@ -3047,6 +3065,32 @@ class BaseAgent:
                 f"[WALI] Tool blocked: {tool_name} for agent {self.name}: {perm['reason']}"
             )
             return {"error": f"Permission denied: {perm['reason']}"}
+        from security.approvals import dual_control_tools
+
+        if tool_name in dual_control_tools() and not (
+            approvals is not None and approvals.was_granted(tool_name, params)
+        ):
+            # Dual control: two different people (the owner and an administrator) allow
+            # it, so it never runs inside the live run; it waits for both decisions.
+            if approvals is None:
+                return {
+                    "error": "Two people must allow this action, and no one is here to ask",
+                    "approval_required": True,
+                }
+            from security.approvals import hold_action
+
+            held_id = hold_action(
+                approvals,
+                tool_name,
+                params,
+                "Two people must allow this: you and an administrator",
+                needs=2,
+            )
+            return {
+                "error": "Held for two approvals: yours and an administrator's",
+                "held_for_approval": held_id,
+                "dual_control": True,
+            }
         held = False
         if _model_directed.get():
             from tadbir import amanah
@@ -3163,7 +3207,7 @@ class BaseAgent:
                         "error": "Held for the owner's approval: no one is watching this run",
                         "held_for_approval": held_id,
                     }
-                decision = await request_approval(
+                decision, said = await request_decision(
                     approvals,
                     tool_name,
                     params,
@@ -3171,7 +3215,13 @@ class BaseAgent:
                     preview=self._approval_preview(tool_name, params),
                 )
                 if decision == "deny":
-                    return {"error": "The user declined this action", "declined": True}
+                    # The person's reason is their own words: the agent changes course by it.
+                    return {
+                        "error": "The user declined this action"
+                        + (f". Their reason: {said}" if said else ""),
+                        "declined": True,
+                        **({"reason": said} if said else {}),
+                    }
 
         if _model_directed.get():
             stale = self._unread_change(tool_name, params)
@@ -3857,6 +3907,14 @@ Match the requested depth and self-correct errors."""
             raise ValueError("Cyclic agent delegation is not permitted")
         if not hasattr(base, "_execution_lock"):
             base._execution_lock = asyncio.Lock()
+        from security import waqf
+
+        agent_key = base._waqf_agent()
+        stopped = waqf.current(agent_key)
+        if stopped is not None:
+            # Waqf: a pause hands the work back to people before anything is spent.
+            words = waqf.notice(stopped)
+            return {"success": False, "error": words, "error_code": "paused", "paused": stopped}
         queued_at = time.perf_counter()
         if phase_callback:
             await phase_callback("queued")
@@ -3873,6 +3931,8 @@ Match the requested depth and self-correct errors."""
         from memory.dhikr import defer_reviews, settle_reviews
 
         reviews, answer = defer_reviews(), ""
+        # A run that raised counts against its agent; one a person stopped does not.
+        broke = True
         try:
             result: dict = await run._execute_run(
                 task,
@@ -3885,16 +3945,34 @@ Match the requested depth and self-correct errors."""
                 queued_at=queued_at,
                 stack=stack,
             )
+            broke = waqf.failed(result)
             if result.get("success", True):
                 answer = str(result.get("result") or "")
             return result
+        except asyncio.CancelledError:
+            broke = False
+            raise
         finally:
             settle_reviews(reviews, answer)
             base._finish_run(run)
+            if not stack and not _evaluation_only.get():
+                from memory import stateless
+
+                if not stateless.active():  # an AGI test's failures are not the agent's
+                    try:
+                        waqf.record_outcome(current_user_id() or "", agent_key, broke)
+                    except Exception:  # noqa: BLE001 - never masks the run's own outcome
+                        logger.warning("[WAQF] run outcome not counted", exc_info=True)
+
+    def _waqf_agent(self) -> str:
+        """The agent a pause names: every person's copy of an agent is that agent."""
+        return str(getattr(self, "_template_id", None) or self.id)
 
     # The subtask tool's slots for sub-agents running at once, per run (set on the
     # run's own copy of the agent).
     _subtask_slots: asyncio.Semaphore | None = None
+    # The Waqf pause that stopped this run (security/waqf.py), reset per run.
+    _paused: dict | None = None
     # Counters a run adds to; added back to the agent when the run ends.
     _RUN_COUNTERS = (
         "total_tasks",
@@ -3973,6 +4051,7 @@ Match the requested depth and self-correct errors."""
         stack: tuple[int, ...],
     ) -> dict:
         """One run, on this run's own copy of the agent."""
+        self._paused = None  # set when Waqf stops this run; never carried to the next
         execution_started = time.perf_counter()
         self._execution_timings: dict[str, Any] = {
             "provider_ms": 0.0,

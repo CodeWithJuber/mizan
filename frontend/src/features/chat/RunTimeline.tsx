@@ -101,9 +101,11 @@ export function ApprovalPrompt({
   onDecision,
 }: {
   approval: ApprovalRequest;
-  onDecision?: (approvalId: string, decision: ApprovalDecision) => Promise<void> | void;
+  onDecision?: (approvalId: string, decision: ApprovalDecision, reason?: string) => Promise<void> | void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [denying, setDenying] = useState(false);
+  const [why, setWhy] = useState("");
   const input = (approval.input && typeof approval.input === "object" ? approval.input : {}) as Record<string, unknown>;
   const headline = typeof input.command === "string" ? input.command : typeof input.path === "string" ? input.path : "";
   const diff = approval.preview?.diff ?? (typeof input.diff === "string" ? input.diff : "");
@@ -117,11 +119,11 @@ export function ApprovalPrompt({
       </li>
     );
   }
-  const decide = async (decision: ApprovalDecision) => {
+  const decide = async (decision: ApprovalDecision, reason?: string) => {
     if (!onDecision) return;
     setBusy(true);
     try {
-      await onDecision(approval.approvalId, decision);
+      await onDecision(approval.approvalId, decision, reason);
     } finally {
       setBusy(false);
     }
@@ -151,14 +153,42 @@ export function ApprovalPrompt({
               {inputPreview(approval.input)}
             </pre>
           </details>
-          {onDecision && (
+          {approval.quickAllows && (
+            <p className="mt-2 text-xs text-muted-foreground">
+              You allowed the last {approval.quickAllows} within seconds. If this is routine, use Always in this
+              chat or a project rule, and keep these questions for what needs a look.
+            </p>
+          )}
+          {onDecision && !denying && (
             <div className="mt-2.5 flex flex-wrap gap-2">
               <Button size="sm" disabled={busy} onClick={() => decide("allow")}>Allow</Button>
               <Button size="sm" variant="outline" disabled={busy} onClick={() => decide("always")}>
                 Always in this chat
               </Button>
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => decide("deny")}>Deny</Button>
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDenying(true)}>Deny…</Button>
             </div>
+          )}
+          {onDecision && denying && (
+            <form
+              className="mt-2.5 flex flex-wrap gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void decide("deny", why.trim());
+              }}
+            >
+              <label className="sr-only" htmlFor={`why-${approval.approvalId}`}>Why not (MIZAN reads this)</label>
+              <input
+                id={`why-${approval.approvalId}`}
+                className="input min-w-0 flex-1 text-sm"
+                maxLength={500}
+                autoFocus
+                placeholder="Why not? (optional, MIZAN reads it and changes course)"
+                value={why}
+                onChange={(event) => setWhy(event.target.value)}
+              />
+              <Button size="sm" variant="destructive" type="submit" disabled={busy}>Deny</Button>
+              <Button size="sm" variant="ghost" type="button" disabled={busy} onClick={() => setDenying(false)}>Back</Button>
+            </form>
           )}
         </div>
       </div>
@@ -182,7 +212,7 @@ interface Props {
   /** Present while the reply runs. */
   progress?: RunProgress | null;
   awaitingText?: boolean;
-  onDecision?: (approvalId: string, decision: ApprovalDecision) => Promise<void> | void;
+  onDecision?: (approvalId: string, decision: ApprovalDecision, reason?: string) => Promise<void> | void;
   onElicitation?: (id: string, action: ElicitationAction, content?: Record<string, unknown>) => Promise<void> | void;
 }
 

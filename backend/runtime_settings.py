@@ -82,6 +82,9 @@ SETTINGS: tuple[Setting, ...] = (
             "Comma-separated tool names that wait for a person in every permission mode (and "
             "are held when no one is watching), for example shahid_submit. Empty: the chat's "
             "permission mode decides for every tool.", ""),
+    Setting("MIZAN_DUAL_CONTROL_TOOLS", "Agents", "Tools two people must allow", "text",
+            "Comma-separated tool names that run only after their owner AND a different "
+            "administrator allow them (Settings → Oversight). Empty: none.", ""),
     Setting("MIZAN_TABAYYUN", "Agents", "Ask before guessing (Tabayyun)", "choice",
             "ask: before an action the model chose changes something, for a request MIZAN did "
             "not read decisively, MIZAN asks one question when a reference the action needs (an "
