@@ -124,7 +124,7 @@ def _words(text: Any) -> str:
     """A person's or the answer's words, with secrets covered (Satr), cut to size."""
     from security.satr import cover_text
 
-    return cover_text(str(text or "")[:FIELD_CHARS])
+    return str(cover_text(str(text or "")[:FIELD_CHARS]))
 
 
 def _hash(prev: str, kind: str, at: float, data: str) -> str:

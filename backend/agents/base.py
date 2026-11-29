@@ -181,6 +181,16 @@ _BUDGET_REPORT_TOKENS = 1024
 _DEFAULT_TOOL_RESULT_CHARS = 20_000
 
 
+def _outcome(result: Any) -> str:
+    """How a tool call ended, for a span: ok, held, paused, declined or error."""
+    if not isinstance(result, dict):
+        return "ok"
+    for key in ("held_for_approval", "paused", "declined"):
+        if result.get(key):
+            return {"held_for_approval": "held"}.get(key, key)
+    return "error" if result.get("error") else "ok"
+
+
 async def run_host_shell(command: str, timeout: int) -> dict:
     """The admin's command on this host: in its own process group (killed whole on
     timeout, so background children do not outlive it), with no credential in its
@@ -2240,6 +2250,14 @@ class BaseAgent:
                 str(getattr(llm_response, "model", "") or ""),
                 dict(getattr(llm_response, "usage", None) or {}),
             )
+            from core import telemetry
+
+            telemetry.model_call(
+                str(getattr(llm_response, "model", "") or self.ai_model or ""),
+                str(getattr(getattr(self, "ai_client", None), "provider_name", "") or ""),
+                dict(getattr(llm_response, "usage", None) or {}),
+                latency_ms,
+            )
         except Exception:
             pass
 
@@ -2987,6 +3005,7 @@ class BaseAgent:
         from security import satr
 
         result: Any = {"error": "raised"}
+        started = time.perf_counter()
         try:
             from security import waqf
 
@@ -3004,6 +3023,10 @@ class BaseAgent:
             result = satr.cover(await self._execute_tool_checked(tool_name, params))
             return result
         finally:
+            from core import telemetry
+
+            # OpenTelemetry: every call, with its real duration (no input or result).
+            telemetry.tool_call(tool_name, _outcome(result), (time.perf_counter() - started) * 1000)
             if not _evaluation_only.get() and not _language_only.get():
                 from security import sakk
                 from tadbir import athar, tabayyun
@@ -3978,6 +4001,14 @@ Match the requested depth and self-correct errors."""
             else None
         )
         status, said = "raised", ""
+        from core import telemetry
+
+        # OpenTelemetry (off unless an endpoint is set): a nested run is a child span.
+        span = keeping.enter_context(
+            telemetry.run(
+                self.name, agent_key, str((context or {}).get("session_id") or ""), str(task)
+            )
+        )
         try:
             result: dict = await run._execute_run(
                 task,
@@ -4002,6 +4033,7 @@ Match the requested depth and self-correct errors."""
             raise
         finally:
             katib.finish(recorded, said, status)
+            telemetry.ended(span, status)
             keeping.close()
             settle_reviews(reviews, answer)
             base._finish_run(run)

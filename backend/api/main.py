@@ -535,6 +535,10 @@ async def lifespan(app: FastAPI):
     connector_manager.role_lookup = _connector_owner_roles
     connector_manager.start()
     sakk_task = asyncio.create_task(_sakk_daily())
+    from core import telemetry
+
+    # OpenTelemetry export, only when an OTLP endpoint is set (docs/telemetry.md).
+    telemetry.configure()
 
     logger.info("MIZAN ready - Bismillah!")
 
@@ -546,6 +550,9 @@ async def lifespan(app: FastAPI):
 
     # Run records handed to the writer are written before the process ends.
     await asyncio.to_thread(katib.flush, 10.0)
+    from core import telemetry
+
+    await asyncio.to_thread(telemetry.shutdown)  # sends the spans still batched
     if model_limits_task is not None:
         model_limits_task.cancel()
     if iqtibas_task is not None:

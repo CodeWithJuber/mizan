@@ -82,6 +82,14 @@ SETTINGS: tuple[Setting, ...] = (
             "Comma-separated tool names that wait for a person in every permission mode (and "
             "are held when no one is watching), for example shahid_submit. Empty: the chat's "
             "permission mode decides for every tool.", ""),
+    Setting("OTEL_EXPORTER_OTLP_ENDPOINT", "Agents", "Traces: OTLP endpoint", "url",
+            "An OpenTelemetry collector (OTLP/HTTP), e.g. http://collector:4318. Empty: "
+            "nothing is exported.", "", apply="restart"),
+    Setting("OTEL_EXPORTER_OTLP_HEADERS", "Agents", "Traces: OTLP headers", "secret",
+            "Headers for the collector, e.g. Authorization=Bearer …", "", apply="restart"),
+    Setting("MIZAN_OTEL_CONTENT", "Agents", "Traces: include the request", "bool",
+            "Send each run's request (first 1,000 characters, secrets covered). Off: no "
+            "words leave.", "false", ("true", "false")),
     Setting("MIZAN_DUAL_CONTROL_TOOLS", "Agents", "Tools two people must allow", "text",
             "Comma-separated tool names that run only after their owner AND a different "
             "administrator allow them (Settings → Oversight). Empty: none.", ""),

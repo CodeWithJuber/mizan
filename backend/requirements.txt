@@ -40,6 +40,8 @@ faster-whisper>=1.2.1,<2  # Speech to text on this server (Sama'), MIT
 rfc8785>=0.1.4,<0.2  # Canonical JSON for Sakk receipt hashes, Apache-2.0
 phonenumbers>=9.0.42,<10  # A WhatsApp number's country (Bab WhatsApp policy), Apache-2.0
 slack-sdk>=3.47.0,<4  # Bab Slack: Socket Mode client (no public URL), MIT
+opentelemetry-sdk>=1.45.2,<2  # Traces over OTLP when an endpoint is set, Apache-2.0
+opentelemetry-exporter-otlp-proto-http>=1.45.2,<2
 
 # CLI
 click>=8.5.0,<9
