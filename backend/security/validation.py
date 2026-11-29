@@ -74,7 +74,13 @@ def validate_command_safe(command: str) -> tuple:
     if not command or not command.strip():
         return False, "Empty command"
 
-    cmd_lower = command.lower().strip()
+    from security import shell
+
+    floor = shell.floor_violation(command)
+    if floor:
+        return False, f"Blocked: {floor}"
+    # The host's stricter list, read after the same de-obfuscation as the floor.
+    cmd_lower = shell.normalize(command).lower()
 
     # Critical: block destructive patterns
     destructive_patterns = [

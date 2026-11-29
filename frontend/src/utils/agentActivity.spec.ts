@@ -12,6 +12,12 @@ describe("allowedLabel", () => {
     expect(allowedLabel("workspace_sandbox:start")).toBe("Sandbox start");
   });
 
+  it("names a kind of command, or the exact command, allowed for a shell tool", () => {
+    expect(allowedLabel("workspace_run:^git commit")).toBe("Run commands: git commit …");
+    expect(allowedLabel("workspace_run:=rm *.pyc")).toBe("Run commands: rm *.pyc");
+    expect(allowedLabel("workspace_run:=./scripts/x.sh a:b")).toBe("Run commands: ./scripts/x.sh a:b");
+  });
+
   it("names a connector tool by its server and tool", () => {
     expect(allowedLabel("mcp__github__create_issue")).toBe("github · create_issue");
   });

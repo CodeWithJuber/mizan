@@ -94,12 +94,42 @@ Two more guards act on every tool call, whatever the mode:
   and where `MIZAN_LISAN_MODELS` lists the run's model, the rest of the run uses the
   next stronger one (Wazn).
 
+A project's own **rules** can allow, ask or refuse a tool for matching commands or
+paths (`deny` holds in every mode, `auto` included):
+[coding-workspaces.md](coding-workspaces.md#rules).
+
+**The hard floor.** A command line that would wreck a machine is refused in every
+mode, under any rule and after any "Always", for every tool that runs one (`bash`,
+`workspace_run`, `workspace_sandbox serve`, `run_tests`, `lint_code`,
+`git_operation`): a recursive delete of `/`, `~`, `$HOME` or a system folder, a fork
+bomb, a download piped into a shell, `dd` or `mkfs` on a disk, shutdown and reboot,
+`chmod -R` of `/`, and overwriting the system's account files. It reads the program a
+command really runs, whatever path names it (`/sbin/reboot`) and past `sudo -n`,
+`env FOO=1`, `timeout 5` and similar wrappers, and also the scripts a command runs
+(`sh -c '…'`, `eval`, `$(…)`, backticks). Cheap disguises are undone first (`r\m`,
+`r''m`, `${IFS}`, `$'…'`, `{rm,-rf,/}`). It is a seatbelt, not a sandbox
+(`backend/security/shell.py`, ported from the Harness Engineering reference harness and
+hardened after review).
+
+**Commands that only read.** `workspace_run`, and `bash` for everyone but an
+administrator (both run in the person's own sandbox), treat a command made only of
+known read-only commands as a read: it asks no one and plan mode allows it. That is
+`ls`, `cat`, `head`, `tail`, `wc`, `grep`, `diff`, `tree` and the like, and
+`git status`, `diff`, `log`, `show`, `blame`, joined by `&&`, `;` or `|`, with every
+path inside the project. A path outside it (absolute, `~`, `..`), anything the shell
+computes (`$(…)`, backticks, `eval`, `$VAR`) or output written to a file makes it a
+command that may change something. An administrator's host shell is never read this
+way: relative paths there are the server's own files.
+
 ### Host tools for everyone, in their own sandbox
 
 `bash`, `python_exec`, `read_file`, `write_file`, `list_files`, `http_get` and
 `http_post` are offered to every signed-in user, not only administrators. For an
-administrator they act on the backend host as before. For everyone else they never
-touch the host:
+administrator they act on the backend host as before; an administrator's `bash`
+runs with no credential-named variable (`*KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`,
+`*AUTH*` …) in its environment, in its own process group that is killed whole when its
+timeout (at most 60 s) passes, and keeps the start and the end of long output. For
+everyone else they never touch the host:
 
 - `bash` and `python_exec` run in the user's own sandbox session
   (`workspace.session_client`): the chat's project, or their private Scratch project
@@ -124,7 +154,20 @@ same way instead of failing.
   prompt, in plan mode too. The other actions of those tools still ask.
 - **"Always" lasts the chat.** It is kept for the chat's later messages
   (`chat_always` in `held_actions.db`) and allows one action of an action tool
-  (`workspace_git:commit`), not the whole tool. `GET /api/chat/{id}/always`
+  (`workspace_git:commit`), not the whole tool. For a tool that runs a command line
+  (`bash`, `workspace_run`, `workspace_sandbox`) it allows the kind of command you
+  approved: "Always" on `npm test -- --watch=false` allows `npm test …`
+  (`workspace_run:^npm test`) but not `npm publish`; for `git`, `npm`, `pip`,
+  `cargo`, `docker`, `make` and similar tools the first two words are the kind
+  (three for `gh`). Shells and interpreters (`python`, `node`, `awk`, `sed` …),
+  wrappers that run another command (`sudo`, `env`, `timeout`, `nice`, `xargs` …),
+  `rm`, `mv`, `curl` and the like, a command that starts with `VAR=value`, and one
+  with an option among the words that name its kind (`git -c …`, `make -C dir`) are
+  allowed only as the exact text approved (`workspace_run:=rm *.pyc`), and a command
+  the shell computes, expands (`$VAR`) or redirects is allowed once and granted
+  nothing. A grant of the
+  whole shell tool made before this change no longer covers commands, so you are
+  asked again. `GET /api/chat/{id}/always`
   lists what you allowed; `DELETE /api/chat/{id}/always/{key}` takes it back,
   also for a run going on now. Erasing the chat erases them. When the store
   cannot be opened (`MIZAN_DATA_DIR` not writable), the chat still runs with no

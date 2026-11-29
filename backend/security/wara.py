@@ -46,6 +46,8 @@ from urllib.parse import quote
 
 import httpx
 
+from security import shell
+
 logger = logging.getLogger("mizan.wara")
 
 ECOSYSTEMS: dict[str, dict[str, str]] = {
@@ -358,24 +360,6 @@ class Install:
     elsewhere: list[tuple[str, str]] = field(default_factory=list)
 
 
-# The command line each tool runs, composed exactly as the tool composes it.
-_COMMAND_LINES: dict[str, Any] = {
-    "bash": lambda p: str(p.get("command") or ""),
-    # A program in another language is not a command line.
-    "workspace_run": lambda p: (
-        str(p.get("command") or "") if str(p.get("language") or "shell") == "shell" else ""
-    ),
-    "workspace_sandbox": lambda p: (
-        str(p.get("command") or "") if p.get("action") == "serve" else ""
-    ),
-    "run_tests": lambda p: f"cd {p.get('path') or ''} && {p.get('framework') or 'pytest'}",
-    "lint_code": lambda p: f"pylint {p.get('path') or ''}",
-    "git_operation": lambda p: (
-        f"cd {p.get('repo_path') or '.'} && git {p.get('operation') or ''} {p.get('args') or ''}"
-    ),
-}
-
-
 def tool_install(tool_name: str, params: dict) -> Install:
     """What a tool call would install: ``install_package``'s package, or the packages
     the command line of a tool that runs one would fetch."""
@@ -384,9 +368,9 @@ def tool_install(tool_name: str, params: dict) -> Install:
         ecosystem = "npm" if str(params.get("manager") or "pip") == "npm" else "pypi"
         name = _SPECS[ecosystem](str(params.get("package") or ""))
         return Install([(ecosystem, name)] if name else [])
-    compose = _COMMAND_LINES.get(tool_name)
-    command = compose(params) if compose else ""
-    if not isinstance(command, str) or not command.strip():
+    # The command line each tool runs, composed exactly as the tool composes it.
+    command = shell.command_line(tool_name, params)
+    if not command.strip():
         return Install()
     checked, elsewhere = _targets(command)
     return Install(checked, elsewhere)

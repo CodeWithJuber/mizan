@@ -123,11 +123,100 @@ def tool_category(tool_name: str, read_only_hint: bool = False, params: dict | N
 
 
 def always_key(tool_name: str, params: dict | None = None) -> str:
-    """What "Always in this chat" allows: a tool, or one action of an action tool
-    (allowing git commits does not allow every git action)."""
+    """What "Always in this chat" allows for a tool without a command line: the tool,
+    or one action of an action tool (allowing git commits does not allow every git
+    action)."""
     if tool_name in READ_ACTIONS:
         return f"{tool_name}:{_action(params)}"
     return tool_name
+
+
+def always_keys(tool_name: str, params: dict | None = None) -> list[str]:
+    """What answering "Always" to this call allows from now on. A tool that runs a
+    free command line is allowed one kind of command at a time ("bash:^git commit"
+    allows ``git commit -m x``, not ``git push``; interpreters, sudo and rm only the
+    exact text approved); a command the shell computes or redirects is allowed once
+    and granted nothing."""
+    from security import shell
+
+    if tool_name in shell.FREE_COMMAND_TOOLS:
+        command = shell.command_line(tool_name, params or {})
+        if command.strip():
+            return [f"{tool_name}:{key}" for key in shell.grant_keys(command)]
+    return [always_key(tool_name, params)]
+
+
+def allowed_always(tool_name: str, params: dict | None, granted: set[str]) -> bool:
+    """An earlier "Always" covers this call. For a free command line the tool's bare
+    name never does (a grant made before commands were read one by one asks again)."""
+    from security import shell
+
+    if tool_name in shell.FREE_COMMAND_TOOLS:
+        command = shell.command_line(tool_name, params or {})
+        if command.strip():
+            prefix = f"{tool_name}:"
+            keys = [key[len(prefix) :] for key in granted if key.startswith(prefix)]
+            return bool(shell.covered(command, keys))
+    return always_key(tool_name, params) in granted
+
+
+# ── A project's rules: allow / ask / deny as data ─────────────────────────
+
+RULE_EFFECTS = ("allow", "ask", "deny")
+_RULE_RANK = {"allow": 0, "ask": 1, "deny": 2}
+
+
+def rule_subjects(tool_name: str, params: dict | None) -> list[str]:
+    """What a rule's ``match`` is tested against: for a tool that runs a command
+    line, each simple command it runs (also inside ``sh -c``, eval, ``$(…)`` and
+    backticks), as written and as the program it runs past ``sudo``/``env``/``VAR=``;
+    else the project path of a file tool, else ``*``."""
+    from security import shell
+
+    params = params if isinstance(params, dict) else {}
+    command = shell.command_line(tool_name, params)
+    if command.strip():
+        subjects: list[str] = []
+        for words in shell.simple_commands(command) or [[command.strip()]]:
+            for form in (words, shell.program(words)):
+                text = " ".join(form)
+                if text and text not in subjects:
+                    subjects.append(text)
+        return subjects or [command.strip()]
+    path = params.get("path")
+    if isinstance(path, str) and path.strip():
+        text = path.strip()
+        return [text[2:] if text.startswith("./") else text]
+    return ["*"]
+
+
+def rule_effect(rules: list[dict] | None, tool_name: str, params: dict | None) -> str | None:
+    """The most restrictive effect of the rules that match this call (deny > ask >
+    allow), or None when the permission mode decides. A call is allowed by rule only
+    when a rule allows every one of its commands; a refusal or a question for any
+    one of them holds for the call. A rule that cannot be read asks."""
+    from fnmatch import fnmatchcase
+
+    if not rules:
+        return None
+    if not isinstance(rules, list) or any(
+        not isinstance(rule, dict) or rule.get("effect") not in RULE_EFFECTS for rule in rules
+    ):
+        return "ask"
+    verdicts: list[str | None] = []
+    for subject in rule_subjects(tool_name, params):
+        hits = [
+            str(rule["effect"])
+            for rule in rules
+            if fnmatchcase(tool_name, str(rule.get("tool") or ""))
+            and fnmatchcase(subject, str(rule.get("match") or "*"))
+        ]
+        verdicts.append(max(hits, key=_RULE_RANK.__getitem__) if hits else None)
+    matched = [verdict for verdict in verdicts if verdict]
+    if not matched:
+        return None
+    worst = max(matched, key=_RULE_RANK.__getitem__)
+    return None if worst == "allow" and None in verdicts else worst
 
 
 @dataclass(eq=False)
@@ -158,7 +247,7 @@ class ApprovalContext:
         category = tool_category(tool_name, read_only_hint, params)
         if tool_name in always_ask_tools():
             return True
-        if category == "read" or always_key(tool_name, params) in self.always:
+        if category == "read" or allowed_always(tool_name, params, self.always):
             return False
         if self.deferred:
             # Unattended: private project edits and sandboxed runs go ahead;
@@ -280,10 +369,10 @@ async def request_approval(
         except TimeoutError:
             decision = "deny"
         if decision == "always":
-            key = always_key(tool_name, params)
-            context.always.add(key)
-            if context.persist_always:
-                chat_always_store().add(context.user_id, context.session_id, key)
+            for key in always_keys(tool_name, params):
+                context.always.add(key)
+                if context.persist_always:
+                    chat_always_store().add(context.user_id, context.session_id, key)
         await emit("approval_resolved", {"approval_id": approval_id, "decision": decision})
         return decision
     finally:

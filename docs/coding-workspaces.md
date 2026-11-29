@@ -5,11 +5,39 @@ checkpoints you can restore, actual diffs, and saved code/HTML/markdown/image
 artifacts. Files survive chat and backend restarts.
 
 **Projects.** `PATCH /api/workspaces/{id}` renames one (`{"name"}`), sets its
-goal (`{"goal"}`, see Niyyah below) and its protected paths
-(`{"protected_paths": [...]}`, below), `DELETE /api/workspaces/{id}` deletes it
+goal (`{"goal"}`, see Niyyah below), its protected paths
+(`{"protected_paths": [...]}`, below) and its rules (`{"rules": [...]}`, below),
+`DELETE /api/workspaces/{id}` deletes it
 (its server session is stopped first) and `GET /api/workspaces/{id}/export.zip`
 downloads its files without `.git`.
 Delete and restore answer 409 while a chat is working in the project.
+
+<a id="rules"></a>**Rules.** A project can allow, ask or refuse a tool by rule:
+`{"rules": [{"effect": "allow" | "ask" | "deny", "tool": "<pattern>", "match": "<pattern>"}]}`
+on the PATCH, at most 100, returned as `rules` (none by default). `tool` is matched
+against the tool's name (`workspace_run`, `mcp__github__*`); `match` (default `*`)
+against each simple command a tool runs (`git push*`), also those inside `sh -c`,
+`eval`, `$(…)` and backticks, both as written and as the program past `sudo`/`env`/
+`VAR=` (so `deny rm *` also refuses `sudo rm x`); for a tool that composes its command
+(`lint_code`, `run_tests`, `git_operation`) that is the command it composes, never a
+field; else the path of a file tool (`docs/*`), else `*`. `*` also crosses `/`. They apply to every tool call in a chat
+bound to the project:
+
+- the most restrictive matching rule wins (`deny` over `ask` over `allow`), and a
+  command line is judged by each of its simple commands (`pytest -q && make deploy`
+  is allowed only if both are);
+- `deny` refuses the call in every mode, `auto` included;
+- `ask` asks a person in every mode, is held when no one is watching and refused
+  with no one to ask;
+- `allow` stands in for the permission mode: the call needs no prompt in `ask` or
+  `auto_edits` and runs in unattended runs. It never overrides plan mode, the hard
+  floor, protected paths, Amanah, Wara', a connector set to ask or a tool the admin
+  set to always ask, and outside `auto` mode it cannot vouch for a command the shell
+  computes or redirects (`git status $(touch x)` still asks);
+- no matching rule leaves the call to the permission mode.
+
+Rules live in the project's record, not in its files, so the agent cannot grant
+itself a permission by writing one. When the rules cannot be read, the call asks.
 
 **Protected paths.** A `workspace_write` or `workspace_edit` the agent makes to a
 protected path asks you in every permission mode, `auto` included and after an

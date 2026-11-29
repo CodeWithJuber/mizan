@@ -592,8 +592,9 @@ def set_policy(user_id: str, server_id: str, name: str, value: str) -> dict | No
     disabled = [tool for tool in server.get("disabled_tools") or [] if tool != name]
     if value == "never":
         disabled.append(name)
-    elif value == "ask":
-        policies[name] = "ask"
+    elif value != str(server.get("default_policy") or "allow"):
+        # Kept only where it differs from the connector's default (ask or allow).
+        policies[name] = value
     updated: dict | None = store.update_server(
         user_id, server_id, policies=policies, disabled_tools=disabled
     )

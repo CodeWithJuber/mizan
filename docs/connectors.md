@@ -125,11 +125,14 @@ signs in. The agent never waits on a browser window.
   (the owner chose autonomy) and marked `new` until you have seen it
   (`POST /{id}/tools/ack {tools}`).
 - **Policy per tool** (`POST /{id}/tools/policy {tool, policy}`):
-  - `allow` (default): the chat's permission mode decides, as for built-in
+  - `allow`: the chat's permission mode decides, as for built-in
     tools (see `agentic-coding.md`); tools marked `readOnlyHint` run without
     prompts and stay available in plan mode;
-  - `ask`: a person approves every call, even in `auto` mode; with no one to
-    ask (an unattended run) the call is held for its owner or refused;
+  - `ask` (the default of a connector added from now on, `default_policy: "ask"`
+    in its record): a person approves every call, even in `auto` mode and even for
+    a tool the server calls read-only, until you set the tool to `allow`; with no
+    one to ask (an unattended run) the call is held for its owner or refused. A
+    connector added before this default keeps `allow` for the tools you never set;
   - `never`: the tool is not offered (the same as switching it off).
 - **Server instructions.** What a server says about itself when it connects is
   shown to the model on that server's tool descriptions (300 characters), only

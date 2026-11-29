@@ -3818,9 +3818,10 @@ async def list_chat_always(session_id: str, user: TokenPayload = Depends(require
     }
 
 
-@app.delete("/api/chat/{session_id}/always/{key}")
+@app.delete("/api/chat/{session_id}/always/{key:path}")
 async def revoke_chat_always(session_id: str, key: str, user: TokenPayload = Depends(require_auth)):
-    """Ask again before this tool (or tool action) in this chat, from now on."""
+    """Ask again before this tool (or tool action, or kind of command) in this chat,
+    from now on. A command's key may hold a slash."""
     from security.approvals import chat_always_store
 
     await authorize_session(session_id, user)

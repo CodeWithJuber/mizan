@@ -162,6 +162,40 @@ _WRAP_UP_PROMPT = (
 _DEFAULT_TOOL_RESULT_CHARS = 20_000
 
 
+async def run_host_shell(command: str, timeout: int) -> dict:
+    """The admin's command on this host: in its own process group (killed whole on
+    timeout, so background children do not outlive it), with no credential in its
+    environment, and the start and end of long output kept."""
+    import signal
+
+    from security import shell
+
+    try:
+        process = await asyncio.create_subprocess_shell(  # noqa: S604 - admin-only, floor-checked
+            command,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=shell.child_env(),
+            start_new_session=True,
+        )
+    except OSError as e:
+        return {"error": str(e), "returncode": -1}
+    try:
+        stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+    except TimeoutError:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass  # it ended between the timeout and the kill
+        await process.wait()
+        return {"error": f"Command timed out after {timeout}s", "returncode": -1}
+    return {
+        "stdout": shell.clip(stdout.decode("utf-8", "replace"), 10_000),
+        "stderr": shell.clip(stderr.decode("utf-8", "replace"), 5_000),
+        "returncode": process.returncode,
+    }
+
+
 def bounded_tool_result(result: Any, max_chars: int) -> str:
     """Serialise a tool result for the model, keeping valid JSON when clipped."""
     text = json.dumps(result, ensure_ascii=False, default=str)
@@ -1066,6 +1100,61 @@ class BaseAgent:
         from connectors.tools import read_only_hint
 
         return bool(read_only_hint(current_user_id() or "", tool_name))
+
+    @staticmethod
+    def _shell_reads_only(tool_name: str, params: dict) -> bool:
+        """A command that only reads the project, run in the person's own sandbox: it is
+        a read (asks no one, plan mode allows it). The admin's host shell is never read
+        this way: relative paths there are the server's own files."""
+        from security import shell
+
+        sandboxed = tool_name == "workspace_run" or (
+            tool_name == "bash" and not request_has_role("admin")
+        )
+        return sandboxed and shell.reads_only(shell.command_line(tool_name, params))
+
+    @staticmethod
+    def _opaque(tool_name: str, params: dict) -> bool:
+        from security import shell
+
+        command = shell.command_line(tool_name, params)
+        return bool(command.strip()) and shell.opaque(command)
+
+    @classmethod
+    def _mode_asks(
+        cls, approvals: Any, rule: str | None, tool_name: str, read_only: bool, params: dict
+    ) -> bool:
+        """The permission mode wants a person for this call. A project's allow rule
+        stands in for the mode, except for a tool the admin made always ask, and for a
+        command the shell computes or redirects outside auto mode (a rule cannot vouch
+        for text it never saw)."""
+        if rule != "allow":
+            return bool(approvals.needs_approval(tool_name, read_only, params))
+        from security.approvals import always_ask_tools
+
+        return tool_name in always_ask_tools() or (
+            approvals.mode != "auto" and cls._opaque(tool_name, params)
+        )
+
+    @staticmethod
+    def _project_rule(tool_name: str, params: dict) -> str | None:
+        """allow | ask | deny from the rules of the project this chat is bound to, or
+        None. Rules that cannot be read ask (never fewer questions)."""
+        from workspace.context import bound_workspace_id
+
+        workspace_id = bound_workspace_id()
+        if not workspace_id:
+            return None
+        from security.approvals import rule_effect
+        from workspace.store import WorkspaceStore
+
+        try:
+            rules = WorkspaceStore(current_user_id() or "").rules(workspace_id)
+            effect: str | None = rule_effect(rules, tool_name, params)
+        except Exception:  # noqa: BLE001 - fail closed: an unreadable list asks
+            logger.warning("Project rules unreadable for %s; asking", workspace_id)
+            return "ask"
+        return effect
 
     @staticmethod
     def _connector_asks(tool_name: str) -> bool:
@@ -2641,7 +2730,21 @@ class BaseAgent:
         # Doubt asks a person in every mode and is held when no one is watching: a
         # package Wara' doubts, a change to one of the project's protected paths.
         # First-hand evidence of harm (an invented or malicious package) refuses.
-        read_only = self._read_only_hint(tool_name) if approvals is not None else False
+        read_only = (
+            self._read_only_hint(tool_name) or self._shell_reads_only(tool_name, params)
+            if approvals is not None
+            else False
+        )
+        # The chat's project may allow, ask or refuse tools by rule (docs/coding-workspaces.md).
+        rule = self._project_rule(tool_name, params)
+        if rule == "deny":
+            return {"error": "This project's rules refuse this action", "denied_by_rule": True}
+        if approvals is None and rule == "ask":
+            return {
+                "error": "This project's rules ask a person before this action, and no one "
+                "is here to approve it",
+                "approval_required": True,
+            }
         doubt, wara_note = "", None
         if approvals is None or not approvals.blocks(tool_name, read_only, params):
             refusal, doubt, wara_note = await self._doubt(tool_name, params)
@@ -2665,7 +2768,8 @@ class BaseAgent:
                 or held
                 or doubt
                 or asks
-                or approvals.needs_approval(tool_name, read_only, params)
+                or rule == "ask"
+                or self._mode_asks(approvals, rule, tool_name, read_only, params)
             ):
                 reason = (
                     perm.get("reason", "")
@@ -2676,6 +2780,11 @@ class BaseAgent:
                     if doubt
                     else "You set this connector tool to ask before each call"
                     if asks
+                    else "This project's rules ask before this action"
+                    if rule == "ask"
+                    else "The shell computes or redirects part of this command, so the "
+                    "project's allow rule cannot vouch for it"
+                    if rule == "allow"
                     else ""
                 )
                 if approvals.deferred:
@@ -2877,15 +2986,13 @@ class BaseAgent:
             if path and ".." in path:
                 return f"Path traversal detected: {path[:50]}"
 
-        # Command safety for bash
-        if tool_name == "bash":
-            cmd = params.get("command", "")
-            if cmd:
-                # Block obviously dangerous patterns
-                danger_patterns = ["rm -rf /", "rm -rf ~", ":(){ :|:&", "mkfs", "> /dev/sd"]
-                for pattern in danger_patterns:
-                    if pattern in cmd:
-                        return f"Dangerous command blocked: {pattern}"
+        # The hard floor: a catastrophic command line is refused in every permission
+        # mode, whatever was allowed before, for every tool that runs one.
+        from security import shell
+
+        floor = shell.floor_violation(shell.command_line(tool_name, params))
+        if floor:
+            return f"Refused in every mode ({floor})"
 
         # Circuit breaker: track repeated tool failures
         failure_key = f"{tool_name}:{str(params)[:100]}"
@@ -4767,10 +4874,11 @@ Match the requested depth and self-correct errors."""
     async def _tool_bash(self, command: str, timeout: int = 30) -> dict:
         """
         Execute bash command with Wali security.
-        - Requires admin role on the requesting principal (fail closed)
-        - Validates command against blocklist
-        - Caps timeout
-        - Uses shlex.split (no shell=True)
+        - Requires admin role on the requesting principal (fail closed); everyone
+          else runs commands in their own sandbox
+        - The hard floor and the host blocklist refuse dangerous commands
+        - Caps timeout; the whole process group is killed when it passes
+        - No credential-named variable reaches the command's environment
         """
         if not request_has_role("admin"):
             # Everyone else runs commands in their own sandbox, never on this host.
@@ -4784,29 +4892,8 @@ Match the requested depth and self-correct errors."""
             return {"error": "Command blocked by Wali guardian", "returncode": -1}
 
         # Cap timeout to prevent resource exhaustion
-        timeout = min(timeout, 60)
-
-        try:
-            # Use shell=True but with validated command
-            # shlex.split doesn't work well for complex shell commands
-            result = await asyncio.to_thread(  # noqa: S604 - admin-only, validated shell tool
-                subprocess.run,
-                command,
-                shell=True,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                env={**os.environ, "PATH": os.getenv("PATH", "/usr/bin:/bin")},
-            )
-            return {
-                "stdout": result.stdout[:10000],
-                "stderr": result.stderr[:5000],
-                "returncode": result.returncode,
-            }
-        except subprocess.TimeoutExpired:
-            return {"error": "Command timed out", "returncode": -1}
-        except Exception as e:
-            return {"error": str(e), "returncode": -1}
+        timeout = max(1, min(int(timeout or 30), 60))
+        return await run_host_shell(command, timeout)
 
     # ── Host tools for everyone: non-admins run them in their own sandbox ──
 

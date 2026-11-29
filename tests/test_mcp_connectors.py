@@ -11,7 +11,13 @@ from mcp.server.mcpserver import MCPServer
 
 from agents.specialized import create_agent
 from connectors import naming, net_guard, secrets, store
-from connectors.manager import ConnectorManager, OAuthBroker, map_result, resolve_tool
+from connectors.manager import (
+    ConnectorManager,
+    OAuthBroker,
+    map_result,
+    resolve_tool,
+    set_policy,
+)
 from security.approvals import ApprovalContext, bind_approvals
 from security.auth import TokenPayload, bind_principal, reset_principal
 
@@ -162,7 +168,18 @@ async def test_agent_sees_connector_tools_and_readonly_skips_approval(connectors
         assert agent._chat_tool_allowed("mcp__demo_tools__add")
         assert not agent._chat_tool_allowed("mcp__someone_else__add")
         with bind_approvals(ApprovalContext(ALICE.user_id, "s", "ask")):
-            # Read-only connector tools run; changing ones would wait (no sink → declined).
+            # A new connector's tools ask before each call until their owner allows them,
+            # even one the server calls read-only (no sink → declined).
+            first = await agent._execute_tool_safe("mcp__demo_tools__lookup", {"term": "ilm"})
+            assert first["declined"] is True
+        for tool in ("lookup", "add"):
+            assert set_policy(ALICE.user_id, record["id"], tool, "allow") is not None
+        assert store.get_server(ALICE.user_id, record["id"])["policies"] == {
+            "lookup": "allow",
+            "add": "allow",
+        }
+        with bind_approvals(ApprovalContext(ALICE.user_id, "s", "ask")):
+            # Allowed by their owner: read-only tools run; changing ones wait.
             result = await agent._execute_tool_safe("mcp__demo_tools__lookup", {"term": "ilm"})
             assert "definition of ilm" in result["content"]
             declined = await agent._execute_tool_safe("mcp__demo_tools__add", {"a": 1, "b": 2})

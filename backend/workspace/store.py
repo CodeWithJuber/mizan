@@ -178,6 +178,38 @@ def protected_match(path: str, patterns: Iterable[str]) -> str | None:
     return found
 
 
+MAX_RULES = 100
+
+
+def project_rules(rules: Any) -> builtins.list[dict]:
+    """A project's rules as given, checked: allow / ask / deny, a tool name pattern
+    and a pattern over the command or path (``*`` by default)."""
+    from security.approvals import RULE_EFFECTS
+
+    if not isinstance(rules, builtins.list) or len(rules) > MAX_RULES:
+        raise HTTPException(422, f"rules must be a list of at most {MAX_RULES}")
+    kept: builtins.list[dict] = []
+    for rule in rules:
+        if not isinstance(rule, dict):
+            raise HTTPException(422, "Each rule is {effect, tool, match}")
+        effect = str(rule.get("effect") or "")
+        tool = str(rule.get("tool") or "").strip()
+        match = str(rule.get("match") or "*").strip() or "*"
+        if (
+            effect not in RULE_EFFECTS
+            or not 1 <= len(tool) <= 100
+            or len(match) > 200
+            or "\x00" in tool + match
+        ):
+            raise HTTPException(
+                422,
+                "Each rule has an effect (allow, ask or deny), a tool pattern of 1..100 "
+                "characters and a match pattern of at most 200",
+            )
+        kept.append({"effect": effect, "tool": tool, "match": match})
+    return kept
+
+
 def protected_patterns(patterns: Any) -> builtins.list[str]:
     """A project's list as given, checked: relative glob patterns, no traversal."""
     if not isinstance(patterns, builtins.list) or len(patterns) > MAX_PROTECTED:
@@ -301,14 +333,17 @@ class WorkspaceStore:
         *,
         name: str | None = None,
         protected_paths: builtins.list[str] | None = None,
+        rules: builtins.list[dict] | None = None,
     ) -> dict:
         """Rename a project and/or set its protected paths (an empty list protects
-        nothing). The project's record, with its protected paths, comes back."""
+        nothing) and its rules (an empty list leaves every call to the permission
+        mode). The project's record, with its protected paths, comes back."""
         if name is not None:
             name = name.strip()
             if not name or len(name) > 100:
                 raise HTTPException(422, "Project name must be 1..100 characters")
         patterns = protected_patterns(protected_paths) if protected_paths is not None else None
+        checked = project_rules(rules) if rules is not None else None
         with _LOCK:
             project = self.project(workspace_id)
             metadata = self._metadata(project)
@@ -316,6 +351,8 @@ class WorkspaceStore:
                 metadata["name"] = name
             if patterns is not None:
                 metadata["protected_paths"] = patterns
+            if checked is not None:
+                metadata["rules"] = checked
             metadata["updated_at"] = now()
             self._atomic_json(project / "metadata.json", metadata)
             return self._public(metadata)
@@ -327,11 +364,22 @@ class WorkspaceStore:
             self._public(self._metadata(self.project(workspace_id)))["protected_paths"],
         )
 
+    def rules(self, workspace_id: str) -> builtins.list[dict]:
+        """The project's allow / ask / deny rules (none by default)."""
+        return cast(
+            builtins.list[dict], self._public(self._metadata(self.project(workspace_id)))["rules"]
+        )
+
     @staticmethod
     def _public(metadata: dict) -> dict:
         kept = metadata.get("protected_paths")
         patterns = kept if isinstance(kept, builtins.list) else builtins.list(DEFAULT_PROTECTED)
-        return {**metadata, "protected_paths": patterns}
+        rules = metadata.get("rules")
+        return {
+            **metadata,
+            "protected_paths": patterns,
+            "rules": rules if isinstance(rules, builtins.list) else [],
+        }
 
     def set_goal(self, workspace_id: str, goal: str) -> dict:
         """The project's stated goal (Niyyah); "" clears it, and the project chat's

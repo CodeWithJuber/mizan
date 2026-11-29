@@ -125,7 +125,7 @@ Areas: [agent-skills](#agent-skills) · [agents](#agents) · [artifacts](#artifa
 | GET | `/api/chat/{session_id}` | user | Newest ``limit`` messages; pass ``before=<message id>`` to page further back. ``workspace_id`` is the project the chat is bound to (null when none). |
 | PATCH | `/api/chat/{session_id}` | user | Name one of the user's chats (the chat list shows the title and searches it), or bind it to one of their projects so its messages work on that project. |
 | GET | `/api/chat/{session_id}/always` | user | What the user allowed "always" in this chat; each can be revoked. |
-| DELETE | `/api/chat/{session_id}/always/{key}` | user | Ask again before this tool (or tool action) in this chat, from now on. |
+| DELETE | `/api/chat/{session_id}/always/{key:path}` | user | Ask again before this tool (or tool action, or kind of command) in this chat, from now on. A command's key may hold a slash. |
 | GET | `/api/chat/{session_id}/run-state` | user | Chat run state |
 | POST | `/api/chat/{session_id}/stop` | user | Stop the user's active run in this chat (the Stop button). A dropped connection never does this: the run goes on and saves its answer. |
 
@@ -617,7 +617,7 @@ Areas: [agent-skills](#agent-skills) · [agents](#agents) · [artifacts](#artifa
 | POST | `/api/workspaces/preview/{cap}/{port}/{path:path}` | capability URL | Preview |
 | PUT | `/api/workspaces/preview/{cap}/{port}/{path:path}` | capability URL | Preview |
 | DELETE | `/api/workspaces/{workspace_id}` | user | Delete a whole project, its checkpoints and its sandbox session. |
-| PATCH | `/api/workspaces/{workspace_id}` | user | Rename a project, set its goal (Niyyah: each run's work is read against it) or its protected paths: a change the agent makes to one of them asks the person in every permission mode (docs/coding-workspaces.md). |
+| PATCH | `/api/workspaces/{workspace_id}` | user | Rename a project, set its goal (Niyyah: each run's work is read against it), its protected paths (a change the agent makes to one of them asks the person in every permission mode) or its rules (allow / ask / deny a tool for matching commands or paths; deny holds in every mode) (docs/coding-workspaces.md). |
 | POST | `/api/workspaces/{workspace_id}/artifact` | user | Artifact |
 | POST | `/api/workspaces/{workspace_id}/checkpoint` | user | Checkpoint |
 | GET | `/api/workspaces/{workspace_id}/checkpoints` | user | The project's checkpoints and its ForgeKit verification (stale once files change). |

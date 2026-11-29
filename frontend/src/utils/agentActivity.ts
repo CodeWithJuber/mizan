@@ -199,9 +199,17 @@ const ALLOWED_KINDS: Record<string, string> = {
   workspace_sandbox: "Sandbox",
 };
 
-/** What an "Always in this chat" grant allows, in words: "workspace_git:commit" → "Git commit". */
+/**
+ * What an "Always in this chat" grant allows, in words: "workspace_git:commit" → "Git commit";
+ * a kind of command: "workspace_run:^git commit" → "Run commands: git commit …", exact text
+ * "workspace_run:=rm *.pyc" → "Run commands: rm *.pyc".
+ */
 export function allowedLabel(key: string): string {
-  const [tool, action] = key.split(":");
+  const split = key.indexOf(":");
+  const tool = split < 0 ? key : key.slice(0, split);
+  const action = split < 0 ? "" : key.slice(split + 1);
   const name = ALLOWED_KINDS[tool] ?? toolLabel({ callId: "", name: tool, input: {}, status: "done" });
+  if (action.startsWith("^")) return `${name}: ${action.slice(1)} …`;
+  if (action.startsWith("=")) return `${name}: ${action.slice(1)}`;
   return action ? `${name} ${action}` : name;
 }

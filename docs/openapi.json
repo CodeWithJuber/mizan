@@ -2927,7 +2927,7 @@
   "/api/chat/{session_id}/always/{key}": {
    "delete": {
     "summary": "Revoke Chat Always",
-    "description": "Ask again before this tool (or tool action) in this chat, from now on.",
+    "description": "Ask again before this tool (or tool action, or kind of command) in this chat,\nfrom now on. A command's key may hold a slash.",
     "operationId": "revoke_chat_always_api_chat__session_id__always__key__delete",
     "parameters": [
      {
@@ -17525,7 +17525,7 @@
      "coding workspaces"
     ],
     "summary": "Update Workspace",
-    "description": "Rename a project, set its goal (Niyyah: each run's work is read against it) or\nits protected paths: a change the agent makes to one of them asks the person in\nevery permission mode (docs/coding-workspaces.md).",
+    "description": "Rename a project, set its goal (Niyyah: each run's work is read against it), its\nprotected paths (a change the agent makes to one of them asks the person in every\npermission mode) or its rules (allow / ask / deny a tool for matching commands or\npaths; deny holds in every mode) (docs/coding-workspaces.md).",
     "operationId": "update_workspace_api_workspaces__workspace_id__patch",
     "parameters": [
      {
@@ -25813,6 +25813,39 @@
     ],
     "title": "PlanRequest"
    },
+   "ProjectRule": {
+    "properties": {
+     "effect": {
+      "type": "string",
+      "enum": [
+       "allow",
+       "ask",
+       "deny"
+      ],
+      "title": "Effect"
+     },
+     "tool": {
+      "type": "string",
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Tool"
+     },
+     "match": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Match",
+      "default": "*"
+     }
+    },
+    "type": "object",
+    "required": [
+     "effect",
+     "tool"
+    ],
+    "title": "ProjectRule",
+    "description": "allow / ask / deny a tool (a name pattern such as ``workspace_run`` or ``mcp__*``)\nfor commands or paths matching ``match`` (``*`` crosses ``/``)."
+   },
    "PromptRequest": {
     "properties": {
      "name": {
@@ -27770,11 +27803,26 @@
        }
       ],
       "title": "Protected Paths"
+     },
+     "rules": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/ProjectRule"
+        },
+        "type": "array",
+        "maxItems": 100
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Rules"
      }
     },
     "type": "object",
     "title": "WorkspaceUpdate",
-    "description": "A new name, goal and/or the project's protected paths (an empty list protects nothing)."
+    "description": "A new name, goal, the project's protected paths (an empty list protects nothing)\nand/or its rules (an empty list leaves every call to the permission mode)."
    },
    "YaqinTagRequest": {
     "properties": {

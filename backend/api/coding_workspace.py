@@ -17,7 +17,7 @@ from security.auth import TokenPayload
 from workspace import session_client
 from workspace.context import refuse_if_busy
 from workspace.execution import capabilities, run_project
-from workspace.store import MAX_FILES, MAX_PROTECTED, WorkspaceStore
+from workspace.store import MAX_FILES, MAX_PROTECTED, MAX_RULES, WorkspaceStore
 
 router = APIRouter(prefix="/api/workspaces", tags=["coding workspaces"])
 
@@ -61,18 +61,34 @@ class CheckpointRestore(BaseModel):
     paths: list[str] | None = Field(default=None, max_length=MAX_FILES)
 
 
+class ProjectRule(BaseModel):
+    """allow / ask / deny a tool (a name pattern such as ``workspace_run`` or ``mcp__*``)
+    for commands or paths matching ``match`` (``*`` crosses ``/``)."""
+
+    effect: Literal["allow", "ask", "deny"]
+    tool: str = Field(min_length=1, max_length=100)
+    match: str = Field(default="*", min_length=1, max_length=200)
+
+
 class WorkspaceUpdate(BaseModel):
-    """A new name, goal and/or the project's protected paths (an empty list protects nothing)."""
+    """A new name, goal, the project's protected paths (an empty list protects nothing)
+    and/or its rules (an empty list leaves every call to the permission mode)."""
 
     name: str | None = Field(default=None, min_length=1, max_length=100)
     # Niyyah: what the project is for; "" clears it (the chat's first request is the goal).
     goal: str | None = Field(default=None, max_length=1000)
     protected_paths: list[str] | None = Field(default=None, max_length=MAX_PROTECTED)
+    rules: list[ProjectRule] | None = Field(default=None, max_length=MAX_RULES)
 
     @model_validator(mode="after")
     def one_change(self) -> WorkspaceUpdate:
-        if self.name is None and self.protected_paths is None and self.goal is None:
-            raise ValueError("Send a name, a goal or protected_paths")
+        if (
+            self.name is None
+            and self.protected_paths is None
+            and self.goal is None
+            and self.rules is None
+        ):
+            raise ValueError("Send a name, a goal, protected_paths or rules")
         return self
 
 
@@ -151,14 +167,18 @@ def create_workspace(body: WorkspaceCreate, user: TokenPayload = Depends(require
 def update_workspace(
     workspace_id: str, body: WorkspaceUpdate, user: TokenPayload = Depends(require_editor)
 ) -> dict:
-    """Rename a project, set its goal (Niyyah: each run's work is read against it) or
-    its protected paths: a change the agent makes to one of them asks the person in
-    every permission mode (docs/coding-workspaces.md)."""
+    """Rename a project, set its goal (Niyyah: each run's work is read against it), its
+    protected paths (a change the agent makes to one of them asks the person in every
+    permission mode) or its rules (allow / ask / deny a tool for matching commands or
+    paths; deny holds in every mode) (docs/coding-workspaces.md)."""
     store = WorkspaceStore(user.user_id)
     metadata: dict = {}
-    if body.name is not None or body.protected_paths is not None:
+    if body.name is not None or body.protected_paths is not None or body.rules is not None:
         metadata = store.update_project(
-            workspace_id, name=body.name, protected_paths=body.protected_paths
+            workspace_id,
+            name=body.name,
+            protected_paths=body.protected_paths,
+            rules=[rule.model_dump() for rule in body.rules] if body.rules is not None else None,
         )
     if body.goal is not None:
         metadata = store.set_goal(workspace_id, body.goal)

@@ -109,7 +109,7 @@ Then open `http://localhost:3100` for the web app. The API is on `http://localho
 - **Tathabbut, Hifz, Muhasaba** ([docs/automatic-learning.md](docs/automatic-learning.md)): independent cross-checks, reuse of checked programs, and a daily re-check of unverified answers.
 
 **Safety and trust**
-- **Approvals** ([docs/agentic-coding.md](docs/agentic-coding.md)): per-chat modes `auto`, `auto_edits`, `ask` and `plan`. Unattended runs hold their actions for the owner (see the [approval lifecycle](docs/diagrams/approval.html)).
+- **Approvals** ([docs/agentic-coding.md](docs/agentic-coding.md)): per-chat modes `auto`, `auto_edits`, `ask` and `plan`, a hard floor of catastrophic commands refused in every mode, "Always" scoped to a kind of command, and per-project allow/ask/deny rules ([docs/coding-workspaces.md](docs/coding-workspaces.md#rules)). Unattended runs hold their actions for the owner (see the [approval lifecycle](docs/diagrams/approval.html)).
 - **Amanah** ([docs/amanah.md](docs/amanah.md)): prompt-injection containment, learned from licensed datasets.
 - **Hudud** ([docs/hudud.md](docs/hudud.md)): a guard on what programs MIZAN runs may write.
 - **Sakk** ([docs/sakk.md](docs/sakk.md)): hash-chained receipts and Ed25519-signed checkpoints, with a public reliability page.
