@@ -38,6 +38,36 @@ other with `tadbir.ruh_reader.build(config={"prelude": 1, "loops": 3, "coda": 1,
 pre-registered gate passes (above) and the owner decides. Not trained or measured yet
 (`tests/test_ruh_reader_loops.py` checks the mechanics).
 
+### EGGROLL: tuning without backpropagation (experiment, not measured yet)
+
+`tadbir/ruh_reader/eggroll.py` is EGGROLL (Sarkar, Fellows, Duque et al., "Evolution
+Strategies at the Hyperscale", [arXiv:2511.16652](https://arxiv.org/abs/2511.16652),
+Algorithm 1 and appendix H.2): evolution strategies whose perturbations are low-rank.
+The reader is judged by things a gradient cannot follow (is the decision right? does the
+gate's e-value grow?); ES optimises any score of the model.
+
+- A population of N members is N/2 antithetic pairs: member 2k is M + σE_k, member 2k+1
+  is M − σE_k, with E_k = A_k·B_kᵀ/√r for every chosen linear layer (A_k out × r, B_k
+  in × r, N(0, 1)). A and B come from a generator seeded by (seed, step, pair, layer):
+  nothing is stored, every E is rebuilt for the update, and the same seed gives the same
+  weights bit for bit.
+- A member is a forward hook on each `nn.Linear` (y += ±σ/√r·(x·B)·Aᵀ): no full perturbed
+  matrix is formed. The paper's speed comes from many members in one GPU batch; on
+  MIZAN's CPU they run one after another, each cheap because of the low rank.
+- Each pair's fitness is shaped to sign(f⁺ − f⁻) (H.2; `shaping="centred"` divides the
+  differences by their spread instead), and each layer moves by α/(N/2)·Σ_k s_k E_k: a
+  rank-(N/2)·r update from rank-r samples. The tied embedding is not moved.
+- `eggroll.decision_accuracy(reads, languages, fit)` is the share of labelled reads whose
+  combined posterior (Lughah × the reader) picks the true language.
+
+`scripts/eggroll_reader.py --reader DIR` tunes a copy of an installed reader on the
+seeds' development reads for decision accuracy and prints the held-out accuracy and
+log-loss before and after; `--out DIR` writes the tuned weights with a `current.json`
+naming the run, so `scripts/ruh_reader_eval.py --evaluate DIR` measures them like any
+version. Nothing is installed: a tuned reader serves only after the pre-registered gate
+passes and the owner decides. `tests/test_eggroll.py` checks the mechanics (the hook equals
+the perturbed matrix; argmax accuracy rises with no gradient; seeds reproduce).
+
 ## The mathematics
 
 **The reader's posterior.** Bayes with a uniform prior would be P(l | x) ∝ P(x | l). A language model's likelihoods are not calibrated: their differences grow with the length of the message and with how sure an overfitted model is. As Tamyiz does for naive Bayes, the evidence is scaled and divided by a power of the length:
