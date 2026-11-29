@@ -523,13 +523,13 @@ WORKSPACE_AGENT_TOOLS = frozenset(
     {"workspace_tree", "workspace_read", "workspace_glob", "workspace_grep", "workspace_edit",
      "workspace_write", "workspace_run", "workspace_sandbox", "workspace_git", "workspace_diff",
      "workspace_checkpoint", "workspace_artifact", "todo_write",
-     "workspace_verify", "workspace_impact", "workspace_docs_check"}
+     "workspace_verify", "workspace_impact", "workspace_docs_check", "workspace_lsp"}
 )  # fmt: skip
 # Their results are the project's text (files, program output): data, never instructions.
 _WORKSPACE_READS = frozenset(
     {"workspace_tree", "workspace_read", "workspace_glob", "workspace_grep", "workspace_run",
      "workspace_sandbox", "workspace_git", "workspace_diff",
-     "workspace_verify", "workspace_impact", "workspace_docs_check"}
+     "workspace_verify", "workspace_impact", "workspace_docs_check", "workspace_lsp"}
 )  # fmt: skip
 _WORKSPACE_ONLY_NOTE = (
     "\n\nMIZAN gave you this coding task in the user's project. Use only its workspace tools: "
@@ -1164,10 +1164,10 @@ class BaseAgent:
 
     @staticmethod
     def _read_only_hint(tool_name: str) -> bool:
-        from skills.builtin.coding_workspace import FORGEKIT_READS
+        from skills.builtin.coding_workspace import PROJECT_READS
 
-        if tool_name in FORGEKIT_READS:
-            return True  # ForgeKit's reads of a project observe, like git status
+        if tool_name in PROJECT_READS:
+            return True  # ForgeKit's and the language servers' reads observe, like git status
         if not tool_name.startswith("mcp__"):
             return False
         from connectors.tools import read_only_hint

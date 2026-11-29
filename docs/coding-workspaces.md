@@ -179,6 +179,37 @@ verified carries `verification: {verdict, passed, checked_at}`. Records follow
 the checkpoint limit (the newest 30 trees). A verification is bound to the
 project's files, not to its installed dependencies.
 
+**Language servers in the sandbox.** The runtime image also carries pyright
+(Python) and TypeScript 7, whose own `tsc --lsp` answers for TypeScript and
+JavaScript (exact versions in `docker/Dockerfile.workspace-runtime`, which runs
+`pyright --version` and `tsc --version`), and `/lsp_client.py`
+(`backend/workspace/lsp_client.py`, standard library only). `workspace_lsp` runs
+that client by the image's paths, like ForgeKit: in the live session when one runs
+(TypeScript then reads the project's installed packages), otherwise in a one-shot
+job that copies nothing back. The client starts the server for the file's
+language over stdio, opens the one file, asks one question and prints the answer
+after a fresh random mark:
+
+| `action` | Returns |
+|---|---|
+| `diagnostics` (default) | `diagnostics`: each error or warning with its line, character, severity, message and code |
+| `definition`, `references` | `locations`: each `path` (relative to the project), line and character, for the name at `line`/`character` (1-based) |
+| `hover` | `hover`: the server's text for the name there |
+
+Only Python, TypeScript and JavaScript files inside the project are asked about
+(`backend/workspace/lsp.py`: no absolute path or traversal). The servers read the
+project's own `pyrightconfig.json`/`tsconfig.json` and run none of its code, so the
+tool is a read, never asked about. That holds although a session puts the project's
+directories first on `PATH` and its user site-packages in `PYTHONUSERBASE`: the client
+runs isolated (`python3 -I`), starts each server with the image's own `node` by path on
+its package's entry file, and gives the servers an environment whose `PATH` names no
+directory, so pyright's search for a Python interpreter (which would run in the project's
+directory) finds none; it is given the image's and the project's site-packages as
+directories instead. `tests/test_workspace_lsp.py` plants a `python3`, a `node`, a
+`json.py`, a `.pth` file and `NODE_OPTIONS` in a project and checks none runs (where the
+servers are installed). A runtime built before it answers that the runner needs
+upgrading.
+
 After rebuilding the runtime image, verify a real chart run and artifact export:
 
 ```sh
