@@ -17,6 +17,27 @@ A larger model of the same family, the **Ruh speaker** (about 125M parameters, t
 - **Decoding:** each layer's keys and values are kept (KV cache), so a further byte costs one position (`net.generate`; checked equal to a full forward pass in the tests).
 - **int8:** `torch.ao.quantization.quantize_dynamic` on every linear layer (`net.quantized`).
 
+### A looped variant (experiment, not trained or gated)
+
+After Thinking Machines' Inkling 2 (a recurrent middle of shared-weight layers run three
+times, [model card](https://huggingface.co/thinkingmachines/Inkling-2-Mini)), the reader
+can be built looped: `net.Config(prelude=p, loops=n, coda=c, message_rank=r)` runs the
+first `p` blocks once, the middle `layers − p − c` blocks `n` times with the same weights,
+and the last `c` once (`Reader.visits()` passes per token). Between passes a cross-pass
+message `(1 − f)·x + g·m` (`net.Message`: m is the previous pass through a rank-`r`
+bottleneck, f a forget gate, g an input gate, per position) carries the earlier pass in;
+it starts as a no-op (write weights zero, forget bias −4), so training begins from a plain
+loop. Each pass keeps its own KV cache, so cached decoding equals the full pass. More
+compute per byte for the same stored weights: e.g. 4 blocks as `prelude=1, loops=3,
+coda=1` make 8 passes and add only the message's parameters.
+
+The defaults (`loops=1`, no prelude, coda or message) are the plain reader, bit for bit,
+so every gated version is unchanged. A looped reader is trained and judged like any
+other with `tadbir.ruh_reader.build(config={"prelude": 1, "loops": 3, "coda": 1,
+"message_rank": 32})`, which never installs it; it may serve only after the same
+pre-registered gate passes (above) and the owner decides. Not trained or measured yet
+(`tests/test_ruh_reader_loops.py` checks the mechanics).
+
 ## The mathematics
 
 **The reader's posterior.** Bayes with a uniform prior would be P(l | x) ∝ P(x | l). A language model's likelihoods are not calibrated: their differences grow with the length of the message and with how sure an overfitted model is. As Tamyiz does for naive Bayes, the evidence is scaled and divided by a power of the length:
