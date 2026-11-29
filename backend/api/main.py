@@ -1747,6 +1747,15 @@ async def set_default_agent(
     return DefaultAgent(agent_id=await _default_agent_id(user.user_id))
 
 
+@app.get("/api/agents/starters")
+async def agent_starters(user: TokenPayload = Depends(require_auth)):
+    """Starter agents by kind of work, each a mizan-agent/1 export to make yours with
+    POST /api/agents/import (agents/starters.py)."""
+    from agents.starters import starters
+
+    return {"starters": starters()}
+
+
 class AgentImport(BaseModel):
     format: Literal["mizan-agent/1"]
     agent: AgentExportBody

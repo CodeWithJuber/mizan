@@ -52,6 +52,7 @@ in the server's memory.
 | `GET /api/agents/{id}/export` | `{"format": "mizan-agent/1", "agent": {name, type, provider, model, system_prompt, settings}}`: no keys, no memory, no record. |
 | `POST /api/agents/import` | That JSON, made again as your own agent. |
 | `GET` / `PUT /api/agents/default` | `{agent_id}`: your default agent (`null`: Khalifah). |
+| `GET /api/agents/starters` | Starter agents by kind of work, each with the body `POST /api/agents/import` takes. |
 
 ## Settings
 
@@ -148,6 +149,21 @@ step budget changes, whatever the stage (`tests/test_martaba.py` holds this).
 
 With none chosen, or when the chosen agent was deleted or is no longer theirs, Khalifah
 answers.
+
+## Starter agents
+
+Agents → **From a starter** offers five plain starting points (`agents/starters.py`):
+Researcher, Writer, Support triage, Operations and Coder. Each is a `mizan-agent/1` export
+made yours through the same import as any exported agent (Amanah reads the persona
+first), then changed like any agent of yours. Each begins careful: the coder edits its
+project and asks before anything else (`auto_edits`); the others ask before every change
+(`ask`); none starts in `auto`.
+
+The agent's settings show **Before you give this agent more access**, a short checklist:
+what it may do without asking and which tools it has, only the connectors it needs, no
+secrets or other people's data in its instructions, small low-risk tasks first in Plan or
+Ask mode with its run records read (Settings → Oversight), and a person's approval kept
+for anything that sends, pays, deletes or publishes.
 
 ## Providers: xAI (Grok) and Meta (Muse Spark)
 

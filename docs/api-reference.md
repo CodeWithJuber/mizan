@@ -4,7 +4,7 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-361 routes in 67 areas.
+362 routes in 67 areas.
 
 Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [yaqin](#yaqin)
 
@@ -48,6 +48,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | GET | `/api/agents/default` | user | Your default agent: it answers your chats that name none, your Telegram, email and WhatsApp messages and your watchers' tasks (None: Khalifah). |
 | PUT | `/api/agents/default` | user | Choose your default agent (one you may use); null goes back to Khalifah. |
 | POST | `/api/agents/import` | user | An agent exported with GET /api/agents/{id}/export, made again as yours. Its persona is read by Amanah first: one that tries to override MIZAN's rules, hide something from the user or send their data away is refused. |
+| GET | `/api/agents/starters` | user | Starter agents by kind of work, each a mizan-agent/1 export to make yours with POST /api/agents/import (agents/starters.py). |
 | DELETE | `/api/agents/{agent_id}` | user | Delete an agent you own (administrators: any); its saved profile goes too. |
 | GET | `/api/agents/{agent_id}` | user | One agent you may use, with its settings and the tools its model is offered. |
 | PUT | `/api/agents/{agent_id}` | user | Change an agent's name, model, persona or settings (each setting merged on its own; null resets it). Its record (tasks, success, Nafs) is kept. |

@@ -729,3 +729,15 @@ def test_each_agent_shows_its_trust_stage_and_the_learning_view_its_ladder(api):
     assert ladder["web_search"]["default"] == "majlis" and ladder["web_search"]["report_only"]
     assert body["lessons"]["lessons"] == 0 and body["earned_skills"]["threshold"] == 3
     assert body["replay"]["thresholds"] == {"read": 0.804, "write": 0.9533}
+
+
+def test_a_starter_agent_is_listed_and_made_yours_by_the_import(api):
+    listed = api.client.get("/api/agents/starters", headers=api.alice)
+    assert listed.status_code == 200, listed.text
+    coding = next(s for s in listed.json()["starters"] if s["id"] == "coding")
+    made = api.client.post("/api/agents/import", headers=api.alice, json=coding["import"])
+    assert made.status_code == 200, made.text
+    body = made.json()
+    assert body["owner_id"] == api.alice_id and body["shared"] is False
+    assert body["settings"]["permission_mode"] == "auto_edits"
+    assert api.client.get("/api/agents/starters").status_code == 401  # signed in only

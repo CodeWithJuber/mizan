@@ -33,6 +33,7 @@ import {
 import { PERMISSION_LABELS } from "./PermissionModeSwitch";
 import { AgentAvatar } from "./AgentCard";
 import { addToast } from "./Toast";
+import { AccessChecklist } from "./StarterAgents";
 
 interface AgentModalProps {
   editingAgent: Agent | null;
@@ -598,6 +599,8 @@ export function AgentModal({
                   {tools.length > 0 && shownTools.length === 0 && <p className={hint}>No tool matches.</p>}
                 </div>
               </section>
+
+              <AccessChecklist />
 
               <section aria-labelledby="agent-connectors-heading">
                 <h4 id="agent-connectors-heading" className={fieldLabel}>Connectors</h4>
