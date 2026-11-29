@@ -15,6 +15,7 @@ protected paths, Satr, Sakk receipts and Iqtisad's spending limits.
 | Audit | Sakk | Every tool call, decision, pause and resume is a signed receipt ([sakk](sakk.md)) |
 | Audit replay | Katib, `security/katib.py` | Every step of a run, kept for its person to replay and judge sound or flawed |
 | Kill switch | Waqf, `security/waqf.py` | Pause everything, a person, an agent or unattended runs; a circuit breaker pulls it |
+| Standup | `agents/standup.py` | Every run of a person's agents live: needs you, blocked, waiting, working, stalled, done, sub-agents under their callers |
 | Escalation | `security/escalation.py` | A person hands one held action, run or chat to an administrator, who answers once and may deny, never allow |
 
 ## Waqf: the kill switch
@@ -165,3 +166,28 @@ administrator** (`GET /api/escalations`) and closes it (`POST /api/escalations/{
 Cases live in `$MIZAN_DATA_DIR/escalations.db`, each with the chat it is about, so erasing
 the chat (Mahw) erases them, including cases about its runs and held actions. Answered and
 closed cases are pruned after 90 days, every day.
+
+## Standup: every agent live
+
+Agents → **Standup** shows each run of your agents while it works, like a team's
+standup: what it is doing now (the tool in progress and what it is about: a file's name,
+a command's first word, a site's host), for how long, how many tools it ran and how many
+failed, the tokens it used, and the sub-agents it called under it (`GET /api/standup`,
+`agents/standup.py`). Its status comes from rules over what MIZAN already knows, never
+from a model, so watching costs no tokens:
+
+| Status | When |
+|---|---|
+| needs you | An approval or a question waits in its chat |
+| blocked | Paused (Waqf), or the same failure came back three times in the last minute (Tawbah) |
+| waiting | It called a sub-agent (`subtask`, `delegate_task`) that still works |
+| working | A tool is in progress, or it made progress in the last two minutes |
+| stalled | Running, but no progress for two minutes or more |
+| done | Ended (complete, failed, stopped); kept on the page for five minutes |
+
+Below the live runs are your runs of the last 12 hours from their records (Katib), each
+replayable. Nothing is written to disk by the standup; evaluation runs are not shown.
+Administrators see everyone's live runs (`GET /api/admin/standup`) as status, agent,
+tool name, timings and counts, with the person's name, never their words: no request,
+no chat, nothing a tool call was about.
+

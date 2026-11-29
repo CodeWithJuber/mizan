@@ -570,6 +570,30 @@ async function connectorsApi(req, res, url) {
 // The person's saved choices (learning, training, reply preferences).
 const preferences = new Map();
 
+// Standup: one run per status, a sub-agent under its caller; the admin view has no words.
+function standup(own) {
+  const now = Date.now() / 1000;
+  const run = (id, agent, status, extra = {}) => ({
+    id, parent: null, agent, agent_id: agent.toLowerCase(), status, outcome: null, started: now - 300,
+    seconds: 300, quiet_seconds: 4, tools: 6, errors: 0, tokens: { input: 5200, output: 640 }, doing: null,
+    ...(own ? { session: `chat-${id}`, request: `Request ${id}`, record: null, paused: null } : { owner: "u1", owner_name: "tester" }),
+    ...extra,
+  });
+  const live = [
+    run("r1", "Coder", "needs_you", { doing: { tool: "bash", seconds: 42, ...(own ? { about: "npm" } : {}) }, ...(own ? { request: "Deploy the landing page" } : {}) }),
+    run("r2", "Lead", "waiting", { doing: { tool: "subtask", seconds: 30, ...(own ? { about: "read the changelog" } : {}) } }),
+    run("r3", "Explorer", "working", { parent: "r2", doing: { tool: "workspace_read", seconds: 2, ...(own ? { about: "CHANGELOG.md" } : {}) } }),
+    run("r4", "Researcher", "stalled", { quiet_seconds: 190 }),
+    run("r5", "Writer", "done", { outcome: "complete", seconds: 75 }),
+  ];
+  const counts = {};
+  for (const item of live) counts[item.status] = (counts[item.status] || 0) + 1;
+  const recent = own
+    ? [{ id: "a".repeat(32), session: "chat-old", agent: "coder", request: "Fix the login test", started: now - 7200, status: "complete", steps: 7, verdict: null, note: null }]
+    : undefined;
+  return { now, live, counts, ...(recent ? { recent } : {}) };
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
   const path = url.pathname;
@@ -600,6 +624,7 @@ const server = http.createServer(async (req, res) => {
     resetConnectors();
     return json(res, 200, { ok: true });
   }
+  if (path === "/api/standup" || path === "/api/admin/standup") return json(res, 200, standup(path === "/api/standup"));
   if (path === "/api/memory/list") return json(res, 200, { results: [] });
   if (path === "/api/chat/preferences") return json(res, 200, { preferences: [...preferences.values()] });
   if (path === "/api/tadrib/lessons") return json(res, 200, { lessons: [], total: 0, limit: 20, offset: 0 });

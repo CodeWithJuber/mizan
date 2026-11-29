@@ -1,0 +1,40 @@
+import { expect, test, type Page } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
+
+// Standup against the mock API: one tile per run status, a sub-agent under its caller,
+// "Answer in the chat" for the run that needs you, recent runs, and the admin view.
+
+async function signIn(page: Page) {
+  await page.routeWebSocket(/\/ws\//, (ws) => ws.send(JSON.stringify({ type: "connected", message: "MIZAN", agents: 2 })));
+  await page.goto("/login");
+  await page.getByLabel("Username").fill("tester");
+  await page.getByLabel("Password", { exact: true }).fill("secret");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page).not.toHaveURL(/\/login/);
+  await page.evaluate(() => localStorage.setItem("mizan_setup_complete", "1"));
+}
+
+test("the standup shows each run's status, its sub-agents and what needs you", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/agents/standup");
+  await expect(page.getByRole("heading", { name: "Standup", level: 1 })).toBeVisible();
+  const now = page.getByRole("region", { name: "Now" });
+  await expect(now.getByText("Deploy the landing page")).toBeVisible();
+  await expect(now.getByText("Needs you")).toBeVisible();
+  const answer = now.getByRole("link", { name: "Answer in the chat" });
+  await expect(answer).toHaveAttribute("href", "/chat/chat-r1");
+  await expect(now.getByText("Waiting on a sub-agent")).toBeVisible();
+  const subs = now.getByRole("list", { name: "Sub-agents of Lead" });
+  await expect(subs.getByText("Explorer")).toBeVisible();
+  await expect(subs.getByText("CHANGELOG.md", { exact: false })).toBeVisible();
+  await expect(now.getByText(/No progress for/)).toBeVisible();
+  await expect(page.getByText(/1 needs you · .*1 stalled/).first()).toBeVisible();
+  await expect(page.getByRole("region", { name: "Earlier today (12 hours)" }).getByText("Fix the login test")).toBeVisible();
+
+  const everyone = page.getByRole("region", { name: "Everyone (administrators)" });
+  await expect(everyone.getByText("for tester").first()).toBeVisible();
+  await expect(everyone.getByText("Deploy the landing page")).toHaveCount(0); // no words
+
+  const scan = await new AxeBuilder({ page }).include("main").analyze();
+  expect(scan.violations.filter((v) => v.impact === "critical" || v.impact === "serious")).toEqual([]);
+});

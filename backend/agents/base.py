@@ -2250,6 +2250,7 @@ class BaseAgent:
                 str(getattr(llm_response, "model", "") or ""),
                 dict(getattr(llm_response, "usage", None) or {}),
             )
+            from agents import standup
             from core import telemetry
 
             telemetry.model_call(
@@ -2258,6 +2259,7 @@ class BaseAgent:
                 dict(getattr(llm_response, "usage", None) or {}),
                 latency_ms,
             )
+            standup.model_used(dict(getattr(llm_response, "usage", None) or {}))
         except Exception:
             pass
 
@@ -2990,6 +2992,9 @@ class BaseAgent:
         loops = getattr(self, "_tawbah_loops", None)
         if isinstance(loops, list) and len(loops) < 20:
             loops.append(dict(diagnosis))
+        from agents import standup
+
+        standup.looped()
 
     async def _execute_tool_safe(self, tool_name: str, params: dict) -> Any:
         """Execute a tool through every check, then write its Sakk receipt.
@@ -3006,6 +3011,9 @@ class BaseAgent:
 
         result: Any = {"error": "raised"}
         started = time.perf_counter()
+        from agents import standup
+
+        doing = standup.tool_started(tool_name, params)
         try:
             from security import waqf
 
@@ -3027,6 +3035,11 @@ class BaseAgent:
 
             # OpenTelemetry: every call, with its real duration (no input or result).
             telemetry.tool_call(tool_name, _outcome(result), (time.perf_counter() - started) * 1000)
+            standup.tool_finished(
+                doing,
+                _outcome(result),
+                str(result.get("error") or "") if isinstance(result, dict) else "",
+            )
             if not _evaluation_only.get() and not _language_only.get():
                 from security import sakk
                 from tadbir import athar, tabayyun
@@ -4009,6 +4022,20 @@ Match the requested depth and self-correct errors."""
                 self.name, agent_key, str((context or {}).get("session_id") or ""), str(task)
             )
         )
+        from agents import standup
+
+        if not _evaluation_only.get():
+            # Standup: the person sees this run live (a sub-agent's under its caller's).
+            keeping.enter_context(
+                standup.running(
+                    current_user_id() or "",
+                    str((context or {}).get("session_id") or ""),
+                    self.name,
+                    agent_key,
+                    str(task),
+                    record=str((recorded or {}).get("id") or ""),
+                )
+            )
         try:
             result: dict = await run._execute_run(
                 task,
@@ -4034,6 +4061,7 @@ Match the requested depth and self-correct errors."""
         finally:
             katib.finish(recorded, said, status)
             telemetry.ended(span, status)
+            standup.ended(status)
             keeping.close()
             settle_reviews(reviews, answer)
             base._finish_run(run)

@@ -3900,6 +3900,36 @@ async def judge_run(run_id: str, body: RunVerdict, user: TokenPayload = Depends(
     return judged
 
 
+@app.get("/api/standup")
+async def my_standup(user: TokenPayload = Depends(require_auth)):
+    """Standup: your agents' runs live (needs you, blocked, waiting, working, stalled,
+    done; sub-agents under their callers) and your runs of the last 12 hours."""
+    from agents import standup
+    from security import katib
+
+    live = standup.view(user.user_id)
+    shown = {run["record"] for run in live if run.get("record")}
+    since = time.time() - 12 * 3600
+    recent = [
+        run
+        for run in await asyncio.to_thread(katib.runs, user.user_id, limit=100)
+        if float(run.get("started") or 0) >= since and run["id"] not in shown
+    ]
+    return {"now": time.time(), "live": live, "counts": standup.counts(live), "recent": recent}
+
+
+@app.get("/api/admin/standup")
+async def everyone_standup(user: TokenPayload = Depends(require_auth)):
+    """Everyone's live runs: status, agent and tool names only, never their words
+    (administrators)."""
+    from agents import standup
+
+    _require_admin(user)
+    names = {str(person["id"]): str(person.get("username") or "") for person in auth.list_users()}
+    live = [{**run, "owner_name": names.get(run["owner"], "")} for run in standup.view(None)]
+    return {"now": time.time(), "live": live, "counts": standup.counts(live)}
+
+
 async def _reviewable_owners() -> list[str]:
     """People who let an administrator review a sample of their runs (review: on)."""
     owners = []

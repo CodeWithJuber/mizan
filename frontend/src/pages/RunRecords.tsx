@@ -12,7 +12,7 @@ import { addToast } from "../components/Toast";
 import { config } from "../config";
 import { authFetch } from "../utils/authFetch";
 
-interface RunRow {
+export interface RunRow {
   id: string;
   session: string;
   agent: string;
@@ -114,7 +114,7 @@ function RunReplay({ id, owner, onJudged }: { id: string; owner?: string; onJudg
   );
 }
 
-function RunList({ rows, owner, onJudged }: { rows: RunRow[]; owner?: boolean; onJudged: () => void }) {
+export function RunList({ rows, owner, onJudged }: { rows: RunRow[]; owner?: boolean; onJudged: () => void }) {
   const [open, setOpen] = useState<string | null>(null);
   if (!rows.length) return <p className="text-sm text-muted-foreground">No runs here.</p>;
   return (

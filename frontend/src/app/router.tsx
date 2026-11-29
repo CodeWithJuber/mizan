@@ -26,6 +26,7 @@ const CodePage = lazy(() => import("../pages/code/CodePage"));
 const AgentsPage = lazy(() => import("../pages/AgentsPage"));
 const OversightPage = lazy(() => import("../pages/OversightPage"));
 const MajlisPage = lazy(() => import("../pages/MajlisPage"));
+const StandupPage = lazy(() => import("../pages/StandupPage"));
 const MemoryPage = lazy(() => import("../pages/MemoryPage"));
 const KnowledgePage = lazy(() => import("../pages/KnowledgePage"));
 const NotebookPage = lazy(() => import("../pages/NotebookPage"));
@@ -140,9 +141,10 @@ export const router = createBrowserRouter([
       { path: "code/:projectId?", element: <CodePage /> },
       {
         path: "agents",
-        element: <SectionLayout title="Agents" tabs={[{ to: "/agents", label: "Your agents", end: true }, { to: "/agents/majlis", label: "Majlis" }]} />,
+        element: <SectionLayout title="Agents" tabs={[{ to: "/agents", label: "Your agents", end: true }, { to: "/agents/standup", label: "Standup" }, { to: "/agents/majlis", label: "Majlis" }]} />,
         children: [
           { index: true, element: <AgentsPage /> },
+          { path: "standup", ...page(<StandupPage />) },
           { path: "majlis", ...page(<WithApi page={MajlisPage} />) },
         ],
       },
