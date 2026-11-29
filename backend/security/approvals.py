@@ -50,6 +50,8 @@ READ_ONLY_TOOLS = frozenset(
         "query_knowledge",
         "disambiguate_sense",
         "compact_context",
+        # A tool result of this run, read again whole (agents/harness.py offload).
+        "read_result",
         "todo_write",
         # 'Azm: writes only MIZAN's own record of what the person decided.
         "record_decision",

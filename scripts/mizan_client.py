@@ -109,6 +109,9 @@ def chat(text: str, session: str | None, mode: str | None, images: list[str]) ->
                 data = json.loads(line[6:])
                 if event == "chat_stream":
                     print(data.get("chunk", ""), end="", flush=True)
+                elif event == "chat_retract":
+                    # A terminal cannot unprint: say the draft above was withdrawn.
+                    print(f"\n[the last {data.get('characters', 0)} characters were withdrawn]")
                 elif event in {"chat_complete", "error"}:
                     print()
                     closing = {

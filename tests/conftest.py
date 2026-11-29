@@ -44,6 +44,11 @@ def isolated_provider_mode(monkeypatch):
     monkeypatch.setenv("MIZAN_EPISODIC", "off")  # nor keep episodes of what people said
     monkeypatch.setenv("MIZAN_REPLAY", "off")  # nor answer from a replayed trace
     monkeypatch.setenv("MIZAN_WARA", "off")  # nor ask PyPI/npm/OSV about installs (test_wara)
+    # The harness nudges (agents/harness.py) that add model turns or change what a call
+    # asks for: scripted models in other suites answer a fixed sequence. test_harness.py,
+    # TestPreCompletion and the sandwich tests turn them on.
+    monkeypatch.setenv("MIZAN_PRECOMPLETION", "off")
+    monkeypatch.setenv("MIZAN_EFFORT_SANDWICH", "off")
 
 
 @pytest.fixture

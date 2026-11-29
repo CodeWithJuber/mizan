@@ -19,7 +19,16 @@ groups (`backend/runtime_settings.py`) are:
   `off`, [tabayyun.md](tabayyun.md)), tool calls per minute
   (`MIZAN_TOOL_CALLS_PER_MINUTE`, 120) and chat messages per minute
   (`MIZAN_CHAT_PER_MINUTE`, 60). Each agent's own settings win for its runs
-  ([personal-agents.md](personal-agents.md))
+  ([personal-agents.md](personal-agents.md)). The agent loop's harness nudges,
+  each `on` by default and each a note for the model, never a block
+  ([harness.md](harness.md)): a checklist turn before the final answer of a run that
+  changed something (`MIZAN_PRECOMPLETION`), a note on the 4th, 8th, … edit of one file
+  (`MIZAN_EDIT_LOOP`), budget warnings at 50/75/90% (`MIZAN_BUDGET_WARNINGS`), one
+  effort step more for planning and verification on Claude models
+  (`MIZAN_EFFORT_SANDWICH`), build and verify guidance for project runs
+  (`MIZAN_BUILD_VERIFY`), the project's context at the start of a project run
+  (`MIZAN_LOCAL_CONTEXT`), diagnostics after an edit (`MIZAN_EDIT_DIAGNOSTICS`) and
+  shortened tool results kept whole for `read_result` (`MIZAN_RESULT_OFFLOAD`)
 - API keys: Anthropic, OpenRouter, OpenAI, xAI (Grok, `XAI_API_KEY`), Meta (Muse
   Spark, `META_API_KEY`), Google (Gemini, `GEMINI_API_KEY`), the hybrid base model,
   Hugging Face, ARC

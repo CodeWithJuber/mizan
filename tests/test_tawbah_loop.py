@@ -172,3 +172,78 @@ def test_wazn_names_the_next_stronger_model(monkeypatch):
     assert wazn.stronger("not-listed") is None  # Wazn does not route this model
     monkeypatch.setenv("MIZAN_LISAN_MODELS", "")
     assert wazn.stronger("a") is None
+
+
+# ── The same file edited again and again (ForgeKit's LoopDetection, N = 4) ──
+
+
+def test_every_fourth_edit_of_one_file_says_reconsider_the_approach():
+    from core.tawbah import EDIT_LOOP_K
+
+    loop = TawbahLoop()
+    assert EDIT_LOOP_K == 4
+    edited = {"path": "src/app.py", "diff": "+x"}
+    spellings = ["src/app.py", "./src/app.py", "src//app.py", "/src/app.py"]
+    notes = [loop.observe_edit("workspace_edit", {"path": p}, {"diff": "+x"}) for p in spellings]
+    assert notes[:3] == [None, None, None]
+    assert notes[3] == (
+        "You have edited src/app.py 4 times in this run. Consider reconsidering your approach: "
+        "re-read the error and the request, and change approach rather than make another small "
+        "variation."
+    )
+    assert loop.observe_edit("workspace_write", {}, edited) is None  # the 5th, by its result
+    assert (
+        loop.observe_edit(
+            "workspace_edit", {}, {"error": "old_string not found", "path": "src/app.py"}
+        )
+        is None
+    )
+    for _ in range(2):
+        assert loop.observe_edit("workspace_edit", {"path": "src/app.py"}, {"ok": True}) is None
+    eighth = loop.observe_edit("workspace_edit", {"path": "src/app.py"}, {"ok": True})
+    assert eighth is not None and "8 times" in eighth
+    assert loop.observe_edit("workspace_read", {"path": "src/app.py"}, {"content": ""}) is None
+    assert loop.observe_edit("workspace_edit", {"path": "other.py"}, {"ok": True}) is None
+    noted = loop.edit_note({"diff": "+x"}, eighth)
+    assert noted == {"diff": "+x", "edit_loop": eighth}
+
+
+async def test_the_fourth_edit_result_carries_the_note_and_nothing_is_blocked(monkeypatch):
+    monkeypatch.setenv("MIZAN_EDIT_LOOP", "on")
+    monkeypatch.setenv("MIZAN_EDIT_DIAGNOSTICS", "off")
+    monkeypatch.setenv("MIZAN_PRECOMPLETION", "off")
+
+    def edit(n):
+        return LLMResponse(
+            content=[
+                ContentBlock(
+                    type="tool_use", id=f"e{n}", name="workspace_edit", input={"path": "a.js"}
+                )
+            ],
+            stop_reason="tool_use",
+        )
+
+    agent = agent_with([edit(1), edit(2), edit(3), edit(4), text("Done.")])
+    ran = []
+
+    async def editing(name, params):
+        ran.append(name)
+        return {"path": params["path"], "diff": "+1"}
+
+    agent._execute_tool_safe = editing
+    schemas = [{"name": "workspace_edit", "description": "d", "input_schema": {"type": "object"}}]
+    async for _chunk in agent._agentic_loop(
+        "sys", [{"role": "user", "content": "fix a.js"}], schemas, False, "fix a.js"
+    ):
+        pass
+    assert ran == ["workspace_edit"] * 4  # a note, never a block
+    results = tool_results(agent.ai_client.seen[-1])
+    assert ["edit_loop" in r for r in results] == [False, False, False, True]
+    assert "Consider reconsidering your approach" in results[3]
+    monkeypatch.setenv("MIZAN_EDIT_LOOP", "off")
+    agent.ai_client = Scripted([edit(1), edit(2), edit(3), edit(4), text("Done.")])
+    async for _chunk in agent._agentic_loop(
+        "sys", [{"role": "user", "content": "fix a.js"}], schemas, False, "fix a.js"
+    ):
+        pass
+    assert not any("edit_loop" in r for r in tool_results(agent.ai_client.seen[-1]))

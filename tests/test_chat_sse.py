@@ -1427,3 +1427,69 @@ async def test_runs_cut_off_by_a_restart_read_as_cancelled(api):
         headers=headers(tokens["alice"]),
     ).json()
     assert state["state"] == "terminal" and state["request"]["status"] == "cancelled"
+
+
+# ── A draft the agent withdrew (PreCompletion, the capability nudge) ──────
+
+
+def retracting(agent, *, fail=False):
+    """The agent streams a step line and a draft, withdraws the draft, then answers."""
+
+    async def execute(content, context, **callbacks):
+        stream = callbacks["stream_callback"]
+        await stream("Step done.\n")
+        await stream("Draft ")
+        await stream("answer.")
+        await stream("", chunk_type="retract", text="Draft answer.")
+        if fail:
+            raise RuntimeError("private provider diagnostic")
+        await stream("Checked answer.")
+        return {"success": True, "result": "Step done.\nChecked answer.", "usage": {}}
+
+    agent.execute = execute
+
+
+def test_a_retracted_draft_leaves_the_stream_and_the_saved_reply(api):
+    _, client, tokens, _, memory, agent, _ = api
+    retracting(agent)
+    body = message()
+    events = frames(
+        client.post("/api/chat/stream", json=body, headers=headers(tokens["alice"])).text
+    )
+    kinds = [e["type"] for e in events if e["type"] in {"chat_stream", "chat_retract"}]
+    assert kinds == ["chat_stream"] * 3 + ["chat_retract", "chat_stream"]
+    (retract,) = [e for e in events if e["type"] == "chat_retract"]
+    assert retract["characters"] == len("Draft answer.")
+    assert retract["request_id"] == body["request_id"]
+    assert events[-1]["type"] == "chat_complete"
+    stored = asyncio.run(memory.get_messages(body["session_id"]))[-1]
+    assert stored["content"] == "Step done.\nChecked answer."
+
+
+def test_a_run_failing_after_a_retract_never_saves_the_draft(api):
+    _, client, tokens, _, memory, agent, _ = api
+    retracting(agent, fail=True)
+    events = frames(
+        client.post("/api/chat/stream", json=message(), headers=headers(tokens["alice"])).text
+    )
+    assert events[-1]["type"] == "error"
+    stored = asyncio.run(memory.get_messages("session-a"))[-1]
+    assert stored["metadata"]["partial"] is True
+    assert stored["content"] == "Step done.\n"  # the step line stays, the draft does not
+
+
+def test_a_retract_of_text_that_never_streamed_changes_nothing(api):
+    _, client, tokens, _, memory, agent, _ = api
+
+    async def execute(content, context, **callbacks):
+        stream = callbacks["stream_callback"]
+        await stream("Kept.")
+        await stream("", chunk_type="retract", text="held back, never streamed")
+        raise RuntimeError("private provider diagnostic")
+
+    agent.execute = execute
+    events = frames(
+        client.post("/api/chat/stream", json=message(), headers=headers(tokens["alice"])).text
+    )
+    assert not any(e["type"] == "chat_retract" for e in events)
+    assert asyncio.run(memory.get_messages("session-a"))[-1]["content"] == "Kept."

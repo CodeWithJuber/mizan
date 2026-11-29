@@ -93,9 +93,13 @@ Events arrive in this order:
 - `todo`: MIZAN's plan steps.
 - `thinking`: only when the request has `thinking: true`.
 - `chat_stream`: the answer, in its `chunk` field.
+- `chat_retract`: the agent withdrew the draft it was streaming (it checks its
+  work once before a final answer that follows a change, or it wrongly said it
+  had no tools; [harness.md](harness.md)). Drop the last `characters` code
+  points of the text received so far; what streams next replaces them.
 - `chat_complete` or `error`. The closing event holds:
   - `response`: the full answer. It equals the `chat_stream` chunks joined,
-    with two exceptions: when the Truth Gate corrected or removed a claim
+    less what a `chat_retract` withdrew, with two exceptions: when the Truth Gate corrected or removed a claim
     (`usage.sidq` lists each change), or when a tool's output carried an
     instruction and its planted words were taken out of the answer
     (`usage.amanah.removed_from_answer`). Notes

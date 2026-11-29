@@ -12,8 +12,8 @@ from .qadr import HeartbeatScheduler as HeartbeatScheduler
 from .qadr import QadrScheduler as QadrScheduler
 from .qadr import ScheduledJob as ScheduledJob
 from .triggers import TriggerManager as TriggerManager
+from .triggers import WebhookRefused as WebhookRefused
 from .triggers import WebhookTrigger as WebhookTrigger
-from .webhooks import WebhookManager as WebhookManager
 
 __all__ = [
     # Scheduling
@@ -23,7 +23,6 @@ __all__ = [
     "HeartbeatEntry",
     # Triggers
     "WebhookTrigger",
+    "WebhookRefused",
     "TriggerManager",
-    # Webhooks
-    "WebhookManager",
 ]
