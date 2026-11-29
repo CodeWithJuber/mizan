@@ -127,6 +127,7 @@ class CodingWorkspaceSkill(SkillBase):
                 "verify",
                 "impact",
                 "docs_check",
+                "pull_request",
             )
         }
 
@@ -473,6 +474,25 @@ class CodingWorkspaceSkill(SkillBase):
         except forgekit.ForgeKitError as exc:
             return cast(dict, exc.result())
 
+    async def pull_request(
+        self, workspace_id: str | None = None, title: str = "", body: str = "", branch: str = ""
+    ) -> dict:
+        """Propose the project's changes to its GitHub repository (workspace/github.py).
+        A person allows each one (approvals.ALWAYS_ASK); the token stays on the server."""
+        from workspace import github
+
+        self.store(edit=True)
+        project = selected_workspace(workspace_id)
+        opened = await github.pull_request(
+            current_user_id() or "",
+            project,
+            title,
+            body,
+            branch,
+            admin=request_has_role("admin"),
+        )
+        return cast(dict, opened)
+
     def get_tool_schemas(self) -> builtins.list[dict]:
         string = {"type": "string"}
         project = {
@@ -636,6 +656,17 @@ class CodingWorkspaceSkill(SkillBase):
                 "function, class or Class.method) or path, not both.",
                 {**project, "symbol": string, "path": string},
                 ["workspace_id"],
+            ),
+            (
+                "pull_request",
+                "Propose the project's changes to its linked GitHub repository as a pull "
+                "request, ready for review: the files that differ from the imported base "
+                "branch are committed on a new branch mizan/... and the pull request is "
+                "opened. A person is asked every time before it runs. Needs a project linked "
+                "to a repository and imported from it. Returns the pull request's URL; give "
+                "that link to the person.",
+                {**project, "title": string, "body": string, "branch": string},
+                ["workspace_id", "title"],
             ),
             (
                 "docs_check",

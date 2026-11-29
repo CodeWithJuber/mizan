@@ -70,6 +70,15 @@ class ProjectRule(BaseModel):
     match: str = Field(default="*", min_length=1, max_length=200)
 
 
+class GitHubLink(BaseModel):
+    """The GitHub repository a project proposes its changes to (docs/coding-workspaces.md)."""
+
+    repo: str = Field(min_length=3, max_length=140)
+    base: str = Field(default="main", min_length=1, max_length=200)
+    # Which credential to use; none: the person's token, then their connector, then the App.
+    via: Literal["token", "connector", "app"] | None = None
+
+
 class WorkspaceUpdate(BaseModel):
     """A new name, goal, the project's protected paths (an empty list protects nothing)
     and/or its rules (an empty list leaves every call to the permission mode)."""
@@ -79,6 +88,8 @@ class WorkspaceUpdate(BaseModel):
     goal: str | None = Field(default=None, max_length=1000)
     protected_paths: list[str] | None = Field(default=None, max_length=MAX_PROTECTED)
     rules: list[ProjectRule] | None = Field(default=None, max_length=MAX_RULES)
+    # The project's repository; null unlinks it (leaving it out changes nothing).
+    github: GitHubLink | None = None
 
     @model_validator(mode="after")
     def one_change(self) -> WorkspaceUpdate:
@@ -87,8 +98,9 @@ class WorkspaceUpdate(BaseModel):
             and self.protected_paths is None
             and self.goal is None
             and self.rules is None
+            and "github" not in self.model_fields_set
         ):
-            raise ValueError("Send a name, a goal, protected_paths or rules")
+            raise ValueError("Send a name, a goal, protected_paths, rules or github")
         return self
 
 
@@ -182,7 +194,31 @@ def update_workspace(
         )
     if body.goal is not None:
         metadata = store.set_goal(workspace_id, body.goal)
+    if "github" in body.model_fields_set:
+        from workspace import github
+
+        linked = github.link(body.github.model_dump() if body.github else None)
+        metadata = store.set_github(workspace_id, linked)
     return {"goal": "", **metadata}
+
+
+@router.post("/{workspace_id}/github/import")
+async def import_github(workspace_id: str, user: TokenPayload = Depends(require_editor)) -> dict:
+    """Replace the project's files with its repository's base branch (a checkpoint is
+    taken first, so it can be restored) and remember the base for pull requests."""
+    from workspace import github
+
+    refuse_if_busy(user.user_id, workspace_id, "import")
+    imported = await github.import_base(user.user_id, workspace_id, admin=user.has_role("admin"))
+    return cast(dict, imported)
+
+
+@router.get("/{workspace_id}/github/changes")
+def github_changes(workspace_id: str, user: TokenPayload = Depends(require_auth)) -> dict:
+    """The files a pull request from this project would add, change or delete."""
+    from workspace import github
+
+    return cast(dict, github.changes(user.user_id, workspace_id))
 
 
 @router.delete("/{workspace_id}")

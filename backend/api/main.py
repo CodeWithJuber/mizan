@@ -18,6 +18,7 @@ import sys
 import time
 import unicodedata
 import uuid
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
@@ -493,6 +494,30 @@ async def lifespan(app: FastAPI):
             functools.partial(_bab_turn, channel="whatsapp"),
         )
 
+    # Bab: Slack, when both tokens are set (Socket Mode: outbound, no public URL).
+    slack_task = None
+    if (
+        os.getenv("SLACK_BOT_TOKEN")
+        and os.getenv("SLACK_APP_TOKEN")
+        and os.getenv("MIZAN_SLACK", "on").lower() not in {"off", "0", "false", "no"}
+    ):
+        global _slack_bot
+        from gateway import store as bab_slack_store
+        from gateway.slack import SlackBot
+        from security.approvals import always_ask_tools, broker
+
+        _slack_bot = SlackBot(
+            os.environ["SLACK_BOT_TOKEN"],
+            os.environ["SLACK_APP_TOKEN"],
+            bab_slack_store.store(),
+            _bab_slack_turn,
+            functools.partial(_bab_decide, via="slack"),
+            broker.resolve,
+            project=_bab_project,
+            always_ask=always_ask_tools,
+        )
+        slack_task = asyncio.create_task(_slack_bot.run(telegram_stop))
+
     from connectors.manager import manager as connector_manager
 
     def _connector_owner_roles(user_id: str) -> list[str] | None:
@@ -528,6 +553,13 @@ async def lifespan(app: FastAPI):
     if telegram_task is not None and _telegram_bot is not None:
         telegram_task.cancel()
         await _telegram_bot.close()
+    if slack_task is not None and _slack_bot is not None:
+        try:
+            # The stop event closes the Socket Mode connection; give it a moment.
+            await asyncio.wait_for(slack_task, timeout=5)
+        except (TimeoutError, asyncio.CancelledError):
+            slack_task.cancel()
+        await _slack_bot.close()
     await learning_service.stop()
     if task_worker:
         await task_worker.stop()
@@ -4537,17 +4569,27 @@ async def _watcher_deliver(owner_id: str, text: str, metadata: dict) -> None:
 _telegram_bot = None  # gateway.telegram.TelegramBot while the poller runs
 _mail_bot = None  # gateway.mail.MailBot while MIZAN's mailbox is read
 _whatsapp_bot = None  # gateway.whatsapp.WhatsAppBot when Meta's credentials are set
+_slack_bot = None  # gateway.slack.SlackBot while the Socket Mode connection runs
 
 
 async def _bab_turn(
-    owner_id: str, session_id: str, text: str, channel: str = "telegram"
+    owner_id: str,
+    session_id: str,
+    text: str,
+    channel: str = "telegram",
+    live: Callable[[str, dict], Awaitable[None]] | None = None,
 ) -> tuple[str, list[dict]]:
     """One message from a linked outside account: the same turn as the web
     chat, as its owner, saved to their chat. Actions that need a person are
-    held and come back as buttons (Telegram) or a pointer to MIZAN (email)."""
+    held and come back as buttons (Telegram) or a pointer to MIZAN (email).
+
+    With ``live`` (Slack, where the person is present), the run is the web chat's:
+    its activity goes to ``live``, approvals are asked there and waited for (the
+    chat's permission mode, as on the web), and it works in the chat's project."""
+    from agents.events import bind_event_sink
     from memory import stateless
     from security import approvals
-    from security.approvals import collecting_held
+    from security.approvals import bind_approvals, collecting_held
     from tadbir import waqt
 
     user = _owner_token(owner_id)
@@ -4555,18 +4597,33 @@ async def _bab_turn(
     template = await _default_agent_for(owner_id)
     if user is None or template is None:
         return "MIZAN cannot answer right now: no agent is running.", []
+    if live is not None and not _chat_messages.check(f"user:{owner_id}"):
+        return "Too many messages; wait a moment and send it again.", []
     await memory.authorize_session(session_id, owner_id, create=True)
     await memory.save_message(session_id, "user", text, metadata={"channel": channel})
     agent = await chat_agent_for(user, template)
     session = active_sessions.setdefault(session_id, {"history": []})
+    workspace_id = await _chat_project(owner_id, session_id) if live is not None else None
     binding = bind_principal(user)
     held: list[dict] = []
+    project = contextlib.ExitStack()
     try:
-        context = await chat_context(user, session_id, session, agent, text)
+        if workspace_id:
+            from workspace import context as workspace_context
+
+            token = workspace_context.bind_workspace(workspace_id)
+            project.callback(workspace_context.reset_workspace, token)
+            project.enter_context(workspace_context.running_in(owner_id, workspace_id))
+        context = await chat_context(user, session_id, session, agent, text, workspace_id)
         zone = _remembered_zone(owner_id)
         with (
             waqt.bind_timezone(zone),
-            approvals.unattended(owner_id, session_id, channel),
+            approvals.unattended(owner_id, session_id, channel)
+            if live is None
+            else bind_approvals(
+                approvals.chat_context(owner_id, session_id, _permission_mode(agent))
+            ),
+            bind_event_sink(live),
             collecting_held() as found,
             # Meta's terms s.4.7: WhatsApp data never trains or improves a model.
             stateless.no_training(channel) if channel == "whatsapp" else nullcontext(),
@@ -4575,6 +4632,7 @@ async def _bab_turn(
             result = await agent.execute(text, context)
             held = list(found)
     finally:
+        project.close()
         reset_principal(binding)
     if result.get("success", True):
         reply = str(result.get("result") or "").strip() or "—"
@@ -4617,12 +4675,22 @@ def _remembered_zone(owner_id: str) -> str | None:
         return None
 
 
-async def _bab_decide(owner_id: str, held_id: str, decision: str, seen: str | None) -> str:
+async def _bab_slack_turn(
+    owner_id: str, session_id: str, text: str, live: Callable[[str, dict], Awaitable[None]]
+) -> tuple[str, list[dict]]:
+    """A Slack message: the person is in the thread, so the run is live (approvals asked
+    and waited for there, the chat's project bound)."""
+    return await _bab_turn(owner_id, session_id, text, channel="slack", live=live)
+
+
+async def _bab_decide(
+    owner_id: str, held_id: str, decision: str, seen: str | None, via: str = "telegram"
+) -> str:
     user = _owner_token(owner_id)
     if user is None:
         return "Your MIZAN account is not available."
     try:
-        outcome = await _decide_held(user, held_id, decision, seen=seen, via="telegram")
+        outcome = await _decide_held(user, held_id, decision, seen=seen, via=via)
     except HTTPException as exc:
         return str(exc.detail)
     if outcome is None:
@@ -4632,12 +4700,60 @@ async def _bab_decide(owner_id: str, held_id: str, decision: str, seen: str | No
     result = outcome.get("result") or {}
     if isinstance(result, dict) and result.get("error"):
         return f"Allowed, but {outcome['tool']} failed: {str(result['error'])[:300]}"
+    link = result.get("url") if isinstance(result, dict) else None
+    if isinstance(link, str) and link.startswith("https://"):
+        return f"Allowed: {outcome['tool']} ran once: {link}"
     return f"Allowed: {outcome['tool']} ran once. The result is in your MIZAN chat."
 
 
+async def _chat_project(owner_id: str, session_id: str) -> str | None:
+    """The project one of the owner's chats is bound to, if it still exists."""
+    workspace_id = await memory.session_workspace(owner_id, session_id)
+    if not workspace_id:
+        return None
+    try:
+        from workspace import context as workspace_context
+
+        workspace_context.authorize_owned_workspace(workspace_id, owner_id)
+    except (ImportError, HTTPException):
+        # The chat's project was deleted: the chat goes on without one.
+        await memory.bind_session_workspace(owner_id, session_id, None)
+        return None
+    return str(workspace_id)
+
+
+async def _bab_project(owner_id: str, session_id: str, name: str) -> str:
+    """Bind one of the owner's channel chats to a project of theirs, by name or id."""
+    try:
+        from workspace.store import WorkspaceStore
+    except ImportError:
+        return "Coding projects are not available on this MIZAN."
+    await memory.authorize_session(session_id, owner_id, create=True)
+    if name.casefold() in {"none", "off", "-"}:
+        await memory.bind_session_workspace(owner_id, session_id, None)
+        return "This conversation is no longer bound to a project."
+    projects = await asyncio.to_thread(WorkspaceStore(owner_id).list)
+    wanted = name.casefold()
+    found = [
+        item
+        for item in projects
+        if str(item.get("id", "")).casefold() == wanted
+        or str(item.get("name", "")).casefold() == wanted
+    ]
+    if len(found) != 1:
+        names = ", ".join(sorted(str(item.get("name", "")) for item in projects)[:20])
+        return (
+            f"No single project of yours is called {name!r}. Your projects: {names}."
+            if names
+            else "You have no projects yet. Ask me to build one, or make one in MIZAN → Code."
+        )
+    await memory.bind_session_workspace(owner_id, session_id, str(found[0]["id"]))
+    return f"This conversation now works in your project {found[0].get('name', '')}."
+
+
 async def _bab_notify(owner_id: str, text: str, metadata: dict) -> None:
-    """Send a notice to the owner's devices (Web Push), linked Telegram (with
-    buttons for held actions there) and linked WhatsApp."""
+    """Send a notice to the owner's devices (Web Push), linked Telegram and Slack
+    (with buttons for held actions there) and linked WhatsApp."""
     from gateway import push
     from gateway import store as bab_store
 
@@ -4663,6 +4779,12 @@ async def _bab_notify(owner_id: str, text: str, metadata: dict) -> None:
             await _whatsapp_bot.notify(owner_id, text)
         except Exception as exc:  # noqa: BLE001 - the notice is still in the MIZAN chat
             logger.warning("WhatsApp notice not sent: %s", exc)
+    slack = _slack_bot
+    if slack is not None and slack.running:
+        try:
+            await slack.notify(owner_id, text, metadata.get("held") or [])
+        except Exception as exc:  # noqa: BLE001 - the notice is still in the MIZAN chat
+            logger.warning("Slack notice not sent: %s", exc)
     bot = _telegram_bot
     if bot is None or not bot.running:
         return
@@ -4883,6 +5005,99 @@ async def telegram_unlink(user: TokenPayload = Depends(require_auth)):
     from gateway import store as bab_store
 
     return {"unlinked": bab_store.store().unlink("telegram", user.user_id)}
+
+
+@app.get("/api/bab/slack")
+async def slack_status(user: TokenPayload = Depends(require_auth)):
+    """Whether MIZAN runs in a Slack workspace, and whether your Slack account is linked."""
+    from gateway import store as bab_store
+
+    bot = _slack_bot
+    link = bab_store.store().link_for_owner("slack", user.user_id)
+    workspace = ""
+    # Which Slack account speaks for you, so a link you did not make is easy to see.
+    linked_user = str(link["external_id"]).partition(":")[2] if link else None
+    if bot is not None and bot.running:
+        try:
+            workspace = str((await bot.me()).get("team", ""))
+        except Exception:  # noqa: BLE001
+            workspace = ""
+    return {
+        "available": bool(bot is not None and bot.running),
+        "workspace": workspace,
+        "linked": link is not None,
+        "linked_user": linked_user,
+        "linked_at": link["linked"] if link else None,
+        "error": getattr(bot, "error", "") if bot is not None else "",
+    }
+
+
+@app.post("/api/bab/slack/link")
+async def slack_link(user: TokenPayload = Depends(require_auth)):
+    """A one-time code (10 minutes): send "link <code>" to the MIZAN app in a Slack DM."""
+    from gateway import store as bab_store
+    from gateway.store import CODE_TTL
+
+    bot = _slack_bot
+    if bot is None or not bot.running:
+        raise HTTPException(503, "MIZAN is not running in Slack")
+    code = bab_store.store().new_code(user.user_id, "slack")
+    return {"code": code, "text": f"link {code}", "expires_in": int(CODE_TTL.total_seconds())}
+
+
+@app.delete("/api/bab/slack/link")
+async def slack_unlink(user: TokenPayload = Depends(require_auth)):
+    from gateway import store as bab_store
+
+    return {"unlinked": bab_store.store().unlink("slack", user.user_id)}
+
+
+class GitHubTokenBody(BaseModel):
+    # Length is checked in the route: a validation error would echo the value back.
+    token: str
+
+
+@app.get("/api/github")
+async def github_status(user: TokenPayload = Depends(require_auth)):
+    """Which GitHub credentials MIZAN can use for you (never their values)."""
+    from workspace import github
+
+    _token, login = github.own_token(user.user_id)
+    app_id, _key = github.app_config()
+    return {
+        "token": bool(login),
+        "login": login or None,
+        "connector": bool(github.connector_token(user.user_id)),
+        "app": bool(app_id),
+        # Which repositories the App serves is for admins to see, not every user.
+        "app_for_you": "any" if user.has_role("admin") else "listed repositories only",
+    }
+
+
+@app.put("/api/github/token")
+async def github_save_token(body: GitHubTokenBody, user: TokenPayload = Depends(require_auth)):
+    """Save your own GitHub token (checked with GitHub first, sealed at rest). MIZAN uses
+    it on the server only, for pull requests you allow."""
+    from workspace import github
+
+    if not 20 <= len(body.token.strip()) <= 400:
+        raise HTTPException(422, "That does not look like a GitHub token (20 to 400 characters)")
+    try:
+        login = await github.whoami(body.token.strip())
+    except github.GitHubError as exc:
+        # Never a 401 here: that would read as your MIZAN session having ended.
+        raise HTTPException(422, f"GitHub did not accept that token ({exc.detail})") from None
+    if not login:
+        raise HTTPException(422, "GitHub did not accept that token")
+    github.save_token(user.user_id, body.token.strip(), login)
+    return {"login": login}
+
+
+@app.delete("/api/github/token")
+async def github_forget_token(user: TokenPayload = Depends(require_auth)):
+    from workspace import github
+
+    return {"removed": github.forget_token(user.user_id)}
 
 
 @app.get("/api/bab/email")
@@ -6270,6 +6485,20 @@ def _channel_state(name: str) -> dict:
                 "Official Cloud API. Each user links their number under Link WhatsApp; "
                 "it chats only where Meta's terms allow (EEA, Brazil, Türkiye) and sends "
                 "notices elsewhere."
+            ),
+        }
+    if name == "slack" and _slack_bot is not None and _slack_bot.running:
+        return {
+            "id": name,
+            "type": name,
+            "name": _CHANNEL_NAMES[name],
+            "status": "connected",
+            "running": True,
+            "startable": False,
+            "has_token": True,
+            "detail": (
+                "Running (Socket Mode). Each person links their own Slack account under "
+                "Link Slack; a thread runs as whoever writes in it."
             ),
         }
     if name == "email" and _mail_bot is not None and _mail_bot.running:

@@ -356,6 +356,16 @@ SETTINGS: tuple[Setting, ...] = (
             "sandbox.", "admin", ("admin", "all", "off")),
     Setting("MIZAN_MCP_ALLOW_PRIVATE_HOSTS", "Connectors & coding",
             "Private hosts connectors may reach", "text", "Comma-separated host names.", ""),
+    Setting("MIZAN_GITHUB_APP_ID", "Connectors & coding", "GitHub App: ID", "text",
+            "MIZAN's own GitHub App, for pull requests on repositories it is installed on "
+            "(admins; others only on the repositories listed below).", ""),
+    Setting("MIZAN_GITHUB_APP_PRIVATE_KEY", "Connectors & coding", "GitHub App: private key",
+            "secret", "The app's private key (PEM, or the PEM base64-encoded on one line).",
+            ""),
+    Setting("MIZAN_GITHUB_APP_REPOS", "Connectors & coding",
+            "GitHub App: repositories for everyone", "text",
+            "Comma-separated owner/name or owner/* that non-admins may open pull requests on "
+            "through the App. Empty: admins only.", ""),
     Setting("MIZAN_PROJECT_SKILLS", "Connectors & coding", "Project skills", "bool",
             "Load .agents/skills and .claude/skills from the bound project.", "true", _BOOL),
     # ── Channels ──
@@ -384,7 +394,12 @@ SETTINGS: tuple[Setting, ...] = (
             "sender's domain.", "", apply="restart"),
     Setting("DISCORD_BOT_TOKEN", "Channels", "Discord bot token", "secret", "",
             apply="restart"),
-    Setting("SLACK_APP_TOKEN", "Channels", "Slack app token", "secret", "", apply="restart"),
+    Setting("SLACK_BOT_TOKEN", "Channels", "Slack: bot token", "secret",
+            "xoxb-… from your Slack app (OAuth & Permissions). With the app token, MIZAN "
+            "joins Slack over Socket Mode.", "", apply="restart"),
+    Setting("SLACK_APP_TOKEN", "Channels", "Slack: app token", "secret",
+            "xapp-… with connections:write (Basic Information → App-Level Tokens).", "",
+            apply="restart"),
     Setting("WHATSAPP_TOKEN", "Channels", "WhatsApp: access token", "secret",
             "A permanent System User token for the WhatsApp Cloud API (Meta Business).", "",
             apply="restart"),

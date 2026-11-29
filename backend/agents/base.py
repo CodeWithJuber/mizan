@@ -1108,7 +1108,17 @@ class BaseAgent:
 
     @staticmethod
     def _approval_preview(tool_name: str, params: dict) -> dict | None:
-        """The diff a project edit or write would make, shown before the person decides."""
+        """The diff a project edit or write would make, or the files a pull request
+        would propose, shown before the person decides."""
+        if tool_name == "workspace_pull_request":
+            try:
+                from workspace import github
+                from workspace.context import selected_workspace
+
+                workspace_id = selected_workspace(params.get("workspace_id"))
+                return cast(dict | None, github.preview(current_user_id() or "", workspace_id))
+            except Exception:  # noqa: BLE001 - the prompt still shows the parameters
+                return None
         if tool_name not in {"workspace_edit", "workspace_write"}:
             return None
         try:

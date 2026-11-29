@@ -78,6 +78,8 @@ binds an interactive approval context, so a tool that asks is asked, not refused
 These actions ask in every mode, `auto` included, even after an `always`, and
 are held for the owner when no one is watching the run:
 
+- `workspace_pull_request`, which opens a pull request on GitHub for you
+  (`approvals.ALWAYS_ASK`, [coding workspaces](coding-workspaces.md#github));
 - a tool an administrator named in `MIZAN_ALWAYS_ASK_TOOLS` (empty by default;
   `shahid_submit`, which sends something to a site on your behalf, is the
   usual one to name: [Shahid](shahid.md));

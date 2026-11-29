@@ -82,12 +82,16 @@ EDIT_TOOLS = frozenset(
 )
 
 
+# Outward-facing actions a person decides every time, in every mode, never "always":
+# a pull request speaks for the person on GitHub (workspace/github.py).
+ALWAYS_ASK = frozenset({"workspace_pull_request"})
+
+
 def always_ask_tools() -> frozenset[str]:
     """Tools a person decides each time, whatever the chat's mode, and never with no
-    one to ask (``MIZAN_ALWAYS_ASK_TOOLS``, comma-separated; empty by default: the
-    permission mode decides for every tool)."""
+    one to ask: :data:`ALWAYS_ASK` plus ``MIZAN_ALWAYS_ASK_TOOLS`` (comma-separated)."""
     raw = os.getenv("MIZAN_ALWAYS_ASK_TOOLS", "")
-    return frozenset(name.strip() for name in raw.split(",") if name.strip())
+    return ALWAYS_ASK | frozenset(name.strip() for name in raw.split(",") if name.strip())
 
 
 def default_mode() -> str:

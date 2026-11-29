@@ -1,8 +1,12 @@
-"""Bab links: which outside account (a Telegram user) speaks for which MIZAN user.
+"""Bab links: which outside account (a Telegram or Slack user) speaks for which MIZAN user.
 
 A link is made only by the MIZAN user: they ask for a one-time code in MIZAN
 and open it in the outside app, which sends it back. The code is 128 random
 bits, stored only as its SHA-256, valid for 10 minutes and usable once.
+
+Threads (Slack): each person who writes in a thread has their own MIZAN chat for
+it, so a reply always runs as its writer; ``seen`` is the writer's last message
+there, from which the thread's later words are shown to them as data.
 """
 
 from __future__ import annotations
@@ -40,6 +44,10 @@ class BabStore:
                     digest TEXT PRIMARY KEY, owner_id TEXT NOT NULL, channel TEXT NOT NULL,
                     expires TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS threads (
+                    thread TEXT NOT NULL, owner_id TEXT NOT NULL, session_id TEXT NOT NULL,
+                    seen TEXT NOT NULL DEFAULT '', created TEXT NOT NULL,
+                    PRIMARY KEY (thread, owner_id));
                 """
             )
 
@@ -80,6 +88,17 @@ class BabStore:
             )
             return owner
 
+    def burn(self, code: str, channel: str) -> bool:
+        """Spend a code that was shown where others could read it (a Slack channel)."""
+        with self._lock, self._connect() as conn:
+            return (
+                conn.execute(
+                    "UPDATE codes SET used = 1 WHERE digest = ? AND channel = ? AND used = 0",
+                    (_digest(code), channel),
+                ).rowcount
+                > 0
+            )
+
     def link(self, channel: str, external_id: str) -> dict | None:
         with self._connect() as conn:
             row = conn.execute(
@@ -111,6 +130,40 @@ class BabStore:
                 (session, channel, external_id),
             )
         return session
+
+    # ── threads ──────────────────────────────────────────────────────────
+
+    def thread_session(self, thread: str, owner: str) -> tuple[str, str]:
+        """The owner's chat for this thread (made on first use) and their last message there."""
+        channel = thread.partition(":")[0] or "thread"
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT session_id, seen FROM threads WHERE thread = ? AND owner_id = ?",
+                (thread, owner),
+            ).fetchone()
+            if row is not None:
+                return str(row["session_id"]), str(row["seen"])
+            session = _session(channel)
+            conn.execute(
+                "INSERT INTO threads VALUES (?,?,?,'',?)",
+                (thread, owner, session, datetime.now(UTC).isoformat()),
+            )
+            return session, ""
+
+    def thread_seen(self, thread: str, owner: str, ts: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "UPDATE threads SET seen = ? WHERE thread = ? AND owner_id = ?",
+                (ts, thread, owner),
+            )
+
+    def thread_known(self, thread: str) -> bool:
+        """Whether MIZAN already works in this thread for someone."""
+        with self._connect() as conn:
+            return (
+                conn.execute("SELECT 1 FROM threads WHERE thread = ? LIMIT 1", (thread,)).fetchone()
+                is not None
+            )
 
     # ── poll position ────────────────────────────────────────────────────
 

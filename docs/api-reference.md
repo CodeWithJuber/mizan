@@ -4,9 +4,9 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-331 routes in 62 areas.
+339 routes in 63 areas.
 
-Areas: [agent-skills](#agent-skills) · [agents](#agents) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [yaqin](#yaqin)
+Areas: [agent-skills](#agent-skills) · [agents](#agents) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [yaqin](#yaqin)
 
 ## agent-skills
 
@@ -89,6 +89,9 @@ Areas: [agent-skills](#agent-skills) · [agents](#agents) · [artifacts](#artifa
 | DELETE | `/api/bab/push/subscription` | user | Push unsubscribe |
 | POST | `/api/bab/push/subscription` | user | Turn notifications on for this browser (a known push service only). |
 | POST | `/api/bab/push/test` | user | Send yourself a test notice on every device you turned notifications on for. |
+| GET | `/api/bab/slack` | user | Whether MIZAN runs in a Slack workspace, and whether your Slack account is linked. |
+| DELETE | `/api/bab/slack/link` | user | Slack unlink |
+| POST | `/api/bab/slack/link` | user | A one-time code (10 minutes): send "link <code>" to the MIZAN app in a Slack DM. |
 | GET | `/api/bab/telegram` | user | Whether MIZAN runs a Telegram bot, and whether your account is linked. |
 | DELETE | `/api/bab/telegram/link` | user | Telegram unlink |
 | POST | `/api/bab/telegram/link` | user | A one-time link (10 minutes) that ties a Telegram account to you. |
@@ -232,6 +235,14 @@ Areas: [agent-skills](#agent-skills) · [agents](#agents) · [artifacts](#artifa
 |---|---|---|---|
 | GET | `/api/gateway/channels` | admin | Every channel with its real state. |
 | GET | `/api/gateway/status` | admin | Get gateway status |
+
+## github
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/github` | user (more for admin) | Which GitHub credentials MIZAN can use for you (never their values). |
+| DELETE | `/api/github/token` | user | Github forget token |
+| PUT | `/api/github/token` | user | Save your own GitHub token (checked with GitHub first, sealed at rest). MIZAN uses it on the server only, for pull requests you allow. |
 
 ## health
 
@@ -630,6 +641,8 @@ Areas: [agent-skills](#agent-skills) · [agents](#agents) · [artifacts](#artifa
 | GET | `/api/workspaces/{workspace_id}/file` | user | Read file |
 | PUT | `/api/workspaces/{workspace_id}/file` | user | Write file |
 | GET | `/api/workspaces/{workspace_id}/files` | user | The project's text files in one response (for browser previews), bounded. |
+| GET | `/api/workspaces/{workspace_id}/github/changes` | user | The files a pull request from this project would add, change or delete. |
+| POST | `/api/workspaces/{workspace_id}/github/import` | user (more for admin) | Replace the project's files with its repository's base branch (a checkpoint is taken first, so it can be restored) and remember the base for pull requests. |
 | POST | `/api/workspaces/{workspace_id}/rename` | user | Rename file |
 | POST | `/api/workspaces/{workspace_id}/run` | user | Execute project |
 | DELETE | `/api/workspaces/{workspace_id}/session` | user | Session stop |

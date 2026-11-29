@@ -6,7 +6,8 @@ artifacts. Files survive chat and backend restarts.
 
 **Projects.** `PATCH /api/workspaces/{id}` renames one (`{"name"}`), sets its
 goal (`{"goal"}`, see Niyyah below), its protected paths
-(`{"protected_paths": [...]}`, below) and its rules (`{"rules": [...]}`, below),
+(`{"protected_paths": [...]}`, below), its rules (`{"rules": [...]}`, below) and its
+GitHub repository (`{"github": {...}}`, [below](#github); `null` unlinks),
 `DELETE /api/workspaces/{id}` deletes it
 (its server session is stopped first) and `GET /api/workspaces/{id}/export.zip`
 downloads its files without `.git`.
@@ -267,3 +268,56 @@ answer's sources row, which opens to the goal and the off-goal actions
 chart is kept per project with no words, in the person's `azm.sqlite3`; with
 no store it starts from zero for that run. The goal also heads the project's
 hand-off ([azm.md](azm.md)), which a new chat on the project starts from.
+
+<a id="github"></a>
+## GitHub pull requests
+
+A project can propose its changes to a GitHub repository as a pull request. The code is
+in `backend/workspace/github.py`; in the web app, Code → a project's menu → **GitHub…**.
+
+1. **Link** the project: `PATCH /api/workspaces/{id}` with
+   `{"github": {"repo": "owner/name", "base": "main", "via": null}}`. `via` pins a
+   credential (`token`, `connector`, `app`); none tries them in that order.
+2. **Import** the base branch: `POST /api/workspaces/{id}/github/import`. A checkpoint is
+   taken first, then the project's files are replaced by the branch's (its tarball;
+   regular files only, `.git`, links and paths outside the project left out; the
+   download is followed only to `codeload.github.com`, which gets no token). MIZAN keeps
+   the base commit and each imported file's hash in `github-base.json` beside the files.
+   Answers 409 while a chat works in the project.
+3. **Work** on the project as usual (chat, Slack thread, editor).
+4. **Propose**: ask MIZAN to open a pull request. The tool `workspace_pull_request`
+   `{title, body?, branch?}` commits the files that differ from the import (added,
+   modified, deleted; an executable keeps its mode) on the base commit with GitHub's Git
+   Data API (blobs → a tree on the base tree → a commit → branch `mizan/<title>-<6 hex>`,
+   or the `branch` given) and opens a pull request **ready for review** on the base
+   branch. The answer carries its link.
+
+**Always asked.** `workspace_pull_request` is in `approvals.ALWAYS_ASK`: a person decides
+it every time, in every permission mode, "Always" never covers it, an unattended run
+holds it, and with no one to ask it is refused. The approval card lists the files
+(`A`/`M`/`D`) and warns when `.github/workflows/` changes.
+`GET /api/workspaces/{id}/github/changes` gives the same list.
+
+**Refused before GitHub is called:** nothing changed since the import (409), more than
+300 files (413), or a changed file holding what Satr reads as a secret (422, the paths
+named), as is a title or description holding one. The files are read once, so the list approved and the files committed are the same reading; a pull request held for later approval proposes the project as it is when allowed. After a pull request merges, import again before the next one. A token GitHub refuses (revoked, expired) answers 403, never 401.
+
+**Credentials** (only on the server: the sandbox never sees a token and nothing runs
+`git push`):
+
+- **Your token**: `PUT /api/github/token {"token"}` (checked with GitHub's `/user`, then
+  sealed with the connectors key under `$MIZAN_DATA_DIR/github/`); `DELETE` removes it.
+  A fine-grained token with Contents and Pull requests read/write on the repository is
+  enough. `GET /api/github` says which credentials exist, never their values.
+- **Your GitHub connector**: the token of your connector to GitHub's own MCP server
+  (`api.githubcopilot.com`): a personal access token in its header, or an unexpired
+  OAuth token.
+- **MIZAN's GitHub App**: `MIZAN_GITHUB_APP_ID` and `MIZAN_GITHUB_APP_PRIVATE_KEY` (PEM,
+  or its base64 on one line) in System settings. Admins may use it on any repository it
+  is installed on; others only on repositories `MIZAN_GITHUB_APP_REPOS` lists
+  (`owner/name` or `owner/*`). Each use asks GitHub for an installation token for that
+  one repository with `contents` and `pull_requests` write only.
+
+Requests send `X-GitHub-Api-Version: 2026-03-10`. Each pull request is a Sakk receipt like
+any tool call, and its body ends with a line saying MIZAN opened it after its owner
+allowed it.

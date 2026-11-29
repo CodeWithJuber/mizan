@@ -511,6 +511,20 @@ class WorkspaceStore:
             self._atomic_json(project / "metadata.json", metadata)
             return metadata
 
+    def set_github(self, workspace_id: str, linked: dict | None) -> dict:
+        """The project's GitHub repository (``workspace/github.py``, checked there);
+        ``None`` unlinks it."""
+        with _LOCK:
+            project = self.project(workspace_id)
+            metadata = self._metadata(project)
+            if linked is None:
+                metadata.pop("github", None)
+            else:
+                metadata["github"] = dict(linked)
+            metadata["updated_at"] = now()
+            self._atomic_json(project / "metadata.json", metadata)
+            return self._public(metadata)
+
     def goal(self, workspace_id: str) -> str:
         with _LOCK:
             return str(self._metadata(self.project(workspace_id)).get("goal") or "")
