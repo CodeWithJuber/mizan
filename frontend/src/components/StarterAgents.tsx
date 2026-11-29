@@ -15,6 +15,7 @@ import { addToast } from "./Toast";
 interface Starter {
   id: string;
   summary: string;
+  review_points?: string[];
   import: { format: string; agent: { name: string; settings?: { permission_mode?: string } } };
 }
 
@@ -69,6 +70,11 @@ export function StarterAgents({ api, onMade }: { api: ApiClient; onMade: () => v
                   <p className="text-xs text-muted-foreground">
                     {starter.summary} It {MODE_WORDS[starter.import.agent.settings?.permission_mode ?? ""] ?? "asks before acting"}.
                   </p>
+                  {!!starter.review_points?.length && (
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      <span className="font-medium text-foreground">Stops to ask you before:</span> {starter.review_points.join("; ")}.
+                    </p>
+                  )}
                 </div>
                 <Button size="sm" disabled={busy !== null} onClick={() => void use(starter)}>
                   {busy === starter.id ? "Making…" : "Use"}

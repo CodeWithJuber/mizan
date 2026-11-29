@@ -152,12 +152,17 @@ answers.
 
 ## Starter agents
 
-Agents → **From a starter** offers five plain starting points (`agents/starters.py`):
-Researcher, Writer, Support triage, Operations and Coder. Each is a `mizan-agent/1` export
-made yours through the same import as any exported agent (Amanah reads the persona
-first), then changed like any agent of yours. Each begins careful: the coder edits its
-project and asks before anything else (`auto_edits`); the others ask before every change
-(`ask`); none starts in `auto`.
+Agents → **From a starter** offers eight plain starting points (`agents/starters.py`):
+Researcher, Writer, Support triage, Operations, Coder, SEO writer, Competitor & price
+watch, and Connector operator. Each is a `mizan-agent/1` export made yours through the
+same import as any exported agent (Amanah reads the persona first), then changed like any
+agent of yours. Each begins careful: the coder edits its project and asks before anything
+else (`auto_edits`); the others ask before every change (`ask`); none starts in `auto`.
+Each also names its **review points**, the moments it stops and asks a person (the coder:
+a protected file, deleting files or data, a new package, pushing or opening a pull
+request; the SEO writer: publishing, naming a competitor, an uncited statistic; and so
+on). They are added to its instructions when it is made, and the dialog shows them
+("Stops to ask you before: …").
 
 The agent's settings show **Before you give this agent more access**, a short checklist:
 what it may do without asking and which tools it has, only the connectors it needs, no

@@ -64,6 +64,16 @@ async function agentRoutes(req, res, path, method) {
     }
     return json(res, 200, { agent_id: agents.find((agent) => agent.is_default)?.id ?? null });
   }
+  if (path === "/api/agents/starters") {
+    const starter = (id, name, summary, points, mode = "ask") => ({
+      id, summary, review_points: points,
+      import: { format: "mizan-agent/1", agent: { name, type: "general", system_prompt: `${summary} Stop and ask the person before: ${points.join("; ")}.`, settings: { permission_mode: mode } } },
+    });
+    return json(res, 200, { starters: [
+      starter("seo", "SEO writer", "Finds what searchers want and drafts pages for the person's site.", ["publishing or changing anything on a live site", "naming or comparing a competitor"]),
+      starter("coding", "Coder", "Works in one project: reads first, small changes, runs the tests.", ["deleting files or data", "installing a new package"], "auto_edits"),
+    ] });
+  }
   if (path === "/api/agents/import" && method === "POST") {
     if (body.format !== "mizan-agent/1" || !body.agent) return json(res, 422, { detail: "Not a MIZAN agent file" });
     return json(res, 200, makeAgent({ ...body.agent }));
