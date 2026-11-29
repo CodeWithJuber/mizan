@@ -29,7 +29,7 @@ import { CHAT_INPUT_LIMIT } from "../../utils/chatRecovery.ts";
 import { allowedLabel, PERMISSION_MODES, type PermissionMode } from "../../utils/agentActivity";
 import { agentStarterPrompts } from "../../utils/agentSettings.ts";
 import { useSelectedAgent } from "../agents/agents";
-import { useChatActions, useChatState } from "./ChatProvider";
+import { type SteerPriority, useChatActions, useChatState } from "./ChatProvider";
 import { PlanApproval, useAllowedAlways } from "./ChatControls";
 
 const COMMANDS = [
@@ -78,6 +78,13 @@ function Chip({ icon: Icon, label, onRemove, to }: {
   );
 }
 
+/** What words sent while a run works do (server: agents/steering.py). */
+const STEER_CHOICES: { priority: SteerPriority; label: string; hint: string }[] = [
+  { priority: "next", label: "Next (Enter)", hint: "Joins this run before its next step" },
+  { priority: "now", label: "Now", hint: "Stops this run, then sends" },
+  { priority: "later", label: "Later", hint: "Sends when this run finishes" },
+];
+
 export function Composer() {
   const state = useChatState();
   const actions = useChatActions();
@@ -85,6 +92,7 @@ export function Composer() {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [steerOpen, setSteerOpen] = useState(false);
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -306,7 +314,10 @@ export function Composer() {
               }
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
-                if (!sendDisabled && !streaming) void actions.sendMessage();
+                // While a run works, Enter adds the words to it (steering, "next").
+                if (streaming) {
+                  if (input.trim()) void actions.steerMessage("next");
+                } else if (!sendDisabled) void actions.sendMessage();
               }
             }}
           />
@@ -438,10 +449,42 @@ export function Composer() {
               }}
             />
             {streaming ? (
-              <Button size="icon" className="rounded-full bg-foreground text-background hover:bg-foreground/85"
-                onClick={actions.stopGeneration} aria-label="Stop generating" title="Stop generating">
-                <Square className="size-3.5 fill-current" />
-              </Button>
+              <>
+                {state.steerWaiting > 0 && (
+                  <span className="mr-1 text-xs text-muted-foreground" aria-live="polite">
+                    {state.steerWaiting} waiting
+                  </span>
+                )}
+                {input.trim() && (
+                  <Popover open={steerOpen} onOpenChange={setSteerOpen}>
+                    <PopoverTrigger
+                      render={<Button size="sm" variant="outline" className="rounded-full" aria-label="Send while MIZAN works" />}
+                    >
+                      Send…
+                    </PopoverTrigger>
+                    <PopoverContent align="end" className="w-64 p-1">
+                      {STEER_CHOICES.map((choice) => (
+                        <button
+                          key={choice.priority}
+                          type="button"
+                          className="focus-ring block w-full rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted"
+                          onClick={() => {
+                            setSteerOpen(false);
+                            void actions.steerMessage(choice.priority);
+                          }}
+                        >
+                          <span className="font-medium">{choice.label}</span>
+                          <span className="block text-xs text-muted-foreground">{choice.hint}</span>
+                        </button>
+                      ))}
+                    </PopoverContent>
+                  </Popover>
+                )}
+                <Button size="icon" className="rounded-full bg-foreground text-background hover:bg-foreground/85"
+                  onClick={actions.stopGeneration} aria-label="Stop generating" title="Stop generating">
+                  <Square className="size-3.5 fill-current" />
+                </Button>
+              </>
             ) : (
               <Button size="icon" className="rounded-full" disabled={sendDisabled}
                 onClick={() => void actions.sendMessage()} aria-label="Send message" title={sendTitle}>
@@ -451,7 +494,9 @@ export function Composer() {
           </div>
         </div>
         <p className="mt-1.5 hidden text-center text-[11px] text-muted-foreground sm:block">
-          Enter to send · Shift+Enter for a new line · / for commands · MIZAN can be wrong; check what matters.
+          {streaming
+            ? "Enter adds your words to the run that is working · Send… for now or later · Shift+Enter for a new line"
+            : "Enter to send · Shift+Enter for a new line · / for commands · MIZAN can be wrong; check what matters."}
         </p>
       </div>
     </div>

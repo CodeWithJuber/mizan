@@ -17,7 +17,9 @@ client), so no public URL is needed. Web API calls go over httpx with the bot to
   replaced by the answer (Block Kit markdown blocks).
 
 Commands: ``link <code>`` (DM), ``unlink``, ``new`` (DM), ``project <name>`` /
-``project none`` (bind this conversation to one of your projects).
+``project none`` (bind this conversation to one of your projects), ``stop`` (end your
+turn working in this thread). Anything else you send while your turn works joins it
+before its next step (steering).
 """
 
 from __future__ import annotations
@@ -65,6 +67,10 @@ Decide = Callable[[str, str, str, str | None], Awaitable[str]]
 Resolve = Callable[[str, str, str], bool]
 # (owner, session, project name or "none") -> a line for the person
 BindProject = Callable[[str, str, str], Awaitable[str]]
+# (owner, session, words) -> an id when a run of theirs working there took them, else None
+Steer = Callable[[str, str, str], str | None]
+# (owner, session) -> the steering words an ended run never read
+Unread = Callable[[str, str], list[dict]]
 SocketFactory = Callable[[str], Any]
 
 _LINK = re.compile(r"^link\s+([A-Za-z0-9_-]{16,64})$", re.I)
@@ -238,6 +244,8 @@ class SlackBot:
         resolve: Resolve,
         *,
         project: BindProject | None = None,
+        steer: Steer | None = None,
+        unread: Unread | None = None,
         always_ask: Callable[[], frozenset[str]] = frozenset,
         transport: httpx.AsyncBaseTransport | None = None,
         socket: SocketFactory = _socket_client,
@@ -250,7 +258,12 @@ class SlackBot:
         self.decide = decide
         self.resolve = resolve
         self.project = project
+        self.steer = steer
+        self.unread = unread
         self.always_ask = always_ask
+        # The turn each person runs in each thread now, so "stop" can end it.
+        self._running: dict[str, asyncio.Task] = {}
+        self._stopped: set[str] = set()
         self._client = httpx.AsyncClient(timeout=30, transport=transport)
         self._socket = socket
         # Freed once no turn holds them, so neither grows with every thread ever seen.
@@ -487,24 +500,66 @@ class SlackBot:
         if not text:
             await tell("For now MIZAN reads text messages here.")
             return
+        turn = f"{owner}|{key or session}"
+        running = self._running.get(turn)
+        if running is not None and not running.done():
+            # The person's own turn here is working: "stop" ends it, other words join it
+            # before its next step (steering), never as anyone else.
+            if command == "stop":
+                self._stopped.add(turn)
+                running.cancel()
+                await tell("Stopping.")
+                return
+            if self.steer is not None and self.steer(owner, session, text):
+                await tell("Added to what MIZAN is working on.")
+                if key:
+                    self.store.thread_seen(key, owner, ts)
+                return
         earlier = (
             await self._earlier(channel, thread, ts, seen, external, bot_user)
             if key and thread
             else ""
         )
-        lock = self._locks.setdefault(f"{owner}|{key or session}", asyncio.Lock())
+        lock = self._locks.setdefault(turn, asyncio.Lock())
         slots = self._slots.setdefault(owner, asyncio.Semaphore(self._per_person))
-        async with lock, slots:
-            live = _Live(self, channel, thread, user, external, private=not dm)
-            await live.start()
-            try:
-                reply, held = await self.run_turn(owner, session, earlier + text, live.sink)
-            except Exception:
-                await live.finish("MIZAN could not finish that. Try again in a moment.")
+        words = earlier + text
+        try:
+            async with lock, slots:
+                current = asyncio.current_task()
+                if current is not None:
+                    self._running[turn] = current
+                try:
+                    while words:
+                        live = _Live(self, channel, thread, user, external, private=not dm)
+                        await live.start()
+                        try:
+                            reply, held = await self.run_turn(owner, session, words, live.sink)
+                        except asyncio.CancelledError:
+                            if turn not in self._stopped:
+                                raise  # MIZAN is shutting down, not the person stopping it
+                            await live.finish(
+                                "Stopped. What was done so far is in your MIZAN chat."
+                            )
+                            return
+                        except Exception:
+                            await live.finish("MIZAN could not finish that. Try again in a moment.")
+                            raise
+                        await live.finish(reply)
+                        for item in held[:5]:
+                            await live.card(held_blocks(item), f"Held: {item.get('tool', '')}")
+                        # Words added while it worked that it never read are answered next,
+                        # never dropped.
+                        left = self.unread(owner, session) if self.unread is not None else []
+                        words = "\n\n".join(str(item.get("text", "")) for item in left)
+                finally:
+                    if self._running.get(turn) is current:
+                        self._running.pop(turn, None)
+        except asyncio.CancelledError:
+            if turn not in self._stopped:
                 raise
-            await live.finish(reply)
-            for item in held[:5]:
-                await live.card(held_blocks(item), f"Held: {item.get('tool', '')}")
+            return  # stopped by its person before it had started working
+        finally:
+            self._stopped.discard(turn)
         if key:
             self.store.thread_seen(key, owner, ts)
 

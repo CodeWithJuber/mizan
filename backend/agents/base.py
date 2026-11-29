@@ -1790,6 +1790,24 @@ class BaseAgent:
                     accumulated_text += notice
                     yield notice
                     return
+                from agents import steering
+
+                added = steering.take()
+                if added:
+                    # Steering: the person's words sent while this run worked join it now,
+                    # after the tool results they arrived during (those stay first).
+                    note = steering.note(added)
+                    last = messages[-1] if messages else None
+                    if (
+                        last
+                        and last.get("role") == "user"
+                        and isinstance(last.get("content"), list)
+                    ):
+                        messages[-1] = {**last, "content": [*last["content"], note]}
+                    else:
+                        messages.append({"role": "user", "content": [note]})
+                    for item in added:
+                        await emit_event("steer_applied", {"id": item["id"], "text": item["text"]})
             over_budget = (
                 self._run_limit_reached()
                 if turn and not wrapping_up and not continuations
@@ -4077,6 +4095,11 @@ Match the requested depth and self-correct errors."""
         # clearly mean when their text is not found exactly (Harness Engineering, R5).
         fuzzy_binding = FUZZY_EDITS.set(weak_tier(provider))
         stack_binding = _execution_stack.set((*stack, id(getattr(self, "_run_base", self))))
+        from agents import steering
+
+        # Only the top-level run reads the person's steering words; a delegated agent
+        # or sub-agent never takes them from its parent.
+        steer_binding = steering.detach() if stack else None
         from workspace.context import bind_chat_session, reset_chat_session
 
         session_binding = bind_chat_session((context or {}).get("session_id"))
@@ -4363,6 +4386,8 @@ Match the requested depth and self-correct errors."""
             _agent_mode.reset(mode_binding)
             AGENT_EFFORT.reset(effort_binding)
             _execution_stack.reset(stack_binding)
+            if steer_binding is not None:
+                steering.reattach(steer_binding)
             FUZZY_EDITS.reset(fuzzy_binding)
             _execution_provider.reset(binding)
 

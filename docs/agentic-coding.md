@@ -247,7 +247,8 @@ The chat stream (SSE and WebSocket) carries these extra events:
 | `tool_start` | `call_id`, `name`, bounded `input` |
 | `tool_result` | `call_id`, `ok`, `summary`, `duration_ms`, `diff` |
 | `todo` | the plan items |
-| `approval_request` / `approval_resolved` | the approval and its decision (with `preview` for edits) |
+| `approval_request` / `approval_resolved` | the approval and its decision (with `preview` for edits, `fatigue` after many fast allows) |
+| `steer_applied` | `id`, `text`: the run read words the person sent while it worked |
 | `skill` | an activated Agent Skill |
 | `workspace` | `workspace_id`, `name`, `created`: MIZAN made a project and the chat is bound to it |
 | `checkpoint` | `workspace_id`, `checkpoint_id`, `checkpoint_kind`, `reused`, `created_at` (or `error`): the project as it was before this message |
@@ -259,6 +260,26 @@ transports that asked for them; REST callers and broadcasts never see them.
 
 The chat shows these as an **Activity** card: steps with diffs, the plan, and
 Allow / Always / Deny buttons. The card is kept with the finished message.
+
+## Steering a run that is working
+
+A message sent while a run works is not refused (`agents/steering.py`):
+
+- **Next** (Enter, the default): `POST /api/chat/{id}/steer {"content"}` puts the words
+  in the running chat's inbox, and the agent loop reads them before its next model call,
+  as the person's own words after the tool results they arrived during. Each one read
+  is a `steer_applied` event and is saved in the chat as a user message. 409 when no
+  run of yours works in that chat.
+- **Now**: the run is stopped, then the words are sent as a new message.
+- **Later**: the words are sent as a new message when the run ends.
+
+What a run never read (it finished first, or it was one of MIZAN's own recipes with no
+model loop) is sent as the next message when it ends, so nothing is lost. An inbox
+exists only while its chat's run is bound, per owner and chat: words never reach
+another person's run or another chat. At most 10 wait, 8,000 characters each, and
+each counts against the chat's message limit. In Slack, a person's words sent while
+their own turn works in that thread join it the same way, and `stop` ends it
+([bab](bab.md#slack)).
 
 ## A chat and its project
 

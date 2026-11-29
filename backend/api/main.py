@@ -506,6 +506,7 @@ async def lifespan(app: FastAPI):
         and os.getenv("MIZAN_SLACK", "on").lower() not in {"off", "0", "false", "no"}
     ):
         global _slack_bot
+        from agents import steering
         from gateway import store as bab_slack_store
         from gateway.slack import SlackBot
         from security.approvals import always_ask_tools, broker
@@ -518,6 +519,8 @@ async def lifespan(app: FastAPI):
             functools.partial(_bab_decide, via="slack"),
             broker.resolve,
             project=_bab_project,
+            steer=steering.offer,
+            unread=steering.unread,
             always_ask=always_ask_tools,
         )
         slack_task = asyncio.create_task(_slack_bot.run(telegram_stop))
@@ -2350,6 +2353,33 @@ async def stop_chat(
     return {"stopped": True, "request_id": lease.request_id}
 
 
+class SteerRequest(BaseModel):
+    content: str = Field(..., min_length=1, max_length=8000)
+
+
+@app.post("/api/chat/{session_id}/steer")
+async def steer_chat(
+    session_id: str, req: SteerRequest, user: TokenPayload = Depends(require_auth)
+):
+    """Add words to your run that is working in this chat: it reads them before its next
+    step (priority "next"). 409 when no run of yours works there: send it as a message."""
+    from agents import steering
+
+    if not session_id or len(session_id) > 100:
+        raise HTTPException(400, "Invalid session id")
+    await authorize_session(session_id, user)
+    if not _chat_messages.check(f"user:{user.user_id}"):
+        raise HTTPException(
+            429,
+            "Too many messages; wait a moment",
+            headers=_rate_headers(_chat_messages, f"user:{user.user_id}"),
+        )
+    accepted = steering.offer(user.user_id, session_id, req.content)
+    if accepted is None:
+        raise HTTPException(409, "No run of yours is working in this chat; send it as a message")
+    return {"accepted": accepted}
+
+
 @app.delete("/api/chat/{session_id}")
 async def delete_chat(session_id: str, user: TokenPayload = Depends(require_auth)):
     """Delete a chat and everything MIZAN derived from it (Mahw). The answer is
@@ -3059,6 +3089,14 @@ async def stream_chat(
 
                 async def activity_sink(kind: str, payload: dict):
                     # Structured tool/todo/approval frames for this run only.
+                    if kind == "steer_applied":
+                        # Words the person sent mid-run join the chat where the run read them.
+                        await memory.save_message(
+                            req.session_id,
+                            "user",
+                            str(payload.get("text") or ""),
+                            metadata={"steer": True, "status": "complete"},
+                        )
                     await deliver(kind, **payload)
 
                 # A person reads this chat: they are asked, and what they allowed
@@ -3087,12 +3125,16 @@ async def stream_chat(
                         # The person's message this run answers ('Azm's decisions name it).
                         context["message_id"] = user_message_id
                         await phase_cb("queued")
+                        from agents import steering
+
                         with (
                             stateless.bind(req.stateless),
                             bind_event_sink(activity_sink),
                             bind_approvals(approval_context),
                             bind_timezone(req.timezone),
                             basar.bind(seen),
+                            # Messages sent while this run works join it (Steer, "next").
+                            steering.bind(user.user_id, req.session_id),
                         ):
                             result = await agent.execute(
                                 task_content,
@@ -4801,6 +4843,8 @@ async def _bab_turn(
             project.enter_context(workspace_context.running_in(owner_id, workspace_id))
         context = await chat_context(user, session_id, session, agent, text, workspace_id)
         zone = _remembered_zone(owner_id)
+        from agents import steering
+
         with (
             waqt.bind_timezone(zone),
             approvals.unattended(owner_id, session_id, channel)
@@ -4808,7 +4852,10 @@ async def _bab_turn(
             else bind_approvals(
                 approvals.chat_context(owner_id, session_id, _permission_mode(agent))
             ),
-            bind_event_sink(live),
+            bind_event_sink(_saving_steers(session_id, live) if live is not None else None),
+            steering.bind(owner_id, session_id, keep_unread=True)
+            if live is not None
+            else nullcontext(),
             collecting_held() as found,
             # Meta's terms s.4.7: WhatsApp data never trains or improves a model.
             stateless.no_training(channel) if channel == "whatsapp" else nullcontext(),
@@ -4858,6 +4905,24 @@ def _remembered_zone(owner_id: str) -> str | None:
         return str(zone) if zone else None
     except Exception:  # noqa: BLE001
         return None
+
+
+def _saving_steers(
+    session_id: str, sink: Callable[[str, dict], Awaitable[None]]
+) -> Callable[[str, dict], Awaitable[None]]:
+    """A live sink that also keeps, in the chat, the words a person sent mid-run."""
+
+    async def forward(kind: str, payload: dict) -> None:
+        if kind == "steer_applied":
+            await memory.save_message(
+                session_id,
+                "user",
+                str(payload.get("text") or ""),
+                metadata={"steer": True, "status": "complete"},
+            )
+        await sink(kind, payload)
+
+    return forward
 
 
 async def _bab_slack_turn(

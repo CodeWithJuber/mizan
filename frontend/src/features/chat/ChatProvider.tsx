@@ -147,7 +147,13 @@ export interface ChatState {
   draftStorageFailed: boolean;
   truncatedContinue: { messageId: string } | null;
   recovery: ReturnType<typeof useChatRecovery>;
+  /** Messages sent while the run works that wait to be sent or read. */
+  steerWaiting: number;
 }
+
+/** Words sent while a run works: now (stop it, then send), next (the run reads them
+ *  before its next step), later (sent when it ends). */
+export type SteerPriority = "now" | "next" | "later";
 
 export interface LivePreview {
   workspaceId: string;
@@ -197,6 +203,8 @@ export interface ChatActions {
   /** The composer registers its textarea so others (IDE "Ask agent", suggestions) can focus it. */
   registerComposer: (element: HTMLTextAreaElement | null) => void;
   focusComposer: () => void;
+  /** Send the composer's words while the run works (see SteerPriority). */
+  steerMessage: (priority: SteerPriority) => Promise<void>;
 }
 
 const ChatStateContext = createContext<ChatState | null>(null);
@@ -225,6 +233,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [streaming, setStreaming] = useState(false);
+  // Steering: what was sent while a run worked, in the order it goes out.
+  const steerQueueRef = useRef<{ content: string; localId: number; session: string; steerId?: string }[]>([]);
+  const [steerWaiting, setSteerWaiting] = useState(0);
   // "single" = the default path; "deep_research" = planner→workers→aggregator→verifier (gated + budgeted).
   const [agentMode, setAgentMode] = useState<AgentMode>("single");
   const [deepResearchConfirmed, setDeepResearchConfirmed] = useState(false);
@@ -782,6 +793,16 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             const avgConf = steps.reduce((sum, s) => sum + s.confidence, 0) / steps.length;
             return { ...prev, [thinkMsgId]: { ...existing, steps, avg_confidence: avgConf } };
           });
+          break;
+        }
+        case "steer_applied": {
+          // The run read words the person sent while it worked.
+          const queued = steerQueueRef.current.find((item) => item.steerId === data.id);
+          if (queued) {
+            steerQueueRef.current = steerQueueRef.current.filter((item) => item !== queued);
+            setSteerWaiting(steerQueueRef.current.length);
+            setMessages((prev) => prev.map((m) => (m.id === queued.localId ? { ...m, steered: "read" } : m)));
+          }
           break;
         }
         case "tool_start":
@@ -1590,14 +1611,65 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     }).catch(() => undefined).finally(() => void recovery.refresh());
   }, [recovery]);
 
+  const steerMessage = async (priority: SteerPriority) => {
+    const content = input.trim();
+    if (!content || !streamingRef.current) return;
+    if (content.length > CHAT_INPUT_LIMIT) {
+      addToast({ type: "error", title: `Messages are limited to ${CHAT_INPUT_LIMIT.toLocaleString()} characters` });
+      return;
+    }
+    setInput("");
+    const item: { content: string; localId: number; session: string; steerId?: string } = {
+      content, localId: Date.now(), session: sessionIdRef.current,
+    };
+    if (priority === "next") {
+      try {
+        const response = await authFetch(`${config.API_URL}/chat/${encodeURIComponent(sessionIdRef.current)}/steer`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ content }),
+        });
+        if (response.ok) item.steerId = String(((await response.json()) as { accepted?: string }).accepted ?? "");
+      } catch {
+        /* not taken by the run: it goes out when the run ends */
+      }
+      if (item.steerId) {
+        setMessages((prev) => [...prev, {
+          id: item.localId, role: "user", content, ts: new Date().toLocaleTimeString(), steered: "waiting",
+        }]);
+      }
+    }
+    if (priority === "now") steerQueueRef.current = [item, ...steerQueueRef.current];
+    else steerQueueRef.current = [...steerQueueRef.current, item];
+    setSteerWaiting(steerQueueRef.current.length);
+    if (priority === "now") stopGeneration();
+  };
+
+  // When a run ends, the next waiting message goes out: a "now" or "later" one, or a
+  // "next" one the run never read (its bubble is replaced by the real message).
+  useEffect(() => {
+    if (streaming || !steerQueueRef.current.length) return;
+    // Only this chat's go out here; another chat's wait for it (sent when it is open again).
+    const mine = steerQueueRef.current.filter((item) => item.session === sessionIdRef.current);
+    const others = steerQueueRef.current.filter((item) => item.session !== sessionIdRef.current);
+    const [next, ...rest] = mine;
+    steerQueueRef.current = [...others, ...rest];
+    setSteerWaiting(rest.length);
+    if (!next) return;
+    if (next.steerId) setMessages((prev) => prev.filter((m) => m.id !== next.localId));
+    void latest.current.sendMessage(next.content);
+  }, [streaming, sessionId]);
+
   // Actions are stable for the whole visit; each call reaches the latest closure.
   const latest = useRef({
     sendMessage, stopGeneration, requestContinuation, decideApproval, answerElicitation, startNewSession, switchSession,
     deleteSession, loadChatHistory, loadOlderHistory, exportChat, stopRecoveredRun, setPermissionMode, resetPermissionMode,
+    steerMessage,
   });
   latest.current = {
     sendMessage, stopGeneration, requestContinuation, decideApproval, answerElicitation, startNewSession, switchSession,
     deleteSession, loadChatHistory, loadOlderHistory, exportChat, stopRecoveredRun, setPermissionMode, resetPermissionMode,
+    steerMessage,
   };
 
   const actions = useMemo<ChatActions>(() => ({
@@ -1637,13 +1709,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       composerRef.current = element;
     },
     focusComposer: () => composerRef.current?.focus(),
+    steerMessage: (priority) => latest.current.steerMessage(priority),
   }), [selectWorkspace, toggleDebug]);
 
   const state: ChatState = {
     sessionId, messages, input, streaming, awaitingText, activity, thinkingTraces, activeThinkingId, runProgress,
     agentMode, deepResearchConfirmed, permissionMode, defaultPermissionMode, permissionSource, chatModelOverride, attachedFiles, workspaceId, livePreview, artifacts,
     showArtifacts, debugAllowed, debugOn, debugPrompt, historyLoadError, historyLoading, hasOlderHistory,
-    olderHistoryLoading, draftStorageFailed, truncatedContinue, recovery,
+    olderHistoryLoading, draftStorageFailed, truncatedContinue, recovery, steerWaiting,
   };
 
   return (

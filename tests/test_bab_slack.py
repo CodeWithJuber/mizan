@@ -468,3 +468,61 @@ async def test_one_persons_waiting_run_never_blocks_another(store):
     release.set()
     await asyncio.wait_for(asyncio.gather(waiting, second), timeout=2)
     assert turns == ["alice", "bob", "alice"]
+
+
+async def test_words_sent_while_a_turn_works_join_it_and_stop_ends_it(store):
+    fake = FakeSlack()
+    linked(store, "UA", "alice")
+    started = asyncio.Event()
+    offered: list = []
+
+    async def run_turn(owner, session, text, live):
+        started.set()
+        await asyncio.sleep(30)  # works until stopped
+        return "never", []
+
+    async def decide(*args):
+        return ""
+
+    def steer(owner, session, text):
+        offered.append((owner, text))
+        return "s1"
+
+    bot = SlackBot(
+        "xoxb-test", "xapp-test", store, run_turn, decide, lambda *a: False,
+        steer=steer, transport=httpx.MockTransport(fake),
+    )  # fmt: skip
+    first = asyncio.create_task(bot.handle("events_api", envelope(mention("build it"), "E1")))
+    await asyncio.wait_for(started.wait(), timeout=2)
+    steer_reply = mention("use port 8080", ts="1700000005.000100", thread="1700000001.000100")
+    await bot.handle("events_api", envelope(steer_reply, "E2"))
+    assert offered == [("alice", "use port 8080")]
+    assert fake.of("chat.postEphemeral")[-1]["text"] == "Added to what MIZAN is working on."
+    # Someone else's words never join alice's turn: bob's run is his own.
+    stop = mention("stop", ts="1700000006.000100", thread="1700000001.000100")
+    await bot.handle("events_api", envelope(stop, "E3"))
+    await asyncio.wait_for(first, timeout=2)
+    assert fake.of("chat.postMessage")[-1]["text"].startswith("Stopped.")
+
+
+async def test_words_the_run_never_read_are_answered_next(store):
+    fake = FakeSlack()
+    linked(store, "UA", "alice")
+    turns: list = []
+
+    async def run_turn(owner, session, text, live):
+        turns.append(text)
+        return f"answer {len(turns)}", []
+
+    async def decide(*args):
+        return ""
+
+    left = [[{"id": "1", "text": "and add a README"}], []]
+    bot = SlackBot(
+        "xoxb-test", "xapp-test", store, run_turn, decide, lambda *a: False,
+        unread=lambda owner, session: left.pop(0), transport=httpx.MockTransport(fake),
+    )  # fmt: skip
+    await bot.handle("events_api", envelope(mention("build it")))
+    assert turns == ["build it", "and add a README"]
+    answers = [m["text"] for m in fake.of("chat.postMessage") if m["text"].startswith("answer")]
+    assert answers == ["answer 1", "answer 2"]

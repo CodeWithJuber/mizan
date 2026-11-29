@@ -247,6 +247,8 @@ export interface ChatMessage {
   id: number;
   role: "user" | "assistant" | "system";
   content: string;
+  /** Sent while a run worked: waiting for the run to read it, or read by it. */
+  steered?: "waiting" | "read";
   agent?: string;
   model?: string;
   ts: string;

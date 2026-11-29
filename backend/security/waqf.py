@@ -144,8 +144,7 @@ def resume(pause_id: str, by: str, *, owner_only: str | None = None) -> dict | N
         if owner_only is not None and not (
             (found["scope"] == "own_unattended" and found["target"] == owner_only)
             or (
-                found["scope"] == "user_agent"
-                and str(found["target"]).startswith(f"{owner_only}|")
+                found["scope"] == "user_agent" and str(found["target"]).startswith(f"{owner_only}|")
             )
         ):
             return None
