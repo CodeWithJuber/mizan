@@ -92,7 +92,22 @@ Two more guards act on every tool call, whatever the mode:
   identical failure closes that path: the model is told it failed three times the
   same way and must change approach, the diagnosis is kept (`result.tawbah_loops`),
   and where `MIZAN_LISAN_MODELS` lists the run's model, the rest of the run uses the
-  next stronger one (Wazn).
+  next stronger one (Wazn). Successful edits are counted per file too: the 4th, 8th, …
+  edit of one file carries an `edit_loop` note to reconsider the approach
+  (`MIZAN_EDIT_LOOP`).
+
+The model-driven loop also gets a few notes that never block anything
+([harness.md](harness.md)): a coding request on a project starts with one fenced block
+on the project (its files, manifests, test command and sandbox tools), and a run on a
+project has build/verify guidance in its system prompt; each successful edit of a
+Python, JavaScript or TypeScript file gets fast diagnostics from the project's live
+sandbox session (`diagnostics` on the result); budget warnings at 50/75/90% of the steps
+or the run's time; one checklist turn (PreCompletion) before the final answer of a run
+that changed something it has not checked (a passing `workspace_verify` or test run
+after the last change is the check), its withdrawn draft taken off the screen too
+(`chat_retract`); one effort step more for planning and verification on Claude models;
+and long tool results shortened to excerpts keep a `ref` that `read_result` reads whole,
+middle included.
 
 ### Host tools for everyone, in their own sandbox
 
@@ -245,7 +260,8 @@ the project's tools only (Tadbir `_workspace_agent`):
    (`workspace` event).
 4. **The model works with the project's tools only**: tree, read, glob, grep,
    edit, write, run, sandbox, git, diff, checkpoint, ForgeKit's verify, impact
-   and docs check, and `todo_write`. They are
+   and docs check, `todo_write`, `activate_skill` (a skill's steps for the work)
+   and `read_result` (a long tool result of the run, whole). They are
    sent directly (no `mizan_discover_tools`); any other tool, or another
    project, is refused. What the tools read from the project reaches the model
    fenced as data, and an instruction found in it makes later changes ask. Each

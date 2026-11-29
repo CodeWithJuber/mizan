@@ -644,3 +644,43 @@ async def test_claimed_execution_without_a_tool_is_retracted(runtime):
     assert skill.calls == ["real"]
     assert result["result"] == "The tool returned 42."
     assert "No tool ran in this answer" in json.dumps(provider.requests[1]["messages"])
+
+
+async def test_a_discovered_action_is_checked_once_before_the_final_answer(runtime, monkeypatch):
+    for key in ("MIZAN_PRECOMPLETION", "MIZAN_EFFORT_SANDWICH", "MIZAN_RESULT_OFFLOAD"):
+        monkeypatch.setenv(key, "on")
+    agent, _, skill = runtime
+    provider = ScriptedProvider(
+        [
+            call(DISCOVER_TOOL, {"names": ["orbit_render"]}),
+            call("orbit_render", {"value": "ran"}),
+            answer("Done: rendered it."),
+            answer("Checked: the render returned ran."),
+        ]
+    )
+    agent.ai_client = provider
+    result = await agent.execute("Isko render karo")
+    assert skill.calls == ["ran"]  # the check is a note: nothing ran twice
+    assert result["result"] == "Checked: the render returned ran."
+    assert "Before you finish" in json.dumps(provider.requests[3]["messages"][-1])
+    assert "orbit_render" in names(provider.requests[3]["tools"])  # the tools stay offered
+
+
+@pytest.mark.parametrize("task", ["2+2?", "Verification107: 2+2? Reply in English in one line."])
+async def test_every_harness_nudge_on_still_sends_an_ordinary_chat_only_discovery(
+    runtime, monkeypatch, task
+):
+    from agents import harness
+
+    for key in harness.SETTINGS:
+        monkeypatch.setenv(key, "on")
+    _, registry, fixture = runtime
+    registry.unregister(fixture.manifest.name)
+    registry.discover_builtin()
+    agent = create_agent("super", skill_registry=registry, izn=IznPermission())
+    assert "read_result" in names(agent.get_tool_schemas())  # discoverable, never pinned
+    provider = ScriptedProvider([answer()])
+    agent.ai_client = provider
+    result = await agent.execute(task)
+    assert result["success"] and len(provider.requests) == 1
+    assert names(provider.requests[0]["tools"]) == {DISCOVER_TOOL}
