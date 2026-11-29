@@ -1,120 +1,86 @@
 """
-Webhook receiver and trigger system
-=====================================
+Webhook signatures
+==================
 
-Receives external webhook calls, verifies their signatures, and dispatches
-them to registered handler functions within the MIZAN automation pipeline.
+A webhook trigger with a secret runs only for a call whose raw body is signed
+with that secret (HMAC-SHA256), in either of two headers:
+
+- ``X-Mizan-Signature: sha256=<hex>``, MIZAN's own;
+- ``X-Hub-Signature-256: sha256=<hex>``, GitHub's (so a GitHub webhook given
+  the same secret works unchanged).
+
+Replay protection is optional: a sender that adds ``X-Mizan-Timestamp`` (Unix
+seconds) signs ``<timestamp>.<raw body>`` instead of the body alone, and a call
+whose timestamp is more than :data:`TOLERANCE_SECONDS` from now is refused.
+
+Nothing here logs or returns the secret or a signature: :func:`check` answers
+only *why* a call is refused.
 """
+
+from __future__ import annotations
 
 import hashlib
 import hmac
-import logging
-from collections.abc import Callable
-from datetime import UTC, datetime
+import re
+import secrets
+import time
+from collections.abc import Mapping
 
-logger = logging.getLogger("mizan.webhooks")
+SIGNATURE_HEADER = "X-Mizan-Signature"
+GITHUB_SIGNATURE_HEADER = "X-Hub-Signature-256"
+TIMESTAMP_HEADER = "X-Mizan-Timestamp"
+TOLERANCE_SECONDS = 300
+_TIMESTAMP = re.compile(r"[0-9]{1,12}")
+MASK = "********"
+
+_HEX_DIGEST = re.compile(r"[0-9a-fA-F]{64}")
 
 
-class WebhookManager:
-    """
-    Central registry for webhook endpoints.
+def new_secret() -> str:
+    """A fresh signing secret (256 bits, URL-safe)."""
+    return secrets.token_urlsafe(32)
 
-    Each webhook has an optional HMAC-SHA256 *secret* used to verify incoming
-    payloads, and an optional async *handler* that is invoked on trigger.
-    """
 
-    def __init__(self):
-        self._webhooks: dict[str, dict] = {}
-        self._handlers: dict[str, Callable] = {}
+def _message(body: bytes, timestamp: int | None) -> bytes:
+    return body if timestamp is None else f"{timestamp}.".encode() + body
 
-    def register(
-        self, webhook_id: str, name: str, secret: str = "", handler: Callable | None = None
-    ):
-        """Register a webhook endpoint."""
-        self._webhooks[webhook_id] = {
-            "id": webhook_id,
-            "name": name,
-            "secret": secret,
-            "created_at": datetime.now(UTC).isoformat(),
-            "trigger_count": 0,
-            "last_triggered": None,
-        }
-        if handler:
-            self._handlers[webhook_id] = handler
-        logger.info(f"[WEBHOOK] Registered: {name} (id={webhook_id})")
 
-    def verify_signature(self, webhook_id: str, payload: bytes, signature: str) -> bool:
-        """Verify webhook signature using HMAC-SHA256.
+def sign(secret: str, body: bytes, timestamp: int | None = None) -> str:
+    """The header value a sender puts in ``X-Mizan-Signature`` for this body."""
+    digest = hmac.new(secret.encode(), _message(body, timestamp), hashlib.sha256).hexdigest()
+    return f"sha256={digest}"
 
-        If the webhook has no secret configured, verification is skipped and
-        the call is considered trusted.
 
-        Parameters
-        ----------
-        webhook_id:
-            The registered webhook identifier.
-        payload:
-            Raw request body as bytes.
-        signature:
-            The ``X-Hub-Signature-256`` (or equivalent) header value,
-            expected in the form ``sha256=<hex-digest>``.
-
-        Returns
-        -------
-        bool
-            ``True`` when the signature is valid (or no secret is set).
-        """
-        webhook = self._webhooks.get(webhook_id)
-        if not webhook or not webhook.get("secret"):
-            return True  # No secret = no verification
-
-        expected = hmac.new(webhook["secret"].encode(), payload, hashlib.sha256).hexdigest()
-        return hmac.compare_digest(f"sha256={expected}", signature)
-
-    async def trigger(self, webhook_id: str, payload: dict) -> dict:
-        """Trigger a webhook.
-
-        Increments the trigger count, records the timestamp, and invokes
-        the registered handler (if any).
-
-        Returns a result dict with either ``{"success": True, ...}`` or
-        ``{"error": "..."}`` on failure.
-        """
-        webhook = self._webhooks.get(webhook_id)
-        if not webhook:
-            logger.warning(f"[WEBHOOK] Trigger failed — unknown id: {webhook_id}")
-            return {"error": "Webhook not found"}
-
-        webhook["trigger_count"] += 1
-        webhook["last_triggered"] = datetime.now(UTC).isoformat()
-
-        handler = self._handlers.get(webhook_id)
-        if handler:
-            try:
-                result = await handler(payload)
-                logger.info(f"[WEBHOOK] Triggered: {webhook['name']}")
-                return {"success": True, "result": result}
-            except Exception as e:
-                logger.error(f"[WEBHOOK] Handler error for {webhook['name']}: {e}")
-                return {"error": str(e)}
-
-        logger.info(f"[WEBHOOK] Triggered (no handler): {webhook['name']}")
-        return {"success": True, "message": "Webhook triggered (no handler)"}
-
-    def list_webhooks(self) -> list:
-        """Return metadata for all registered webhooks."""
-        return list(self._webhooks.values())
-
-    def get_webhook(self, webhook_id: str) -> dict | None:
-        """Look up a single webhook by id."""
-        return self._webhooks.get(webhook_id)
-
-    def delete(self, webhook_id: str) -> bool:
-        """Remove a webhook and its handler. Returns True if it existed."""
-        if webhook_id in self._webhooks:
-            name = self._webhooks[webhook_id].get("name", webhook_id)
-            del self._webhooks[webhook_id]
-            self._handlers.pop(webhook_id, None)
-            logger.info(f"[WEBHOOK] Deleted: {name}")
-            return True
-        return False
+def check(
+    secret: str | None, body: bytes, headers: Mapping[str, str], *, now: float | None = None
+) -> str | None:
+    """``None`` when this call is signed with ``secret``; otherwise why it is not:
+    ``unreadable`` (no secret to check against), ``unsigned``, ``malformed``,
+    ``stale`` (timestamp outside the window) or ``mismatch``."""
+    if not secret:
+        return "unreadable"
+    lowered = {str(key).lower(): str(value) for key, value in headers.items()}
+    provided = (
+        lowered.get(SIGNATURE_HEADER.lower()) or lowered.get(GITHUB_SIGNATURE_HEADER.lower()) or ""
+    ).strip()
+    if not provided:
+        return "unsigned"
+    scheme, _, digest = provided.partition("=")
+    if scheme.lower() != "sha256" or not _HEX_DIGEST.fullmatch(digest):
+        return "malformed"
+    timestamp: int | None = None
+    sent_at = lowered.get(TIMESTAMP_HEADER.lower())
+    if sent_at is not None:
+        # ASCII digits only, at most 12 (str.isdigit() accepts "²" and other
+        # scripts' digits, and a long run overflows): any other text is
+        # malformed, never an error that would answer differently.
+        if not _TIMESTAMP.fullmatch(sent_at.strip()):
+            return "malformed"
+        timestamp = int(sent_at.strip())
+        current = time.time() if now is None else now
+        if abs(current - timestamp) > TOLERANCE_SECONDS:
+            return "stale"
+    expected = sign(secret, body, timestamp).partition("=")[2]
+    if not hmac.compare_digest(expected, digest.lower()):
+        return "mismatch"
+    return None
