@@ -706,7 +706,9 @@ class Lisan:
             + ", ".join(nazm.KINDS)
             + '; its values ("exact", "min" or "max" for a count; "words" for include or '
             'exclude; "chars" for no_char; "text" for starts_with or ends_with; "keys" for '
-            'json; "name" for script: arabic, devanagari, latin or tamil); and "basis": the '
+            'json; "name" for script: arabic, devanagari, latin or tamil; "humanize", with no '
+            "values, when the request asks for writing that reads as a person wrote it, not "
+            'an AI); and "basis": the '
             "words of the request it rests on, copied exactly. Only what can be checked by "
             "counting or matching, nothing about content or quality. If the request asks for "
             'no such form, return {"checks": []}.',

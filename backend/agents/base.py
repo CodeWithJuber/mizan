@@ -2245,6 +2245,10 @@ class BaseAgent:
             return
         if not checks:
             return
+        # A humanize check is counted against the text it rewrites: the request's own.
+        checks = [
+            {**item, "source": task} if item.get("kind") == "humanize" else item for item in checks
+        ]
         text = result["result"]
         before = nazm.check(text, checks)
         missed = nazm.failed(before)

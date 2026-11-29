@@ -41,6 +41,10 @@ Sources, highest precedence first, for a name clash:
    - `python-project`
    - `quran-hadith-sources`: exact surah:ayah citations and graded hadith
      references
+   - `humanize-writing`: rewrite AI-sounding text in two passes (diagnosis, then
+     reconstruction) with references (rubric, taboo phrases, edit library, fact rules)
+     and `scripts/validate.py`, four counted gates run in the sandbox (the same gates
+     Nazm's `humanize` check uses: [nazm.md](nazm.md))
 
 **Held skills (Amanah).** A project or user skill whose description or body
 carries instructions aimed at the AI is held: it is listed with what Amanah

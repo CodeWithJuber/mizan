@@ -13,6 +13,18 @@
 | `starts_with`, `ends_with` | The answer starts / ends with `text` (case aside) |
 | `json` | The answer (or its fenced block) is a JSON object holding `keys` |
 | `script` | Most letters are in the script `name` (arabic, devanagari, latin, tamil) |
+| `humanize` | The answer reads as a person's rewrite of the request's own text: four counted gates all pass (below) |
+
+**Humanize gates** (for "make this sound human", "not AI-sounding"): every number and
+capitalised name of the original is kept verbatim (`facts`), no phrase from the taboo list
+is left (`banned`, 36 phrases in four categories), at least 60% of sentences have 8–25
+words and their spread is above 4 words (`rhythm`, texts of under 3 sentences pass), and
+the rewrite keeps at least 35% of the original's distinctive words (`drift`). The gates and
+the phrase list live with the bundled skill `humanize-writing`
+(`backend/agent_skills/library/humanize-writing/scripts/validate.py`, standard library
+only); Nazm loads that file, so the skill in a sandbox and Nazm in a chat count the same
+way. A humanize check is counted against the request's text, and a rewrite is kept only
+under Nazm's usual rules (more checks hold, no new number).
 
 Sentences end at `. ! ? ؟ । ۔`; words are runs of letters and digits in any script.
 

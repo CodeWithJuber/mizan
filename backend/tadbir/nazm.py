@@ -17,8 +17,11 @@ Used twice, with one implementation:
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 _SENTENCE_END = re.compile(r"(?<=[.!?؟।۔])[\"'”’)\]]*\s+|(?<=[.!?؟।۔])[\"'”’)\]]*$")
@@ -35,7 +38,31 @@ _SCRIPTS = {
 KINDS = (
     "sentences", "words", "lines", "paragraphs", "bullets", "numbered", "include", "exclude",
     "no_char", "lowercase", "uppercase", "starts_with", "ends_with", "json", "script",
+    "humanize",
 )  # fmt: skip
+# The humanize gates live with the bundled skill that also runs them in a sandbox, so
+# Nazm and the skill count the same way (agent_skills/library/humanize-writing).
+_HUMANIZE = (
+    Path(__file__).resolve().parent.parent
+    / "agent_skills" / "library" / "humanize-writing" / "scripts" / "validate.py"
+)  # fmt: skip
+
+
+@lru_cache(maxsize=1)
+def _humanize_gates() -> Any:
+    spec = importlib.util.spec_from_file_location("mizan_humanize_validate", _HUMANIZE)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"humanize gates not found at {_HUMANIZE}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def humanize_gates(original: str, rewrite: str) -> dict:
+    """The four humanize gates (locked facts kept, no banned phrase, sentence rhythm,
+    no drift) of a rewrite of ``original``: {"passed", "gates"}."""
+    gates = _humanize_gates()
+    return dict(gates.gates(original or "", rewrite or "", gates.phrases()))
 
 
 def sentences(text: str) -> list[str]:
@@ -134,6 +161,18 @@ def check_one(text: str, check: dict) -> dict:
         missing = [key for key in keys if not isinstance(value, dict) or key not in value]
         ok = value is not None and not missing
         found = "not JSON" if value is None else f"missing keys {missing}" if missing else "JSON"
+    elif kind == "humanize":
+        report = humanize_gates(str(check.get("source") or ""), text)
+        failing = [name for name, gate in report["gates"].items() if not gate["ok"]]
+        ok = report["passed"]
+        found = (
+            "all four gates pass"
+            if ok
+            else "; ".join(
+                f"{name} {json.dumps({k: v for k, v in report['gates'][name].items() if k != 'ok'})}"
+                for name in failing
+            )
+        )
     elif kind == "script":
         pattern = _SCRIPTS.get(str(check.get("name", "")).lower())
         letters = [char for char in text if char.isalpha()]
