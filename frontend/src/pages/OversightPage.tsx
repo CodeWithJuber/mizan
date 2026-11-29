@@ -2,9 +2,10 @@
  * Oversight: the human-in-the-loop controls in one place.
  *
  * Everyone: pause your own unattended runs (watchers, schedules), see what MIZAN held
- * for you and what expired undecided. Administrators also: pause everything, a person,
- * an agent or every unattended run (Waqf), resume what a circuit breaker paused, and
- * give the second decision on dual-control actions.
+ * for you and what expired undecided, and read the answers to what you asked an
+ * administrator. Administrators also: pause everything, a person, an agent or every
+ * unattended run (Waqf), resume what a circuit breaker paused, give the second decision
+ * on dual-control actions, and answer people's questions (escalations).
  */
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -15,6 +16,7 @@ import { addToast } from "../components/Toast";
 import { config } from "../config";
 import { authFetch } from "../utils/authFetch";
 import { useIsAdmin } from "../app/auth";
+import { EscalationQueue, MyEscalations } from "./Escalations";
 import { RunRecords } from "./RunRecords";
 
 interface Pause {
@@ -140,6 +142,10 @@ export default function OversightPage() {
       </section>
 
       <RunRecords admin={admin} />
+
+      <MyEscalations />
+
+      {admin && <EscalationQueue />}
 
       {admin && <AdminControls onChange={refresh} />}
     </div>

@@ -15,6 +15,7 @@ protected paths, Satr, Sakk receipts and Iqtisad's spending limits.
 | Audit | Sakk | Every tool call, decision, pause and resume is a signed receipt ([sakk](sakk.md)) |
 | Audit replay | Katib, `security/katib.py` | Every step of a run, kept for its person to replay and judge sound or flawed |
 | Kill switch | Waqf, `security/waqf.py` | Pause everything, a person, an agent or unattended runs; a circuit breaker pulls it |
+| Escalation | `security/escalation.py` | A person hands one held action, run or chat to an administrator, who answers once and may deny, never allow |
 
 ## Waqf: the kill switch
 
@@ -131,3 +132,36 @@ chat's messages, so `learning: off` does not stop it. Runs older than
 `MIZAN_RUN_RECORD_DAYS` (30) are pruned every day for everyone, and erasing a chat (Mahw)
 erases its runs; a run with no chat (an API task) goes only at its days' end.
 
+## Escalation: ask an administrator
+
+A person may hand one case up with a note: **Ask an admin** on an action MIZAN held for
+them (in the chat's held-action card) or on one of their runs (Settings → Oversight →
+Your recent runs), or a chat of theirs (`POST /api/escalations` with `kind` `held`, `run`
+or `chat` and the id; only the person's own held action, run or chat is accepted, else
+404; one open case per subject, at most 20 open at once). Opening it is their consent
+for administrators to see that one case while it waits for an answer, and nothing else:
+
+- a held action: its tool, reason, status and parameters, with secrets covered by Satr;
+- a run: its Katib record, step by step;
+- a chat: its 30 latest messages (secrets covered, each cut at 2,000 characters) and its
+  runs.
+
+Once the case is answered or closed, administrators no longer see its context (404).
+
+Administrators are told (Bab notices and the live learning record) and see the waiting
+cases oldest first under **Questions from people** (`GET /api/admin/escalations`,
+`GET /api/admin/escalations/{id}`). They answer once (`POST …/{id}/answer`; the case is
+claimed before anything else, so two administrators never both answer); for a held
+action still waiting they may also deny it for its person, which is claimed like the
+person's own Deny
+(the reason reads "An administrator: …") and written as a Sakk `held_decision` receipt
+with `via: escalation` and the administrator's id. If the person decided it in the
+meantime, the answer is kept without the deny (`note` says so). An administrator can
+never allow an action on someone's behalf; a tool two people must allow goes through dual
+control.
+
+The person is told the answer (Bab, live record), reads it under **Asked of an
+administrator** (`GET /api/escalations`) and closes it (`POST /api/escalations/{id}/close`).
+Cases live in `$MIZAN_DATA_DIR/escalations.db`, each with the chat it is about, so erasing
+the chat (Mahw) erases them, including cases about its runs and held actions. Answered and
+closed cases are pruned after 90 days, every day.

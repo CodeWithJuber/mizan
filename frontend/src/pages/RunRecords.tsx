@@ -7,6 +7,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
+import { AskAdmin } from "../components/AskAdmin";
 import { addToast } from "../components/Toast";
 import { config } from "../config";
 import { authFetch } from "../utils/authFetch";
@@ -24,7 +25,7 @@ interface RunRow {
   owner?: string;
 }
 
-interface Step {
+export interface Step {
   seq: number;
   at: number;
   kind: "request" | "model" | "tool" | "answer";
@@ -50,6 +51,32 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 const seconds = (value: number) => new Date(value * 1000).toLocaleString();
 const show = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value, null, 1));
 
+/** Each step of a run: the request, tool calls with input and result, model calls, the answer. */
+export function StepList({ steps }: { steps: Step[] }) {
+  return (
+    <ol className="space-y-1.5">
+      {steps.map((step) => (
+        <li key={step.seq} className="rounded-md border p-2 text-xs">
+          <div className="font-medium">
+            {step.seq + 1}. {step.kind === "tool" ? `Tool: ${step.tool}` : step.kind === "model" ? `Model: ${step.model}` : step.kind === "request" ? "Request" : "Answer"}
+          </div>
+          {step.text !== undefined && <p className="mt-1 whitespace-pre-wrap break-words">{step.text}</p>}
+          {step.kind === "tool" && (
+            <details className="mt-1">
+              <summary className="cursor-pointer text-muted-foreground">Input and result{step.receipt ? ` · receipt ${step.receipt.slice(0, 12)}` : ""}</summary>
+              <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2">{show(step.input)}</pre>
+              <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2">{show(step.result)}</pre>
+            </details>
+          )}
+          {step.kind === "model" && step.usage && (
+            <p className="mt-1 text-muted-foreground">{Object.entries(step.usage).map(([k, v]) => `${k} ${v}`).join(" · ")}</p>
+          )}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 function RunReplay({ id, owner, onJudged }: { id: string; owner?: string; onJudged: () => void }) {
   const [note, setNote] = useState("");
   const path = owner ? `/admin/reviews/${encodeURIComponent(owner)}/${id}` : `/runs/${id}`;
@@ -74,32 +101,14 @@ function RunReplay({ id, owner, onJudged }: { id: string; owner?: string; onJudg
       <p className={run.data.intact ? "text-xs text-muted-foreground" : "text-xs text-destructive"}>
         {run.data.intact ? "Record intact: every step is chained to the one before." : "Record changed after it was written: a step does not match its chain."}
       </p>
-      <ol className="space-y-1.5">
-        {run.data.steps.map((step) => (
-          <li key={step.seq} className="rounded-md border p-2 text-xs">
-            <div className="font-medium">
-              {step.seq + 1}. {step.kind === "tool" ? `Tool: ${step.tool}` : step.kind === "model" ? `Model: ${step.model}` : step.kind === "request" ? "Request" : "Answer"}
-            </div>
-            {step.text !== undefined && <p className="mt-1 whitespace-pre-wrap break-words">{step.text}</p>}
-            {step.kind === "tool" && (
-              <details className="mt-1">
-                <summary className="cursor-pointer text-muted-foreground">Input and result{step.receipt ? ` · receipt ${step.receipt.slice(0, 12)}` : ""}</summary>
-                <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2">{show(step.input)}</pre>
-                <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2">{show(step.result)}</pre>
-              </details>
-            )}
-            {step.kind === "model" && step.usage && (
-              <p className="mt-1 text-muted-foreground">{Object.entries(step.usage).map(([k, v]) => `${k} ${v}`).join(" · ")}</p>
-            )}
-          </li>
-        ))}
-      </ol>
+      <StepList steps={run.data.steps} />
       <div className="flex flex-wrap items-center gap-2">
         <label className="sr-only" htmlFor={`note-${id}`}>What was wrong, or why it is sound</label>
         <input id={`note-${id}`} className="input min-w-0 flex-1 text-sm" maxLength={500} value={note}
           placeholder="Note (what was wrong, or why it is fine)" onChange={(e) => setNote(e.target.value)} />
         <Button size="sm" variant="outline" onClick={() => void judge("sound")}>Sound</Button>
         <Button size="sm" variant="destructive" onClick={() => void judge("flawed")}>Flawed</Button>
+        {!owner && <AskAdmin kind="run" refId={id} />}
       </div>
     </div>
   );

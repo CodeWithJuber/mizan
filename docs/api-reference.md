@@ -4,14 +4,17 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-355 routes in 66 areas.
+361 routes in 67 areas.
 
-Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [yaqin](#yaqin)
+Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [yaqin](#yaqin)
 
 ## admin
 
 | Method | Path | Who | What it does |
 |---|---|---|---|
+| GET | `/api/admin/escalations` | admin | Cases people handed up, oldest first (administrators). |
+| GET | `/api/admin/escalations/{case_id}` | admin | One case with what its person let administrators see (administrators). |
+| POST | `/api/admin/escalations/{case_id}/answer` | admin | Answer a case once, with advice; for a held action, also deny it (never allow). |
 | GET | `/api/admin/held/checks` | admin | Dual control: other people's held actions that need an administrator's decision (``MIZAN_DUAL_CONTROL_TOOLS``), with their exact parameters. |
 | POST | `/api/admin/held/{held_id}` | admin | Dual control: an administrator's decision on someone else's held action. It runs once, as its owner, only when the owner has allowed it too. |
 | GET | `/api/admin/pause` | admin | Waqf: every pause in force (administrators). |
@@ -222,6 +225,14 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 |---|---|---|---|
 | GET | `/api/doctor` | admin | Self-healing diagnostic — check system health and auto-fix issues. "And We send down of the Quran that which is a healing (shifa)" — 17:82 |
 | POST | `/api/doctor/fix` | admin | Run doctor with auto-fix enabled. |
+
+## escalations
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/escalations` | user | The cases you handed to an administrator, and their answers. |
+| POST | `/api/escalations` | user | Ask an administrator about one held action, run or chat of yours, with a note. Opening it lets administrators see that one case: the held action's parameters, the run's steps or the chat's latest messages (secrets covered). |
+| POST | `/api/escalations/{case_id}/close` | user | Close escalation |
 
 ## events
 

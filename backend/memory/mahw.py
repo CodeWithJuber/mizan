@@ -633,6 +633,13 @@ def _erase_chat_rows(
         removed["run records"] = katib.forget_chat(owner, session_id)
     except Exception:  # noqa: BLE001 - the chat is still erased; reported as 0
         removed["run records"] = 0
+    # Cases the person handed to an administrator about this chat, its runs or held actions.
+    from security import escalation
+
+    try:
+        removed["escalations"] = escalation.forget_chat(owner, session_id)
+    except Exception:  # noqa: BLE001 - the chat is still erased; reported as 0
+        removed["escalations"] = 0
     try:
         removed["instruction failure notes"] = tajdid.forget_chat(session_id)
     except Exception:  # noqa: BLE001 - the harness store may be absent

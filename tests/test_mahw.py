@@ -400,3 +400,26 @@ async def test_the_chats_run_records_go_too(stores, monkeypatch):
 
     assert receipt["removed"]["run records"] == 1
     assert [run["session"] for run in katib.runs(OWNER)] == ["chat-kept"]
+
+
+async def test_the_cases_handed_to_an_administrator_about_the_chat_go_too(stores):
+    """Escalation (docs/oversight.md): the person's cases about the erased chat, its runs
+    or its held actions are deleted; a case about another chat is kept."""
+    from security import escalation
+
+    chat, private, folder = stores
+    await seed_chat(chat, private, folder, "chat-secret", SECRET)
+    escalation.open_case(OWNER, "chat", "chat-secret", SECRET[:40], session="chat-secret")
+    escalation.open_case(OWNER, "run", "a" * 32, "why?", session="chat-secret")
+    escalation.open_case(OWNER, "chat", "chat-kept", "?", session="chat-kept")
+
+    receipt = await mahw.erase_chat(
+        chat_db=chat.db_path,
+        artifacts_db=chat.db_path,
+        private=private,
+        owner=OWNER,
+        session_id="chat-secret",
+    )
+
+    assert receipt["removed"]["escalations"] == 2
+    assert [case["ref"] for case in escalation.mine(OWNER)] == ["chat-kept"]

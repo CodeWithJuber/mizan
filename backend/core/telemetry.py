@@ -141,7 +141,8 @@ def run(agent: str, agent_id: str, session: str = "", request: str = "") -> Iter
             try:
                 from opentelemetry import context
 
-                context.detach(token)
+                if token is not None:
+                    context.detach(token)
                 span.end()
             except Exception:  # noqa: BLE001 - never breaks the run's ending
                 logger.debug("[OTEL] run span not ended", exc_info=True)

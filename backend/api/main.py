@@ -3951,6 +3951,211 @@ async def review_verdict(
     return judged
 
 
+class EscalationRequest(BaseModel):
+    kind: Literal["held", "run", "chat"]
+    ref: str = Field(..., min_length=1, max_length=200)
+    note: str = Field("", max_length=1000)
+
+
+class EscalationAnswer(BaseModel):
+    answer: str = Field(..., min_length=1, max_length=2000)
+    # A held action only: deny it for its person (an administrator never allows one).
+    deny: bool = False
+
+
+async def _escalated_chat(owner: str, kind: str, ref: str) -> str:
+    """The chat a case is about, once its subject is the person's own; 404 otherwise."""
+    from security import katib
+    from security.approvals import held_store
+
+    if kind == "held":
+        item = await asyncio.to_thread(held_store().get, owner, ref)
+        if item is None:
+            raise HTTPException(404, "No action MIZAN held for you with that id")
+        return str(item.get("session_id") or "")
+    if kind == "run":
+        _run_id(ref)
+        found = await asyncio.to_thread(katib.replay, owner, ref)
+        if found is None:
+            raise HTTPException(404, "No run of yours with that id")
+        return str(found.get("session") or "")
+    if await memory.session_owner(ref) != owner:
+        raise HTTPException(404, "No chat of yours with that id")
+    return ref
+
+
+async def _notify_admins(text: str) -> None:
+    from tadbir import sijill
+
+    sijill.note("escalation", {"detail": text}, owner=sijill.ADMINS)
+    for person in auth.list_users():
+        if person.get("enabled", True) and "admin" in (person.get("roles") or []):
+            await _bab_notify(str(person["id"]), text, {})
+
+
+@app.post("/api/escalations")
+async def open_escalation(body: EscalationRequest, user: TokenPayload = Depends(require_auth)):
+    """Ask an administrator about one held action, run or chat of yours, with a note.
+    Opening it lets administrators see that one case: the held action's parameters, the
+    run's steps or the chat's latest messages (secrets covered)."""
+    from security import escalation
+
+    chat = await _escalated_chat(user.user_id, body.kind, body.ref)
+    try:
+        case = await asyncio.to_thread(
+            escalation.open_case, user.user_id, body.kind, body.ref, body.note, chat
+        )
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    await _notify_admins(
+        f"A person asked an administrator about a {body.kind} (Settings → Oversight)."
+    )
+    return case
+
+
+@app.get("/api/escalations")
+async def my_escalations(user: TokenPayload = Depends(require_auth)):
+    """The cases you handed to an administrator, and their answers."""
+    from security import escalation
+
+    return {"cases": await asyncio.to_thread(escalation.mine, user.user_id)}
+
+
+def _case_id(case_id: str) -> str:
+    import re
+
+    if not re.fullmatch(_RUN_ID, case_id):
+        raise HTTPException(404, "No case with that id")
+    return case_id
+
+
+@app.post("/api/escalations/{case_id}/close")
+async def close_escalation(case_id: str, user: TokenPayload = Depends(require_auth)):
+    from security import escalation
+
+    if not await asyncio.to_thread(escalation.close, _case_id(case_id), user.user_id):
+        raise HTTPException(404, "No open case of yours with that id")
+    return {"id": case_id, "status": "closed"}
+
+
+@app.get("/api/admin/escalations")
+async def escalation_queue(user: TokenPayload = Depends(require_auth)):
+    """Cases people handed up, oldest first (administrators)."""
+    from security import escalation
+
+    _require_admin(user)
+    names = {str(person["id"]): str(person.get("username") or "") for person in auth.list_users()}
+    cases = await asyncio.to_thread(escalation.waiting)
+    return {"cases": [{**case, "owner_name": names.get(str(case["owner"]), "")} for case in cases]}
+
+
+@app.get("/api/admin/escalations/{case_id}")
+async def escalation_case(case_id: str, user: TokenPayload = Depends(require_auth)):
+    """One case with what its person let administrators see (administrators)."""
+    from security import escalation, katib, satr
+    from security.approvals import held_store
+
+    _require_admin(user)
+    case = await asyncio.to_thread(escalation.get, _case_id(case_id))
+    # The person's consent covers the case while it waits for an answer, no longer.
+    if case is None or case["status"] != "open":
+        raise HTTPException(404, "No open case with that id")
+    owner, ref = str(case["owner"]), str(case["ref"])
+    context: dict[str, Any] = {}
+    if case["kind"] == "held":
+        item = await asyncio.to_thread(held_store().get, owner, ref)
+        if item is not None:
+            shown = ("tool", "reason", "status", "created", "expires", "needs", "params")
+            context["held"] = satr.cover({key: item.get(key) for key in shown})
+    elif case["kind"] == "run":
+        context["run"] = await asyncio.to_thread(katib.replay, owner, ref)
+    else:
+        messages = await memory.get_messages(ref, limit=30)
+        context["messages"] = [
+            {
+                "role": message.get("role"),
+                # Covered whole, then cut: a secret across the cut is still found.
+                "content": satr.cover_text(str(message.get("content") or ""))[:2000],
+                "created_at": message.get("created_at"),
+            }
+            for message in messages
+        ]
+        context["runs"] = await asyncio.to_thread(katib.runs, owner, session=ref, limit=20)
+    return {**case, "context": context}
+
+
+async def _deny_escalated(case: dict, admin: TokenPayload, words: str) -> bool:
+    """Deny the held action a person asked about, for them; True once denied."""
+    from security import sakk
+    from security.approvals import held_store
+
+    store = held_store()
+    owner, held_id = str(case["owner"]), str(case["ref"])
+    reason = f"An administrator: {words}"[:500]
+    item = await asyncio.to_thread(
+        store.claim, owner, held_id, "deny", via="escalation", reason=reason
+    )
+    if item is None:
+        return False
+    await asyncio.to_thread(store.finish, held_id, {"declined": True, "reason": reason})
+    sakk.record(
+        owner,
+        "held_decision",
+        {
+            "held": held_id,
+            "tool": item["tool"],
+            "decision": "deny",
+            "params_sha256": item["params_sha256"],
+            "via": "escalation",
+            "role": "administrator",
+            "by": admin.user_id,
+        },
+        f"{item['tool']} · denied by an administrator you asked",
+    )
+    return True
+
+
+@app.post("/api/admin/escalations/{case_id}/answer")
+async def answer_escalation(
+    case_id: str, body: EscalationAnswer, user: TokenPayload = Depends(require_auth)
+):
+    """Answer a case once, with advice; for a held action, also deny it (never allow)."""
+    from security import escalation
+    from security.approvals import held_store
+    from tadbir import sijill
+
+    _require_admin(user)
+    case = await asyncio.to_thread(escalation.get, _case_id(case_id))
+    if case is None or case["status"] != "open":
+        raise HTTPException(404, "No open case with that id")
+    if body.deny:
+        if case["kind"] != "held":
+            raise HTTPException(422, "Only a held action can be denied")
+        held = await asyncio.to_thread(held_store().get, str(case["owner"]), str(case["ref"]))
+        if held is None or held.get("status") != "pending":
+            raise HTTPException(409, "That action is no longer waiting; answer without denying")
+    # The case is claimed first (once), so a deny never happens without its answer.
+    done = await asyncio.to_thread(
+        escalation.answer, case_id, user.user_id, body.answer, "deny" if body.deny else ""
+    )
+    if done is None:
+        raise HTTPException(409, "This case was answered or closed meanwhile")
+    denied = body.deny and await _deny_escalated(case, user, body.answer)
+    if body.deny and not denied:
+        # Decided or expired between the check and the claim: the answer stands, no deny.
+        await asyncio.to_thread(escalation.clear_action, case_id)
+        done = {**done, "action": None, "note": "The action was no longer waiting: not denied"}
+    owner = str(case["owner"])
+    text = (
+        "An administrator answered your question"
+        + (" and denied the held action" if denied else "")
+        + " (Settings → Oversight)."
+    )
+    sijill.note("escalation", {"detail": text}, owner=owner)
+    await _bab_notify(owner, text, {})
+    return done
+
+
 class PauseRequest(BaseModel):
     scope: Literal["all", "user", "agent", "user_agent", "unattended"]
     # A person's user id (scope user) or an agent's id (scope agent).
@@ -7875,6 +8080,13 @@ async def _sakk_daily() -> None:
                 await asyncio.to_thread(katib.prune_all)
             except Exception:  # noqa: BLE001 - tried again tomorrow
                 logger.warning("[KATIB] run records not pruned", exc_info=True)
+            from security import escalation
+
+            try:
+                # Answered and closed escalations past their 90 days.
+                await asyncio.to_thread(escalation.prune)
+            except Exception:  # noqa: BLE001 - tried again tomorrow
+                logger.warning("[ESCALATION] old cases not pruned", exc_info=True)
         await asyncio.sleep(600)
 
 
