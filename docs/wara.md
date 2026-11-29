@@ -77,15 +77,27 @@ version pins it, and there is no registry to ask about it. So a command line tha
 runs a script it downloads is always a person's decision (`wara.fetched_script`,
 shlex, no shell is run):
 
-- a download (`curl`, `wget`, `fetch`, HTTPie's `http`/`https`, `xh`) piped, through
-  any stages such as `tee`, into a shell (`sh`, `bash`, `zsh`, `dash`, `ash`, `ksh`,
-  `mksh`, `fish`) or an interpreter (`python`, `perl`, `ruby`, `node`, `php`) that
-  runs its stdin: no script operand, `-`, or a shell's `-s`. `sudo`/`env`
-  wrappers and `VAR=x` prefixes are read through;
-- `bash <(curl …)`, `source <(curl …)`, `. <(curl …)`;
-- `sh -c "$(curl …)"` (Homebrew's form; also `python -c`, `node -e` and the like) and
-  `eval "$(curl …)"`;
-- any of these inside `bash -c '…'` or `eval`.
+- a download (`curl`, `wget`, `fetch`, HTTPie's `http`/`https`, `xh`) piped into a
+  program that runs what it reads as code. The pipe may pass through other stages
+  (`tee`, `cat`), groups and subshells (`(curl …) | bash`, `curl … | { bash; }`), and
+  a line ending in `|`, `&&` or `||` that goes on to the next line;
+- those programs are the shells (`sh`, `bash`, `zsh`, `dash`, `ash`, `ksh`, `mksh`,
+  `fish`, `csh`, `tcsh`, `rbash`) and interpreters (`python`, `perl`, `ruby`, `node`,
+  `php`, `lua`, `pwsh`, `deno`, `bun`). They count when they are given no script, or
+  `-`, `/dev/stdin` or `/dev/fd/0` as the script, or a shell's `-s`. Flags are read as
+  the program reads them: `bash -euo pipefail` still runs stdin;
+- the wrappers in front of them are read through: `sudo` (and `sudo -s` alone),
+  `env`, `nohup`, `timeout`, `stdbuf`, `busybox`, `VAR=x`. So are the programs that
+  run another one with what they read: `xargs bash -c`, `parallel sh`, `su -c bash`
+  (and `su` alone) and `ssh host bash` (and `ssh host` alone);
+- a shell, an interpreter, `eval`, `source` or `.` given a download inside
+  `<( … )`, `$( … )`, backticks or a here-string, at any depth:
+  `bash <(curl …)`, `bash < <(curl …)`, `python3 <(curl …)`, `bash <(cat <(curl …))`,
+  `sh -c "$(curl …)"` (Homebrew's form), `eval "$(curl …)"`,
+  `bash <<< "$(curl …)"`, `source /dev/stdin <<< "$(curl …)"`;
+- the output of a command that holds a download, piped into one of those programs
+  (`echo "$(curl …)" | bash`);
+- any of these inside `bash -c '…'`, `eval …`, `su -c '…'` or `ssh host '…'`.
 
 It reads the same command tools as the package check, with their lines composed the
 same way. Such a call asks the person in every permission mode, `auto` and "Always"
@@ -96,6 +108,23 @@ be asked. Reading a download is not running it: `curl … | jq .`, `curl … | p
 reads the line only, so `MIZAN_WARA=off` does not turn it off. The bundled
 `gemini-api-cli` skill's install line is one such command
 ([agent-skills.md](agent-skills.md#googles-gemini-skills-vendored-pinned)).
+
+### What it does not catch
+
+It reads the command line the way a shell would, but it is not a shell, so a few
+ways of running a download still go by unasked:
+
+- the program is named by a variable (`$SHELL`, `$PY`), so its name is not on the line;
+- the download is kept in a variable and run later (`x=$(curl …); eval "$x"`);
+- one program runs another more than one level deep, beyond `bash -c '…'`
+  (`ssh host "docker exec c sh -c '…'"`);
+- the command sits inside an `if`, `for`, `while` or a function body;
+- the line has an unbalanced quote, so it cannot be read at all;
+- the download is saved to a file and a later command runs the file
+  (`curl -o i.sh … && bash i.sh`).
+
+These still run only as the permission mode allows, and a non-admin's commands run
+in their own sandbox.
 
 ## Settings
 
