@@ -53,6 +53,7 @@
     "agent_coding": "problem_solving",
     "agent_web": "attention",
     "agent_recovery": "metacognition",
+    "agent_harness": "executive",
     "games": "learning",
     "perception": "perception",
     "generation": "generation",

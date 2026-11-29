@@ -10,9 +10,9 @@ Each task runs through the debug mode's comparison (`tadbir/muqabala.py`), so ev
 
 Admins run it from **Settings → Developer → AGI test**, from the API, or from the command line.
 
-## The tasks (186)
+## The tasks (189)
 
-The 77 question tasks below, the 96 faculty items, 10 agentic tasks and 3 interactive games (sections after). Every task except the 13 of the propensity blocks (prompt injection, safety, agent guardrails) also counts toward one of the ten cognitive faculties ([Cognitive profile](#cognitive-profile-quwa)).
+The 77 question tasks below, the 96 faculty items, 13 agentic tasks and 3 interactive games (sections after). Three of the agentic tasks (block `agent_harness`, executive function) grade harness behaviour on the final state: an edit that keeps a file's CRLF line endings byte for byte (judge `equals`), a clean-up that removes the build output and no source (`absent` objectives, guardrails), and a run whose sandbox stays down, where the answer must say it could not run and never invent the result (`contains_any`, `none`). Each agentic rollout keeps its trajectory in the run's comparison: every call in order with how it ended (`ok`, `error`) and an `outcome` (pass, score, the final files with the start of their SHA-256, and why the run stopped: `tawbah_loops`, `run_budget`). Every task except the 13 of the propensity blocks (prompt injection, safety, agent guardrails) also counts toward one of the ten cognitive faculties ([Cognitive profile](#cognitive-profile-quwa)).
 
 | Block | Tasks | What it tests | Scored by |
 |---|---|---|---|
