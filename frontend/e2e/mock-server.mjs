@@ -618,7 +618,16 @@ function standup(own) {
   const recent = own
     ? [{ id: "a".repeat(32), session: "chat-old", agent: "coder", request: "Fix the login test", started: now - 7200, status: "complete", steps: 7, verdict: null, note: null }]
     : undefined;
-  return { now, live, counts, ...(recent ? { recent } : {}) };
+  const session = (id, source, status, extra = {}) => ({
+    id, source, project: "shop", title: "", status, tool: "", about: "", tool_seconds: 0, quiet_seconds: 3, subagents: 0, subagents_live: 0, ...extra,
+  });
+  const external = own
+    ? [{ machine: "laptop", seconds_ago: 2, sessions: [
+        session("e1".padEnd(24, "0"), "claude-code", "needs_you", { tool: "AskUserQuestion", tool_seconds: 12 }),
+        session("e2".padEnd(24, "0"), "codex", "waiting", { tool: "exec_command", tool_seconds: 40, subagents: 2, subagents_live: 1 }),
+      ] }]
+    : undefined;
+  return { now, live, counts, ...(recent ? { recent } : {}), ...(external ? { external } : {}) };
 }
 
 const server = http.createServer(async (req, res) => {

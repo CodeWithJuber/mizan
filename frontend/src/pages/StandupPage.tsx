@@ -34,12 +34,35 @@ interface LiveRun {
   owner_name?: string;
 }
 
+interface ExternalSession {
+  id: string;
+  source: "claude-code" | "codex";
+  project: string;
+  title: string;
+  status: Status | "idle";
+  tool: string;
+  about: string;
+  tool_seconds: number;
+  quiet_seconds: number;
+  subagents: number;
+  subagents_live: number;
+}
+
+interface Computer {
+  machine: string;
+  seconds_ago: number;
+  sessions: ExternalSession[];
+}
+
 interface Standup {
   now: number;
   live: LiveRun[];
   counts: Partial<Record<Status, number>>;
   recent?: RunRow[];
+  external?: Computer[];
 }
+
+const SOURCE: Record<ExternalSession["source"], string> = { "claude-code": "Claude Code", codex: "Codex" };
 
 const WORDS: Record<Status, string> = {
   needs_you: "Needs you",
@@ -167,6 +190,63 @@ function Board({ data, tick }: { data: Standup; tick: number }) {
   );
 }
 
+/** Your computer's Claude Code and Codex sessions (scripts/standup_reporter.py). */
+function Computers({ computers, tick }: { computers: Computer[]; tick: number }) {
+  if (!computers.length) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        To see your Claude Code and Codex sessions here, run <code>scripts/standup_reporter.py</code> on your computer
+        with <code>MIZAN_URL</code> and <code>MIZAN_API_KEY</code> set. It sends statuses only, never what you wrote.
+      </p>
+    );
+  }
+  return (
+    <div className="space-y-4">
+      {computers.map((computer) => (
+        <div key={computer.machine} className="space-y-2">
+          <p className="text-xs text-muted-foreground">
+            {computer.machine} · reported {duration(computer.seconds_ago + tick)} ago
+          </p>
+          <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {computer.sessions.map((session) => {
+              const status = session.status === "idle" ? "done" : session.status;
+              return (
+                <li key={session.id} className={`card space-y-1 border-l-4 p-3 ${TONE[status]}`}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium">{SOURCE[session.source]}</span>
+                    {session.project && <span className="text-xs text-muted-foreground">{session.project}</span>}
+                    <span className={`ml-auto rounded-full px-2 py-0.5 text-xs ${CHIP[status] ?? "bg-muted"}`}>
+                      {session.status === "idle" ? "Idle" : WORDS[status]}
+                    </span>
+                  </div>
+                  {session.title && <p className="line-clamp-2 text-sm">{session.title}</p>}
+                  <p className="text-sm text-muted-foreground">
+                    {session.tool ? (
+                      <>
+                        <code className="text-xs">{session.tool}</code>
+                        {session.about ? ` · ${session.about}` : ""} · {duration(session.tool_seconds + tick)}
+                      </>
+                    ) : session.status === "idle" ? (
+                      "Waiting for your next message"
+                    ) : (
+                      `Quiet for ${duration(session.quiet_seconds + tick)}`
+                    )}
+                  </p>
+                  {session.subagents > 0 && (
+                    <p className="text-xs text-muted-foreground">
+                      {session.subagents} sub-agent{session.subagents === 1 ? "" : "s"}, {session.subagents_live} working
+                    </p>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function Summary({ counts }: { counts: Standup["counts"] }) {
   const shown = ORDER.filter((status) => counts[status]);
   if (!shown.length) return null;
@@ -208,6 +288,11 @@ export default function StandupPage() {
         {mine.isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
         {mine.isError && <p className="text-sm text-muted-foreground">The standup could not be loaded. It tries again every few seconds.</p>}
         {mine.data && <Board data={mine.data} tick={tick} />}
+      </section>
+
+      <section aria-labelledby="computer-title" className="space-y-3">
+        <h2 id="computer-title" className="font-medium">On your computer</h2>
+        {mine.data && <Computers computers={mine.data.external ?? []} tick={tick} />}
       </section>
 
       <section aria-labelledby="recent-title" className="card space-y-2 p-4">

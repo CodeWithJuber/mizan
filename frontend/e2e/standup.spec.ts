@@ -31,6 +31,12 @@ test("the standup shows each run's status, its sub-agents and what needs you", a
   await expect(page.getByText(/1 needs you · .*1 stalled/).first()).toBeVisible();
   await expect(page.getByRole("region", { name: "Earlier today (12 hours)" }).getByText("Fix the login test")).toBeVisible();
 
+  const computer = page.getByRole("region", { name: "On your computer" });
+  await expect(computer.getByText("laptop · reported", { exact: false })).toBeVisible();
+  await expect(computer.getByText("Claude Code")).toBeVisible();
+  await expect(computer.getByText("AskUserQuestion")).toBeVisible();
+  await expect(computer.getByText("2 sub-agents, 1 working")).toBeVisible();
+
   const everyone = page.getByRole("region", { name: "Everyone (administrators)" });
   await expect(everyone.getByText("for tester").first()).toBeVisible();
   await expect(everyone.getByText("Deploy the landing page")).toHaveCount(0); // no words

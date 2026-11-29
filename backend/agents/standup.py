@@ -308,7 +308,60 @@ def counts(runs: list[dict[str, Any]]) -> dict[str, int]:
     return found
 
 
+# ── Your computer: Claude Code and Codex sessions (scripts/standup_reporter.py) ──
+
+# A computer's report is shown this long after it last came (the reporter sends every few
+# seconds; a computer that stopped reporting drops off by itself).
+EXTERNAL_SECONDS = 120.0
+MAX_MACHINES = 10
+_external: dict[str, dict[str, dict[str, Any]]] = {}
+
+
+def _prune_external(now: float) -> None:
+    """Every computer that stopped reporting, for everyone (called under the lock)."""
+    for owner in list(_external):
+        machines = _external[owner]
+        for name in [n for n, report in machines.items() if now - report["at"] > EXTERNAL_SECONDS]:
+            machines.pop(name, None)
+        if not machines:
+            _external.pop(owner, None)
+
+
+def report_external(owner: str, machine: str, sessions: list[dict[str, Any]]) -> None:
+    """A computer's sessions, as its reporter last saw them (replacing its last report).
+    Every text is covered by Satr: a reporter is outside code."""
+    from security.satr import cover_text
+
+    shown = []
+    for session in sessions[:100]:
+        item = dict(session)
+        for key in ("project", "title", "about", "tool"):
+            item[key] = cover_text(str(item.get(key) or ""))
+        shown.append(item)
+    now = _now()
+    with _lock:
+        _prune_external(now)
+        machines = _external.setdefault(owner, {})
+        machines[machine] = {"machine": machine, "at": now, "sessions": shown}
+        while len(machines) > MAX_MACHINES:  # the oldest report goes first
+            machines.pop(min(machines, key=lambda name: machines[name]["at"]))
+
+
+def external(owner: str) -> list[dict[str, Any]]:
+    """The person's computers that reported in the last two minutes, newest first."""
+    now = _now()
+    with _lock:
+        _prune_external(now)
+        reports = [
+            {**report, "seconds_ago": round(now - report["at"], 1)}
+            for report in (_external.get(owner) or {}).values()
+            if now - report["at"] <= EXTERNAL_SECONDS
+        ]
+    return sorted(reports, key=lambda report: report["at"], reverse=True)
+
+
 def reset() -> None:
-    """Tests: forget every run."""
+    """Tests: forget every run and report."""
     with _lock:
         _runs.clear()
+        _external.clear()

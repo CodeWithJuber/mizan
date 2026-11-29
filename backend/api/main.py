@@ -3915,7 +3915,47 @@ async def my_standup(user: TokenPayload = Depends(require_auth)):
         for run in await asyncio.to_thread(katib.runs, user.user_id, limit=100)
         if float(run.get("started") or 0) >= since and run["id"] not in shown
     ]
-    return {"now": time.time(), "live": live, "counts": standup.counts(live), "recent": recent}
+    return {
+        "now": time.time(),
+        "live": live,
+        "counts": standup.counts(live),
+        "recent": recent,
+        "external": standup.external(user.user_id),
+    }
+
+
+class ExternalSession(BaseModel):
+    id: str = Field(..., pattern=r"^[0-9a-f]{8,64}$")
+    source: Literal["claude-code", "codex"]
+    project: str = Field("", max_length=120)
+    title: str = Field("", max_length=200)
+    status: Literal["needs_you", "blocked", "waiting", "working", "stalled", "idle"]
+    tool: str = Field("", max_length=80)
+    about: str = Field("", max_length=120)
+    tool_seconds: float = Field(0.0, ge=0, le=1e7)
+    quiet_seconds: float = Field(0.0, ge=0, le=1e8)
+    subagents: int = Field(0, ge=0, le=10_000)
+    subagents_live: int = Field(0, ge=0, le=10_000)
+
+
+class ExternalReport(BaseModel):
+    machine: str = Field(..., min_length=1, max_length=60, pattern=r"^[A-Za-z0-9 ._-]+$")
+    sessions: list[ExternalSession] = Field(default_factory=list, max_length=100)
+
+
+@app.post("/api/standup/external")
+async def report_external_sessions(
+    body: ExternalReport, user: TokenPayload = Depends(require_auth)
+):
+    """Your computer's Claude Code and Codex sessions, sent by scripts/standup_reporter.py:
+    statuses, tool names and timings (no prompts, answers or files), shown on your
+    Standup for two minutes after the last report."""
+    from agents import standup
+
+    standup.report_external(
+        user.user_id, body.machine, [session.model_dump() for session in body.sessions]
+    )
+    return {"machine": body.machine, "sessions": len(body.sessions)}
 
 
 @app.get("/api/admin/standup")

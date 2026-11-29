@@ -189,6 +189,25 @@ from a model, so watching costs no tokens:
 | stalled | Running, but no progress for two minutes or more |
 | done | Ended (complete, failed, stopped); kept on the page for five minutes |
 
+**On your computer.** `scripts/standup_reporter.py` (standard library only) runs on the
+computer where you use Claude Code or the Codex CLI. It reads their session files, read
+only, works out each session's status by the same kind of rules, and sends it every 5 s
+to `POST /api/standup/external` with your `MIZAN_API_KEY`; the Standup shows each computer
+that reported in the last two minutes. What leaves the computer by default: the source, a
+digest of the session id, its folder's name, its status, the tool in progress, timings
+and sub-agent counts; never a prompt, an answer, a file or a command. `--details` adds
+the session's title and what the tool is about (a file's name, a command's first word);
+`--hide-names` sends folder names as digests; `--once` prints a report and sends nothing.
+
+| Source | Where | How the status is read |
+|---|---|---|
+| Claude Code | `$CLAUDE_CONFIG_DIR` or `~/.claude`: `projects/<folder>/<id>.jsonl`, `sessions/<pid>.json`, `<id>/subagents/*.meta.json` | A tool call with no result yet: AskUserQuestion or ExitPlanMode = needs you, Task/Agent = waiting, any other = working (stalled after two quiet minutes); a limit, login or API error as the last word = blocked; the turn ended = idle; a running session's own status file when it says busy or waiting |
+| Codex | `$CODEX_HOME` or `~/.codex`: `sessions/**/rollout-*.jsonl` | A turn is open between `task_started` and `task_complete`/`turn_aborted`; a call without its output is the tool in progress; sub-agents by `parent_thread_id`. Codex writes no approval request to this file, so a call waiting for your approval shows as stalled after two quiet minutes, never as needs you |
+
+The session formats are not published by either vendor; the reporter reads what their
+files hold today and leaves out what it cannot read. Every text a report carries is
+covered by Satr on the server, and reports live only in memory.
+
 Below the live runs are your runs of the last 12 hours from their records (Katib), each
 replayable. Nothing is written to disk by the standup; evaluation runs are not shown.
 Administrators see everyone's live runs (`GET /api/admin/standup`) as status, agent,

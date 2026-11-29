@@ -3272,6 +3272,86 @@
     ]
    }
   },
+  "/api/standup/external": {
+   "post": {
+    "summary": "Report External Sessions",
+    "description": "Your computer's Claude Code and Codex sessions, sent by scripts/standup_reporter.py:\nstatuses, tool names and timings (no prompts, answers or files), shown on your\nStandup for two minutes after the last report.",
+    "operationId": "report_external_sessions_api_standup_external_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ExternalReport"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/admin/standup": {
    "get": {
     "summary": "Everyone Standup",
@@ -27272,6 +27352,118 @@
      "ref"
     ],
     "title": "EscalationRequest"
+   },
+   "ExternalReport": {
+    "properties": {
+     "machine": {
+      "type": "string",
+      "maxLength": 60,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9 ._-]+$",
+      "title": "Machine"
+     },
+     "sessions": {
+      "items": {
+       "$ref": "#/components/schemas/ExternalSession"
+      },
+      "type": "array",
+      "maxItems": 100,
+      "title": "Sessions"
+     }
+    },
+    "type": "object",
+    "required": [
+     "machine"
+    ],
+    "title": "ExternalReport"
+   },
+   "ExternalSession": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8,64}$",
+      "title": "Id"
+     },
+     "source": {
+      "type": "string",
+      "enum": [
+       "claude-code",
+       "codex"
+      ],
+      "title": "Source"
+     },
+     "project": {
+      "type": "string",
+      "maxLength": 120,
+      "title": "Project",
+      "default": ""
+     },
+     "title": {
+      "type": "string",
+      "maxLength": 200,
+      "title": "Title",
+      "default": ""
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "needs_you",
+       "blocked",
+       "waiting",
+       "working",
+       "stalled",
+       "idle"
+      ],
+      "title": "Status"
+     },
+     "tool": {
+      "type": "string",
+      "maxLength": 80,
+      "title": "Tool",
+      "default": ""
+     },
+     "about": {
+      "type": "string",
+      "maxLength": 120,
+      "title": "About",
+      "default": ""
+     },
+     "tool_seconds": {
+      "type": "number",
+      "maximum": 10000000.0,
+      "minimum": 0.0,
+      "title": "Tool Seconds",
+      "default": 0.0
+     },
+     "quiet_seconds": {
+      "type": "number",
+      "maximum": 100000000.0,
+      "minimum": 0.0,
+      "title": "Quiet Seconds",
+      "default": 0.0
+     },
+     "subagents": {
+      "type": "integer",
+      "maximum": 10000.0,
+      "minimum": 0.0,
+      "title": "Subagents",
+      "default": 0
+     },
+     "subagents_live": {
+      "type": "integer",
+      "maximum": 10000.0,
+      "minimum": 0.0,
+      "title": "Subagents Live",
+      "default": 0
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "source",
+     "status"
+    ],
+    "title": "ExternalSession"
    },
    "FederationTaskRequest": {
     "properties": {
