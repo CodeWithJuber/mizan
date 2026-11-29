@@ -1497,7 +1497,10 @@ def create_provider(
 
     # Auto-detect provider from model name, verifying keys exist
     if not provider and model:
-        if "/" in model:
+        if model.startswith("hf.co/"):
+            # A GGUF Ollama pulls from Hugging Face (hf.co/<repo>:<quant>), not OpenRouter.
+            provider = "ollama"
+        elif "/" in model:
             # Namespaced IDs are OpenRouter IDs, including anthropic/claude-*.
             # A native Anthropic key must not silently change this route.
             provider = "openrouter"
@@ -1515,7 +1518,8 @@ def create_provider(
             provider = "xai"
         elif model.startswith("muse") and compatible_key("meta"):
             provider = "meta"
-        elif model.startswith(("llama", "mistral", "phi", "gemma", "qwen", "codellama")):
+        elif model.startswith(("llama", "mistral", "phi", "gemma", "qwen", "codellama", "inkling")):
+            # Local models (Inkling 2 Mini: inkling-2-mini on Ollama).
             provider = "ollama"
 
     # Auto-detect from available API keys

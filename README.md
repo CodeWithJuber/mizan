@@ -275,6 +275,25 @@ Set one provider in `.env` ([`backend/providers.py`](backend/providers.py) is au
 | OpenRouter | `OPENROUTER_API_KEY` | OpenAI-compatible endpoint |
 | Ollama | `OLLAMA_URL` | Local or operator-hosted server |
 
+**Inkling 2 Mini on your own machine.** Thinking Machines'
+[Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (released 20 Nov
+2026, Apache 2.0 plus their [acceptable use policy](https://thinkingmachines.ai/model-acceptable-use-policy/))
+is a 26.4B-parameter looped mixture-of-experts model with 3.4B active per token and tool
+calling. Its 4-bit GGUF is about 16.6 GB; the vendor recommends 32 GB of memory or more.
+
+1. `ollama pull inkling-2-mini` (or `ollama pull hf.co/unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_M`).
+2. Start Ollama with a window MIZAN can use: `OLLAMA_CONTEXT_LENGTH=32768 ollama serve`.
+   MIZAN fits each request into 32K in and 8K out for local models; the model's native 1M
+   window needs far more memory.
+3. In `.env`: `OLLAMA_URL=http://localhost:11434`, `LLM_PROVIDER=ollama`,
+   `DEFAULT_MODEL=inkling-2-mini` (an `inkling…` or `hf.co/…` model name always routes
+   to Ollama).
+
+As a local model it is in the weak tier: its project edits get the fuzzy fallback
+([docs/agentic-coding.md](docs/agentic-coding.md)). The vendor's agentic benchmark numbers
+are not measured by MIZAN; run the AGI test ([docs/imtihan.md](docs/imtihan.md)) against it
+before relying on it.
+
 Two known CLI limits with Ollama:
 
 - `mizan setup` prompts only for Anthropic and OpenRouter keys; other providers are set in `.env`.
