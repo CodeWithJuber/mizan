@@ -15,6 +15,7 @@ import { addToast } from "../components/Toast";
 import { config } from "../config";
 import { authFetch } from "../utils/authFetch";
 import { useIsAdmin } from "../app/auth";
+import { RunRecords } from "./RunRecords";
 
 interface Pause {
   id: string;
@@ -137,6 +138,8 @@ export default function OversightPage() {
           </details>
         )}
       </section>
+
+      <RunRecords admin={admin} />
 
       {admin && <AdminControls onChange={refresh} />}
     </div>

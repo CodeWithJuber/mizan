@@ -8,6 +8,7 @@ MIZAN learns from each person's work for that person, keeps a ledger of what it 
 |---|---|---|
 | Learning from a person's chats for them | On by default, listed in their Daftar, one switch turns it off | Built |
 | Their words as training data for MIZAN's own model | Off unless they switch it on | Built |
+| An administrator reviewing a sample of their runs (Katib) | Off unless they switch it on (`review: on`) | Built ([oversight](oversight.md#katib-every-step-of-a-run-replayed-and-judged)) |
 | A teacher model's output as a training target | Only when MIZAN verified it and the teacher's licence allows training on its output | Built (`mizan_reply`) |
 | Minimum age | 16 or older | Built |
 | A blinded audit of MIZAN's own answers against the teacher | 2 to 5 % of answers, about $0.17 a week | Built (Tadqiq, [tadqiq.md](tadqiq.md)): only runs whose person has learning on |
@@ -30,10 +31,12 @@ Each run has one of these purposes, and only the person can widen it.
 
 A note the person asks MIZAN to remember is kept whatever `learning` says, because they asked for it.
 
+- **Review.** Letting an administrator open and judge a random sample of the person's runs (each run's steps as Katib keeps them, secrets covered), so mistakes are caught. Off by default; switched on with `review: on`. The person always sees and judges their own runs; without their yes no administrator can open one (`/api/admin/reviews/*` answer 404).
+
 ## How a choice is made
 
 - **In the app.** Library → Memory → **What MIZAN may learn** has the two switches. A new chat says that MIZAN learns and links there.
-- **In the API.** `PUT /api/chat/preferences/learning` or `/training` with `{"value": "on"}` or `"off"`; any other value is refused with 422, by the memory layer itself, so no writer can store anything else. `DELETE` returns the choice to its default.
+- **In the API.** `PUT /api/chat/preferences/learning`, `/training` or `/review` with `{"value": "on"}` or `"off"`; any other value is refused with 422, by the memory layer itself, so no writer can store anything else. `DELETE` returns the choice to its default.
 - **In the Daftar.** Both choices appear among the person's preferences. Editing or forgetting one there works like the switch, with the same check and receipt. An imported ledger never carries a consent choice; it is skipped.
 - **Receipts.** Every change is a Sakk receipt of kind `consent` with the purpose and the new value (`default` after a delete), in the person's own signed chain (`docs/sakk.md`).
 

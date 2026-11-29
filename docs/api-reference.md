@@ -4,9 +4,9 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-349 routes in 65 areas.
+355 routes in 66 areas.
 
-Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [yaqin](#yaqin)
+Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [yaqin](#yaqin)
 
 ## admin
 
@@ -18,6 +18,9 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | POST | `/api/admin/pause` | admin | Waqf: pause everything, one person's runs, one agent or every unattended run. Runs stop before their next step; only a person resumes them. |
 | POST | `/api/admin/pause/repair` | admin | Replace an unreadable pause list with one pause of everything (audited); resume it once checked. Refused while the list reads fine. |
 | DELETE | `/api/admin/pause/{pause_id}` | admin | Lift pause |
+| GET | `/api/admin/reviews` | admin | Runs sampled for review (MIZAN_REVIEW_RATE) of people who chose review: on, not judged yet, and the verdicts per agent across them (administrators). |
+| GET | `/api/admin/reviews/{owner}/{run_id}` | admin | Review run |
+| POST | `/api/admin/reviews/{owner}/{run_id}/verdict` | admin | Review verdict |
 
 ## agent-skills
 
@@ -483,6 +486,14 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | POST | `/api/ruh/tasrif-demo` | user | Apply tasrif morphophonemic operators to articulatory feature vectors. |
 | POST | `/api/ruh/tokenize` | user | Tokenize text using the Bayān tokenizer and return analysis. |
 | GET | `/api/ruh/{agent_id}` | user | Get Ruh energy state for an agent. |
+
+## runs
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/runs` | user | Katib: your recent runs, each with its steps kept to replay and judge. |
+| GET | `/api/runs/{run_id}` | user | One of your runs step by step, and whether its chain of steps still holds. |
+| POST | `/api/runs/{run_id}/verdict` | user | Mark one of your runs sound or flawed; a flawed one teaches MIZAN (Islah). |
 
 ## sakk
 

@@ -23,6 +23,13 @@ const CHOICES = [
     detail:
       "Off unless you turn it on. When on, MIZAN's own language reader learns from each of your messages within seconds (each one is listed below and you can take it back), and your messages may become reviewed training examples. Quran and hadith text is never a training target.",
   },
+  {
+    key: "review",
+    initial: false,
+    title: "Let an administrator review a sample of my runs",
+    detail:
+      "Off unless you turn it on. When on, a small random share of your runs (their steps, with secrets covered) can be opened and judged by an administrator, so mistakes are caught and MIZAN learns from them. You always see and judge your own runs under Settings → Oversight.",
+  },
 ] as const;
 
 type Key = (typeof CHOICES)[number]["key"];
@@ -35,13 +42,13 @@ export function LearningConsent() {
   useEffect(() => {
     const controller = new AbortController();
     void (async () => {
-      const defaults = { learning: true, training: false };
+      const defaults = { learning: true, training: false, review: false };
       try {
         const response = await authFetch(`${config.API_URL}/chat/preferences`, { signal: controller.signal });
         if (!response.ok) throw new Error("unavailable");
         const data = (await response.json()) as { preferences: { key: string; value: string }[] };
         for (const { key, value } of data.preferences) {
-          if (key === "learning" || key === "training") defaults[key] = value.trim().toLowerCase() === "on";
+          if (key === "learning" || key === "training" || key === "review") defaults[key] = value.trim().toLowerCase() === "on";
         }
         if (!controller.signal.aborted) setChosen(defaults);
       } catch {

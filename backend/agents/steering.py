@@ -47,13 +47,13 @@ def bind(owner: str, session: str, *, keep_unread: bool = False) -> Iterator[Non
     finally:
         _bound.reset(token)
         with _lock:
-            inbox = _inboxes.get(key)
-            if inbox is not None:
-                inbox["runs"] -= 1
-                if inbox["runs"] <= 0:
+            left = _inboxes.get(key)
+            if left is not None:
+                left["runs"] -= 1
+                if left["runs"] <= 0:
                     _inboxes.pop(key, None)
-                    if keep_unread and inbox["items"]:
-                        _unread[key] = [*_unread.get(key, []), *inbox["items"]][-MAX_WAITING:]
+                    if keep_unread and left["items"]:
+                        _unread[key] = [*_unread.get(key, []), *left["items"]][-MAX_WAITING:]
 
 
 @contextmanager

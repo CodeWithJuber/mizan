@@ -13,6 +13,7 @@ protected paths, Satr, Sakk receipts and Iqtisad's spending limits.
 | Exception queue | held actions | What an unattended run could not do alone waits for its owner, then expires visibly |
 | Dual control | `MIZAN_DUAL_CONTROL_TOOLS` | Two different people (the owner and an administrator) allow one action |
 | Audit | Sakk | Every tool call, decision, pause and resume is a signed receipt ([sakk](sakk.md)) |
+| Audit replay | Katib, `security/katib.py` | Every step of a run, kept for its person to replay and judge sound or flawed |
 | Kill switch | Waqf, `security/waqf.py` | Pause everything, a person, an agent or unattended runs; a circuit breaker pulls it |
 
 ## Waqf: the kill switch
@@ -91,3 +92,42 @@ order.
   `checker`) and, for a checker, who it was.
 
 Keep dual control for the top risk tier: it is slow by design.
+
+## Katib: every step of a run, replayed and judged
+
+*Katib* (كاتب) is the scribe: "noble recorders, they know what you do" (82:10-12). Each
+top-level run of an agent is kept per person in
+`$MIZAN_DATA_DIR/private/<sha256(owner)>/runs.sqlite3`:
+
+- the request, every tool call (its input and result, the hash of its Sakk receipt),
+  every model call (model and usage, never the prompt), and the answer or the error;
+  every text is cut at 4,000 characters and has its secrets covered by Satr;
+- steps are hash-chained (each step's SHA-256 covers the one before) as the run works, in
+  memory; when the run ends, one writer thread stores the whole record in one
+  transaction, so a run never waits on the disk (a run cut off by a crash is not kept;
+  its Sakk receipts are). A changed, removed or unreadable step shows as "Record changed"
+  when the run is opened;
+- delegated agents and sub-agents add their steps to the run that called them.
+
+Settings → Oversight → **Your recent runs** opens a run step by step and marks it
+**sound** or **flawed** with a note (`GET /api/runs`, `GET /api/runs/{id}`,
+`POST /api/runs/{id}/verdict`). A flawed run is an Islah correction signal and stays
+listed (`GET /api/runs?verdict=flawed`) as a candidate for an Ibrah regression task;
+turning one into a task needs a scoring rule a person writes, so none is made by itself.
+
+**Sampled review.** With `MIZAN_REVIEW_RATE` (0 to 1; 0, off, by default), that share of
+runs is picked when it starts, but only people who chose `review: on`
+([consent](consent.md)) are ever reviewed: administrators see their picked runs not yet
+judged and a scorecard of verdicts per agent (`GET /api/admin/reviews`), open one
+(`GET /api/admin/reviews/{owner}/{id}`) and judge it (`POST …/verdict`). Anyone else's
+runs answer 404 to an administrator.
+
+Only the person's own **flawed** verdict is an Islah signal on their account; an
+administrator's verdict is kept on the run and counted in the scorecard.
+
+Nothing is kept for stateless runs (evaluations, `stateless: true` chats) or with
+`MIZAN_RUN_RECORD=off`. A record is the person's own account of what was done, like the
+chat's messages, so `learning: off` does not stop it. Runs older than
+`MIZAN_RUN_RECORD_DAYS` (30) are pruned every day for everyone, and erasing a chat (Mahw)
+erases its runs; a run with no chat (an API task) goes only at its days' end.
+

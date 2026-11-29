@@ -624,6 +624,14 @@ def _erase_chat_rows(
     from tadbir import sijill, tajdid
 
     removed["learning notes"] = sijill.forget_chat(owner, session_id)
+    # Katib: the step-by-step records of the chat's runs.
+    from security import katib
+
+    try:
+        # Off the event loop: it first waits for runs still being written.
+        removed["run records"] = await asyncio.to_thread(katib.forget_chat, owner, session_id)
+    except Exception:  # noqa: BLE001 - the chat is still erased; reported as 0
+        removed["run records"] = 0
     try:
         removed["instruction failure notes"] = tajdid.forget_chat(session_id)
     except Exception:  # noqa: BLE001 - the harness store may be absent

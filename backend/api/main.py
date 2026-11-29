@@ -542,6 +542,10 @@ async def lifespan(app: FastAPI):
 
     # Shutdown
     await connector_manager.shutdown()
+    from security import katib
+
+    # Run records handed to the writer are written before the process ends.
+    await asyncio.to_thread(katib.flush, 10.0)
     if model_limits_task is not None:
         model_limits_task.cancel()
     if iqtibas_task is not None:
@@ -3820,6 +3824,124 @@ async def _remind_held() -> None:
         )
         # Marked only once sent: a failed notice is tried again next minute.
         store.reminded(ids)
+
+
+class RunVerdict(BaseModel):
+    verdict: Literal["sound", "flawed"]
+    note: str = Field("", max_length=500)
+
+
+_RUN_ID = r"[0-9a-f]{32}"
+
+
+@app.get("/api/runs")
+async def list_runs(
+    session: str | None = Query(None, max_length=100),
+    verdict: Literal["sound", "flawed"] | None = None,
+    limit: int = Query(50, ge=1, le=200),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Katib: your recent runs, each with its steps kept to replay and judge."""
+    from security import katib
+
+    found = await asyncio.to_thread(
+        katib.runs, user.user_id, session=session, verdict=verdict, limit=limit
+    )
+    return {"runs": found}
+
+
+def _run_id(run_id: str) -> str:
+    import re
+
+    if not re.fullmatch(_RUN_ID, run_id):
+        raise HTTPException(404, "No run with that id")
+    return run_id
+
+
+@app.get("/api/runs/{run_id}")
+async def replay_run(run_id: str, user: TokenPayload = Depends(require_auth)):
+    """One of your runs step by step, and whether its chain of steps still holds."""
+    from security import katib
+
+    _run_id(run_id)
+    found = await asyncio.to_thread(katib.replay, user.user_id, run_id)
+    if found is None:
+        raise HTTPException(404, "No run of yours with that id")
+    return found
+
+
+@app.post("/api/runs/{run_id}/verdict")
+async def judge_run(run_id: str, body: RunVerdict, user: TokenPayload = Depends(require_auth)):
+    """Mark one of your runs sound or flawed; a flawed one teaches MIZAN (Islah)."""
+    from security import katib
+
+    _run_id(run_id)
+    judged = await asyncio.to_thread(
+        katib.judge, user.user_id, run_id, body.verdict, body.note, user.user_id
+    )
+    if judged is None:
+        raise HTTPException(404, "No run of yours with that id")
+    return judged
+
+
+async def _reviewable_owners() -> list[str]:
+    """People who let an administrator review a sample of their runs (review: on)."""
+    owners = []
+    for person in auth.list_users():
+        if not person.get("enabled", True):
+            continue
+        preferences = await memory.get_chat_preferences(str(person["id"]))
+        if any(p["key"] == "review" and str(p["value"]).lower() == "on" for p in preferences):
+            owners.append(str(person["id"]))
+    return owners
+
+
+async def _reviewable(owner: str) -> None:
+    if owner not in await _reviewable_owners():
+        raise HTTPException(404, "That person has not chosen to let their runs be reviewed")
+
+
+@app.get("/api/admin/reviews")
+async def review_queue(user: TokenPayload = Depends(require_auth)):
+    """Runs sampled for review (MIZAN_REVIEW_RATE) of people who chose review: on, not
+    judged yet, and the verdicts per agent across them (administrators)."""
+    from security import katib
+
+    _require_admin(user)
+    owners = await _reviewable_owners()
+    runs = [run for owner in owners for run in await asyncio.to_thread(katib.sampled, owner)]
+    runs.sort(key=lambda run: run["started"], reverse=True)
+    return {"runs": runs[:200], "scorecard": await asyncio.to_thread(katib.scorecard, owners)}
+
+
+@app.get("/api/admin/reviews/{owner}/{run_id}")
+async def review_run(owner: str, run_id: str, user: TokenPayload = Depends(require_auth)):
+    from security import katib
+
+    _require_admin(user)
+    _run_id(run_id)
+    await _reviewable(owner)
+    found = await asyncio.to_thread(katib.replay, owner, run_id)
+    if found is None:
+        raise HTTPException(404, "No such run")
+    return found
+
+
+@app.post("/api/admin/reviews/{owner}/{run_id}/verdict")
+async def review_verdict(
+    owner: str, run_id: str, body: RunVerdict, user: TokenPayload = Depends(require_auth)
+):
+    from security import katib
+
+    _require_admin(user)
+    _run_id(run_id)
+    await _reviewable(owner)
+    judged = await asyncio.to_thread(
+        katib.judge, owner, run_id, body.verdict, body.note, user.user_id
+    )
+    if judged is None:
+        raise HTTPException(404, "No such run")
+    return judged
 
 
 class PauseRequest(BaseModel):
@@ -7731,13 +7853,21 @@ async def public_sakk(request: Request):
 async def _sakk_daily() -> None:
     """Sign a checkpoint of every chain's head: each day, and within ten
     minutes of any chain moving (nothing is signed when nothing changed)."""
-    from security import sakk
+    from security import katib, sakk
 
+    last_prune = 0.0
     while True:
         try:
             await asyncio.to_thread(sakk.store().sign_day)
         except Exception:  # noqa: BLE001 - signing is retried at the next check
             logger.warning("[SAKK] checkpoint not signed", exc_info=True)
+        if time.time() - last_prune > 86400:
+            # Katib: every person's run records past MIZAN_RUN_RECORD_DAYS, once a day.
+            last_prune = time.time()
+            try:
+                await asyncio.to_thread(katib.prune_all)
+            except Exception:  # noqa: BLE001 - tried again tomorrow
+                logger.warning("[KATIB] run records not pruned", exc_info=True)
         await asyncio.sleep(600)
 
 

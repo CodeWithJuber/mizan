@@ -26,7 +26,7 @@ import subprocess
 import time
 import uuid
 from collections.abc import AsyncGenerator, Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar, copy_context
 from dataclasses import replace
 from types import MappingProxyType, MethodType
@@ -2234,6 +2234,12 @@ class BaseAgent:
             from tadbir import trace
 
             trace.model_call(llm_response, latency_ms)
+            from security import katib
+
+            katib.model(
+                str(getattr(llm_response, "model", "") or ""),
+                dict(getattr(llm_response, "usage", None) or {}),
+            )
         except Exception:
             pass
 
@@ -3005,6 +3011,10 @@ class BaseAgent:
                 receipt = sakk.record_tool(current_user_id() or "", tool_name, params, result)
                 # The run's own trace (Athar replay, Itqan skills, Islah signals).
                 athar.note(tool_name, params, result, receipt)
+                # Katib: the step, for its person to replay (Satr already covered it).
+                from security import katib
+
+                katib.tool(tool_name, params, result, receipt)
                 # What the run saw and did: references it showed are no guess
                 # (Tabayyun), and its work is what Niyyah reads against the goal.
                 tabayyun.observe(
@@ -3951,6 +3961,23 @@ Match the requested depth and self-correct errors."""
         reviews, answer = defer_reviews(), ""
         # A run that raised counts against its agent; one a person stopped does not.
         broke = True
+        # Katib: a top-level run's every step is kept for its person to replay and judge.
+        from security import katib
+
+        keeping = ExitStack()
+        recorded = (
+            keeping.enter_context(
+                katib.recording(
+                    current_user_id() or "",
+                    str((context or {}).get("session_id") or ""),
+                    agent_key,
+                    str(task),
+                )
+            )
+            if not stack and not _evaluation_only.get()
+            else None
+        )
+        status, said = "raised", ""
         try:
             result: dict = await run._execute_run(
                 task,
@@ -3966,11 +3993,16 @@ Match the requested depth and self-correct errors."""
             broke = waqf.failed(result)
             if result.get("success", True):
                 answer = str(result.get("result") or "")
+            status = "complete" if result.get("success", True) else "failed"
+            said = answer or str(result.get("error") or "")
             return result
         except asyncio.CancelledError:
             broke = False
+            status = "stopped"
             raise
         finally:
+            katib.finish(recorded, said, status)
+            keeping.close()
             settle_reviews(reviews, answer)
             base._finish_run(run)
             if not stack and not _evaluation_only.get():
