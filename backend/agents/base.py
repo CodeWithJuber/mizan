@@ -1338,7 +1338,7 @@ class BaseAgent:
             except Exception as e:
                 logger.debug("[MEMORY] recall/inject failed for %s: %s", self.name, e)
 
-        project = await self._local_context(tool_schemas)
+        project = await self._local_context(task, tool_schemas)
         if project:
             # LocalContext: the project as fenced data, just before the request.
             messages.insert(-1, {"role": "user", "content": project})
@@ -1359,9 +1359,10 @@ class BaseAgent:
 
         self.state = "resting"
 
-    async def _local_context(self, tool_schemas: list[dict]) -> str | None:
-        """LocalContext for a run on a project with tools: its tree, manifests, test
-        command and sandbox tools, read once at the start (never in the system prompt)."""
+    async def _local_context(self, task: str, tool_schemas: list[dict]) -> str | None:
+        """LocalContext for a coding run on a project: its tree, manifests, test command
+        and sandbox tools, read once at the start (never in the system prompt). The coding
+        hand-off always gets it; a chat bound to a project only for a coding request."""
         if not tool_schemas or _language_only.get() or not harness.enabled(harness.LOCAL_CONTEXT):
             return None
         from workspace.context import bound_workspace_id
@@ -1370,11 +1371,30 @@ class BaseAgent:
         owner = current_user_id()
         if not workspace_id or not owner:
             return None
+        if not _workspace_only.get() and not self._coding_request(task):
+            return None  # a short conversational message does not pay for it
         try:
             return cast(str | None, await harness.local_context(owner, workspace_id))
         except Exception:  # noqa: BLE001 - the context is advisory; the run goes on
             logger.warning("Project context unavailable", exc_info=True)
             return None
+
+    # Fahm's families of requests that work on code or a project.
+    _CODING_FAMILIES = frozenset({"code", "make"})
+
+    def _coding_request(self, task: str) -> bool:
+        """Whether this request works on code: what Fahm read for this run when it read
+        anything (Tadbir), else Qasd's own decisive reading of the words."""
+        try:
+            from tadbir import fahm
+
+            understood = getattr(self, "_understood", None)
+            intent = understood.get("intent") if isinstance(understood, dict) else None
+            found = fahm.family(str(intent)) if intent else fahm.decisive_family(str(task or ""))
+        except Exception:  # noqa: BLE001 - unread is not coding; the run goes on
+            logger.warning("Request family unavailable", exc_info=True)
+            return False
+        return found in self._CODING_FAMILIES
 
     async def _edit_diagnostics(self, params: Any, result: Any) -> Any:
         """A successful edit's result with fast diagnostics of the edited file, from the
@@ -1423,7 +1443,11 @@ class BaseAgent:
         store = getattr(self, "_result_store", None)
         if store is None:
             return {"error": "No tool result of this run was shortened"}
-        return store.read(ref, start, length)
+        # A slice always fits the run's per-result clip, escaped twice over.
+        clip = self._bounded_generation_config(
+            "tool_result_chars", _DEFAULT_TOOL_RESULT_CHARS, 2_000, 500_000
+        )
+        return store.read(ref, start, length, limit=max(500, clip // 3))
 
     @property
     def adaptive(self) -> AdaptiveStateStore:
@@ -1492,7 +1516,7 @@ class BaseAgent:
                     excerpt: dict[str, Any] = {"compacted": True, "excerpt": content[:500]}
                     if offload and self._result_store is not None:
                         # The whole result stays in this run: read_result(ref) reads it.
-                        excerpt["ref"] = self._result_store.keep(content)
+                        excerpt["ref"] = self._result_store.keep(content, block.get("tool_use_id"))
                         excerpt["whole"] = "read_result with this ref returns the full result"
                     block = {**block, "content": json.dumps(excerpt)}
                 blocks.append(block)
@@ -1680,7 +1704,8 @@ class BaseAgent:
         model_calls = 0
         # Harness nudges (agents/harness.py): notes for the model, never blocks.
         run_state = harness.run_state()  # PreCompletion: once per execution
-        changed_something = False  # a write or execute tool ran in this loop
+        # A write or execute call succeeded since the last passing check (PreCompletion).
+        unchecked_change = False
         # The run's own clock where the chat route bound one, else MIZAN_CHAT_RUN_SECONDS
         # from this loop's start.
         started = harness.now()
@@ -1694,6 +1719,11 @@ class BaseAgent:
         sandwich = self._sandwich_effort()
         raise_next = sandwich is not None  # the planning call
         self._result_store = harness.ResultStore()
+        # Results are held whole only where a run can be excerpted (Claude compacts on
+        # the server instead: _compact_run_messages).
+        offload = harness.enabled(harness.RESULT_OFFLOAD) and (
+            getattr(self.ai_client, "provider_name", "") != "anthropic"
+        )
 
         while True:
             model_calls += 1
@@ -1884,13 +1914,17 @@ class BaseAgent:
 
                 tool_results = []
                 for block, tool_result in zip(tool_blocks, tool_results_raw, strict=True):
-                    if tool_category(
-                        block.name, self._read_only_hint(block.name), block.input
-                    ) != "read" and not (
-                        isinstance(tool_result, dict)
-                        and str(tool_result.get("error", "")).startswith("Tool definition was not")
+                    if harness.check_passed(block.name, block.input, tool_result):
+                        # The project's tests passed after the last change: the model
+                        # has checked its work already.
+                        unchecked_change = False
+                    elif (
+                        not tool_result_failed(tool_result)
+                        and not harness.verifies(block.name, block.input)
+                        and tool_category(block.name, self._read_only_hint(block.name), block.input)
+                        != "read"
                     ):
-                        changed_something = True
+                        unchecked_change = True  # refused, declined or failed calls change nothing
                     if block.name in EDIT_TOOLS:
                         if harness.enabled(harness.EDIT_DIAGNOSTICS):
                             # Fast checks of the edited file, in the project's sandbox.
@@ -1941,6 +1975,7 @@ class BaseAgent:
                     )
 
                     content = bounded_tool_result(tool_result, tool_result_chars)
+                    shown = tool_result  # what the model reads, before the per-result clip
                     if block.name == "read_result":
                         # An earlier result read again: still data, whoever produced it.
                         content = amanah.fence(content, "an earlier tool result")
@@ -1953,9 +1988,13 @@ class BaseAgent:
                         # Outside text: instructions in it are removed and the rest
                         # is fenced as data; a finding taints the rest of the run.
                         guarded, _found = amanah.guard_value(tool_result, block.name)
+                        shown = guarded
                         content = amanah.fence(
                             bounded_tool_result(guarded, tool_result_chars), block.name
                         )
+                    if offload and block.name != "read_result":
+                        # Whole, in case this turn is excerpted later (read_result reads it).
+                        self._result_store.hold(block.id, shown)
                     tool_results.append(
                         {"type": "tool_result", "tool_use_id": block.id, "content": content}
                     )
@@ -2042,7 +2081,7 @@ class BaseAgent:
                 continue
 
             if (
-                changed_something
+                unchecked_change
                 and not run_state["precompleted"]
                 and not wrapping_up
                 and not truncated
@@ -3705,7 +3744,9 @@ Match the requested depth and self-correct errors."""
         if held_back:
 
             async def shown(chunk: str = "", **kwargs: Any) -> None:
-                if kwargs:  # tool and status frames are not the answer
+                # Tool and status frames are not the answer; a retract withdraws text
+                # that was never shown here.
+                if kwargs and kwargs.get("chunk_type") != "retract":
                     await stream_callback(chunk, **kwargs)
 
         from tadbir import athar, khatimah, tabayyun
@@ -4014,8 +4055,12 @@ Match the requested depth and self-correct errors."""
             task, context, stream=bool(stream_callback), qalb_reading=qalb_reading
         ):
             if chunk == _RETRACT_MARKER:
-                # The loop withdrew a false capability denial before retrying.
-                full_response = ""
+                # The loop withdrew a draft (a false capability denial, or a final answer
+                # held for the PreCompletion checklist). What of it already streamed is
+                # withdrawn from the live reply too: the transport drops this text.
+                if stream_callback and full_response:
+                    await stream_callback("", chunk_type="retract", text=full_response)
+                full_response = self._turn_text = ""
                 continue
             if after_tool and chunk and not chunk.startswith("\n[Tool:"):
                 # Words written after a tool ran start a new paragraph, not the end
@@ -4586,6 +4631,10 @@ Match the requested depth and self-correct errors."""
                         qalb_reading=qalb_reading,
                     ):
                         if chunk == _RETRACT_MARKER:
+                            if stream_callback and corrected_response:
+                                await stream_callback(
+                                    "", chunk_type="retract", text=corrected_response
+                                )
                             corrected_response = ""
                             continue
                         # Tool markers are UI events, not user-facing text — filter

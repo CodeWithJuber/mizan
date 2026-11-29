@@ -222,7 +222,7 @@ def tool_resp(n, name):
 
 SCHEMAS = [
     {"name": name, "description": "d", "input_schema": {"type": "object"}}
-    for name in ("workspace_edit", "workspace_read", "bash")
+    for name in ("workspace_edit", "workspace_read", "bash", "workspace_verify", "workspace_run")
 ]
 
 
@@ -232,9 +232,11 @@ class TestPreCompletion:
         monkeypatch.setenv("MIZAN_PRECOMPLETION", "on")
         monkeypatch.setenv("MIZAN_BUDGET_WARNINGS", "off")
 
-    async def run(self, agent, task="fix a.py"):
+    async def run(self, agent, task="fix a.py", results=None):
+        answers = iter(results or [])
+
         async def run_tool(name, params):
-            return {"ok": True, "path": params.get("path")}
+            return next(answers, {"ok": True, "path": params.get("path")})
 
         agent._execute_tool_safe = run_tool
         return await collect(
@@ -275,6 +277,71 @@ class TestPreCompletion:
         assert reader.ai_client.create_calls == 2
         assert "".join(chunks).endswith("It says x.")
 
+    async def test_a_failed_or_declined_change_needs_no_check(self):
+        agent = make_test_agent()
+        agent.ai_client = RecordingProvider(
+            [tool_resp(1, "workspace_edit"), tool_resp(2, "bash"), text_resp("Could not.")]
+        )
+        refused = [{"error": "old_string not found"}, {"error": "The user declined this action"}]
+        chunks = await self.run(agent, results=refused)
+        assert agent.ai_client.create_calls == 3
+        assert "".join(chunks).endswith("Could not.")
+
+    async def test_a_passing_verify_after_the_last_change_is_the_check(self):
+        agent = make_test_agent()
+        agent.ai_client = RecordingProvider(
+            [
+                tool_resp(1, "workspace_edit"),
+                tool_resp(2, "workspace_verify"),
+                text_resp("Fixed; the tests pass."),
+            ]
+        )
+        passed = [{"path": "a.py", "diff": "+x"}, {"verdict": "PASS", "passed": True}]
+        chunks = await self.run(agent, results=passed)
+        assert agent.ai_client.create_calls == 3  # no checklist: it already verified
+        assert "".join(chunks).endswith("Fixed; the tests pass.")
+
+    async def test_a_test_run_that_passed_counts_as_the_check_too(self):
+        agent = make_test_agent()
+        test_run = LLMResponse(
+            content=[
+                ContentBlock(
+                    type="tool_use", id="r1", name="workspace_run", input={"command": "pytest -q"}
+                )
+            ],
+            stop_reason="tool_use",
+        )
+        agent.ai_client = RecordingProvider(
+            [tool_resp(1, "workspace_edit"), test_run, text_resp("Fixed; 12 passed.")]
+        )
+        ran = [{"path": "a.py", "diff": "+x"}, {"stdout": "12 passed", "exit_code": 0}]
+        await self.run(agent, results=ran)
+        assert agent.ai_client.create_calls == 3
+
+    async def test_a_change_after_the_verify_needs_the_check_again(self):
+        agent = make_test_agent()
+        agent.ai_client = RecordingProvider(
+            [
+                tool_resp(1, "workspace_edit"),
+                tool_resp(2, "workspace_verify"),
+                tool_resp(3, "workspace_edit"),
+                text_resp("Fixed."),
+                text_resp("Checked: fixed."),
+            ]
+        )
+        steps = [{"path": "a.py"}, {"verdict": "PASS", "passed": True}, {"path": "a.py"}]
+        chunks = await self.run(agent, results=steps)
+        assert agent.ai_client.create_calls == 5
+        assert "".join(chunks).endswith("Checked: fixed.")
+
+    async def test_a_failing_verify_or_a_verify_alone_is_not_a_change(self):
+        agent = make_test_agent()
+        agent.ai_client = RecordingProvider(
+            [tool_resp(1, "workspace_verify"), text_resp("The tests fail: 2 failures.")]
+        )
+        await self.run(agent, results=[{"verdict": "FAIL", "passed": False}])
+        assert agent.ai_client.create_calls == 2  # it changed nothing
+
     async def test_never_twice_in_one_run(self):
         agent = make_test_agent()
         agent.ai_client = RecordingProvider(
@@ -298,6 +365,44 @@ class TestPreCompletion:
         chunks = await self.run(agent)
         assert agent.ai_client.create_calls == 2
         assert "Partial: edited a.py." in "".join(chunks)
+
+    async def test_the_withdrawn_draft_is_retracted_from_the_stream(self):
+        agent = make_test_agent()
+        agent.ai_client = RecordingProvider(
+            [tool_resp(1, "bash"), text_resp("Fixed."), text_resp("Checked: fixed.")]
+        )
+        frames: list[tuple[str, dict]] = []
+
+        async def stream(chunk="", **kwargs):
+            frames.append((chunk, kwargs))
+
+        async def run_tool(name, params):
+            return {"ok": True}
+
+        agent._execute_tool_safe = run_tool
+        answer = await agent._model_turn("use bash to fix a.py", None, stream)
+        assert answer == "Checked: fixed."
+        texts = [chunk for chunk, kwargs in frames if not kwargs]
+        retracts = [kwargs for _chunk, kwargs in frames if kwargs.get("chunk_type") == "retract"]
+        assert retracts == [{"chunk_type": "retract", "text": "Fixed."}]
+        # The draft streamed, was withdrawn, then the checked answer streamed.
+        order = [kwargs.get("chunk_type", chunk) for chunk, kwargs in frames]
+        assert order.index("retract") > order.index("Fixed.")
+        assert texts[-1] == "Checked: fixed."
+
+    async def test_a_capability_nudge_retracts_its_draft_from_the_stream_too(self):
+        agent = make_test_agent()
+        agent.ai_client = RecordingProvider(
+            [text_resp("I cannot run code."), text_resp("Here is the answer.")]
+        )
+        frames: list[tuple[str, dict]] = []
+
+        async def stream(chunk="", **kwargs):
+            frames.append((chunk, kwargs))
+
+        answer = await agent._model_turn("Hello there", None, stream)
+        assert answer == "Here is the answer."
+        assert ("", {"chunk_type": "retract", "text": "I cannot run code."}) in frames
 
     async def test_conversational_runs_and_the_setting_off_are_untouched(self, monkeypatch):
         agent = make_test_agent()

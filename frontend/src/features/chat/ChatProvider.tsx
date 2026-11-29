@@ -39,7 +39,7 @@ import {
 import {
   exportMarkdown, exportText, exportJSON, buildExportFilename, downloadExport, type ExportFormatId,
 } from "../../utils/exportChat";
-import { StreamBuffer } from "../../utils/streaming";
+import { StreamBuffer, streamInto } from "../../utils/streaming";
 import { timeZoneField } from "../../utils/timezone.ts";
 import { chatWorkspace, clearChatWorkspaces, migrateLegacyWorkspace, setChatWorkspace } from "../../utils/chatWorkspaces";
 import {
@@ -629,7 +629,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           setRunProgress((current) => current ? { ...current, phase: "receiving" } : null);
           // Chunks are buffered; StreamBuffer flushes on animation frames, not per token.
           if (!streamBufferRef.current) streamBufferRef.current = new StreamBuffer(setLiveText);
-          streamBufferRef.current.push(data.chunk as string);
+          streamInto(streamBufferRef.current, data);
+          break;
+        case "chat_retract":
+          // The agent withdrew the draft it streamed (it checks its work first, or it
+          // wrongly said it had no tools): drop it from the live reply.
+          if (streamBufferRef.current) streamInto(streamBufferRef.current, data);
           break;
         case "response":
           clearStopFallback();

@@ -49,7 +49,7 @@ Interactive version, with every component linked to its source: [`diagrams/runti
    - **Sidq** corrects wrong arithmetic, restores altered Quran and hadith quotes from the source, removes fabricated actions and citations, and drops dead links.
    - **Isnad** grades every claim: sahih, hasan, da'if or mawdu'.
    - **Ahl al-Dhikr** asks the user's settled knowledge, Wikipedia and web search about factual claims, judged by a multilingual NLI model, and reports what it found under the answer, never inside it.
-9. **Streaming.** SSE events in order: `status`, `todo`, `chat_stream`, then `chat_complete` with the answer, usage, Isnad grades, Sidq changes and receipts.
+9. **Streaming.** SSE events in order: `status`, `todo`, `chat_stream` (a `chat_retract` withdraws a draft the agent took back), then `chat_complete` with the answer, usage, Isnad grades, Sidq changes and receipts.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="diagrams/trust-layers-dark.svg">

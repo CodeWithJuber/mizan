@@ -97,14 +97,17 @@ Two more guards act on every tool call, whatever the mode:
   (`MIZAN_EDIT_LOOP`).
 
 The model-driven loop also gets a few notes that never block anything
-([harness.md](harness.md)): a run on a project starts with one fenced block on the
-project (its files, manifests, test command and sandbox tools) and has build/verify
-guidance in its system prompt; each successful edit of a Python, JavaScript or
-TypeScript file gets fast diagnostics from the project's sandbox (`diagnostics` on the
-result); budget warnings at 50/75/90% of the steps or the run's time; one checklist
-turn (PreCompletion) before the final answer of a run that changed something; one
-effort step more for planning and verification on Claude models; and long tool
-results shortened to excerpts keep a `ref` that `read_result` reads whole.
+([harness.md](harness.md)): a coding request on a project starts with one fenced block
+on the project (its files, manifests, test command and sandbox tools), and a run on a
+project has build/verify guidance in its system prompt; each successful edit of a
+Python, JavaScript or TypeScript file gets fast diagnostics from the project's live
+sandbox session (`diagnostics` on the result); budget warnings at 50/75/90% of the steps
+or the run's time; one checklist turn (PreCompletion) before the final answer of a run
+that changed something it has not checked (a passing `workspace_verify` or test run
+after the last change is the check), its withdrawn draft taken off the screen too
+(`chat_retract`); one effort step more for planning and verification on Claude models;
+and long tool results shortened to excerpts keep a `ref` that `read_result` reads whole,
+middle included.
 
 ### Host tools for everyone, in their own sandbox
 

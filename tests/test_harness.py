@@ -219,23 +219,53 @@ async def test_the_system_prompt_stays_byte_stable_through_a_run(harness_on, mon
 
 
 class Sandbox:
-    def __init__(self, monkeypatch, stdout="node\npython3\nnpm\npip\n", exit_code=0, delay=0.0):
+    """The project's sandbox: its live session (``session``), else one-shot runs."""
+
+    def __init__(
+        self,
+        monkeypatch,
+        stdout="node\npython3\nnpm\npip\n",
+        exit_code=0,
+        delay=0.0,
+        session=True,
+        timed_out=False,
+    ):
         from workspace import execution, session_client
 
         self.calls: list[dict] = []
         self.stdout, self.exit_code, self.delay = stdout, exit_code, delay
+        self.timed_out = timed_out
+        self.cancelled = False
+
+        async def answer(command, timeout_s, sandbox, apply=False):
+            self.calls.append(
+                {"command": command, "apply": apply, "timeout_s": timeout_s, "sandbox": sandbox}
+            )
+            try:
+                if self.delay:
+                    await asyncio.sleep(self.delay)  # the sync and the command, in the runner
+            except asyncio.CancelledError:
+                self.cancelled = True
+                raise
+            out = self.stdout(command) if callable(self.stdout) else self.stdout
+            return {
+                "stdout": out,
+                "stderr": "",
+                "exit_code": self.exit_code,
+                "timed_out": self.timed_out,
+            }
 
         async def running(user_id, project):
-            return False
+            return session
+
+        async def execute(user_id, project, command, language, timeout_s):
+            return await answer(command, timeout_s, "session")
 
         async def run_project(store, project, command, language, timeout_s, *, apply=True):
-            self.calls.append({"command": command, "apply": apply, "timeout_s": timeout_s})
-            if self.delay:
-                await asyncio.sleep(self.delay)
-            out = self.stdout(command) if callable(self.stdout) else self.stdout
-            return {"stdout": out, "stderr": "", "exit_code": self.exit_code}
+            return await answer(command, timeout_s, "isolated-docker", apply)
 
         monkeypatch.setattr(session_client, "running", running)
+        monkeypatch.setattr(session_client, "execute", execute)
         monkeypatch.setattr(execution, "run_project", run_project)
         monkeypatch.setattr(execution, "configuration", lambda: ("https://runner", "t" * 40))
 
@@ -270,7 +300,7 @@ def project(tmp_path, monkeypatch):
 
 async def test_local_context_describes_the_project_as_fenced_data(harness_on, project, monkeypatch):
     store, workspace = project
-    sandbox = Sandbox(monkeypatch)
+    sandbox = Sandbox(monkeypatch, session=False)
     block = await harness.local_context("owner", workspace)
     assert block is not None
     assert block.startswith("[PROJECT CONTEXT") and "<<untrusted" in block
@@ -319,7 +349,7 @@ async def test_the_project_run_gets_one_context_block_before_its_request(
     monkeypatch.setenv("MIZAN_PRECOMPLETION", "off")
     monkeypatch.setattr("agents.base.create_provider", lambda **kwargs: None)
     agent = make_agent([text("Nothing to change")])
-    await agent.execute("Madad karo")
+    await agent.execute("Fix the failing test in src/app.js")
     first = agent.ai_client.requests[0]
     blocks = [t for t in user_texts(first["messages"]) if t.startswith("[PROJECT CONTEXT")]
     assert len(blocks) == 1
@@ -330,12 +360,34 @@ async def test_the_project_run_gets_one_context_block_before_its_request(
     assert position == len(first["messages"]) - 2  # just before the request itself
     monkeypatch.setenv("MIZAN_LOCAL_CONTEXT", "off")
     agent.ai_client = Recording([text("ok")])
-    await agent.execute("Madad karo")
+    await agent.execute("Fix the failing test in src/app.js")
     assert not [
         t
         for t in user_texts(agent.ai_client.requests[0]["messages"])
         if t.startswith("[PROJECT CONTEXT")
     ]
+
+
+async def test_a_conversational_message_in_a_project_chat_pays_for_no_context(
+    harness_on, project, monkeypatch
+):
+    from agents.base import workspace_only
+
+    _store, workspace = project
+    sandbox = Sandbox(monkeypatch)
+    agent = make_agent([])
+    schemas = agent.get_tool_schemas()
+    assert await agent._local_context("salaam, kaise ho?", schemas) is None
+    assert not sandbox.calls  # nothing read, nothing probed
+    assert await agent._local_context("Refactor the login form into a component", schemas)
+    # What Fahm already read decides when it read anything.
+    agent._understood = {"intent": "converse"}
+    assert await agent._local_context("Refactor the login form into a component", schemas) is None
+    agent._understood = {"intent": "edit_project"}
+    assert await agent._local_context("ok", schemas)
+    agent._understood = None
+    with workspace_only(workspace):  # the coding hand-off always gets it
+        assert await agent._local_context("salaam", schemas)
 
 
 def test_the_coding_hand_off_can_follow_a_skill():
@@ -359,7 +411,7 @@ async def test_a_python_edit_gets_ruffs_findings(harness_on, project, monkeypatc
     assert found["findings"] == 1 and "F401" in found["output"] and "<<untrusted" in found["output"]
     (call,) = sandbox.calls
     assert "ruff check --no-fix --no-cache --output-format concise" in call["command"]
-    assert call["apply"] is False  # a check copies nothing back
+    assert call["sandbox"] == "session"  # where workspace_run runs, never this host
 
 
 async def test_javascript_is_checked_by_node_and_typescript_by_tsc_with_a_tsconfig(
@@ -383,12 +435,21 @@ async def test_javascript_is_checked_by_node_and_typescript_by_tsc_with_a_tsconf
     assert (
         typed["findings"] == 1 and "TS2322" in typed["output"] and "other.ts" not in typed["output"]
     )
-    store.write(workspace, "tsconfig.json", '{"compilerOptions": {"incremental": true}}')
-    # tsc would write a build-info file into the project: skipped rather than change it.
+    # tsc never writes a build-info file into the project, whatever the config (extends,
+    # incremental, composite, tsBuildInfoFile): both are turned off on the command line.
+    assert (
+        "tsc --noEmit -p . --pretty false --incremental false --composite false"
+        in (sandbox.calls[-1]["command"])
+    )
+    store.write(workspace, "tsconfig.json", '{"extends": "./base.json"}')
+    assert await harness.edit_diagnostics("owner", workspace, "src/view.ts") is not None
+    # A config tsc cannot read checks nothing: no finding is claimed for the file.
+    sandbox.stdout = "error TS5083: Cannot read file '/workspace/base.json'.\n"
+    sandbox.exit_code = 1
     assert await harness.edit_diagnostics("owner", workspace, "src/view.ts") is None
 
 
-async def test_a_missing_tool_a_slow_sandbox_or_no_runner_add_nothing(
+async def test_a_missing_tool_a_timed_out_check_or_no_runner_add_nothing(
     harness_on, project, monkeypatch
 ):
     from workspace import execution
@@ -397,12 +458,36 @@ async def test_a_missing_tool_a_slow_sandbox_or_no_runner_add_nothing(
     store.write(workspace, "app.py", "x = 1\n")
     Sandbox(monkeypatch, stdout="", exit_code=127)
     assert await harness.edit_diagnostics("owner", workspace, "app.py") is None
-    Sandbox(monkeypatch, delay=1.0)
-    monkeypatch.setattr(harness, "DIAGNOSTIC_SECONDS", 0.05)
+    sandbox = Sandbox(monkeypatch, stdout="", exit_code=124, timed_out=True)
     assert await harness.edit_diagnostics("owner", workspace, "app.py") is None
+    assert sandbox.calls[-1]["timeout_s"] == harness.DIAGNOSTIC_SECONDS  # the runner bounds it
     monkeypatch.setattr(execution, "configuration", lambda: ("", ""))
     assert await harness.edit_diagnostics("owner", workspace, "app.py") is None
     assert await harness.edit_diagnostics("owner", workspace, "notes.md") is None  # no checker
+
+
+async def test_diagnostics_never_cancel_a_session_sync_in_progress(
+    harness_on, project, monkeypatch
+):
+    store, workspace = project
+    store.write(workspace, "app.py", "import os\n")
+    sandbox = Sandbox(monkeypatch, stdout="app.py:1:8: F401 unused\n", exit_code=1, delay=0.2)
+    monkeypatch.setattr(harness, "DIAGNOSTIC_SECONDS", 0.05)
+    found = await harness.edit_diagnostics("owner", workspace, "app.py")
+    # Slower than the old client-side bound, and still waited for: the command's own time
+    # limit is the runner's, and a sync the session started is never cut off.
+    assert found is not None and found["findings"] == 1
+    assert not sandbox.cancelled
+
+
+async def test_without_a_live_session_an_edit_starts_no_one_shot_run(
+    harness_on, project, monkeypatch
+):
+    store, workspace = project
+    store.write(workspace, "app.py", "x = 1\n")
+    sandbox = Sandbox(monkeypatch, session=False)
+    assert await harness.edit_diagnostics("owner", workspace, "app.py") is None
+    assert not sandbox.calls
 
 
 async def test_only_the_first_thirty_lines_are_kept(harness_on, project, monkeypatch):
@@ -529,3 +614,90 @@ async def test_a_re_read_result_reaches_the_model_fenced_as_data(harness_on, mon
         for part in m["content"]
     ]
     assert result.startswith("<<untrusted") and "old output" in result
+
+
+async def test_read_result_returns_the_middle_of_a_long_log_the_model_never_saw(
+    harness_on, monkeypatch
+):
+    monkeypatch.setenv("MIZAN_PRECOMPLETION", "off")
+    monkeypatch.setenv("MIZAN_BUDGET_WARNINGS", "off")
+    log = "".join(f"line {n:05d} of the build output\n" for n in range(7000))  # ~220k chars
+    assert len(log) > 200_000
+    # A key-shaped value built at run time, so no commit holds one a secret scanner would flag.
+    secret = "sk-ant-api03-" + "".join(chr(65 + (n * 7) % 26) + str(n % 10) for n in range(32))
+    middle = log[: len(log) // 2] + f"API_KEY={secret}\n" + log[len(log) // 2 :]
+    reread = {"ref": "r1", "start": 110_000, "length": 3000}
+    agent = make_agent(
+        [
+            tool(1, "bash", {"command": "make"}),
+            tool(2, "bash", {"command": "ls"}),
+            tool(3, "bash", {"command": "ls"}),
+            tool(4, "read_result", reread),
+            text("done"),
+        ]
+    )
+    agent._model_limits = lambda: (8000, 500)  # a small window: older results are excerpted
+    real = agent._execute_tool_safe
+    calls = iter([{"stdout": middle, "exit_code": 0}, {"stdout": "a"}, {"stdout": "b"}])
+
+    async def run_tool(name, params):
+        if name == "read_result":
+            return await real(name, params)
+        return next(calls)
+
+    agent._execute_tool_safe = run_tool
+    schemas = [
+        {"name": name, "description": "d", "input_schema": {"type": "object"}}
+        for name in ("bash", "read_result")
+    ]
+    async for _chunk in agent._agentic_loop(
+        "sys", [{"role": "user", "content": "build"}], schemas, False, "build"
+    ):
+        pass
+    messages = agent.ai_client.requests[-1]["messages"]
+    results = [
+        part["content"]
+        for m in messages
+        if m["role"] == "user" and isinstance(m["content"], list)
+        for part in m["content"]
+    ]
+    excerpt = json.loads(results[0])
+    assert excerpt["compacted"] is True and excerpt["ref"] == "r1"
+    reread_text = results[-1]
+    assert reread_text.startswith("<<untrusted")  # fenced as data on read
+    body = json.loads(reread_text.split("\n", 1)[1].rsplit("\n", 1)[0])
+    assert body["total_characters"] > 200_000  # the whole result, not the clipped 20k
+    assert body["start"] == 110_000 and body["length"] == 3000
+    assert "line 03" in body["content"] or "line 04" in body["content"]  # its middle
+    whole = agent._result_store.read("r1", 0, 10**9)
+    assert secret not in json.dumps(agent._result_store.read("r1", 100_000, 16_000))
+    assert whole["more"] is True and whole["length"] <= harness.ResultStore.MAX_LENGTH
+
+
+def test_the_store_caps_each_result_and_the_run_and_drops_the_oldest(harness_on, monkeypatch):
+    monkeypatch.setattr(harness.ResultStore, "ENTRY_CHARS", 1000)
+    monkeypatch.setattr(harness.ResultStore, "TOTAL_CHARS", 2500)
+    store = harness.ResultStore()
+    for n in range(3):
+        store.hold(f"t{n}", {"stdout": str(n) * 5000})
+    assert store.read(store.keep("clipped 0", "t0"))["content"] == "clipped 0"  # t0 evicted
+    ref = store.keep("clipped 2", "t2")
+    kept = store.read(ref, 0, 5000)
+    assert kept["total_characters"] > 5000 and kept["length"] == 1000  # capped per entry
+    assert kept["kept_characters"] == 1000
+    assert len(store._entries) <= 3
+
+
+async def test_claude_runs_hold_nothing_they_compact_on_the_server(harness_on, monkeypatch):
+    monkeypatch.setenv("MIZAN_PRECOMPLETION", "off")
+    agent = make_agent([tool(1, "bash", {"command": "make"}), text("done")])
+    agent.ai_client.provider_name = "anthropic"
+
+    async def run_tool(name, params):
+        return {"stdout": "x" * 50_000}
+
+    agent._execute_tool_safe = run_tool
+    schemas = [{"name": "bash", "description": "d", "input_schema": {"type": "object"}}]
+    async for _chunk in agent._agentic_loop("sys", [{"role": "user", "content": "go"}], schemas):
+        pass
+    assert agent._result_store._entries == {}

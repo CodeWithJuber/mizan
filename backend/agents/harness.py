@@ -81,6 +81,35 @@ PRECOMPLETION_PROMPT = (
     "full output; fix whatever falls short; then give your final answer.]"
 )
 
+# Tools that check work rather than change it, and test commands a run tool may carry.
+VERIFY_TOOLS = frozenset({"workspace_verify", "run_tests"})
+RUN_TOOLS = frozenset({"workspace_run", "bash"})
+_TEST_COMMAND = re.compile(
+    r"(?:^|[\s;&|(])(?:pytest|py\.test|python3?\s+-m\s+(?:pytest|unittest)|"
+    r"(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test|npx\s+(?:vitest|jest)|vitest|jest|"
+    r"go\s+test|cargo\s+test|node\s+--test|tox|make\s+(?:test|check))(?![\w-])"
+)
+
+
+def verifies(tool_name: str, params: Any) -> bool:
+    """A call that checks the work (the project's tests, a test command), not a change."""
+    if tool_name in VERIFY_TOOLS:
+        return True
+    command = params.get("command") if isinstance(params, dict) else None
+    return tool_name in RUN_TOOLS and bool(_TEST_COMMAND.search(str(command or "")))
+
+
+def check_passed(tool_name: str, params: Any, result: Any) -> bool:
+    """A verification that passed: ForgeKit's PASS, or a test run that exited 0."""
+    from agents.execution_contract import tool_result_failed
+
+    if not verifies(tool_name, params) or tool_result_failed(result):
+        return False
+    if tool_name == "workspace_verify":
+        return isinstance(result, dict) and result.get("verdict") == "PASS"
+    return True
+
+
 # One execution's harness state, shared by the loops it runs (the coding hand-off runs
 # the model's loop a second time to repair): PreCompletion is asked once per run.
 _RUN: ContextVar[dict | None] = ContextVar("mizan_harness_run", default=None)
@@ -147,38 +176,75 @@ BUILD_VERIFY_NOTE = (
 
 
 class ResultStore:
-    """One loop's tool results that were shortened to excerpts, whole, by ref."""
+    """One loop's long tool results, whole, by ``ref``.
+
+    Each result is held as it arrives (``hold``), serialised before the model's
+    per-result clip and with secrets covered by Satr, so a ``ref`` reads the middle of a
+    log the model only ever saw the head and tail of. An excerpt names the ref
+    (``keep``). Each result keeps at most ``ENTRY_CHARS`` and the run ``TOTAL_CHARS``;
+    the oldest go first.
+    """
 
     LIMIT = 256
+    ENTRY_CHARS = 2_000_000
+    TOTAL_CHARS = 16_000_000
     DEFAULT_LENGTH = 8000
     MAX_LENGTH = 16_000
+    _HELD = "held:"
 
     def __init__(self) -> None:
-        self._items: dict[str, str] = {}
+        # held:<tool_use_id> or a ref → (text kept, characters before the cap), oldest first
+        self._entries: dict[str, tuple[str, int]] = {}
+        self._size = 0
         self._next = 1
 
-    def keep(self, content: str) -> str:
+    def hold(self, tool_use_id: Any, value: Any) -> None:
+        """Keep a tool result whole, in case its turn is excerpted later."""
+        if not tool_use_id:
+            return
+        text = (
+            value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+        )
+        if len(text) <= 600:
+            return  # never excerpted
+        from security import satr
+
+        text = satr.cover_text(text)  # as every tool result is, before it is kept
+        self._put(self._HELD + str(tool_use_id), (text[: self.ENTRY_CHARS], len(text)))
+
+    def keep(self, content: str, tool_use_id: Any = None) -> str:
+        """A ref for an excerpted result: the whole held one, else the excerpted text."""
+        held = self._entries.pop(self._HELD + str(tool_use_id), None) if tool_use_id else None
+        if held is not None:
+            self._size -= len(held[0])
         ref = f"r{self._next}"
         self._next += 1
-        self._items[ref] = content
-        while len(self._items) > self.LIMIT:
-            self._items.pop(next(iter(self._items)))
+        self._put(ref, held or (content[: self.ENTRY_CHARS], len(content)))
         return ref
 
-    def read(self, ref: Any, start: Any = 0, length: Any = None) -> dict:
-        content = self._items.get(str(ref or ""))
-        if content is None:
+    def _put(self, key: str, entry: tuple[str, int]) -> None:
+        self._entries[key] = entry
+        self._size += len(entry[0])
+        while self._entries and (self._size > self.TOTAL_CHARS or len(self._entries) > self.LIMIT):
+            oldest = next(iter(self._entries))
+            self._size -= len(self._entries.pop(oldest)[0])
+
+    def read(self, ref: Any, start: Any = 0, length: Any = None, limit: int | None = None) -> dict:
+        entry = None if str(ref or "").startswith(self._HELD) else self._entries.get(str(ref))
+        if entry is None:
             return {"error": f"No shortened result {str(ref)[:40]!r} in this run"}
+        content, whole = entry
         try:
             offset = max(0, int(start or 0))
             size = int(length) if length not in (None, "") else self.DEFAULT_LENGTH
         except (TypeError, ValueError):
             return {"error": "start and length must be whole numbers"}
-        size = max(1, min(size, self.MAX_LENGTH))
+        size = max(1, min(size, self.MAX_LENGTH, limit or self.MAX_LENGTH))
         piece = content[offset : offset + size]
         return {
             "ref": str(ref),
-            "total_characters": len(content),
+            "total_characters": whole,
+            "kept_characters": len(content),
             "start": offset,
             "length": len(piece),
             "content": piece,
@@ -233,7 +299,7 @@ async def _observe(owner: str, store: Any, workspace_id: str, script: str, timeo
 
 TREE_DEPTH = 2
 TREE_ENTRIES = 60
-PROBE_SECONDS = 10.0
+PROBE_SECONDS = 10
 PROBE_TTL = 1800.0
 PROBED = ("node", "python3", "npm", "pip", "pytest", "ruff", "tsc")
 _PROBE = (
@@ -264,9 +330,9 @@ async def sandbox_tools(owner: str, store: Any, workspace_id: str) -> list[str] 
         return cached[1]
     found: list[str] | None
     try:
-        run = await asyncio.wait_for(
-            _observe(owner, store, workspace_id, _PROBE, int(PROBE_SECONDS)), PROBE_SECONDS
-        )
+        # Bounded by the runner (the command's own time limit), never cancelled here: a
+        # live session's sync of the project may be under way.
+        run = await _observe(owner, store, workspace_id, _PROBE, PROBE_SECONDS)
         listed = {line.strip() for line in str(run.get("stdout", "")).splitlines()}
         found = [name for name in PROBED if name in listed]
     except Exception:  # noqa: BLE001 - the probe is advisory; the run goes on without it
@@ -441,12 +507,12 @@ async def local_context(owner: str, workspace_id: str) -> str | None:
 
 # ── Diagnostics after an edit ─────────────────────────────────────────────
 
-DIAGNOSTIC_SECONDS = 10.0
+DIAGNOSTIC_SECONDS = 10
 DIAGNOSTIC_LINES = 30
 _MISSING = 127
 _LOCATED = re.compile(r"^\S+?(?::\d+:\d+:|\(\d+,\d+\):)")
-# tsc --noEmit still writes a build-info file into the project when one of these is on.
-_WRITES_BUILD_INFO = re.compile(r'"(?:incremental|composite)"\s*:\s*true')
+# A tsc error about its configuration, not a file: it checked nothing.
+_CONFIG_ERROR = re.compile(r"^error TS\d+:", re.MULTILINE)
 
 
 def _diagnostic(path: str, tsconfig: str | None) -> tuple[str, str, str | None] | None:
@@ -462,10 +528,13 @@ def _diagnostic(path: str, tsconfig: str | None) -> tuple[str, str, str | None] 
     elif lower.endswith((".js", ".mjs", ".cjs")):
         tool, label, check = "node", "node --check", f"node --check {target}"
     elif lower.endswith((".ts", ".tsx", ".mts", ".cts")):
-        if tsconfig is None or _WRITES_BUILD_INFO.search(tsconfig):
+        if tsconfig is None:
             return None
         tool, label, keep = "tsc", "tsc --noEmit", path
-        check = "tsc --noEmit -p . --pretty false"
+        # Incremental and composite builds write a build-info file even with --noEmit
+        # (from an `extends` too, wherever tsBuildInfoFile points); off on the command
+        # line, tsc writes nothing (checked with tsc 5.9, 6.0 and 7.0).
+        check = "tsc --noEmit -p . --pretty false --incremental false --composite false"
     else:
         return None
     script = f"command -v {tool} >/dev/null 2>&1 || exit {_MISSING}\n{check}"
@@ -473,9 +542,13 @@ def _diagnostic(path: str, tsconfig: str | None) -> tuple[str, str, str | None] 
 
 
 async def edit_diagnostics(owner: str, workspace_id: str, path: str) -> dict | None:
-    """Fast checks of a file the model just edited, in the project's sandbox, bounded to
-    ``DIAGNOSTIC_SECONDS``; None when there is no checker for it, the checker is missing,
-    the runner is unavailable or the check did not finish in time."""
+    """Fast checks of a file the model just edited, in the project's live sandbox session,
+    the command bounded to ``DIAGNOSTIC_SECONDS`` by the runner; None when there is no
+    checker for it, the checker is missing, no session runs or the check timed out.
+
+    Only a live session: a one-shot run would copy the whole project to the runner for
+    every edit, and the runtime image has node but neither ruff nor tsc, which a session
+    gets from the project's own installs."""
     from core.tawbah import edit_path
     from tadbir import amanah
     from workspace.store import WorkspaceStore
@@ -489,13 +562,21 @@ async def edit_diagnostics(owner: str, workspace_id: str, path: str) -> dict | N
     if planned is None:
         return None
     label, script, keep = planned
+    from workspace import session_client
+
     try:
-        run = await asyncio.wait_for(
-            _observe(owner, store, workspace_id, script, max(1, int(DIAGNOSTIC_SECONDS))),
-            DIAGNOSTIC_SECONDS,
+        if not await session_client.running(owner, workspace_id):
+            return None
+        # Never cancelled here: the session first syncs the project (the edit included),
+        # and a sync cut off half way is worse than a slow note. The runner stops the
+        # command itself at its time limit.
+        run = await session_client.execute(
+            owner, workspace_id, script, "shell", max(1, math.ceil(DIAGNOSTIC_SECONDS))
         )
     except Exception:  # noqa: BLE001 - diagnostics are a note; the edit stands without them
         logger.info("Diagnostics skipped for %s", path, exc_info=True)
+        return None
+    if not isinstance(run, dict):
         return None
     code = run.get("exit_code")
     if code == _MISSING or run.get("timed_out"):
@@ -506,6 +587,8 @@ async def edit_diagnostics(owner: str, workspace_id: str, path: str) -> dict | N
     lines = [line for line in output.splitlines() if line.strip()]
     if keep is not None:
         lines = [line for line in lines if line.startswith(keep)]
+        if not lines and _CONFIG_ERROR.search(output):
+            return None  # tsc could not read its configuration: nothing was checked
     located = sum(1 for line in lines if _LOCATED.match(line))
     # A checker that failed without naming a line (node --check's SyntaxError) is one
     # finding; tsc's failure counts only through lines about this file.

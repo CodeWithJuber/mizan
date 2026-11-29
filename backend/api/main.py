@@ -64,6 +64,7 @@ from api.chat_stream import (
     ChatStreamLedger,
     ChatTransportGuard,
     StreamDeliveryError,
+    withdrawn,
 )
 from api.commands import handle_command
 from automation.qadr import QadrScheduler
@@ -1978,7 +1979,16 @@ async def run_task(
     async def run_single():
         try:
 
-            async def stream_cb(chunk: str):
+            async def stream_cb(chunk: str, **kwargs):
+                # Tool frames are not task text; a withdrawn draft is said as such.
+                kind = kwargs.get("chunk_type", "text")
+                if kind == "retract":
+                    text = str(kwargs.get("text") or "")
+                    await manager.broadcast(
+                        {"type": "task_retract", "task_id": task_id, "characters": len(text)}
+                    )
+                if kind != "text":
+                    return
                 await manager.broadcast(
                     {
                         "type": "task_stream",
@@ -2826,6 +2836,15 @@ async def stream_chat(
             if kind == "artifact":
                 await saved_artifact(kwargs.get("artifact"))
                 return
+            if kind == "retract":
+                # The agent withdrew a draft it streamed (PreCompletion, the capability
+                # nudge): it leaves the live reply and is never saved as a partial.
+                kept = withdrawn("".join(response_parts), kwargs.get("text"))
+                if kept is not None:
+                    response_parts[:] = [kept] if kept else []
+                    response_characters = len(kept)
+                    await deliver("chat_retract", characters=len(str(kwargs.get("text"))))
+                return
             response_characters += len(chunk)
             if response_characters > MAX_RESPONSE_CHARACTERS:
                 cancellation_reason = "response_limit_exceeded"
@@ -3385,6 +3404,19 @@ async def chat(
                         "message_id": message_id,
                     }
                 )
+                return
+            if chunk_type == "retract":
+                kept = withdrawn(response, kwargs.get("text"))
+                if kept is not None:
+                    response = kept
+                    await manager.broadcast(
+                        {
+                            "type": "chat_retract",
+                            "characters": len(str(kwargs.get("text"))),
+                            "session_id": req.session_id,
+                            "message_id": message_id,
+                        }
+                    )
                 return
             response += chunk
             await manager.broadcast(
@@ -8799,6 +8831,20 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str, token: str | 
                                 },
                             )
                             return
+                        if chunk_type == "retract":
+                            kept = withdrawn(response_text, kwargs.get("text"))
+                            if kept is not None:
+                                response_text = kept
+                                await manager.send_required(
+                                    client_id,
+                                    {
+                                        "type": "chat_retract",
+                                        "characters": len(str(kwargs.get("text"))),
+                                        "session_id": _sid,
+                                        "message_id": _mid,
+                                    },
+                                )
+                            return
                         response_text += chunk
                         await manager.send_required(
                             client_id,
@@ -9024,7 +9070,16 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str, token: str | 
                         },
                     )
 
-                    async def task_stream(chunk):
+                    async def task_stream(chunk, **kwargs):
+                        # Tool frames are not task text; a withdrawn draft is said as such.
+                        kind = kwargs.get("chunk_type", "text")
+                        if kind == "retract":
+                            text = str(kwargs.get("text") or "")
+                            await manager.send_required(
+                                client_id, {"type": "task_retract", "characters": len(text)}
+                            )
+                        if kind != "text":
+                            return
                         await manager.send_required(
                             client_id, {"type": "task_stream", "chunk": chunk}
                         )

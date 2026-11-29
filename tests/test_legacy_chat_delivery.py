@@ -10,7 +10,7 @@ from starlette.websockets import WebSocketDisconnect
 
 from agents.specialized import create_agent
 from memory.dhikr import DhikrMemorySystem
-from providers import ContentBlock, LLMResponse
+from providers import BaseLLMProvider, ContentBlock, LLMResponse
 from security.auth import MizanAuth, bind_principal, current_user_id, reset_principal
 
 
@@ -217,3 +217,129 @@ def test_rest_execution_exception_has_terminal_error_and_persisted_partial(
     assert stored[-1]["role"] == "assistant"
     assert stored[-1]["content"] == prefix
     assert stored[-1]["metadata"]["status"] == "error"
+
+
+class Checked(BaseLLMProvider):
+    """A scripted model: a bash call, a draft, then the answer after the checklist."""
+
+    provider_name = "test"
+    supports_tools = True
+
+    def __init__(self, fail_after_draft=False):
+        self.script = [
+            LLMResponse(
+                [ContentBlock("tool_use", id="b1", name="bash", input={"command": "make"})],
+                stop_reason="tool_use",
+                model="observed-model",
+            ),
+            LLMResponse([ContentBlock("text", "Draft answer.")], model="observed-model"),
+        ]
+        if not fail_after_draft:
+            self.script.append(
+                LLMResponse([ContentBlock("text", "All good now.")], model="observed-model")
+            )
+
+    def create(self, model, max_tokens, system, messages, tools=None, temperature=None):
+        if not self.script:
+            raise RuntimeError("private provider diagnostic")
+        return self.script.pop(0)
+
+
+def checking_agent(monkeypatch, mock_wali, mock_izn, **provider):
+    monkeypatch.setenv("MIZAN_PRECOMPLETION", "on")
+    monkeypatch.setattr("agents.base.create_provider", lambda **kwargs: None)
+    agent = create_agent("general", name="Checklist test", wali=mock_wali, izn=mock_izn)
+    agent.ai_client = Checked(**provider)
+    agent.ai_model = "test-model"
+    monkeypatch.setattr(agent, "_tafakkur", AsyncMock())
+    monkeypatch.setattr("learner.ruh_learner.RuhLearner.capture", AsyncMock())
+
+    async def ran(name, params):
+        return {"stdout": "ok", "exit_code": 0}
+
+    agent._execute_tool_safe = ran
+    return agent
+
+
+@pytest.mark.parametrize("fail_after_draft", [False, True])
+async def test_socket_chat_retracts_the_withdrawn_draft(
+    legacy_api, monkeypatch, mock_wali, mock_izn, fail_after_draft
+):
+    main, _, tokens, memory = legacy_api
+    agent = checking_agent(monkeypatch, mock_wali, mock_izn, fail_after_draft=fail_after_draft)
+    monkeypatch.setattr(main, "active_agents", {agent.id: agent})
+    socket = FakeWebSocket(
+        [{"type": "chat", "session_id": "retract-session", "content": "use bash to build it"}]
+    )
+    await run_socket(main, socket, tokens["admin"])
+    kinds = [e["type"] for e in socket.sent if e["type"] in {"chat_stream", "chat_retract"}]
+    assert "chat_retract" in kinds
+    assert kinds.index("chat_retract") > kinds.index("chat_stream")
+    (retract,) = [e for e in socket.sent if e["type"] == "chat_retract"]
+    assert retract["characters"] == len("Draft answer.")
+    stored = await memory.get_messages("retract-session")
+    assert "Draft answer." not in stored[-1]["content"]
+    if not fail_after_draft:
+        assert stored[-1]["content"] == "All good now."
+
+
+def test_rest_chat_retracts_the_draft_and_never_saves_it(legacy_api, monkeypatch):
+    main, client, tokens, memory = legacy_api
+
+    async def fail(*args, **kwargs):
+        stream = kwargs["stream_callback"]
+        await stream("Kept. ")
+        await stream("Draft.")
+        await stream("", chunk_type="retract", text="Draft.")
+        raise ValueError("private setup diagnostic")
+
+    agent = SimpleNamespace(
+        id="rest-agent",
+        name="REST test",
+        ai_model="test-model",
+        max_tool_turns=10,
+        execute=AsyncMock(side_effect=fail),
+    )
+    monkeypatch.setattr(main, "active_agents", {agent.id: agent})
+    broadcast = AsyncMock()
+    monkeypatch.setattr(main.manager, "broadcast", broadcast)
+    response = client.post(
+        "/api/chat",
+        json={"session_id": "rest-retract", "content": "hello"},
+        headers={"Authorization": "Bearer " + tokens["admin"]},
+    )
+    assert response.status_code == 200
+    events = [call.args[0] for call in broadcast.await_args_list]
+    assert any(e["type"] == "chat_retract" and e["characters"] == 6 for e in events)
+    stored = asyncio.run(memory.get_messages("rest-retract"))
+    assert stored[-1]["content"] == "Kept. "
+
+
+def test_a_streamed_task_takes_tool_and_retract_frames(legacy_api, monkeypatch):
+    main, client, tokens, _memory = legacy_api
+
+    async def run(task, context=None, **kwargs):
+        stream = kwargs["stream_callback"]
+        await stream("", chunk_type="tool_use", tool_name="bash")
+        await stream("Draft.")
+        await stream("", chunk_type="retract", text="Draft.")
+        await stream("Done.")
+        return {"success": True, "result": "Done."}
+
+    agent = SimpleNamespace(id="task-agent", name="Task test", execute=run)
+    monkeypatch.setattr(main, "active_agents", {agent.id: agent})
+    monkeypatch.setattr(main.balancer, "assign", lambda agent_id: None)
+    monkeypatch.setattr(main.balancer, "release", lambda agent_id: None)
+    broadcast = AsyncMock()
+    monkeypatch.setattr(main.manager, "broadcast", broadcast)
+    response = client.post(
+        "/api/tasks",
+        json={"task": "build it", "agent_id": agent.id},
+        headers={"Authorization": "Bearer " + tokens["admin"]},
+    )
+    assert response.status_code == 200
+    events = [call.args[0] for call in broadcast.await_args_list]
+    kinds = [event["type"] for event in events]
+    assert "task_error" not in kinds and kinds[-1] == "task_complete"
+    assert [e["chunk"] for e in events if e["type"] == "task_stream"] == ["Draft.", "Done."]
+    assert {"type": "task_retract", "task_id": events[-1]["task_id"], "characters": 6} in events
