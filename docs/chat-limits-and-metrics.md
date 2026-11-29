@@ -170,10 +170,21 @@ An upstream failure does not end the reply when it can be recovered safely:
   tool-capable models for a free primary, preferring the same vendor and the
   largest context, so a failover never changes the cost; a paid primary gets
   none. Set `none`, or a comma-separated list of model IDs.
-- **Explicit rejections are retried.** HTTP 429, 500, 502, 503 or 529 means
-  the provider answered with an error, so nothing was generated or billed.
-  The same request is sent again up to twice (1.5s, 3s; 429 honours
-  `Retry-After`, at most 20s), only while no answer text has been shown.
+- **Explicit rejections are retried.** HTTP 408, 409, 425, 429, 500, 502, 503
+  or 529 means the provider answered with an error, so nothing was generated
+  or billed. The same request is sent again up to twice, only while no answer
+  text has been shown, after a random share of 1.5s then 3s (full jitter, so
+  clients that failed together do not retry together); a 429 waits what its
+  `Retry-After` asks, at most 20s.
+- **A prompt the provider finds too long** (HTTP 400/413 saying so) is folded
+  and sent once more: MIZAN counts that model's prompts a quarter larger from
+  then on (`providers.note_overflow`, at most 3x), so the request is fitted to
+  the window again with the oldest turns dropped first. A second refusal ends
+  the reply.
+- **The size estimate learns.** A request is fitted to the model's window by
+  its UTF-8 bytes / 4, scaled by the tokens per byte the provider's own usage
+  has shown for that model (Iqtisad's learned ratio, after three calls;
+  `providers.token_scale`, bounded to 0.75–3x).
 - **Ambiguous failures are never replayed.** Timeouts, dropped connections
   and 504s may still be running upstream; they end the reply as before.
 - When retries and fallbacks are exhausted the reply ends with

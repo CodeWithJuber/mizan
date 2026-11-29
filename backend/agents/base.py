@@ -89,11 +89,14 @@ from providers import (
     ProviderRefusal,
     assistant_turn_content,
     configured_provider_name,
+    context_overflow,
     create_provider,
     effective_limits,
     get_default_model,
     normalize_model_for_provider,
+    note_overflow,
     provider_retry_delay,
+    token_scale,
 )
 from qca.cognitive_methods import CognitiveMethod, IjmaEngine, select_method
 from qca.engine import QCAEngine
@@ -153,11 +156,26 @@ _TOOL_CUTOFF_PROMPT = (
     "arguments were complete, so it was NOT executed. Issue it again. If its input is large "
     "(for example a long file), split the work into several smaller tool calls.]"
 )
+_BUDGET_WRAP_UP_PROMPT = (
+    "[System: this run has reached the token or cost limit its agent sets. Do not call "
+    "tools. Report to the user what was completed, what remains, and the exact next "
+    "step, based only on the tool receipts above.]"
+)
 _WRAP_UP_PROMPT = (
     "[System: this run has reached its step budget. Do not call tools. Report to the user "
     "what was completed, what remains, and the exact next step, based only on the tool "
     "receipts above.]"
 )
+# What the answer ends with when the run stopped taking steps, by why it stopped.
+_STOP_NOTICES = {
+    "steps": "\n\n_[Step budget reached — the work above is partial. Ask me to continue.]_",
+    "repeat": "\n\n_[Stopped: the same step was asked for again and again — the work above "
+    "is partial. Ask me to continue another way.]_",
+    "budget": "\n\n_[Stopped at this agent's per-run token or cost limit — the work above "
+    "is partial. Ask me to continue.]_",
+}
+# The output allowed for the report turn of a run that reached its own cost limit.
+_BUDGET_REPORT_TOKENS = 1024
 # Characters of one tool result fed back to the model (MIZAN_TOOL_RESULT_CHARS).
 _DEFAULT_TOOL_RESULT_CHARS = 20_000
 
@@ -1466,7 +1484,8 @@ class BaseAgent:
             return
         window, _ = self._model_limits()
         budget = int(window * 0.6)
-        total = sum(message_tokens(m) for m in messages)
+        scale = token_scale(getattr(self, "ai_model", "") or "")
+        total = int(sum(message_tokens(m) for m in messages) * scale)
         if total <= budget:
             return
         tool_turns = [
@@ -1496,7 +1515,7 @@ class BaseAgent:
                     }
                 blocks.append(block)
             messages[index] = {**messages[index], "content": blocks}
-            total = sum(message_tokens(m) for m in messages)
+            total = int(sum(message_tokens(m) for m in messages) * scale)
             if total <= budget:
                 break
         logger.info("[SIYAQ] Compacted in-run tool results to ~%d tokens", total)
@@ -1510,6 +1529,25 @@ class BaseAgent:
             return max(minimum, min(int(value), maximum))
         except (TypeError, ValueError, OverflowError):
             return default
+
+    def _run_limit_reached(self) -> dict | None:
+        """The agent's own per-run cap this run has reached (``max_run_tokens``,
+        ``max_run_usd``, over every paid call it made), or None."""
+        from api import iqtisad
+
+        spend = iqtisad.run_spend()
+        if spend is None:
+            return None
+        tokens = self._config_int("max_run_tokens", 0, 0, 100_000_000)
+        if tokens and spend["tokens"] >= tokens:
+            return {"limit": "tokens", "max": tokens, "used": spend["tokens"]}
+        try:
+            usd = float((getattr(self, "config", None) or {}).get("max_run_usd") or 0)
+        except (TypeError, ValueError):
+            usd = 0.0
+        if usd > 0 and spend["usd"] >= usd:
+            return {"limit": "usd", "max": usd, "used": round(spend["usd"], 6)}
+        return None
 
     def _bounded_generation_config(self, key: str, default: int, minimum: int, maximum: int) -> int:
         value = self.config.get(key, os.getenv(f"MIZAN_CHAT_{key.upper()}", str(default)))
@@ -1574,7 +1612,10 @@ class BaseAgent:
         In-run tool turns are never dropped, so tool pairs stay valid.
         """
         window, _cap = self._model_limits()
-        scale = SMALL_WINDOW_SCALE if window <= SMALL_WINDOW else 1.0
+        # The estimate as this model's reported usage has shown it really counts.
+        scale = (SMALL_WINDOW_SCALE if window <= SMALL_WINDOW else 1.0) * token_scale(
+            getattr(self, "ai_model", "") or ""
+        )
         margin = max(32, window // 32)
         fixed = estimate_tokens(system)
         if tools:
@@ -1673,8 +1714,10 @@ class BaseAgent:
         self._lower_effort = False
         capability_nudged = False
         provider_retries = 0
+        overflow_retried = False
         output_boost = 1
         wrapping_up = False
+        stopped_by = "steps"  # why the run stopped taking steps: steps | repeat | budget
         turn = 0  # tool rounds completed
         model_calls = 0
 
@@ -1687,10 +1730,23 @@ class BaseAgent:
                 # failing the whole run.
                 wrapping_up = True
                 messages.append({"role": "user", "content": _WRAP_UP_PROMPT})
+            over_budget = (
+                self._run_limit_reached()
+                if turn and not wrapping_up and not continuations
+                else None
+            )
+            if over_budget:
+                # The agent's own per-run token or cost cap: one short tool-less turn
+                # reports progress, and nothing more is spent after it.
+                self._run_budget: dict | None = over_budget
+                wrapping_up, stopped_by = True, "budget"
+                messages.append({"role": "user", "content": _BUDGET_WRAP_UP_PROMPT})
             # Tone can vary; the configured economic/output limit does not.
             qalb_params = getattr(self, "_qalb_params", {})
             _context, model_cap = self._model_limits()
             max_tokens = min(self._output_token_budget() * output_boost, max(1, int(model_cap)))
+            if getattr(self, "_run_budget", None):
+                max_tokens = min(max_tokens, _BUDGET_REPORT_TOKENS)
             temperature = qalb_params.get("temperature", 0.5)
             # Continuing a visible answer is text-only. Completed actions must
             # not be repeated because a model reissues a tool call mid-answer.
@@ -1754,6 +1810,22 @@ class BaseAgent:
                 )
                 continue
             except Exception as provider_error:
+                if (
+                    context_overflow(provider_error)
+                    and not overflow_retried
+                    and accumulated_text == text_before_call
+                ):
+                    # The provider counted the prompt larger than MIZAN did: count
+                    # this model's prompts larger and send a folded request once.
+                    overflow_retried = True
+                    model_calls -= 1
+                    factor = note_overflow(getattr(self, "ai_model", "") or "")
+                    logger.warning(
+                        "[SIYAQ] The provider found the prompt too long; folding the "
+                        "history (estimate x%.2f) and trying once more",
+                        factor,
+                    )
+                    continue
                 # An explicit 429/5xx response proves nothing was generated, so
                 # the same request may be sent again. Anything ambiguous, or a
                 # call that already produced visible text, is never replayed.
@@ -1831,9 +1903,22 @@ class BaseAgent:
                     await emit_event("tool_result", receipt)
                     return result
 
+                # Tawbah: the same calls with the same inputs, again and again in a
+                # row, will not change the result. A note at the 3rd; the 8th is not
+                # run and the run stops taking steps.
+                repeats = loop_guard.repeats([(b.name, b.input) for b in tool_blocks])
                 approvals = current_approvals()
                 try:
-                    if (approvals is not None and approvals.mode != "auto") or any(
+                    if repeats >= TawbahLoop.HALT_REPEATS:
+                        tool_results_raw = [
+                            {
+                                "error": f"Not run: this exact call was made {repeats} times "
+                                "in a row",
+                                "not_run": True,
+                            }
+                            for _ in tool_blocks
+                        ]
+                    elif (approvals is not None and approvals.mode != "auto") or any(
                         b.name.startswith("workspace_") or b.name == DISCOVER_TOOL
                         for b in tool_blocks
                     ):
@@ -1849,7 +1934,11 @@ class BaseAgent:
                 from tadbir import amanah
 
                 tool_results = []
-                for block, tool_result in zip(tool_blocks, tool_results_raw, strict=True):
+                for index, (block, tool_result) in enumerate(
+                    zip(tool_blocks, tool_results_raw, strict=True)
+                ):
+                    if repeats == TawbahLoop.WARN_REPEATS and index == len(tool_blocks) - 1:
+                        tool_result = loop_guard.repeat_note(tool_result, repeats)
                     diagnosis = loop_guard.observe(block.name, tool_result)
                     if diagnosis is not None:
                         tool_result = loop_guard.stop_note(tool_result, diagnosis)
@@ -1909,10 +1998,16 @@ class BaseAgent:
                 messages.append({"role": "assistant", "content": assistant_turn_content(response)})
                 messages.append({"role": "user", "content": tool_results})
                 last_tool_results = tool_results
+                if repeats >= TawbahLoop.HALT_REPEATS and not wrapping_up:
+                    # Stuck: one tool-less turn reports what was found instead.
+                    self._repeat_stop(tool_blocks, repeats)
+                    wrapping_up, stopped_by = True, "repeat"
+                    messages.append({"role": "user", "content": _WRAP_UP_PROMPT})
 
                 turn += 1
-                # Lawwama self-correction checkpoint — health-based interval
-                if self.self_healer.should_checkpoint(turn, step_budget):
+                # Lawwama self-correction checkpoint — health-based interval (not when
+                # the run already stopped taking steps: the next turn only reports).
+                if not wrapping_up and self.self_healer.should_checkpoint(turn, step_budget):
                     lawwama_prompt = (
                         f"[Lawwama checkpoint — turn {turn}/{step_budget}] "
                         "Pause and self-assess: Are you making progress toward the goal? "
@@ -2019,9 +2114,7 @@ class BaseAgent:
                 accumulated_text += notice
                 yield notice
             if wrapping_up:
-                notice = (
-                    "\n\n_[Step budget reached — the work above is partial. Ask me to continue.]_"
-                )
+                notice = _STOP_NOTICES[stopped_by]
                 accumulated_text += notice
                 yield notice
             return
@@ -2543,6 +2636,18 @@ class BaseAgent:
         # A completed but empty length receipt must not trigger create fallback
         # or turn the preceding tool preamble into a successful final answer.
         self._require_answer_progress(response)
+
+    def _repeat_stop(self, tool_blocks: list, count: int) -> None:
+        """The same calls were asked for HALT_REPEATS times in a row: keep why the
+        run stopped taking steps (``result.tawbah_loops``)."""
+        from tadbir import trace
+
+        tools = sorted({block.name for block in tool_blocks})
+        logger.info("[TAWBAH] %s asked for %d times in a row; run stops", tools, count)
+        trace.event("verify", "tawbah_repeat", tools=tools, count=count)
+        loops = getattr(self, "_tawbah_loops", None)
+        if isinstance(loops, list) and len(loops) < 20:
+            loops.append({"kind": "repeat", "tools": tools, "count": count, "stopped": True})
 
     def _tawbah_loop(self, diagnosis: dict, task: str) -> None:
         """A path failed THRASH_K times the same way: record the diagnosis, and where
@@ -3518,6 +3623,7 @@ Match the requested depth and self-correct errors."""
         "_faculty_guidance",
         "_runtime_state_note",
         "_tawbah_loops",
+        "_run_budget",
     )
 
     def _run_copy(self) -> Any:
@@ -3610,6 +3716,8 @@ Match the requested depth and self-correct errors."""
         effort_binding = AGENT_EFFORT.set(own.get("effort"))
         self._fitrah_advisories: list[dict] = []
         self._tawbah_loops: list[dict] = []
+        self._run_budget = None
+        from api import iqtisad
         from tadbir import amanah
 
         # Pasted text that tries to instruct the AI is known before the model
@@ -3639,6 +3747,7 @@ Match the requested depth and self-correct errors."""
         try:
             with (
                 traced as run_trace,
+                iqtisad.bind_run(),
                 amanah.bind() as taint_record,
                 tabayyun.bind(
                     str(task),
@@ -3674,6 +3783,10 @@ Match the requested depth and self-correct errors."""
             if getattr(self, "_tawbah_loops", None):
                 # Paths that failed the same way three times: closed, and why.
                 result["tawbah_loops"] = list(self._tawbah_loops)
+            run_budget = getattr(self, "_run_budget", None)
+            if run_budget:
+                # The agent's own per-run cap stopped the run: which, and how much.
+                result["run_budget"] = dict(run_budget)
             if "amanah" not in result:
                 # Always reported, "ignored": 0 included: an absent key reads as
                 # "not checked", which is never the case.

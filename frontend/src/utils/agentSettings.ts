@@ -34,6 +34,9 @@ export const TEMPERATURE_MAX = 1;
 export const MAX_STEPS_MAX = 1000;
 export const MAX_OUTPUT_TOKENS_MIN = 256;
 export const MAX_OUTPUT_TOKENS_MAX = 128_000;
+export const MAX_RUN_TOKENS_MIN = 1_000;
+export const MAX_RUN_TOKENS_MAX = 100_000_000;
+export const MAX_RUN_USD_MAX = 1_000;
 
 export const AGENT_EFFORTS: readonly AgentEffort[] = ["low", "medium", "high", "xhigh", "max"];
 export const AGENT_ORCHESTRATIONS: readonly AgentOrchestration[] = ["mizan", "hybrid", "llm"];
@@ -55,7 +58,8 @@ export const ORCHESTRATION_LABELS: Record<AgentOrchestration, { title: string; h
 
 /** Every key present: null = the server's default, an empty list = no restriction. */
 export const DEFAULT_AGENT_SETTINGS: AgentSettings = {
-  temperature: null, effort: null, max_steps: null, max_output_tokens: null, orchestration: null,
+  temperature: null, effort: null, max_steps: null, max_output_tokens: null, max_run_tokens: null,
+  max_run_usd: null, orchestration: null,
   permission_mode: null, tools_allow: [], tools_deny: [], connectors: [], skills: [], starter_prompts: [],
   avatar: null, learn_skills: true,
 };
@@ -75,6 +79,8 @@ export function agentSettingsFrom(value: unknown): AgentSettings {
     effort: oneOf(AGENT_EFFORTS, raw.effort),
     max_steps: finite(raw.max_steps),
     max_output_tokens: finite(raw.max_output_tokens),
+    max_run_tokens: finite(raw.max_run_tokens),
+    max_run_usd: finite(raw.max_run_usd),
     orchestration: oneOf(AGENT_ORCHESTRATIONS, raw.orchestration),
     permission_mode: oneOf<PermissionMode>(PERMISSION_MODES, raw.permission_mode),
     tools_allow: strings(raw.tools_allow),
@@ -115,7 +121,7 @@ export interface AgentSettingsProblem {
  */
 export function agentSettingsProblem(settings: AgentSettings, before?: AgentSettings): AgentSettingsProblem | null {
   const checked = before ? { ...DEFAULT_AGENT_SETTINGS, ...agentSettingsChanges(before, settings) } : settings;
-  const { temperature, max_steps, max_output_tokens, avatar, starter_prompts } = checked;
+  const { temperature, max_steps, max_output_tokens, max_run_tokens, max_run_usd, avatar, starter_prompts } = checked;
   if (avatar !== null && textLength(avatar) > AGENT_AVATAR_MAX) {
     return { field: "avatar", message: `The avatar can be at most ${AGENT_AVATAR_MAX} characters.` };
   }
@@ -131,6 +137,16 @@ export function agentSettingsProblem(settings: AgentSettings, before?: AgentSett
       field: "max_output_tokens",
       message: `Max output tokens must be a whole number from ${MAX_OUTPUT_TOKENS_MIN} to ${MAX_OUTPUT_TOKENS_MAX.toLocaleString("en")}.`,
     };
+  }
+  if (max_run_tokens !== null && (!Number.isInteger(max_run_tokens) || max_run_tokens < MAX_RUN_TOKENS_MIN
+    || max_run_tokens > MAX_RUN_TOKENS_MAX)) {
+    return {
+      field: "max_run_tokens",
+      message: `Tokens per run must be a whole number from ${MAX_RUN_TOKENS_MIN.toLocaleString("en")} to ${MAX_RUN_TOKENS_MAX.toLocaleString("en")}.`,
+    };
+  }
+  if (max_run_usd !== null && (max_run_usd <= 0 || max_run_usd > MAX_RUN_USD_MAX)) {
+    return { field: "max_run_usd", message: `Cost per run must be more than $0 and at most $${MAX_RUN_USD_MAX.toLocaleString("en")}.` };
   }
   if (starter_prompts.length > STARTER_PROMPTS_MAX) {
     return { field: "starter_prompts", message: `At most ${STARTER_PROMPTS_MAX} starter prompts.` };

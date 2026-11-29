@@ -92,7 +92,12 @@ Two more guards act on every tool call, whatever the mode:
   identical failure closes that path: the model is told it failed three times the
   same way and must change approach, the diagnosis is kept (`result.tawbah_loops`),
   and where `MIZAN_LISAN_MODELS` lists the run's model, the rest of the run uses the
-  next stronger one (Wazn).
+  next stronger one (Wazn). Tawbah also counts **repeats**: the same batch of tool
+  calls with the same inputs asked for again in a row, whatever its result. The third
+  gets a note that repeating it will not change the result; the eighth is not run,
+  the run takes no more steps (one tool-less turn reports what it found) and
+  `result.tawbah_loops` records `{"kind": "repeat"}`. Reading a file again after
+  changing it is not a repeat.
 
 A project's own **rules** can allow, ask or refuse a tool for matching commands or
 paths (`deny` holds in every mode, `auto` included):

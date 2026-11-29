@@ -2,7 +2,8 @@
 
 They live in ``agent.config["settings"]`` (saved with the agent profile) and are
 mapped onto the config keys the agent loop already reads (``temperature``,
-``max_steps``, ``max_output_tokens``). The rest is read where it applies: the
+``max_steps``, ``max_output_tokens``, ``max_run_tokens``, ``max_run_usd``). The rest
+is read where it applies: the
 orchestration mode and Claude effort for each run (``BaseAgent._execute_run``),
 the permission mode when a chat sends none (``api.main``), and the tool, connector
 and skill filters when the agent's tools are chosen (``get_tool_schemas``).
@@ -26,6 +27,9 @@ DEFAULTS: dict[str, Any] = {
     "effort": None,
     "max_steps": None,
     "max_output_tokens": None,
+    # Per run, counted over every paid call the run makes (Iqtisad); None: no cap.
+    "max_run_tokens": None,
+    "max_run_usd": None,
     "orchestration": None,
     "permission_mode": None,
     "tools_allow": [],
@@ -37,7 +41,7 @@ DEFAULTS: dict[str, Any] = {
     "learn_skills": True,
 }
 # Settings that are the agent loop's own config keys.
-_CONFIG_KEYS = ("temperature", "max_steps", "max_output_tokens")
+_CONFIG_KEYS = ("temperature", "max_steps", "max_output_tokens", "max_run_tokens", "max_run_usd")
 _NAME = r"^[A-Za-z0-9_*?.\-]{1,128}$"
 
 
@@ -57,6 +61,8 @@ class AgentSettingsPatch(BaseModel):
     effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
     max_steps: int | None = Field(None, ge=1, le=1000)
     max_output_tokens: int | None = Field(None, ge=256, le=128_000)
+    max_run_tokens: int | None = Field(None, ge=1_000, le=100_000_000)
+    max_run_usd: float | None = Field(None, gt=0, le=1_000)
     orchestration: Literal["mizan", "hybrid", "llm"] | None = None
     permission_mode: Literal["auto_edits", "ask", "plan", "auto"] | None = None
     tools_allow: list[str] | None = Field(None, max_length=200)

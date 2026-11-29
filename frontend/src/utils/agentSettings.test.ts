@@ -145,7 +145,10 @@ check("a saved value the server holds never blocks an edit of another key", agen
   && agentSettingsProblem({ ...longAvatar, effort: "low" })?.field === "avatar");
 check("temperature and output tokens follow the server's ranges", agentSettingsProblem({ ...DEFAULT_AGENT_SETTINGS, temperature: 1.5 })?.field === "temperature"
   && agentSettingsProblem({ ...DEFAULT_AGENT_SETTINGS, max_output_tokens: 100 })?.field === "max_output_tokens"
-  && agentSettingsProblem({ ...DEFAULT_AGENT_SETTINGS, temperature: 1, max_output_tokens: 128_000 }) === null);
+  && agentSettingsProblem({ ...DEFAULT_AGENT_SETTINGS, temperature: 1, max_output_tokens: 128_000 }) === null
+  && agentSettingsProblem({ ...DEFAULT_AGENT_SETTINGS, max_run_tokens: 10 })?.field === "max_run_tokens"
+  && agentSettingsProblem({ ...DEFAULT_AGENT_SETTINGS, max_run_usd: 0 })?.field === "max_run_usd"
+  && agentSettingsProblem({ ...DEFAULT_AGENT_SETTINGS, max_run_tokens: 200_000, max_run_usd: 0.5 }) === null);
 check("a starter prompt is one line", agentSettingsProblem({ ...DEFAULT_AGENT_SETTINGS, starter_prompts: ["two\nlines"] })?.field === "starter_prompts");
 check("no change gives no settings keys", Object.keys(agentSettingsChanges(before, { ...before })).length === 0);
 const diff = agentSettingsChanges(before, { ...before, temperature: null, effort: "high", tools_deny: [], learn_skills: false });

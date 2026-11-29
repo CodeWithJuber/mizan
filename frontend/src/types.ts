@@ -112,6 +112,9 @@ export interface AgentSettings {
   effort: AgentEffort | null;
   max_steps: number | null;
   max_output_tokens: number | null;
+  /** Per run, over every paid call it makes: tokens and USD (null: no cap). */
+  max_run_tokens: number | null;
+  max_run_usd: number | null;
   orchestration: AgentOrchestration | null;
   permission_mode: import("./utils/agentActivity").PermissionMode | null;
   tools_allow: string[];

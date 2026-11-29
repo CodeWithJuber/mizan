@@ -64,6 +64,8 @@ the server's own setting.
 | `effort` | `low` … `max` or `null` | Claude's effort for this agent's runs, instead of `MIZAN_CHAT_EFFORT` (`providers.AGENT_EFFORT`). |
 | `max_steps` | 1–1000 or `null` | Tool rounds per answer, instead of `MIZAN_CHAT_MAX_STEPS`. |
 | `max_output_tokens` | 256–128000 or `null` | Output tokens per call, instead of `MIZAN_CHAT_MAX_OUTPUT_TOKENS`. |
+| `max_run_tokens` | 1000–100000000 or `null` | Tokens per run (one message), over every paid call the run and the runs it starts make (Iqtisad). At the cap the run takes no more steps: one tool-less turn of at most 1024 output tokens reports what was done, and the result carries `run_budget {limit, max, used}`. `null`: no cap. |
+| `max_run_usd` | more than 0 up to 1000, or `null` | The same, in US dollars as Iqtisad charges them. The person's daily and monthly limits still apply. |
 | `orchestration` | `mizan`, `hybrid`, `llm` or `null` | Who directs this agent's runs, instead of `MIZAN_ORCHESTRATION` ([tadbir.md](tadbir.md#modes)). Bound per run (`tadbir.engine.bind_mode`). Only an administrator may choose `llm` (403 otherwise): it turns MIZAN's recipes off, so the model would answer Quran and hadith requests itself. |
 | `permission_mode` | `auto`, `auto_edits`, `ask`, `plan` or `null` | The mode of a chat with this agent that sends none, instead of `MIZAN_DEFAULT_PERMISSION_MODE` ([agentic-coding.md](agentic-coding.md#permission-modes-izn-approvals)). |
 | `tools_allow` | tool names, `*` and `?` allowed | Only these tools are offered (connector tools are chosen by `connectors`). |

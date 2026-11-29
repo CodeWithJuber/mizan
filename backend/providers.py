@@ -18,6 +18,7 @@ import json
 import logging
 import math
 import os
+import random
 import re
 import time
 import uuid
@@ -1850,7 +1851,50 @@ def effective_limits(provider: Any, model: str) -> tuple[int, int]:
     return context, max(1, min(max_output, context))
 
 
-_RETRYABLE_STATUS = {429, 500, 502, 503, 529}
+# The provider answered with an error before generating anything: request timeout
+# (the request never arrived whole), conflict, too early, rate limit, overload and
+# upstream errors. A 504 is not one: the upstream may have accepted the request.
+_RETRYABLE_STATUS = {408, 409, 425, 429, 500, 502, 503, 529}
+# The provider refused the request because the prompt does not fit its window.
+_OVERFLOW = re.compile(
+    r"prompt is too long|maximum context length|context[ _]length[ _]exceeded|"
+    r"exceeds the context window|too many (?:input )?tokens|input is too long",
+    re.I,
+)
+
+
+# Raised for a model each time its provider refused a prompt MIZAN thought would fit.
+_OVERFLOW_SCALE: dict[str, float] = {}
+
+
+def token_scale(model: str) -> float:
+    """How many of MIZAN's estimated tokens (UTF-8 bytes / 4) a prompt for this model
+    really costs: the tokens per byte its reported usage shows (Iqtisad), times a
+    factor raised each time the provider refused a prompt as too long; 1.0 before
+    anything was seen. Bounded to [0.75, 3]."""
+    scale = 1.0
+    try:
+        from api import iqtisad
+
+        learned = iqtisad.tokens_per_byte(model)
+    except Exception:  # noqa: BLE001 - no ledger: the plain estimate stands
+        learned = None
+    if learned:
+        scale = min(3.0, max(0.75, learned / 0.25))
+    return min(3.0, scale * _OVERFLOW_SCALE.get(model, 1.0))
+
+
+def note_overflow(model: str) -> float:
+    """The provider refused a prompt for this model as too long: count its prompts
+    a quarter larger from now on (at most 3x). Returns the new factor."""
+    _OVERFLOW_SCALE[model] = min(3.0, _OVERFLOW_SCALE.get(model, 1.0) * 1.25)
+    return _OVERFLOW_SCALE[model]
+
+
+def context_overflow(exc: BaseException) -> bool:
+    """The provider rejected the request because the prompt is larger than its window
+    (HTTP 400/413 saying so): nothing was generated, and a smaller prompt may pass."""
+    return getattr(exc, "status_code", None) in (400, 413) and bool(_OVERFLOW.search(str(exc)))
 
 
 def affordable_tokens(exc: BaseException) -> int | None:
@@ -1866,13 +1910,17 @@ def affordable_tokens(exc: BaseException) -> int | None:
     return int(found[1]) if found and int(found[1]) > 0 else None
 
 
-def provider_retry_delay(exc: BaseException, attempt: int) -> float | None:
+def provider_retry_delay(
+    exc: BaseException, attempt: int, rng: Callable[[], float] = random.random
+) -> float | None:
     """Seconds to wait before re-sending a request the provider rejected.
 
     Only explicit HTTP error responses qualify (rate limit, overload, upstream
     error): the provider answered with an error, so nothing was generated or
     billed. Timeouts and dropped connections never qualify, because an
-    accepted request may still be running upstream.
+    accepted request may still be running upstream. A rate limit waits what the
+    provider asked for; anything else waits a random share of an exponential cap
+    (full jitter), so clients that failed together do not retry together.
     """
     status = getattr(exc, "status_code", None)
     if type(status) is not int or status not in _RETRYABLE_STATUS:
@@ -1884,7 +1932,7 @@ def provider_retry_delay(exc: BaseException, attempt: int) -> float | None:
         except (TypeError, ValueError, AttributeError):
             after = 0.0
         return min(max(after, 2.0 * (attempt + 1)), 20.0)
-    return float(min(1.5 * 2.0**attempt, 8.0))
+    return float(rng() * min(1.5 * 2.0**attempt, 8.0))
 
 
 def record_model_limits(model: str, context: Any, max_output: Any) -> None:
