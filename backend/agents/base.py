@@ -3344,6 +3344,10 @@ class BaseAgent:
                 _outcome(result),
                 str(result.get("error") or "") if isinstance(result, dict) else "",
             )
+            from agents import research
+
+            # A research angle's sub-agent: the links it really opened (FR-014).
+            research.note_opened(tool_name, params, result)
             if not _evaluation_only.get() and not _language_only.get():
                 from security import sakk
                 from tadbir import athar, tabayyun
@@ -4166,6 +4170,9 @@ Match the requested depth and self-correct errors."""
                 "verified_evidence",
                 "handoff",
                 "message_id",
+                "research",
+                "research_cap",
+                "research_reports",
             }
         }
         context_blocks = []
@@ -4204,6 +4211,10 @@ Match the requested depth and self-correct errors."""
                 + json.dumps(settled, ensure_ascii=False)
                 + "\n[END SETTLED]"
             )
+        reports = (context or {}).get("research_reports")
+        if isinstance(reports, str) and reports:
+            # Built and fenced by agents/research.py: each report Amanah-guarded.
+            context_blocks.append(reports)
         if mem0_block:
             context_blocks.append(f"[RELEVANT MEMORIES — retrieved context]\n{mem0_block}")
         runtime_state = getattr(self, "_runtime_state_note", "")
@@ -4581,6 +4592,7 @@ Match the requested depth and self-correct errors."""
                 if not stack:
                     khatimah.before_run(task, context)
                 task, refused_by_hook = await self._prompt_hook(task)
+                research_meta: dict | None = None
                 if refused_by_hook:
                     result: dict[str, Any] = {
                         "success": False,
@@ -4588,6 +4600,53 @@ Match the requested depth and self-correct errors."""
                         "error": f"Refused by a hook: {refused_by_hook}",
                         "error_code": "hook_denied",
                     }
+                elif (context or {}).get("research") and not stack:
+                    # Deep research (docs/research.md): the angles' sub-agents read
+                    # first; the lead then answers in words from their fenced reports.
+                    from agents import research
+
+                    try:
+                        gathered = await research.gather(
+                            self, str(task), cap=(context or {}).get("research_cap")
+                        )
+                    except BudgetExhausted as exc:
+                        result = {
+                            "success": False,
+                            "result": "",
+                            "error": "Your spending limit was reached before the research "
+                            "could start: see Settings → Spending.",
+                            "error_code": "budget_exhausted",
+                            "budget": exc.public(),
+                        }
+                    except ValueError as exc:
+                        result = {
+                            "success": False,
+                            "result": "",
+                            "error": str(exc),
+                            "error_code": "research_failed",
+                        }
+                    else:
+                        research_meta = gathered.meta
+                        if gathered.block:
+                            result = await self._execute_impl(
+                                task,
+                                {**(context or {}), "research_reports": gathered.block},
+                                shown,
+                                tool_callback,
+                                thinking_callback,
+                            )
+                        else:
+                            # No angle came back: no lead call, each failure named.
+                            stopped = research_meta.get("stopped")
+                            result = {
+                                "success": False,
+                                "result": "",
+                                "error": research.failure_text(research_meta),
+                                "error_code": "budget_exhausted"
+                                if stopped == "budget"
+                                else "research_failed",
+                            }
+                        result["research"] = research_meta
                 else:
                     result = await self._execute_impl(
                         task, context, shown, tool_callback, thinking_callback
@@ -4658,6 +4717,7 @@ Match the requested depth and self-correct errors."""
                 "ahl",
                 "nazm",
                 "talaqqi",
+                "research",
             ):
                 if key in result:
                     result["usage"][key] = result[key]
@@ -5098,9 +5158,14 @@ Match the requested depth and self-correct errors."""
         except Exception as hik_err:
             logger.debug("[HIKMAH] advise skipped: %s", hik_err)
 
+        # Deep research: the lead writes the answer from its sub-agents' reports, in
+        # words; no recipe, replay or tool of its own (docs/research.md).
+        researched = bool((context or {}).get("research_reports"))
+        if researched:
+            _language_only.set(True)  # execute() restores the flag when this run ends
         # Athar: a repeated request whose verified steps all have a known source
         # and enough evidence is answered by running them again, with no model call.
-        if not _evaluation_only.get() and len(_execution_stack.get()) <= 1:
+        if not researched and not _evaluation_only.get() and len(_execution_stack.get()) <= 1:
             from tadbir import athar
 
             try:
@@ -5115,7 +5180,7 @@ Match the requested depth and self-correct errors."""
 
         # Tadbir: MIZAN's own architecture handles what it understands (plan,
         # tools, verification); the language model is only its language faculty.
-        if not _evaluation_only.get():
+        if not researched and not _evaluation_only.get():
             from tadbir import Tadbir
 
             try:
