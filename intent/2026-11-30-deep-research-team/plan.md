@@ -3,7 +3,7 @@
 ## Files that change
 
 - `backend/agents/research.py` (new): the effort limits, the plan prompt (Lisan task `research_plan`), `check()` (limits, dedupe, fallback), `brief()` (objective, search wide then narrow, a link per finding, the language rule), `sources()` (the links the reports cite), and `gather()`, which runs the angles as sub-agents under the run cap.
-- `backend/agents/base.py`: `execute` runs `research.gather` before the answer path when the context asks for research. It gives the reports to the lead as one fenced block, lets the request reach the model in `mizan` mode, and puts `sources` and the research usage on the result.
+- `backend/agents/base.py`: `execute` runs `research.gather` before the answer path when the context asks for research. It gives the reports to the lead as one fenced block, lets the request reach the model in `mizan` mode, and puts `sources` and the research usage on the result. A sub-agent's own run returns the links its web read, fetch and search tools opened (`opened`, through `_tool_subtask`), so a cited link it never opened can be dropped in code.
 - `backend/api/main.py`: `StreamChatMessage.research` and `research_confirmed`. An unconfirmed request is refused before any model call; a confirmed one passes `research` into the context. The research runner is wired into `api/modes.py`.
 - `backend/api/modes.py`: `POST /api/modes/deep-research` runs the same pipeline through that runner and keeps its response fields, adding `chat_id` and `sources`. The old workers, `_verify_claims` and `BudgetTracker`'s fixed price estimate are removed.
 - `frontend/src/features/chat/ChatProvider.tsx`: the Deep research toggle sends the normal chat stream with `research: true` and `research_confirmed`, replacing the separate POST.
@@ -23,8 +23,9 @@
 6. The toggle sends the chat stream (FR-001, FR-008) — `frontend/src/features/chat/ChatProvider.tsx`, `frontend/src/features/chat/Composer.tsx`, `frontend/e2e/mock-server.mjs`, `frontend/e2e/research.spec.ts`
 7. An ordinary chat is unchanged (FR-010) — `tests/test_research.py`
 8. Documents: `docs/research.md`, `CLAUDE.md`, the regenerated API reference (FR-001…FR-012) — `docs/research.md`, `CLAUDE.md`, `docs/api-reference.md`, `docs/openapi.json`
-9. The live measurement after review, stopped at $5, and its result in the document (FR-013) — `scripts/research_eval.py`, `docs/research.md`
-10. Independent review of the diff, the full suite and Playwright, then commit and push (all) — the files above
+9. Grounded sources and visible progress: sub-agents return the links they opened, unopened citations are dropped and counted, one timeline step per angle, refusals that name the next step (FR-014, FR-015) — `backend/agents/base.py`, `backend/agents/research.py`, `frontend/src/features/chat/ChatProvider.tsx`
+10. The live measurement after review, stopped at $5, and its result in the document (FR-013) — `scripts/research_eval.py`, `docs/research.md`
+11. Independent review of the diff, the full suite and Playwright, then commit and push (all) — the files above
 
 ## Tests that prove it
 
@@ -41,6 +42,9 @@
 - `test_a_roman_hindi_question_searches_in_english_and_hindi` (FR-012)
 - `test_the_research_answer_is_saved_in_the_chat`: `GET /api/chat/{id}` after the run (FR-001)
 - `scripts/research_eval.py`, run once live (≤ $5), with its result recorded in `docs/research.md` (FR-013)
+- `test_a_cited_link_the_sub_agent_never_opened_is_dropped`: one opened and one unopened link; only the first is a source, `unopened` is 1 (FR-014)
+- `test_refusals_name_their_next_step` plus Playwright: one timeline step per angle with its status, on desktop and phone (FR-015)
+- Under pressure, in `tests/test_research.py`: a plan with 50 angles is cut to the class limit; a blank question is refused before any model call; a 2,001-character brief is refused; an injected page (FR-006); a run that keeps asking for sub-agents is stopped by the cap (FR-007) (FR-002, FR-006, FR-007)
 
 ## Constitution check
 

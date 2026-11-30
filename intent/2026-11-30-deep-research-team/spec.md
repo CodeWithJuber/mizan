@@ -27,6 +27,13 @@
 - **FR-011**: Under `MIZAN_ORCHESTRATION=mizan` (the model never controls a tool), a confirmed Deep research request still runs: the person's request is the consent to model-chosen searches. The sub-agents stay read-only, and every other request keeps mizan mode. Measured by a run test in that mode.
 - **FR-012**: A question in Hindi or Urdu (Devanagari, Arabic script or Roman) is answered in the question's language. Every angle searches in English, and one angle also searches in the question's own language (its brief says so). Measured by a run test with a Roman Hindi question: the answer is in Roman Hindi, and one brief asks for a search in Hindi.
 - **FR-013**: The improvement is measured once, live, on a fixed list of 20 questions (12 English, 8 Hindi/Urdu): the share of the answer's claims that Ahl al-Dhikr finds supported by a source, old Deep research against new. The result goes in `docs/research.md`. The run is stopped at $5 by Iqtisad (owner approved, 30 Nov).
+- **FR-014**: A link counts as a source only if the sub-agent that cites it opened it in its own run: a web read, fetch or search result of that run. A sub-agent's run reports the links its tools opened (`opened`), so this check needs no model. A cited link it never opened is dropped from the sources and counted in `usage.research.unopened`. Measured by a run test where a fake sub-agent cites one link it opened and one it did not.
+- **FR-015**: While research runs, the person sees one step per angle in the run timeline, each marked working, done or failed. Every refusal names its next step:
+  - unconfirmed: confirm the cost in the Deep research option;
+  - run cap reached: which angles did not run, and the setting that raises the cap;
+  - spending limit reached: Settings → Spending.
+
+  Measured by API tests on the messages and Playwright on desktop and phone.
 
 ## Design
 
@@ -65,3 +72,4 @@ chat request {content, research: true, confirmed: true}         (or POST /api/mo
 - 2026-11-30: Q: what happens in `MIZAN_ORCHESTRATION=mizan`? → A: run it; the confirmed request is the consent (owner).
 - 2026-11-30: Q: search language for Hindi and Urdu questions? → A: English, plus one angle in the question's language (owner).
 - 2026-11-30: Q: approve one live measurement run? → A: yes, stopped at $5 (owner).
+- 2026-11-30: FR-014 and FR-015 added from the build method (step 4, ground sub-agents' claims; step 2, ease for the user). They await the owner's approval with the plan.
