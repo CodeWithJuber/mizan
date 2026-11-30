@@ -396,7 +396,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | Method | Path | Who | What it does |
 |---|---|---|---|
 | GET | `/api/modes` | user | Available agent modes: 'single' (default ReAct path) and 'deep_research'. |
-| POST | `/api/modes/deep-research` | user | Run the deep_research pipeline. Requires confirmed=true (else 409). |
+| POST | `/api/modes/deep-research` | user | Run the deep research team. Requires confirmed=true (else 409). |
 
 ## muraqabah
 

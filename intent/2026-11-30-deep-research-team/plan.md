@@ -18,7 +18,7 @@
 ## Wire contract (backend and frontend build against these names)
 
 - **Chat request** (`POST /api/chat/stream`): `research: true` and `research_confirmed: <bool>`, sent only while the Deep research option is on. Nothing else changes.
-- **Angle steps in the run timeline:** each angle is one `subtask` tool call. Its `tool_start` and `tool_result` events carry `summary: "Research: <angle objective>"`, so the existing timeline shows one labelled step per angle, working until its result, then done or failed.
+- **Angle steps in the run timeline:** each angle runs as one `subtask` tool call (recorded by Katib under that name). The research step emits its own events for it: `tool_start` `{call_id, name: "Research", input: {query: "<angle objective>", angle: "angle-N"}}` and `tool_result` `{call_id, name: "Research", ok, summary: "<one line>", duration_ms}`. The existing timeline (`toolLabel`) then shows one step per angle, "Research <objective>", working until its result, then done or failed.
 - **The answer's metadata and usage:** a `research` object.
   ```json
   {"angles": [{"id": "angle-1", "objective": "…", "status": "done|failed|not_run", "error": "…"}],

@@ -20000,17 +20000,51 @@
      "modes"
     ],
     "summary": "Deep Research",
-    "description": "Run the deep_research pipeline. Requires confirmed=true (else 409).",
+    "description": "Run the deep research team. Requires confirmed=true (else 409).",
     "operationId": "deep_research_api_modes_deep_research_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
     "requestBody": {
+     "required": true,
      "content": {
       "application/json": {
        "schema": {
         "$ref": "#/components/schemas/DeepResearchRequest"
        }
       }
-     },
-     "required": true
+     }
     },
     "responses": {
      "200": {
@@ -28458,6 +28492,18 @@
      "cost_usd": {
       "type": "number",
       "title": "Cost Usd"
+     },
+     "chat_id": {
+      "type": "string",
+      "title": "Chat Id"
+     },
+     "sources": {
+      "items": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "type": "array",
+      "title": "Sources"
      }
     },
     "type": "object",
@@ -28469,7 +28515,9 @@
      "worker_outputs",
      "unsupported_claims",
      "tokens_used",
-     "cost_usd"
+     "cost_usd",
+     "chat_id",
+     "sources"
     ],
     "title": "DeepResearchResponse"
    },
@@ -32025,6 +32073,29 @@
        }
       ],
       "title": "Continue Run"
+     },
+     "research": {
+      "type": "boolean",
+      "title": "Research",
+      "default": false
+     },
+     "research_confirmed": {
+      "type": "boolean",
+      "title": "Research Confirmed",
+      "default": false
+     },
+     "research_max_angles": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "maximum": 5.0,
+        "minimum": 1.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Research Max Angles"
      }
     },
     "type": "object",

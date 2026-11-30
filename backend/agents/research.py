@@ -395,6 +395,8 @@ async def gather(agent: Any, question: str, *, cap: int | None = None) -> Gather
                 "objective": item["objective"],
                 "status": item["status"],
                 **({"error": item["error"]} if item.get("error") else {}),
+                # The route's worker_outputs (FR-009); the chat UI ignores it.
+                **({"report": item["report"]} if item.get("report") else {}),
             }
             for item in reports
         ],
