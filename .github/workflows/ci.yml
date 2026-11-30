@@ -112,10 +112,10 @@ jobs:
       - run: ruff format --check backend/ nlp/ tests/
 
   test:
-    # A pull request's job is named Test, as the job of the removed pr-check.yml was, so a branch
-    # protection rule that requires it still finds it.
+    # The main ruleset requires "Test (Python 3.13)". A pull request runs only 3.13, and its name is
+    # a literal: a job skipped by its `if` never expands the matrix, and the check must still match.
     name: >-
-      ${{ github.event_name == 'pull_request' && 'Test' ||
+      ${{ github.event_name == 'pull_request' && 'Test (Python 3.13)' ||
       format('Test (Python {0})', matrix.python-version) }}
     runs-on: ubuntu-24.04
     needs: plan
