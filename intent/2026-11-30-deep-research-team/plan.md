@@ -2,7 +2,7 @@
 
 ## Files that change
 
-- `backend/agents/research.py` (new): the effort limits, the plan prompt (Lisan task `research_plan`), `check()` (limits, dedupe, fallback), `brief()` (objective, search wide then narrow, a link per finding, the language rule), `sources()` (the links the reports cite), and `gather()`, which runs the angles as sub-agents under the run cap.
+- `backend/agents/research.py` (new): the effort limits, the plan prompt (Lisan task `research_plan`), `check()` (limits, dedupe, fallback), `brief()` (objective with search wide then narrow, output format of one sourced finding per line, primary sources first, out of bounds: the other angles and any action, stop after 3 empty searches, the language rule), `sources()` (the links the reports cite), and `gather()`, which runs the angles as sub-agents under the run cap.
 - `backend/agents/base.py`: `execute` runs `research.gather` before the answer path when the context asks for research. It gives the reports to the lead as one fenced block, lets the request reach the model in `mizan` mode, and puts `sources` and the research usage on the result. A sub-agent's own run returns the links its web read, fetch and search tools opened (`opened`, through `_tool_subtask`), so a cited link it never opened can be dropped in code.
 - `backend/api/main.py`: `StreamChatMessage.research` and `research_confirmed`. An unconfirmed request is refused before any model call; a confirmed one passes `research` into the context. The research runner is wired into `api/modes.py`.
 - `backend/api/modes.py`: `POST /api/modes/deep-research` runs the same pipeline through that runner and keeps its response fields, adding `chat_id` and `sources`. The old workers, `_verify_claims` and `BudgetTracker`'s fixed price estimate are removed.
@@ -32,6 +32,7 @@
 
 - `test_effort_limits_cut_dedupe_and_fall_back`: one case per rule; a fact gets 1 angle, compare 2–4, deep 3–5, near-duplicates go, an unparsable plan becomes the question (FR-002)
 - `test_each_angle_is_a_read_only_subtask_three_at_a_time`: one `subtask` per angle with profile `explore`, and at most 3 in flight (FR-003)
+- `test_a_brief_has_objective_format_sources_and_bounds`: every brief names its objective, the finding format, primary sources first, the other angles as out of bounds and the stop rule; an angle whose 3 searches come back empty stops and says what it tried (FR-003)
 - `test_the_run_record_lists_one_step_per_angle`: the Katib record of the run, and a long report kept by ref (FR-004)
 - `test_the_answer_lists_sources_and_names_a_failed_angle`: `isnad` and `ahl` in the usage, the reports' links in `sources`, and one failed angle out of three named (FR-005)
 - `test_an_injected_page_taints_the_run_and_is_not_repeated`: a fake page with an instruction (FR-006)

@@ -11,7 +11,15 @@
   - a plan that cannot be parsed becomes one angle, the question itself.
 
   Measured by unit tests of the check, one case per rule.
-- **FR-003**: Each angle runs as a read-only sub-agent: the existing `subtask` tool, profile `explore`, so plan mode. Its brief names the angle's objective, asks it to search wide first and then narrow, and asks for a link with every finding. At most 3 run at once (`SUBTASK_PARALLEL`); the others wait. Measured by a run test with fake search results: one `subtask` call per angle, all in plan mode, never more than 3 in flight.
+- **FR-003**: Each angle runs as a read-only sub-agent: the existing `subtask` tool, profile `explore`, so plan mode. At most 3 run at once (`SUBTASK_PARALLEL`); the others wait. Each brief has four parts:
+  - **the objective:** search wide first, then narrow;
+  - **the output format:** one finding per line (the claim, its link, the sentence quoted from the page, the page's date), then a list of what was not found;
+  - **the sources:** the web search and web read tools, primary sources first (the official docs, the paper, the standard, the repository), pages written to rank last;
+  - **what is out of bounds:** the other angles' objectives, and any action.
+
+  An angle that finds no new source in 3 searches in a row reports what it tried and stops.
+
+  Measured by a unit test of `brief()` (every part present for every angle) and a run test with fake search results: one `subtask` call per angle, all in plan mode, never more than 3 in flight, and an angle whose searches all come back empty stops after 3.
 - **FR-004**: Each sub-agent's report is a tool result of the lead's run:
   - recorded by Katib with its Sakk receipt;
   - kept by ref when longer than 4,000 characters (Siyaq);
@@ -75,3 +83,4 @@ chat request {content, research: true, confirmed: true}         (or POST /api/mo
 - 2026-11-30: Q: approve one live measurement run? → A: yes, stopped at $5 (owner).
 - 2026-11-30: FR-014 and FR-015 added from the build method (step 4, ground sub-agents' claims; step 2, ease for the user). They await the owner's approval with the plan.
 - 2026-11-30: Q (agent-controls audit, gap G3): label sub-agent steps in the run record? → A: yes, as FR-016 (owner; decision D-0012).
+- 2026-11-30: FR-003's brief widened from the research method (brief each angle fully: objective, output format, sources, what is out of bounds; primary sources first; drop a lead that keeps finding nothing). The stop after 3 empty searches is a proposed default. It awaits the owner's approval with the plan.
