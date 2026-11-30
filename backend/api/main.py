@@ -6572,9 +6572,12 @@ async def upload_document(file: UploadFile, user: TokenPayload = Depends(require
             await _queue_document(user.user_id, doc)
         except Exception:
             logger.exception("[DOCUMENTS] could not queue %s", doc["id"])
-            doc = await asyncio.to_thread(
-                documents.update, user.user_id, doc["id"], status="failed", error=_NOT_QUEUED
-            ) or doc
+            doc = (
+                await asyncio.to_thread(
+                    documents.update, user.user_id, doc["id"], status="failed", error=_NOT_QUEUED
+                )
+                or doc
+            )
     return {**doc, "duplicate": not created}
 
 
@@ -6676,7 +6679,9 @@ async def retry_document(doc_id: str, user: TokenPayload = Depends(require_auth)
         await asyncio.to_thread(
             documents.update, user.user_id, doc_id, status="failed", error=_NOT_QUEUED
         )
-        raise HTTPException(503, "MIZAN could not start reading it; try again in a moment") from None
+        raise HTTPException(
+            503, "MIZAN could not start reading it; try again in a moment"
+        ) from None
     return _own_document(user.user_id, doc_id)
 
 
