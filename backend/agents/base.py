@@ -3313,6 +3313,13 @@ class BaseAgent:
 
         doing = standup.tool_started(tool_name, params)
         try:
+            from agents import research
+
+            refused = research.search_refusal(tool_name)
+            if refused is not None:
+                # A research angle's 3 empty searches in a row: it reports instead.
+                result = refused
+                return result
             from security import waqf
 
             stopped = waqf.current(self._waqf_agent())
@@ -4302,6 +4309,11 @@ Match the requested depth and self-correct errors."""
         phase_callback=None,
     ) -> dict:
         # All callers share this boundary: chat, scheduler, federation and delegates.
+        from agents import research as _research
+
+        # Deep research is asked for only by the confirmed chat turn (research.requested),
+        # never by a caller's context, and no caller may hand the lead "reports" (FR-008).
+        context = _research.strip(context)
         base: Any = getattr(self, "_run_base", self)
         stack = _execution_stack.get()
         if id(base) in stack:
@@ -4540,6 +4552,13 @@ Match the requested depth and self-correct errors."""
 
         own = agent_settings.of(getattr(self, "config", None))
         mode_binding = _agent_mode.set(own.get("orchestration"))
+        from agents import research as _angle_of
+
+        if _angle_of.current_angle() is not None and _SUBTASK_DEPTH.get() >= 1:
+            # A Deep research angle's sub-agent: the confirmed request is the consent to
+            # model-chosen searches, in every orchestration mode; plan mode keeps it
+            # read-only (_tool_subtask's explore profile).
+            _agent_mode.set("llm")
         effort_binding = AGENT_EFFORT.set(own.get("effort"))
         harness_binding = harness.bind_run()  # PreCompletion once in this execution
         self._fitrah_advisories: list[dict] = []
@@ -4574,6 +4593,7 @@ Match the requested depth and self-correct errors."""
                 if kwargs and kwargs.get("chunk_type") != "retract":
                     await stream_callback(chunk, **kwargs)
 
+        from agents.research import wanted as research_request
         from tadbir import athar, khatimah, tabayyun
 
         # A top-level run keeps its own trace of tool calls; a delegated run adds to it.
@@ -4600,14 +4620,14 @@ Match the requested depth and self-correct errors."""
                         "error": f"Refused by a hook: {refused_by_hook}",
                         "error_code": "hook_denied",
                     }
-                elif (context or {}).get("research") and not stack:
+                elif research_request() is not None and not stack:
                     # Deep research (docs/research.md): the angles' sub-agents read
                     # first; the lead then answers in words from their fenced reports.
                     from agents import research
 
                     try:
                         gathered = await research.gather(
-                            self, str(task), cap=(context or {}).get("research_cap")
+                            self, str(task), cap=(research_request() or {}).get("cap")
                         )
                     except BudgetExhausted as exc:
                         result = {
@@ -4617,6 +4637,14 @@ Match the requested depth and self-correct errors."""
                             "could start: see Settings → Spending.",
                             "error_code": "budget_exhausted",
                             "budget": exc.public(),
+                            "research": {
+                                "angles": [],
+                                "sources": [],
+                                "unopened": 0,
+                                "tokens": 0,
+                                "cost_usd": 0.0,
+                                "stopped": "budget",
+                            },
                         }
                     except ValueError as exc:
                         result = {
@@ -4635,6 +4663,16 @@ Match the requested depth and self-correct errors."""
                                 tool_callback,
                                 thinking_callback,
                             )
+                            # Isnad grades the lead's claims against what the angles
+                            # reported: a claim a report backs is hasan, not da'if.
+                            self._last_tool_results = [
+                                *(getattr(self, "_last_tool_results", None) or []),
+                                *(
+                                    {"name": "subtask", "result": item["report"]}
+                                    for item in gathered.reports
+                                    if item.get("status") == "done" and item.get("report")
+                                ),
+                            ]
                         else:
                             # No angle came back: no lead call, each failure named.
                             stopped = research_meta.get("stopped")
@@ -6610,6 +6648,8 @@ Match the requested depth and self-correct errors."""
             "profile": profile,
             "report": report[:8000],
             **({"stopped": result["run_budget"]} if result.get("run_budget") else {}),
+            # Why it stopped (a spending limit stops the rest of a research run).
+            **({"error_code": result["error_code"]} if result.get("error_code") else {}),
         }
 
     async def _tool_delegate_task(self, task: str, preferred_role: str = "general") -> dict:

@@ -94,6 +94,46 @@ class Gathered:
 
 _ANGLE: ContextVar[Angle | None] = ContextVar("research_angle", default=None)
 _OPENED: ContextVar[set[str] | None] = ContextVar("research_opened", default=None)
+_SEARCHES: ContextVar[dict | None] = ContextVar("research_searches", default=None)
+# Set only by the chat turn (and the route through it) after the cost was confirmed:
+# a caller's context cannot ask for research (FR-008).
+_REQUESTED: ContextVar[dict | None] = ContextVar("research_requested", default=None)
+# Keys a caller's context may never carry into a run.
+CONTEXT_KEYS = frozenset({"research", "research_cap", "research_reports"})
+
+
+@contextmanager
+def requested(cap: int | None = None) -> Iterator[None]:
+    """The confirmed chat turn's request for deep research, for this run only."""
+    token = _REQUESTED.set({"cap": cap})
+    try:
+        yield
+    finally:
+        _REQUESTED.reset(token)
+
+
+def wanted() -> dict | None:
+    """This run's confirmed research request, or None."""
+    return _REQUESTED.get()
+
+
+def strip(context: dict | None) -> dict | None:
+    """A caller's context without the research keys only MIZAN sets."""
+    if not isinstance(context, dict) or not CONTEXT_KEYS & context.keys():
+        return context
+    return {k: v for k, v in context.items() if k not in CONTEXT_KEYS}
+
+
+def normal(url: str) -> str:
+    """One form per page: scheme and host lower-cased, no fragment, no trailing slash."""
+    from urllib.parse import urlsplit, urlunsplit
+
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return url.strip()
+    path = parts.path.rstrip("/")
+    return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), path, parts.query, ""))
 
 
 def _words(text: str) -> set[str]:
@@ -199,7 +239,7 @@ def sources(reports: list[dict]) -> tuple[list[dict], int]:
             continue
         opened = item.get("opened") or set()
         for url in cited(str(item.get("report") or "")):
-            if url in opened:
+            if normal(url) in opened:
                 if all(s["url"] != url for s in kept):
                     kept.append({"url": url, "title": None, "angle": item.get("angle")})
             else:
@@ -226,9 +266,11 @@ def collecting() -> Iterator[set[str]]:
     """Collect the links the tools of this context open."""
     opened: set[str] = set()
     token = _OPENED.set(opened)
+    searches = _SEARCHES.set({"empty": 0})
     try:
         yield opened
     finally:
+        _SEARCHES.reset(searches)
         _OPENED.reset(token)
 
 
@@ -239,22 +281,52 @@ def note_opened(tool: str, params: Any, result: Any) -> None:
         return
     if result.get("error"):
         return
+    status = result.get("status")
+    if isinstance(status, int) and status >= 400:
+        return  # a 404 or a refusal opened nothing
+    found: set[str] = set()
     for key in ("url", "final_url"):
         value = result.get(key)
         if isinstance(value, str) and value.startswith(("http://", "https://")):
-            opened.add(value)
+            found.add(normal(value))
     if (
         isinstance(params, dict)
         and isinstance(params.get("url"), str)
         and not result.get("results")
     ):
         if params["url"].startswith(("http://", "https://")):
-            opened.add(params["url"])
+            found.add(normal(params["url"]))
     for item in result.get("results") or []:
         if isinstance(item, dict):
             value = item.get("url") or item.get("link")
             if isinstance(value, str) and value.startswith(("http://", "https://")):
-                opened.add(value)
+                found.add(normal(value))
+    counter = _SEARCHES.get()
+    if tool == "web_search" and counter is not None:
+        # The stop rule: searches in a row that found no new source.
+        counter["empty"] = 0 if found - opened else counter["empty"] + 1
+    opened |= found
+
+
+def search_refusal(tool: str) -> dict | None:
+    """After EMPTY_SEARCHES empty searches in a row, an angle's next search is refused."""
+    counter = _SEARCHES.get()
+    if tool != "web_search" or counter is None or counter["empty"] < EMPTY_SEARCHES:
+        return None
+    return {
+        "error": f"{EMPTY_SEARCHES} searches in a row found no new source: stop searching "
+        "and report what you tried and what you found."
+    }
+
+
+def public_error(result: Any) -> str:
+    """Why an angle failed, in fixed words (raw errors go to the log only)."""
+    if isinstance(result, dict) and result.get("error_code") == "budget_exhausted":
+        return "Your spending limit was reached: see Settings → Spending."
+    raw = str((result or {}).get("error") or "").lower() if isinstance(result, dict) else ""
+    if "timed out" in raw or "timeout" in raw:
+        return "The sub-agent ran out of time."
+    return "The sub-agent could not finish this angle."
 
 
 async def plan(agent: Any, question: str) -> str:
@@ -335,20 +407,18 @@ async def gather(agent: Any, question: str, *, cap: int | None = None) -> Gather
                         "subtask", {"prompt": text, "profile": "explore"}
                     )
                 except iqtisad.BudgetExhausted:
-                    stopped.append("budget")
-                    result = {"status": "error", "error": "The spending limit was reached"}
+                    result = {"status": "error", "error_code": "budget_exhausted"}
                 except Exception as exc:  # noqa: BLE001 - one failed angle never fails the run
                     logger.warning("[RESEARCH] %s failed: %s", angle.id, exc)
                     result = {"status": "error", "error": str(exc)[:300]}
+            if isinstance(result, dict) and result.get("error_code") == "budget_exhausted":
+                # The person's spending limit: no further angle starts (FR-007).
+                stopped.append("budget")
             done = isinstance(result, dict) and result.get("status") == "done"
             report = str((result or {}).get("report") or "") if done else ""
-            error = (
-                ""
-                if done
-                else str((result or {}).get("error") or (result or {}).get("report") or "failed")[
-                    :300
-                ]
-            )
+            if not done:
+                logger.info("[RESEARCH] %s did not finish: %s", angle.id, str(result)[:300])
+            error = "" if done else public_error(result)
             await emit_event(
                 "tool_result",
                 {

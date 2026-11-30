@@ -103,7 +103,10 @@ class ResearchAgent:
         }
 
     async def execute(self, content, context, **callbacks):
-        self.calls.append((content, dict(context or {})))
+        from agents import research
+
+        # What the run was asked for: the server-side flag, never a context key.
+        self.calls.append((content, {**dict(context or {}), "wanted": research.wanted()}))
         await callbacks["stream_callback"](self.result.get("result", ""))
         return self.result
 
@@ -177,7 +180,8 @@ def test_the_research_answer_is_saved_in_the_chat(api):
     assert final["type"] == "chat_complete"
     assert final["usage"]["research"]["sources"][0]["url"] == "https://a.example/age"
     _content, context = agent.calls[0]
-    assert context["research"] is True and context["research_cap"] == 3
+    assert context["wanted"] == {"cap": 3}
+    assert "research" not in context  # a flag, never a context key
     stored = asyncio.run(memory.get_messages("session-r"))
     assert [m["role"] for m in stored] == ["user", "assistant"]
     assert stored[-1]["metadata"]["usage"]["research"]["angles"][1]["status"] == "failed"
@@ -187,7 +191,7 @@ def test_an_ordinary_chat_carries_no_research(api):
     main, client, tokens, memory, agent = api
     client.post("/api/chat/stream", json=chat(), headers=headers(tokens["alice"]))
     _content, context = agent.calls[0]
-    assert "research" not in context and "research_cap" not in context
+    assert context["wanted"] is None
 
 
 def test_the_route_keeps_its_response_fields(api):
@@ -227,7 +231,7 @@ def test_the_route_keeps_its_response_fields(api):
     # Saved in a chat of the caller's, with the angle cap passed on.
     stored = asyncio.run(memory.get_messages(body["chat_id"]))
     assert [m["role"] for m in stored] == ["user", "assistant"]
-    assert agent.calls[0][1]["research_cap"] == 2
+    assert agent.calls[0][1]["wanted"] == {"cap": 2}
 
 
 def test_a_session_id_that_is_not_the_callers_is_404(api):

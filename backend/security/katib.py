@@ -307,7 +307,13 @@ def model(name: str, usage: dict | None) -> None:
     if handle is None:
         return
     try:
-        _step(handle, "model", {"model": name, "usage": usage or {}})
+        data: dict = {"model": name, "usage": usage or {}}
+        from agents import research
+
+        angle = research.current_angle()
+        if angle is not None:
+            data["by"], data["by_label"] = angle.id, angle.objective[:200]
+        _step(handle, "model", data)
     except Exception:  # noqa: BLE001
         logger.warning("[KATIB] model step not recorded", exc_info=True)
 

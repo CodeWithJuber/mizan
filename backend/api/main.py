@@ -2559,6 +2559,7 @@ def chat_failure_payload(result: dict) -> dict:
         "provider_credit": "The model provider's account has run out of credit (HTTP 402), so it refused the request before answering. An administrator needs to add credit at the provider; until then only short answers may get through.",
         "own_model_not_ready": "MIZAN's own model (Ruh) is selected as the language model, but it cannot answer in words yet: it returned no text. An administrator can choose a hosted model again in Settings → Providers. MIZAN's own recipes (Quran, hadith, calculations, code, and answers it learned) still work.",
         "empty_answer": "The model finished without writing an answer. Try again, or choose another model.",
+        "budget_exhausted": "Your spending limit was reached. See Settings → Spending.",
     }
     code = result.get("error_code")
     if code == "provider_unavailable" and result.get("provider_status") == 429:
@@ -3239,14 +3240,10 @@ async def _chat_turn(
                             )
                         # The person's message this run answers ('Azm's decisions name it).
                         context["message_id"] = user_message_id
-                        if req.research:
-                            context["research"] = True
-                            if req.research_max_angles:
-                                context["research_cap"] = req.research_max_angles
                         if resume is not None:
                             context["resume"] = resume
                         await phase_cb("queued")
-                        from agents import steering
+                        from agents import research, steering
 
                         with (
                             stateless.bind(req.stateless),
@@ -3259,6 +3256,10 @@ async def _chat_turn(
                             # AG-UI: what this run holds becomes its interrupts.
                             agui.collect() if agui is not None else nullcontext(),
                             siyaq.bind_resume(resume),
+                            # Deep research, confirmed above: a flag only this turn sets.
+                            research.requested(req.research_max_angles)
+                            if req.research
+                            else nullcontext(),
                         ):
                             result = await agent.execute(
                                 task_content,

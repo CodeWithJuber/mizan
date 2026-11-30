@@ -53,7 +53,7 @@ Every brief has the four parts the research method asks for:
 - **What is out of bounds:** the other angles' objectives, and any action (it only reads).
 
 Two more rules apply:
-- **Stopping:** after 3 searches in a row with no new source, it stops and reports what it tried.
+- **Stopping:** after 3 searches in a row with no new source, it stops and reports what it tried. MIZAN enforces this: the angle's next `web_search` is refused, and the refusal tells it to report.
 - **Language:** every angle searches in English. When the question is in Hindi, Urdu or Arabic (Devanagari, Urdu script or Roman), the first angle also searches in that language, and the lead answers in it.
 
 ## What the answer can cite
@@ -62,9 +62,13 @@ A link counts as a source only if the sub-agent that cites it opened it in its o
 - a page it read with `web_browse`, `http_get` or a fetch tool;
 - or a result its `web_search` returned.
 
-`_execute_tool_safe` notes these links as the tools run, so the check needs no model. A
-cited link the sub-agent never opened is dropped, and the answer's `research.unopened`
-counts it.
+`_execute_tool_safe` notes these links as the tools run, so the check needs no model:
+- a fetch that answered 404 or worse opened nothing;
+- links are compared in one normal form: host lower-cased, no fragment, no trailing slash.
+
+A cited link the sub-agent never opened is dropped, and the answer's `research.unopened`
+counts it. Search results count as opened, as the spec says, so a link from a search result
+can be listed without its page ever being read.
 
 The lead sees the reports as one block. Each report is neutralised and fenced by Amanah,
 so an instruction a page planted in a report taints the run, and the answer never
@@ -75,11 +79,12 @@ report by reference.
 ## Costs and limits
 
 - **Spending limits:** every model call goes through Iqtisad: the plan, the sub-agents and the lead. Your daily and monthly limits apply.
-- **The run's own cap:** `DEEP_RESEARCH_MAX_COST_USD` (an admin setting, default $0.50) is counted from Iqtisad's settled cost of the plan and the sub-agents. Once a run reaches it, no further sub-agent starts. The lead answers from the reports it has, and the answer says which angles did not run and why (`research.stopped: "run_cap"`).
+- **The run's own cap:** `DEEP_RESEARCH_MAX_COST_USD` (an admin setting, default $0.50) is counted from Iqtisad's settled cost of the plan and the sub-agents. Once a run reaches it, no further sub-agent starts. Up to 3 sub-agents already running still finish, so a run can end above the cap by what they spent. The lead answers from the reports it has, and the answer says which angles did not run and why (`research.stopped: "run_cap"`).
 - **If every angle fails:** the lead is not called. The run ends with `error_code: research_failed`, and the message names each angle by its objective.
 - **Spending limit reached:**
   - before the run could start, it ends with `error_code: budget_exhausted` (see Settings → Spending);
-  - during the run, the lead answers from what it has (`research.stopped: "budget"`).
+  - during the run, no further angle starts and the lead answers from what it has (`research.stopped: "budget"`). If nothing came back, the run ends with `budget_exhausted`.
+- **Why an angle failed:** shown in fixed words (out of time, the spending limit, could not finish). The raw error goes to the server log only.
 
 ## The answer's `research` object
 
@@ -104,11 +109,13 @@ groups the steps under each sub-agent. The Standup shows a running sub-agent as 
 ## `mizan` orchestration mode
 
 Under `MIZAN_ORCHESTRATION=mizan` the model never controls a tool. A confirmed Deep
-research request still runs: your request is the consent to model-chosen searches. The
-sub-agents only read, and every other request keeps mizan mode.
+research request still runs: your request is the consent to model-chosen searches. Each
+angle's sub-agent runs model-driven (`llm`), in every mode, and only reads (plan mode).
+The lead answers in words, and every other request keeps its mode.
 
 ## The API
 
+- **Who can start it:** only the confirmed chat turn, by a flag the server sets (`research.requested`). A caller's context (for example `POST /api/tasks`) cannot start research or hand the lead reports: `execute` drops those keys.
 - **`POST /api/chat/stream`:**
   - `research: true` and `research_confirmed: true` turn it on;
   - `research_max_angles` (1–5) caps the angles;
@@ -119,7 +126,7 @@ sub-agents only read, and every other request keeps mizan mode.
     - `session_id` names your own chat (404 if it is not yours);
     - without one, a new chat is made;
     - `model` is the lead's model;
-  - its response keeps `run_id`, `query`, `answer`, `subquestions` (the angles), `worker_outputs` (the reports), `unsupported_claims` (claims Isnad graded da'if or mawdu'), `tokens_used` and `cost_usd`, and adds `chat_id` and `sources`.
+  - its response keeps `run_id`, `query`, `answer`, `subquestions` (the angles), `worker_outputs` (the reports), `unsupported_claims` (claims Isnad, using the reports as evidence, graded da'if or mawdu'), `tokens_used` and `cost_usd`, and adds `chat_id` and `sources`.
 - **Changed for API callers:**
   - **Budget stops:** a budget stop during a run now answers 200 with what the run has. The old route answered 402. A spending limit reached before the run starts still answers 402.
   - **Every angle failed:** answers 502 with `research_failed`.

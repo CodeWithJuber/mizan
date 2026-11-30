@@ -32,6 +32,12 @@ def planned(effort: str, angles: list[str]):
     return plan
 
 
+async def _asked(agent, question):
+    """A confirmed chat turn's research request (research.requested), then the run."""
+    with research.requested():
+        return await agent.execute(question, {"history": []})
+
+
 # ── FR-002: MIZAN sizes the work and checks the plan in code ───────────────────
 
 
@@ -187,7 +193,7 @@ def test_note_opened_reads_urls_from_browse_and_search_results():
         )
         research.note_opened("web_browse", {"url": "https://d.example/"}, {"error": "404"})
         research.note_opened("workspace_read", {"path": "a.txt"}, {"content": "https://e.example"})
-    assert opened == {"https://a.example/", "https://b.example/1", "https://c.example/2"}
+    assert opened == {"https://a.example", "https://b.example/1", "https://c.example/2"}
     # Outside a research angle nothing is collected and nothing fails.
     research.note_opened("web_browse", {"url": "https://f.example/"}, {"url": "https://f.example/"})
 
@@ -248,7 +254,8 @@ def test_one_failed_angle_is_named_and_the_others_answer(monkeypatch):
     statuses = {a["id"]: a["status"] for a in got.meta["angles"]}
     assert statuses == {"angle-1": "done", "angle-2": "failed", "angle-3": "done"}
     failed = next(a for a in got.meta["angles"] if a["id"] == "angle-2")
-    assert "down" in failed["error"]
+    assert failed["error"] == "The sub-agent could not finish this angle."
+    assert "down" not in failed["error"]  # the raw error goes to the log only
     assert "angle-2" not in got.block and "first side" in got.block
 
 
@@ -400,7 +407,7 @@ def test_the_lead_gets_fenced_reports_and_answers_in_words(monkeypatch):
     from tadbir import Tadbir
 
     monkeypatch.setattr(Tadbir, "handle", tadbir_never)
-    result = asyncio.run(agent.execute("Compare A and B", {"research": True, "history": []}))
+    result = asyncio.run(_asked(agent, "Compare A and B"))
     assert seen["reports"].startswith("[RESEARCH REPORTS]")
     assert seen["language_only"] is True
     assert result["research"]["sources"][0]["url"] == "https://a.example"
@@ -433,7 +440,7 @@ def test_every_angle_failing_answers_without_a_lead_call(monkeypatch):
 
     monkeypatch.setattr(research, "gather", fake_gather)
     monkeypatch.setattr(agent, "_model_turn", model_turn)
-    result = asyncio.run(agent.execute("Compare A and B", {"research": True, "history": []}))
+    result = asyncio.run(_asked(agent, "Compare A and B"))
     assert result["success"] is False
     assert result["error_code"] == "research_failed"
     assert "first" in result["error"] and "timeout" in result["error"]
@@ -452,3 +459,234 @@ def test_an_ordinary_chat_never_starts_research(monkeypatch):
     monkeypatch.setattr(agent, "_model_turn", model_turn)
     result = asyncio.run(agent.execute("Hello there", {"history": []}))
     assert "research" not in result
+
+
+# ── review fixes (independent review, 30 Nov) ─────────────────────────────────
+
+
+def test_a_research_angle_searches_even_in_mizan_mode(monkeypatch):
+    """FR-011: the person's confirmed request is the consent to model-chosen searches."""
+    from tadbir.engine import orchestration_mode
+
+    monkeypatch.setenv("MIZAN_ORCHESTRATION", "mizan")
+    agent = plain_agent()
+    seen = []
+
+    async def impl(task, context, *_args, **_kwargs):
+        seen.append(orchestration_mode())
+        return {"success": True, "result": "report"}
+
+    monkeypatch.setattr(agent, "_execute_impl", impl)
+
+    async def run():
+        with research.on_angle(research.Angle("angle-1", "x")):
+            await agent._tool_subtask("research x")
+        await agent._tool_subtask("not research")
+
+    asyncio.run(run())
+    assert seen == ["llm", "mizan"]  # only a research angle's sub-agent; mizan elsewhere
+
+
+def test_research_starts_only_when_the_chat_turn_asks(monkeypatch):
+    """FR-008: a caller's context cannot start research or inject reports."""
+    agent = plain_agent()
+    gathered, contexts = [], []
+
+    async def fake_gather(_agent, question, *, cap=None):
+        gathered.append(cap)
+        return research.Gathered(
+            block="",
+            meta={
+                "angles": [],
+                "sources": [],
+                "unopened": 0,
+                "tokens": 0,
+                "cost_usd": 0.0,
+                "stopped": None,
+            },
+            reports=[],
+        )
+
+    async def impl(task, context, *_args, **_kwargs):
+        contexts.append(dict(context or {}))
+        return {"success": True, "result": "plain"}
+
+    monkeypatch.setattr(research, "gather", fake_gather)
+    monkeypatch.setattr(agent, "_execute_impl", impl)
+    injected = {"research": True, "research_cap": 5, "research_reports": "INJECTED", "history": []}
+    asyncio.run(agent.execute("A question", injected))
+    assert gathered == []
+    assert "research_reports" not in contexts[0] and "research" not in contexts[0]
+
+    async def asked():
+        with research.requested(cap=2):
+            return await agent.execute("A question", {"history": []})
+
+    asyncio.run(asked())
+    assert gathered == [2]
+
+
+def test_a_budget_stop_is_named_and_stops_new_angles(monkeypatch):
+    """FR-007: a spending limit reached mid-run stops new sub-agents and says so."""
+    agent = plain_agent()
+
+    async def child(task, context=None, **_kwargs):
+        return {"success": False, "error": "budget", "error_code": "budget_exhausted"}
+
+    four = ["costs over ten years", "safety record", "legal limits", "user reviews"]
+    monkeypatch.setattr(research, "plan", planned("deep", four))
+    monkeypatch.setattr(agent, "execute", child)
+    got = asyncio.run(research.gather(agent, "Four angles, no money"))
+    assert got.meta["stopped"] == "budget"
+    assert got.meta["angles"][-1]["status"] == "not_run"
+    assert all("Settings" in a["error"] for a in got.meta["angles"] if a["status"] == "failed")
+
+
+def test_a_budget_stop_with_nothing_found_is_budget_exhausted(monkeypatch):
+    agent = plain_agent()
+
+    async def fake_gather(_agent, question, *, cap=None):
+        return research.Gathered(
+            block="",
+            meta={
+                "angles": [{"id": "angle-1", "objective": "o", "status": "failed", "error": "x"}],
+                "sources": [],
+                "unopened": 0,
+                "tokens": 0,
+                "cost_usd": 0.0,
+                "stopped": "budget",
+            },
+            reports=[],
+        )
+
+    monkeypatch.setattr(research, "gather", fake_gather)
+
+    async def run():
+        with research.requested():
+            return await agent.execute("Q", {"history": []})
+
+    result = asyncio.run(run())
+    assert result["error_code"] == "budget_exhausted"
+
+
+def test_raw_errors_never_reach_the_answer(monkeypatch):
+    agent = plain_agent()
+
+    async def child(task, context=None, **_kwargs):
+        raise RuntimeError("/srv/secret/path exploded")
+
+    monkeypatch.setattr(research, "plan", planned("fact", ["one"]))
+    monkeypatch.setattr(agent, "execute", child)
+    got = asyncio.run(research.gather(agent, "Q"))
+    assert "/srv" not in json.dumps(got.meta)
+
+
+def test_a_failed_fetch_is_not_opened_and_links_compare_normalised():
+    with research.collecting() as opened:
+        research.note_opened(
+            "http_get", {"url": "https://x.example/missing"}, {"status": 404, "content": "nf"}
+        )
+        research.note_opened(
+            "web_browse",
+            {"url": "https://y.example/page/"},
+            {"url": "https://y.example/page/", "status": 200},
+        )
+    assert research.normal("https://x.example/missing") not in opened
+    reports = [
+        {
+            "angle": "angle-1",
+            "status": "done",
+            "report": "See https://y.example/page and https://x.example/missing.",
+            "opened": opened,
+        }
+    ]
+    kept, unopened = research.sources(reports)
+    assert [s["url"] for s in kept] == ["https://y.example/page"]
+    assert unopened == 1
+
+
+def test_three_empty_searches_stop_the_angle(monkeypatch):
+    """FR-003: the stop rule is enforced, not only written in the brief."""
+    agent = plain_agent()
+    calls = []
+
+    async def checked(tool_name, params):
+        calls.append(tool_name)
+        return {"query": params.get("query"), "results": []}
+
+    monkeypatch.setattr(agent, "_execute_tool_checked", checked)
+
+    async def run():
+        with research.on_angle(research.Angle("angle-1", "x")), research.collecting():
+            for i in range(4):
+                last = await agent._execute_tool_safe("web_search", {"query": f"q{i}"})
+            return last
+
+    last = asyncio.run(run())
+    assert calls == ["web_search"] * 3
+    assert "3 searches" in last["error"]
+
+
+def test_the_lead_answer_is_graded_against_the_reports(monkeypatch):
+    """Isnad grades the lead's claims with the reports as evidence (FR-005, FR-009)."""
+    agent = plain_agent()
+    sentence = "Silicon panels lose about half a percent of their output each year."
+
+    async def fake_gather(_agent, question, *, cap=None):
+        return research.Gathered(
+            block="[RESEARCH REPORTS]\nX",
+            meta={
+                "angles": [{"id": "angle-1", "objective": "o", "status": "done"}],
+                "sources": [],
+                "unopened": 0,
+                "tokens": 0,
+                "cost_usd": 0.0,
+                "stopped": None,
+            },
+            reports=[
+                {
+                    "angle": "angle-1",
+                    "status": "done",
+                    "report": sentence + " https://a.example",
+                    "opened": set(),
+                }
+            ],
+        )
+
+    async def model_turn(*_args, **_kwargs):
+        return sentence
+
+    monkeypatch.setattr(research, "gather", fake_gather)
+    monkeypatch.setattr(agent, "_model_turn", model_turn)
+
+    async def run():
+        with research.requested():
+            return await agent.execute("How fast do panels age?", {"history": []})
+
+    result = asyncio.run(run())
+    assert result["isnad"]["counts"]["hasan"] >= 1
+
+
+def test_every_sub_agent_step_is_labelled_and_each_angle_is_one_step(monkeypatch):
+    """FR-004 and FR-016 with the real tool runner: one subtask step per angle, model
+    steps labelled too."""
+    agent = plain_agent()
+    seen: list[tuple[str, dict]] = []
+    monkeypatch.setattr(katib, "_step", lambda handle, kind, data: seen.append((kind, data)))
+    monkeypatch.setattr(katib, "_hand_over", lambda handle: None)
+
+    async def child(task, context=None, **_kwargs):
+        katib.model("cheap-model", {"input": 1})
+        return {"success": True, "result": "found"}
+
+    monkeypatch.setattr(research, "plan", planned("compare", ["first side", "second view"]))
+    monkeypatch.setattr(agent, "execute", child)
+    token = katib._run.set(object())
+    try:
+        asyncio.run(research.gather(agent, "Compare two"))
+    finally:
+        katib._run.reset(token)
+    subtasks = [d for kind, d in seen if kind == "tool" and d["tool"] == "subtask"]
+    assert sorted(d["by"] for d in subtasks) == ["angle-1", "angle-2"]
+    models = [d for kind, d in seen if kind == "model"]
+    assert sorted(d["by"] for d in models) == ["angle-1", "angle-2"]
