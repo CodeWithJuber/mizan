@@ -1,5 +1,7 @@
 @AGENTS.md
 
+See @DESIGN.md for visual rules.
+
 # MIZAN (ميزان) - Agentic Personal AI
 
 > Quranic Cognitive Architecture (QCA) for human-like reasoning. Version 3.0.0.
