@@ -1,6 +1,7 @@
 /**
- * Replaying a run record (Katib): the moments worth jumping to, and the pauses between
- * steps when it plays at 1x–8x. Pure functions over the record's steps.
+ * Replaying a run record (Katib): the moments worth jumping to, the pauses between
+ * steps when it plays at 1x–8x, and each sub-agent's steps under its label. Pure
+ * functions over the record's steps.
  */
 
 export interface ReplayStep {
@@ -9,6 +10,38 @@ export interface ReplayStep {
   kind: string;
   tool?: string;
   result?: unknown;
+  /** A sub-agent's step: its id ("angle-2") and label (its objective). The lead's steps have none. */
+  by?: string;
+  by_label?: string;
+}
+
+/** One entry of a replay as shown: a step of the lead's, or one sub-agent's steps. */
+export type ReplayEntry<S extends ReplayStep = ReplayStep> =
+  | { kind: "step"; step: S }
+  | { kind: "agent"; by: string; label: string; steps: S[] };
+
+/** Each sub-agent's steps under one entry, placed where its first step was, its own steps
+ * in recorded order; the lead's steps stay where they were. Sub-agents running at once
+ * interleave in the record, and read apart here. A run with no ``by`` is one entry per step. */
+export function grouped<S extends ReplayStep>(steps: S[]): ReplayEntry<S>[] {
+  const entries: ReplayEntry<S>[] = [];
+  const agents = new Map<string, Extract<ReplayEntry<S>, { kind: "agent" }>>();
+  for (const step of steps) {
+    const by = typeof step.by === "string" ? step.by : "";
+    if (!by) {
+      entries.push({ kind: "step", step });
+      continue;
+    }
+    let agent = agents.get(by);
+    if (!agent) {
+      agent = { kind: "agent", by, label: by, steps: [] };
+      agents.set(by, agent);
+      entries.push(agent);
+    }
+    if (agent.label === by && typeof step.by_label === "string" && step.by_label.trim()) agent.label = step.by_label;
+    agent.steps.push(step);
+  }
+  return entries;
 }
 
 export type HighlightKind = "error" | "denied" | "held" | "loop" | "wait";
@@ -46,10 +79,11 @@ function seconds(value: number) {
 }
 
 /** The moments of a run worth a look, in order: failed, denied or held tool calls, the
- * same tool failing three times or more in a row, and long waits between steps. */
+ * same tool failing three times or more in a row (counted per sub-agent, so sub-agents
+ * running at once never add up), and long waits between steps. */
 export function highlights(steps: ReplayStep[]): Highlight[] {
   const found: Highlight[] = [];
-  let streak: { tool: string; count: number } | null = null;
+  const streaks = new Map<string, { tool: string; count: number }>(); // by sub-agent; "" is the lead
   steps.forEach((step, index) => {
     const previous = steps[index - 1];
     if (previous && step.at - previous.at >= LONG_WAIT_SECONDS) {
@@ -58,12 +92,15 @@ export function highlights(steps: ReplayStep[]): Highlight[] {
     if (step.kind !== "tool") return;
     const how = outcome(step);
     const tool = step.tool ?? "tool";
+    const actor = typeof step.by === "string" ? step.by : "";
     if (how === "error") {
       found.push({ seq: step.seq, kind: "error", label: `${tool} failed` });
-      streak = streak && streak.tool === tool ? { tool, count: streak.count + 1 } : { tool, count: 1 };
+      const before = streaks.get(actor);
+      const streak = before && before.tool === tool ? { tool, count: before.count + 1 } : { tool, count: 1 };
+      streaks.set(actor, streak);
       if (streak.count === 3) found.push({ seq: step.seq, kind: "loop", label: `${tool} failed 3 times in a row` });
     } else {
-      streak = null;
+      streaks.delete(actor);
       if (how === "denied") found.push({ seq: step.seq, kind: "denied", label: `${tool} denied` });
       if (how === "held") found.push({ seq: step.seq, kind: "held", label: `${tool} held for approval` });
     }

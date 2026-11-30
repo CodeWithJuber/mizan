@@ -285,6 +285,11 @@ SETTINGS: tuple[Setting, ...] = (
             "there; a value saved here may be anything from 0 (no audits) to 1. Each audit "
             "is one model call charged to the person whose answer it checks.",
             "0.03", (), 0, 1),
+    Setting("DEEP_RESEARCH_MAX_COST_USD", "Model", "Deep research: cost cap per run (USD)", "float",
+            "Once one Deep research run has spent this much (Iqtisad's settled cost of its plan "
+            "and sub-agents), no further sub-agent starts and the answer is written from the "
+            "reports it has. Each person's own spending limits still apply on top.",
+            "0.50", minimum=0, maximum=20),
     Setting("MIZAN_BUDGET_DAILY_USD", "Model", "Daily spending limit per user (USD)", "float",
             "Hard limit on what each user's model calls may cost per local day. Every call is "
             "checked before it is sent and its answer length capped to what is left, so no "

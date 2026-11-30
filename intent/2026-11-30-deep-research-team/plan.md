@@ -8,11 +8,26 @@
 - `backend/api/modes.py`: `POST /api/modes/deep-research` runs the same pipeline through that runner and keeps its response fields, adding `chat_id` and `sources`; `max_subquestions`, `model` and `session_id` keep the meaning FR-009 gives them. The old workers, `_verify_claims`, `BudgetTracker`'s fixed price estimate and the never-wired progress sink are removed (`modes-audit.md`).
 - `backend/runtime_settings.py`, `docs/admin-settings.md`: `DEEP_RESEARCH_MAX_COST_USD` registered as an admin setting (FR-007).
 - `frontend/src/features/chat/ChatProvider.tsx`: the Deep research toggle sends the normal chat stream with `research: true` and `research_confirmed`, replacing the separate POST; its dead `mode_progress` case goes.
+- `frontend/src/features/chat/SourcesAndChecks.tsx`: lists the research sources and failed or unrun angles from the answer's `research` field (FR-005, FR-014).
 - `frontend/src/features/chat/Composer.tsx`: only what the new send path needs; the toggle and its cost confirmation stay as they look today.
 - `frontend/e2e/mock-server.mjs`, `frontend/e2e/research.spec.ts` (new): the toggle on desktop and phone.
 - `tests/test_research.py` (new); `tests/test_chat_upgrade_modes.py`: its deep research tests move to the new pipeline.
 - `scripts/research_eval.py` (new): the one live measurement (FR-013).
 - `docs/research.md` (new), `CLAUDE.md`, `docs/api-reference.md` and `docs/openapi.json` (regenerated).
+
+## Wire contract (backend and frontend build against these names)
+
+- **Chat request** (`POST /api/chat/stream`): `research: true` and `research_confirmed: <bool>`, sent only while the Deep research option is on. Nothing else changes.
+- **Angle steps in the run timeline:** each angle runs as one `subtask` tool call (recorded by Katib under that name). The research step emits its own events for it: `tool_start` `{call_id, name: "Research", input: {query: "<angle objective>", angle: "angle-N"}}` and `tool_result` `{call_id, name: "Research", ok, summary: "<one line>", duration_ms}`. The existing timeline (`toolLabel`) then shows one step per angle, "Research <objective>", working until its result, then done or failed.
+- **The answer's metadata and usage:** a `research` object.
+  ```json
+  {"angles": [{"id": "angle-1", "objective": "…", "status": "done|failed|not_run", "error": "…"}],
+   "sources": [{"url": "https://…", "title": "…", "angle": "angle-1"}],
+   "unopened": 0, "tokens": 0, "cost_usd": 0.0, "stopped": null}
+  ```
+  `stopped` is `null`, `"run_cap"` or `"budget"`, and `error` appears only on a failed angle.
+- **Refusals:** `error_code` is `research_unconfirmed`, `research_failed` or `budget_exhausted`. The `error` text names the next step (FR-015).
+- **Run record (Katib):** a sub-agent's tool steps carry `by: "angle-N"` and `by_label: "<objective>"`. The lead's own steps have no `by`.
 
 ## Order of the work
 

@@ -1,25 +1,22 @@
 """Multi-agentic modes + parallel-model compare.
 
 Modes:
-  - ``single``        : the existing default ReAct agent path (unchanged;
-                        handled by POST /api/chat, nothing new here).
-  - ``deep_research`` : planner → workers → aggregator → verifier pipeline.
+  - ``single``        : the default chat path (POST /api/chat/stream).
+  - ``deep_research`` : the deep research team (docs/research.md): MIZAN sizes the
+                        question into angles, each read by a read-only sub-agent, and
+                        the lead answers from their reports.
 
 POST /api/modes/deep-research requires explicit per-request confirmation
-(``confirmed: true``), otherwise 409. Every run is budget-gated
-(``DEEP_RESEARCH_MAX_COST_USD``, ``DEEP_RESEARCH_MAX_TOKENS``) and emits live
-progress/cost events.
+(``confirmed: true``), otherwise 409. It runs as one chat turn of the caller's own
+agent (``_chat_turn`` in api/main.py, every gate), so the run is saved in a chat
+(``chat_id``), every model call is admitted by Iqtisad, and one run stops starting
+sub-agents at ``DEEP_RESEARCH_MAX_COST_USD`` (an admin setting, default $0.50).
 
 POST /api/compare fans one prompt out to up to 4 models concurrently and
 returns BLIND-labeled responses (A/B/C/D) without revealing the model
 mapping. POST /api/compare/{id}/reveal reveals the mapping, and with
 ``judge: true`` runs an LLM-judge rubric and returns a merged answer that
 explicitly separates CONSENSUS from CONTESTED points.
-
-Progress event shape (sent on the chat WebSocket):
-    {"type": "mode_progress", "run_id": str, "stage": str, "detail": str,
-     "cost_so_far": float, "tokens_so_far": int}
-Stages: planning → researching → aggregating → verifying → done.
 """
 
 from __future__ import annotations
@@ -30,53 +27,17 @@ import logging
 import os
 import time
 import uuid
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Awaitable, Callable
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
-from security.auth import current_user_id
+from api.artifacts import require_auth
+from security.auth import TokenPayload, current_user_id
 
 logger = logging.getLogger("mizan.modes")
 
 router = APIRouter(tags=["modes"])
-
-# ── Progress broadcast (wired by backend/api/main.py) ────────────────────────
-
-_progress_sink: Callable[[dict], Any] | None = None
-
-
-def set_progress_sink(sink: Callable[[dict], Any] | None) -> None:
-    """Set the callable that delivers mode_progress events (e.g. WS broadcast)."""
-    global _progress_sink
-    _progress_sink = sink
-
-
-async def emit_progress(
-    run_id: str,
-    stage: str,
-    detail: str = "",
-    cost_so_far: float = 0.0,
-    tokens_so_far: int = 0,
-) -> dict:
-    event = {
-        "type": "mode_progress",
-        "run_id": run_id,
-        "stage": stage,
-        "detail": detail,
-        "cost_so_far": round(cost_so_far, 6),
-        "tokens_so_far": tokens_so_far,
-    }
-    if _progress_sink is not None:
-        try:
-            res = _progress_sink(event)
-            if asyncio.iscoroutine(res):
-                await res
-        except Exception:  # noqa: BLE001 - progress must never break the run
-            logger.warning("mode progress sink failed", exc_info=True)
-    return event
-
 
 # ── Shared LLM access (reuses the app's existing provider layer) ─────────────
 
@@ -122,43 +83,18 @@ async def _chat_completion(
     return await asyncio.to_thread(_chat_completion_sync, model, system, messages, max_tokens)
 
 
-# ── Budget ───────────────────────────────────────────────────────────────────
-
-
-class BudgetExceeded(Exception):
-    pass
-
-
-class BudgetTracker:
-    """Hard-capped token/cost budget for a deep-research run."""
-
-    def __init__(self, run_id: str) -> None:
-        self.run_id = run_id
-        self.max_cost_usd = float(os.getenv("DEEP_RESEARCH_MAX_COST_USD", "0.50"))
-        self.max_tokens = int(os.getenv("DEEP_RESEARCH_MAX_TOKENS", "40000"))
-        self.usd_per_1m = float(os.getenv("DEEP_RESEARCH_USD_PER_1M_TOKENS", "3.0"))
-        self.tokens = 0
-        self.cost = 0.0
-
-    def record(self, in_tokens: int, out_tokens: int) -> None:
-        self.tokens += in_tokens + out_tokens
-        self.cost += (in_tokens + out_tokens) / 1_000_000 * self.usd_per_1m
-        if self.tokens > self.max_tokens or self.cost > self.max_cost_usd:
-            raise BudgetExceeded(
-                f"deep_research budget exceeded: {self.tokens} tokens / "
-                f"${self.cost:.4f} (caps: {self.max_tokens} tokens / "
-                f"${self.max_cost_usd:.2f})"
-            )
-
-
-# ── Deep research pipeline ───────────────────────────────────────────────────
+# ── Deep research (runs on the chat turn's pipeline) ─────────────────────────
 
 
 class DeepResearchRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=10000)
+    # The caller's own chat to save the run in (404 when it is not theirs); without
+    # it, a new chat is made.
     session_id: str | None = Field(None, max_length=100)
     confirmed: bool = Field(default=False, description="Explicit per-request user confirmation")
+    # Caps the number of angles, below the effort class's own limit.
     max_subquestions: int = Field(default=4, ge=2, le=5)
+    # The lead's model; the plan and the sub-agents keep Wazn's choice.
     model: str | None = Field(None, max_length=200)
 
 
@@ -171,27 +107,26 @@ class DeepResearchResponse(BaseModel):
     unsupported_claims: list[str]
     tokens_used: int
     cost_usd: float
+    chat_id: str
+    sources: list[dict]
 
 
-_PLANNER_SYSTEM = (
-    "You are a research planner. Break the user's question into focused "
-    "sub-questions that can be answered independently. Respond with a JSON "
-    "array of strings only, no other text."
-)
+ResearchRunner = Callable[[TokenPayload, DeepResearchRequest], Awaitable[dict]]
+_research_runner: ResearchRunner | None = None
 
-_WORKER_SYSTEM = (
-    "You are a research worker. Answer the sub-question directly and "
-    "concisely. Use only what you know from training; do NOT invent "
-    "citations, URLs, quotes, statistics, or paper titles. If you are "
-    "unsure, say so explicitly instead of guessing."
-)
 
-_AGGREGATOR_SYSTEM = (
-    "You are a research synthesizer. Combine the worker findings into one "
-    "coherent answer. Every factual claim must be traceable to the worker "
-    "findings below; do not add new claims of your own. List key claims as "
-    "bullet points (one per line, starting with '- ')."
-)
+def set_research_runner(runner: ResearchRunner | None) -> None:
+    """Wired by api/main.py: one chat turn with research on, read to its end."""
+    global _research_runner
+    _research_runner = runner
+
+
+def run_cap_usd() -> float:
+    try:
+        return max(0.0, float(os.getenv("DEEP_RESEARCH_MAX_COST_USD", "0.50")))
+    except ValueError:
+        return 0.50
+
 
 _JUDGE_RUBRIC = """You are an impartial judge comparing model answers.
 Score EACH answer 1-10 on:
@@ -210,157 +145,20 @@ Respond ONLY with valid JSON:
 """
 
 
-async def _plan_subquestions(
-    query: str, max_n: int, model: str | None, budget: BudgetTracker
-) -> list[str]:
-    text, in_t, out_t = await _chat_completion(
-        model,
-        _PLANNER_SYSTEM,
-        [{"role": "user", "content": query}],
-        max_tokens=600,
-    )
-    budget.record(in_t, out_t)
-    try:
-        items = json.loads(text)
-        if isinstance(items, list):
-            return [str(x).strip() for x in items if str(x).strip()][:max_n]
-    except (json.JSONDecodeError, ValueError):
-        pass
-    # Deterministic fallback: split on sentence boundaries.
-    import re
-
-    parts = [p.strip() for p in re.split(r"[.?!]\s+", query) if p.strip()]
-    return (parts or [query])[:max_n]
-
-
-async def _worker_answer(
-    subq: str, model: str | None, budget: BudgetTracker, sem: asyncio.Semaphore
-) -> dict:
-    async with sem:
-        try:
-            text, in_t, out_t = await _chat_completion(
-                model,
-                _WORKER_SYSTEM,
-                [{"role": "user", "content": subq}],
-                max_tokens=1200,
-            )
-            budget.record(in_t, out_t)
-            return {"subquestion": subq, "answer": text, "ok": True}
-        except BudgetExceeded:
-            raise
-        except Exception as e:  # noqa: BLE001 - one failed worker ≠ failed run
-            logger.warning("deep-research worker failed: %s", e)
-            return {"subquestion": subq, "answer": "", "ok": False, "error": str(e)[:200]}
-
-
-async def _aggregate(
-    query: str, worker_outputs: list[dict], model: str | None, budget: BudgetTracker
-) -> str:
-    findings = "\n\n".join(
-        f"[{i + 1}] Sub-question: {w['subquestion']}\nFinding: {w['answer']}"
-        for i, w in enumerate(worker_outputs)
-        if w.get("ok")
-    )
-    text, in_t, out_t = await _chat_completion(
-        model,
-        _AGGREGATOR_SYSTEM,
-        [{"role": "user", "content": f"Question: {query}\n\nWorker findings:\n{findings}"}],
-        max_tokens=2000,
-    )
-    budget.record(in_t, out_t)
-    return text
-
-
-def _extract_claims(answer: str) -> list[str]:
-    claims = []
-    for line in answer.splitlines():
-        s = line.strip()
-        if s.startswith(("- ", "* ", "• ")):
-            claim = s[2:].strip()
-            if claim:
-                claims.append(claim)
-    return claims
-
-
-def _verify_claims(answer: str, worker_outputs: list[dict]) -> list[str]:
-    """Flag claims with no keyword support in worker outputs (honest check:
-    no invented citations, no LLM judgement — pure overlap)."""
-    corpus = " ".join(w.get("answer", "") for w in worker_outputs).lower()
-    import re
-
-    unsupported = []
-    for claim in _extract_claims(answer):
-        words = [w for w in re.findall(r"[a-zA-Z]{4,}", claim.lower()) if w]
-        if not words:
-            continue
-        hits = sum(1 for w in words if w in corpus)
-        if hits / len(words) < 0.3:
-            unsupported.append(claim)
-    return unsupported
-
-
-async def run_deep_research(
-    query: str,
-    model: str | None = None,
-    max_subquestions: int = 4,
-    run_id: str | None = None,
-) -> DeepResearchResponse:
-    """Planner → workers → aggregator → verifier pipeline with budget + events."""
-    run_id = run_id or f"dr-{uuid.uuid4().hex[:12]}"
-    budget = BudgetTracker(run_id)
-
-    await emit_progress(run_id, "planning", "breaking query into sub-questions")
-    try:
-        subqs = await _plan_subquestions(query, max_subquestions, model, budget)
-        await emit_progress(
-            run_id, "researching", f"{len(subqs)} workers", budget.cost, budget.tokens
-        )
-        sem = asyncio.Semaphore(4)
-        worker_outputs = await asyncio.gather(
-            *(_worker_answer(q, model, budget, sem) for q in subqs)
-        )
-        ok_outputs = [w for w in worker_outputs if w.get("ok")]
-        if not ok_outputs:
-            raise RuntimeError("all research workers failed")
-
-        await emit_progress(
-            run_id, "aggregating", "synthesizing findings", budget.cost, budget.tokens
-        )
-        answer = await _aggregate(query, ok_outputs, model, budget)
-
-        await emit_progress(run_id, "verifying", "checking claims", budget.cost, budget.tokens)
-        unsupported = _verify_claims(answer, ok_outputs)
-
-        await emit_progress(run_id, "done", "research complete", budget.cost, budget.tokens)
-        return DeepResearchResponse(
-            run_id=run_id,
-            query=query,
-            answer=answer,
-            subquestions=subqs,
-            worker_outputs=ok_outputs,
-            unsupported_claims=unsupported,
-            tokens_used=budget.tokens,
-            cost_usd=round(budget.cost, 6),
-        )
-    except BudgetExceeded as e:
-        await emit_progress(run_id, "done", f"stopped: {e}", budget.cost, budget.tokens)
-        raise HTTPException(402, str(e)) from e
-
-
 @router.post("/api/modes/deep-research", response_model=DeepResearchResponse)
-async def deep_research(req: DeepResearchRequest):
-    """Run the deep_research pipeline. Requires confirmed=true (else 409)."""
+async def deep_research(req: DeepResearchRequest, user: TokenPayload = Depends(require_auth)):
+    """Run the deep research team. Requires confirmed=true (else 409)."""
     if not req.confirmed:
         raise HTTPException(
             409,
             "deep_research requires explicit confirmation: resubmit with "
-            "'confirmed: true'. Estimated budget: up to "
-            f"${float(os.getenv('DEEP_RESEARCH_MAX_COST_USD', '0.50')):.2f} / "
-            f"{os.getenv('DEEP_RESEARCH_MAX_TOKENS', '40000')} tokens.",
+            f"'confirmed: true'. One run stops starting sub-agents at ${run_cap_usd():.2f} "
+            "(DEEP_RESEARCH_MAX_COST_USD), and every model call counts toward your "
+            "spending limits.",
         )
-    return await run_deep_research(
-        req.query, model=req.model, max_subquestions=req.max_subquestions
-    )
+    if _research_runner is None:
+        raise HTTPException(503, "Deep research is not available on this server")
+    return await _research_runner(user, req)
 
 
 # ── Parallel-model compare ───────────────────────────────────────────────────

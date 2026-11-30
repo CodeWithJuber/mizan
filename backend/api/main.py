@@ -1046,6 +1046,11 @@ class StreamChatMessage(ChatMessage):
     # A button, never words: continue this person's interrupted run (Katib) without
     # repeating a tool call it finished (agents/siyaq.py, docs/agentic-coding.md).
     continue_run: str | None = Field(None, pattern=r"^[0-9a-f]{32}$")
+    # Deep research (docs/research.md): a toggle and its cost confirmation, both
+    # buttons; research_max_angles caps the angles below the effort class's limit.
+    research: bool = False
+    research_confirmed: bool = False
+    research_max_angles: int | None = Field(None, ge=1, le=5)
 
     @model_validator(mode="after")
     def _coding_button(self) -> "StreamChatMessage":
@@ -2554,6 +2559,7 @@ def chat_failure_payload(result: dict) -> dict:
         "provider_credit": "The model provider's account has run out of credit (HTTP 402), so it refused the request before answering. An administrator needs to add credit at the provider; until then only short answers may get through.",
         "own_model_not_ready": "MIZAN's own model (Ruh) is selected as the language model, but it cannot answer in words yet: it returned no text. An administrator can choose a hosted model again in Settings → Providers. MIZAN's own recipes (Quran, hadith, calculations, code, and answers it learned) still work.",
         "empty_answer": "The model finished without writing an answer. Try again, or choose another model.",
+        "budget_exhausted": "Your spending limit was reached. See Settings → Spending.",
     }
     code = result.get("error_code")
     if code == "provider_unavailable" and result.get("provider_status") == 429:
@@ -2561,6 +2567,19 @@ def chat_failure_payload(result: dict) -> dict:
     if code == "paused":
         # Waqf: the pause's own words (an administrator's reason), never internals.
         public_errors["paused"] = str(result.get("error") or "Paused")[:400]
+    if code == "research_failed":
+        # Each angle by its objective and a fixed status word, never raw errors.
+        raw = result.get("research")
+        found: dict = raw if isinstance(raw, dict) else {}
+        lines = ["Deep research found nothing to answer from:"] + [
+            f"- {str(angle.get('objective', ''))[:200]}: "
+            + ("not run" if angle.get("status") == "not_run" else "failed")
+            for angle in (found.get("angles") or [])
+            if isinstance(angle, dict)
+        ]
+        if found.get("stopped") == "run_cap":
+            lines.append("The run reached its cost cap (DEEP_RESEARCH_MAX_COST_USD).")
+        public_errors["research_failed"] = "\n".join(lines)
     budget = result.get("budget") if code == "budget_exhausted" else None
     if isinstance(budget, dict):
         public_errors["budget_exhausted"] = _budget_message(budget)
@@ -2753,6 +2772,16 @@ async def _chat_turn(
     permission mode says needs the person is held and collected for the run's
     interrupts."""
     request_started = asyncio.get_running_loop().time()
+    if req.research and not req.research_confirmed:
+        # Nothing saved, nothing spent: the cost is confirmed first (FR-008).
+        raise HTTPException(
+            409,
+            {
+                "code": "research_unconfirmed",
+                "message": "Deep research needs its cost confirmed: turn on the "
+                "confirmation in the Deep research option, then send again.",
+            },
+        )
     if not _chat_messages.check(f"user:{user.user_id}"):
         raise HTTPException(
             429,
@@ -3214,7 +3243,7 @@ async def _chat_turn(
                         if resume is not None:
                             context["resume"] = resume
                         await phase_cb("queued")
-                        from agents import steering
+                        from agents import research, steering
 
                         with (
                             stateless.bind(req.stateless),
@@ -3227,6 +3256,10 @@ async def _chat_turn(
                             # AG-UI: what this run holds becomes its interrupts.
                             agui.collect() if agui is not None else nullcontext(),
                             siyaq.bind_resume(resume),
+                            # Deep research, confirmed above: a flag only this turn sets.
+                            research.requested(req.research_max_angles)
+                            if req.research
+                            else nullcontext(),
                         ):
                             result = await agent.execute(
                                 task_content,
@@ -10716,6 +10749,86 @@ from api import (  # noqa: E402
     sandbox,
     workspace_sessions,
 )
+
+
+async def _deep_research_via_chat(user: TokenPayload, req: modes.DeepResearchRequest) -> dict:
+    """POST /api/modes/deep-research on the chat turn's own pipeline (FR-009): every
+    gate of ``_chat_turn`` applies, the run is saved in the caller's chat, and the
+    old response fields come back with ``chat_id`` and ``sources``."""
+    from api.agui import _frame
+
+    if req.session_id:
+        await authorize_session(req.session_id, user)  # 404 unless it is the caller's
+    session_id = req.session_id or str(uuid.uuid4())
+    turn = StreamChatMessage(
+        session_id=session_id,
+        content=req.query,
+        research=True,
+        research_confirmed=True,
+        research_max_angles=req.max_subquestions,
+        **({"model_override": req.model} if req.model else {}),
+    )
+    inner = await _chat_turn(turn, user)
+    final: dict | None = None
+    failure: dict | None = None
+    buffer = ""
+    async for chunk in inner.body_iterator:
+        buffer += chunk.decode() if isinstance(chunk, bytes) else str(chunk)
+        while "\n\n" in buffer:
+            raw, buffer = buffer.split("\n\n", 1)
+            kind, payload = _frame(raw)
+            if kind == "chat_complete":
+                final = payload
+            elif kind == "error":
+                failure = payload
+    if final is None:
+        code = str((failure or {}).get("code") or "agent_failed")
+        message = str((failure or {}).get("message") or "Deep research did not finish")
+        raise HTTPException(
+            402 if code == "budget_exhausted" else 502,
+            {"code": code, "message": message, "chat_id": session_id},
+        )
+    raw_usage = final.get("usage")
+    usage: dict = raw_usage if isinstance(raw_usage, dict) else {}
+    raw_found = usage.get("research")
+    found: dict = raw_found if isinstance(raw_found, dict) else {}
+    angles = [a for a in found.get("angles") or [] if isinstance(a, dict)]
+    raw_isnad = usage.get("isnad")
+    ledger = raw_isnad.get("ledger") if isinstance(raw_isnad, dict) else []
+    unsupported = [
+        str(unit.get("text", ""))
+        for unit in ledger or []
+        if isinstance(unit, dict) and unit.get("grade") in ("daif", "mawdu")
+    ]
+    lead_cost = usage.get("cost_usd") if isinstance(usage.get("cost_usd"), int | float) else 0.0
+    lead_tokens = sum(
+        value
+        for key in ("input_tokens", "output_tokens")
+        if isinstance(value := usage.get(key), int)
+    )
+    return {
+        "run_id": str(turn.request_id),
+        "query": req.query,
+        "answer": str(final.get("response") or ""),
+        "subquestions": [str(a.get("objective", "")) for a in angles],
+        "worker_outputs": [
+            {
+                "subquestion": str(a.get("objective", "")),
+                "answer": str(a.get("report", "")),
+                "ok": a.get("status") == "done",
+                **({"error": a["error"]} if a.get("error") else {}),
+            }
+            for a in angles
+        ],
+        "unsupported_claims": unsupported,
+        "tokens_used": int(found.get("tokens") or 0) + lead_tokens,
+        "cost_usd": round(float(found.get("cost_usd") or 0.0) + float(lead_cost or 0.0), 6),
+        "chat_id": session_id,
+        "sources": [s for s in found.get("sources") or [] if isinstance(s, dict)],
+    }
+
+
+modes.set_research_runner(_deep_research_via_chat)
 
 # Session routes first: the public preview path must win over /{workspace_id}/...
 for feature in (

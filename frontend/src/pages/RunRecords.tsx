@@ -12,7 +12,7 @@ import { AskAdmin } from "../components/AskAdmin";
 import { addToast } from "../components/Toast";
 import { config } from "../config";
 import { authFetch } from "../utils/authFetch";
-import { highlights, pauses, type Highlight } from "../utils/replay";
+import { grouped, highlights, pauses, type Highlight } from "../utils/replay";
 
 export interface RunRow {
   id: string;
@@ -38,6 +38,9 @@ export interface Step {
   receipt?: string | null;
   model?: string;
   usage?: Record<string, number>;
+  /** A sub-agent's step: its id ("angle-2") and label (its objective). */
+  by?: string;
+  by_label?: string;
 }
 
 /** A run with its steps instead of their count, and whether the chain holds. */
@@ -53,31 +56,46 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 const seconds = (value: number) => new Date(value * 1000).toLocaleString();
 const show = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value, null, 1));
 
+function StepItem({ step, marked, anchor }: { step: Step; marked?: Set<number>; anchor?: string }) {
+  return (
+    <li id={anchor ? `${anchor}-${step.seq}` : undefined}
+      className={`rounded-md border p-2 text-xs ${marked?.has(step.seq) ? "border-destructive/60 bg-destructive/5" : ""}`}>
+      <div className="font-medium">
+        {step.seq + 1}. {step.kind === "tool" ? `Tool: ${step.tool}` : step.kind === "model" ? `Model: ${step.model}` : step.kind === "request" ? "Request" : "Answer"}
+      </div>
+      {step.text !== undefined && <p className="mt-1 whitespace-pre-wrap break-words">{step.text}</p>}
+      {step.kind === "tool" && (
+        <details className="mt-1">
+          <summary className="cursor-pointer text-muted-foreground">Input and result{step.receipt ? ` · receipt ${step.receipt.slice(0, 12)}` : ""}</summary>
+          <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2">{show(step.input)}</pre>
+          <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2">{show(step.result)}</pre>
+        </details>
+      )}
+      {step.kind === "model" && step.usage && (
+        <p className="mt-1 text-muted-foreground">{Object.entries(step.usage).map(([k, v]) => `${k} ${v}`).join(" · ")}</p>
+      )}
+    </li>
+  );
+}
+
 /** Each step of a run: the request, tool calls with input and result, model calls, the
- * answer. ``limit``: show only the first steps (playing); ``marked``: steps highlighted;
- * ``anchor``: a prefix for each step's element id, to jump to it. */
+ * answer; a sub-agent's steps under its label, numbered as recorded. ``limit``: show only
+ * the first steps in recorded order (playing); ``marked``: steps highlighted; ``anchor``: a
+ * prefix for each step's element id, to jump to it. */
 export function StepList({ steps, limit, marked, anchor }: { steps: Step[]; limit?: number; marked?: Set<number>; anchor?: string }) {
   return (
     <ol className="space-y-1.5">
-      {steps.slice(0, limit ?? steps.length).map((step) => (
-        <li key={step.seq} id={anchor ? `${anchor}-${step.seq}` : undefined}
-          className={`rounded-md border p-2 text-xs ${marked?.has(step.seq) ? "border-destructive/60 bg-destructive/5" : ""}`}>
-          <div className="font-medium">
-            {step.seq + 1}. {step.kind === "tool" ? `Tool: ${step.tool}` : step.kind === "model" ? `Model: ${step.model}` : step.kind === "request" ? "Request" : "Answer"}
-          </div>
-          {step.text !== undefined && <p className="mt-1 whitespace-pre-wrap break-words">{step.text}</p>}
-          {step.kind === "tool" && (
-            <details className="mt-1">
-              <summary className="cursor-pointer text-muted-foreground">Input and result{step.receipt ? ` · receipt ${step.receipt.slice(0, 12)}` : ""}</summary>
-              <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2">{show(step.input)}</pre>
-              <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2">{show(step.result)}</pre>
-            </details>
-          )}
-          {step.kind === "model" && step.usage && (
-            <p className="mt-1 text-muted-foreground">{Object.entries(step.usage).map(([k, v]) => `${k} ${v}`).join(" · ")}</p>
-          )}
-        </li>
-      ))}
+      {grouped(steps.slice(0, limit ?? steps.length)).map((entry) =>
+        entry.kind === "step" ? (
+          <StepItem key={entry.step.seq} step={entry.step} marked={marked} anchor={anchor} />
+        ) : (
+          <li key={`by-${entry.by}`} className="rounded-md border border-dashed p-2 text-xs">
+            <div className="font-medium">Sub-agent: <span className="break-words">{entry.label}</span></div>
+            <ol className="mt-1.5 space-y-1.5 border-l pl-2" aria-label={`Steps of the sub-agent ${entry.label}`}>
+              {entry.steps.map((step) => <StepItem key={step.seq} step={step} marked={marked} anchor={anchor} />)}
+            </ol>
+          </li>
+        ))}
     </ol>
   );
 }

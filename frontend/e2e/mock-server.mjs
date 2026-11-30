@@ -147,6 +147,38 @@ const ISNAD = {
   ],
 };
 
+// Deep research (intent/2026-11-30-deep-research-team, wire contract): a chat message with
+// research: true. Unconfirmed it is refused before any answer; confirmed, each angle that
+// runs is one "Research" step (one fails), one angle is left for the run cap, and the
+// answer's usage carries the research object.
+const RESEARCH_UNCONFIRMED =
+  "Deep research needs its cost confirmed: turn on the confirmation in the Deep research option, then send again.";
+const RESEARCH_ANGLES = [
+  { id: "angle-1", objective: "Running costs of heat pumps and gas boilers", ok: true, summary: "2 sources: yearly running costs in a cold climate", wait: 1200 },
+  { id: "angle-2", objective: "Heat pump efficiency below minus 15 °C", ok: false, summary: "No new source in 3 searches in a row; stopped", wait: 500 },
+  { id: "angle-3", objective: "Carbon emissions of each over 15 years", ok: true, summary: "1 source: lifetime emissions compared", wait: 500 },
+];
+const RESEARCH = {
+  angles: [
+    ...RESEARCH_ANGLES.map(({ id, objective, ok, summary }) => ({ id, objective, status: ok ? "done" : "failed", ...(ok ? {} : { error: summary }) })),
+    { id: "angle-4", objective: "Installation rules for heat pumps in old houses", status: "not_run" },
+  ],
+  sources: [
+    { url: "https://energy.example.org/heat-pump-running-costs", title: "Heat pump running costs", angle: "angle-1" },
+    { url: "https://energy.example.org/gas-boiler-running-costs", title: "Gas boiler running costs", angle: "angle-1" },
+    { url: "https://climate.example.org/lifetime-emissions-heating", title: null, angle: "angle-3" }, // untitled: shown by its link
+  ],
+  unopened: 1, tokens: 18400, cost_usd: 0.042, stopped: "run_cap",
+};
+const RESEARCH_ANSWER = [
+  "In a cold climate a heat pump costs less to run than a gas boiler ",
+  "([running costs](https://energy.example.org/heat-pump-running-costs)), ",
+  "and over 15 years it emits less ([lifetime emissions](https://climate.example.org/lifetime-emissions-heating)).\n\n",
+  "One angle did not finish: *Heat pump efficiency below minus 15 °C* found no new source, ",
+  "so this answer says nothing about the coldest days. ",
+  "*Installation rules for heat pumps in old houses* did not run: the run reached its cost cap.\n",
+];
+
 function json(res, status, body) {
   res.writeHead(status, { "Content-Type": "application/json" });
   res.end(JSON.stringify(body));
@@ -356,14 +388,22 @@ async function stream(req, res) {
   const rid = body.request_id;
   const content = String(body.content || "");
   const chat = session(sid);
+  const research = body.research === true;
+  if (research && body.research_confirmed !== true) {
+    // Refused before the stream starts, in the server's error envelope: nothing saved, nothing run.
+    return json(res, 409, {
+      detail: { code: "research_unconfirmed", message: RESEARCH_UNCONFIRMED },
+      error: { code: "conflict", status: 409, message: "The request is not valid" },
+    });
+  }
   chat.messages.push({ id: nextId++, role: "user", content, created_at: new Date().toISOString(), metadata: { request_id: rid } });
   res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
-  const run = { stopped: false };
-  active.set(sid, run);
   const send = (type, data = {}) => {
     if (res.writableEnded) return;
     res.write(`event: ${type}\ndata: ${JSON.stringify({ ...data, type, session_id: sid, request_id: rid })}\n\n`);
   };
+  const run = { stopped: false };
+  active.set(sid, run);
   const slow = /slow/i.test(content);
   const needsApproval = /approve/i.test(content);
   send("status", { status: "accepted" });
@@ -383,11 +423,24 @@ async function stream(req, res) {
     return res.end();
   }
   await sleep(150);
-  send("thinking", { phase: "comprehension", content: "Reading what was asked", confidence: 0.8, message_id: "m-" + rid });
-  await sleep(150);
-  send("tool_start", { call_id: "c1", name: "quran_search", input: { query: "sabr" } });
-  await sleep(200);
-  send("tool_result", { call_id: "c1", ok: true, summary: "2 ayahs found", duration_ms: 180 });
+  if (research) {
+    // The angles start together (3 at a time); each report comes back on its own.
+    for (const angle of RESEARCH_ANGLES) {
+      send("tool_start", { call_id: `research-${angle.id}`, name: "Research", input: { query: angle.objective, angle: angle.id } });
+    }
+    let waited = 0;
+    for (const angle of RESEARCH_ANGLES) {
+      await sleep(angle.wait);
+      waited += angle.wait;
+      send("tool_result", { call_id: `research-${angle.id}`, name: "Research", ok: angle.ok, summary: angle.summary, duration_ms: waited });
+    }
+  } else {
+    send("thinking", { phase: "comprehension", content: "Reading what was asked", confidence: 0.8, message_id: "m-" + rid });
+    await sleep(150);
+    send("tool_start", { call_id: "c1", name: "quran_search", input: { query: "sabr" } });
+    await sleep(200);
+    send("tool_result", { call_id: "c1", ok: true, summary: "2 ayahs found", duration_ms: 180 });
+  }
   if (needsApproval) {
     const approvalId = "ap-" + rid;
     approvals.set(approvalId, null);
@@ -396,7 +449,7 @@ async function stream(req, res) {
     send("approval_resolved", { approval_id: approvalId, decision: approvals.get(approvalId) ?? "expired" });
   }
   let text = "";
-  for (const chunk of /web page/i.test(content) ? PAGE_ANSWER : ANSWER) {
+  for (const chunk of research ? RESEARCH_ANSWER : /web page/i.test(content) ? PAGE_ANSWER : ANSWER) {
     if (run.stopped) break;
     text += chunk;
     send("stream", { chunk, message_id: "m-" + rid });
@@ -407,13 +460,15 @@ async function stream(req, res) {
     chat.messages.push({ id: nextId++, role: "assistant", content: text, created_at: new Date().toISOString(), metadata: { request_id: rid, partial: true, status: "stopped" } });
     send("chat_stopped", { response: text });
   } else {
-    chat.messages.push({ id: nextId++, role: "assistant", content: text, created_at: new Date().toISOString(), metadata: { request_id: rid, message_id: "m-" + rid } });
-    send("chat_complete", {
-      response: text,
-      agent: "Khalifah",
-      message_id: "m-" + rid,
-      usage: { model: "claude-haiku-5-5", input_tokens: 812, output_tokens: 96, cost_usd: 0.0012, cost_estimated: true, isnad: ISNAD, completion_status: "evidence_observed" },
+    const usage = research
+      ? { model: "claude-haiku-5-5", input_tokens: 9600, output_tokens: 420, cost_usd: 0.042, research: RESEARCH, completion_status: "unverified_answer" }
+      : { model: "claude-haiku-5-5", input_tokens: 812, output_tokens: 96, cost_usd: 0.0012, cost_estimated: true, isnad: ISNAD, completion_status: "evidence_observed" };
+    // A research answer is saved with its usage, so the sources row comes back with the chat.
+    chat.messages.push({
+      id: nextId++, role: "assistant", content: text, created_at: new Date().toISOString(),
+      metadata: { request_id: rid, message_id: "m-" + rid, ...(research ? { usage } : {}) },
     });
+    send("chat_complete", { response: text, agent: "Khalifah", message_id: "m-" + rid, usage });
   }
   res.end();
 }

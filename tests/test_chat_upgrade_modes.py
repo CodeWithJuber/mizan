@@ -1,28 +1,49 @@
-"""Tests for backend/api/modes.py — deep_research pipeline + model compare.
+"""Tests for backend/api/modes.py: Deep research on the chat turn's pipeline, and the
+parallel-model compare.
 
-The LLM layer is stubbed; no real provider calls happen.
+Deep research (docs/research.md) runs as one chat turn of the caller's own agent:
+refused before anything when its cost is unconfirmed (FR-008), saved in the chat
+(FR-001), and POST /api/modes/deep-research keeps its response fields (FR-009).
 """
 
 import asyncio
 import json
 import sys
+import uuid
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "backend"))
 
 from api import modes
-from api.modes import (
-    BudgetTracker,
-    _extract_claims,
-    _merge_answer,
-    _verify_claims,
-    emit_progress,
-    run_deep_research,
-)
+from api.artifacts import require_auth
+from api.modes import _merge_answer
+from memory.dhikr import DhikrMemorySystem
+from security.auth import MizanAuth, TokenPayload
+
+USER = TokenPayload("alice", "Alice", ["user"], 9999999999, 0, "alice-token")
+
+RESEARCH = {
+    "angles": [
+        {
+            "id": "angle-1",
+            "objective": "how panels age",
+            "status": "done",
+            "report": "Panels lose 0.5%/yr https://a.example/age",
+        },
+        {"id": "angle-2", "objective": "recycling rules", "status": "failed", "error": "403"},
+    ],
+    "sources": [{"url": "https://a.example/age", "title": None, "angle": "angle-1"}],
+    "unopened": 1,
+    "tokens": 1200,
+    "cost_usd": 0.04,
+    "stopped": None,
+}
 
 
 def _app():
@@ -31,17 +52,20 @@ def _app():
     return app
 
 
-# ── deep_research gating ─────────────────────────────────────────────────────
+# ── the route's own gate ──────────────────────────────────────────────────────
 
 
 def test_deep_research_requires_confirmation():
-    client = TestClient(_app(), raise_server_exceptions=False)
+    app = _app()
+    app.dependency_overrides[require_auth] = lambda: USER
+    client = TestClient(app, raise_server_exceptions=False)
     resp = client.post(
         "/api/modes/deep-research",
         json={"query": "explain quantum error correction", "confirmed": False},
     )
     assert resp.status_code == 409
     assert "confirmed" in resp.json()["detail"]
+    assert "DEEP_RESEARCH_MAX_COST_USD" in resp.json()["detail"]
 
 
 def test_list_modes():
@@ -49,129 +73,216 @@ def test_list_modes():
     assert client.get("/api/modes").json() == ["single", "deep_research"]
 
 
-# ── pipeline with stubbed LLM ────────────────────────────────────────────────
+# ── on the chat turn's pipeline ───────────────────────────────────────────────
 
 
-def _stub_llm_factory():
-    """Returns an async stub for modes._chat_completion keyed by system text."""
+class ResearchAgent:
+    id = "research-agent"
+    name = "Khalifah"
+    ai_model = "ruh-remote"
+    max_tool_turns = 10
 
-    async def stub(model, system, messages, max_tokens):
-        user_text = messages[-1]["content"] if messages else ""
-        if "research planner" in system:
-            payload = json.dumps(["What is quantum error correction?", "Who invented Shor code?"])
-            return payload, 50, 30
-        if "research worker" in system:
-            if "Shor" in user_text:
-                return (
-                    "- Peter Shor invented the 9-qubit Shor code in 1995.\n"
-                    "- It protects against bit-flip and phase-flip errors.",
-                    40,
-                    30,
-                )
-            return (
-                "- Quantum error correction protects qubits from decoherence.\n"
-                "- The threshold theorem says fault-tolerant computation is possible.",
-                40,
-                30,
-            )
-        if "research synthesizer" in system:
-            return (
-                (
-                    "- Quantum error correction protects qubits from decoherence.\n"
-                    "- Peter Shor invented the 9-qubit Shor code in 1995.\n"
-                    "- It runs on ordinary laptops without any quantum hardware."
-                ),
-                200,
-                60,
-            )
-        # judge
-        return (
-            json.dumps(
-                {
-                    "scores": {"A": {"factual_accuracy": 8, "total": 30}},
-                    "consensus": ["qec protects qubits"],
-                    "contested": ["laptop claim"],
-                    "winner": "A",
-                    "reason": "A is more accurate",
-                }
-            ),
-            100,
-            50,
-        )
+    def __init__(self):
+        self.calls = []
+        self.result = {
+            "success": True,
+            "result": "Panels lose about half a percent a year.",
+            "usage": {
+                "model": "observed",
+                "input_tokens": 300,
+                "output_tokens": 100,
+                "cost_usd": 0.01,
+                "research": RESEARCH,
+                "isnad": {
+                    "ledger": [
+                        {"text": "Panels lose 0.5% a year.", "grade": "hasan"},
+                        {"text": "Recycling is free everywhere.", "grade": "daif"},
+                    ]
+                },
+            },
+        }
 
-    return stub
+    async def execute(self, content, context, **callbacks):
+        from agents import research
+
+        # What the run was asked for: the server-side flag, never a context key.
+        self.calls.append((content, {**dict(context or {}), "wanted": research.wanted()}))
+        await callbacks["stream_callback"](self.result.get("result", ""))
+        return self.result
 
 
-def test_deep_research_pipeline(monkeypatch):
-    monkeypatch.setattr(modes, "_chat_completion", _stub_llm_factory())
-    result = asyncio.run(run_deep_research("explain quantum error correction", max_subquestions=2))
-    assert len(result.subquestions) == 2
-    assert len(result.worker_outputs) == 2
-    assert all(w["ok"] for w in result.worker_outputs)
-    # The fabricated "laptops" claim has no keyword support in worker outputs.
-    assert any("laptops" in c for c in result.unsupported_claims)
-    assert result.tokens_used > 0
-    assert result.cost_usd >= 0
+@pytest.fixture
+def api(tmp_path, monkeypatch):
+    import api.main as main
+
+    memory = DhikrMemorySystem(str(tmp_path / "memory.db"))
+    auth = MizanAuth("research-test-signing-key-" * 3, data_dir=str(tmp_path / "users"))
+    users = {
+        name: auth.create_user(name, "test-password", roles=["user"]) for name in ("alice", "bob")
+    }
+    tokens = {name: auth.create_token(user) for name, user in users.items()}
+    monkeypatch.setattr(main, "auth", auth)
+    monkeypatch.setattr(main, "memory", memory)
+    monkeypatch.setenv("DB_PATH", memory.db_path)
+    monkeypatch.setattr(main, "active_sessions", {})
+    monkeypatch.setattr(main, "_stream_sessions", set())
+    monkeypatch.setattr(main, "_stream_runs", {})
+    monkeypatch.setattr(main, "chat_agent_for", AsyncMock(side_effect=lambda user, agent: agent))
+    monkeypatch.setattr(main, "manager", SimpleNamespace(broadcast=AsyncMock(), send=AsyncMock()))
+    agent = ResearchAgent()
+    monkeypatch.setattr(main, "active_agents", {agent.id: agent})
+    return main, TestClient(main.app), tokens, memory, agent
 
 
-def test_deep_research_emits_progress_events(monkeypatch):
-    monkeypatch.setattr(modes, "_chat_completion", _stub_llm_factory())
-    events = []
-
-    async def sink(event):
-        events.append(event)
-
-    monkeypatch.setattr(modes, "_progress_sink", sink)
-    modes.set_progress_sink(sink)
-    try:
-        asyncio.run(run_deep_research("q", max_subquestions=2))
-    finally:
-        modes.set_progress_sink(None)
-    stages = [e["stage"] for e in events]
-    assert stages == ["planning", "researching", "aggregating", "verifying", "done"]
-    assert all(e["type"] == "mode_progress" for e in events)
-    assert events[-1]["cost_so_far"] >= 0
+def headers(token):
+    return {"Authorization": "Bearer " + token}
 
 
-def test_deep_research_budget_enforced(monkeypatch):
-    monkeypatch.setattr(modes, "_chat_completion", _stub_llm_factory())
-    monkeypatch.setenv("DEEP_RESEARCH_MAX_TOKENS", "1")
-    with pytest.raises(HTTPException) as exc:
-        asyncio.run(run_deep_research("q", max_subquestions=2))
-    assert exc.value.status_code == 402
-    assert "budget exceeded" in exc.value.detail
+def chat(session="session-r", **fields):
+    return {
+        "session_id": session,
+        "content": "How do solar panels age?",
+        "request_id": str(uuid.uuid4()),
+        **fields,
+    }
 
 
-def test_verify_claims_unit():
-    workers = [
-        {"answer": "Quantum error correction protects qubits from decoherence."},
-        {"answer": "Peter Shor invented the 9-qubit Shor code in 1995."},
-    ]
-    answer = (
-        "- Quantum error correction protects qubits from decoherence.\n"
-        "- It also cures baldness and predicts lottery numbers."
+def frames(text):
+    found = []
+    for frame in text.split("\n\n"):
+        data = [line[6:] for line in frame.splitlines() if line.startswith("data: ")]
+        if data:
+            found.append(json.loads("\n".join(data)))
+    return found
+
+
+def test_unconfirmed_research_is_refused_before_any_model_call(api):
+    main, client, tokens, memory, agent = api
+    response = client.post(
+        "/api/chat/stream", json=chat(research=True), headers=headers(tokens["alice"])
     )
-    unsupported = _verify_claims(answer, workers)
-    assert len(unsupported) == 1
-    assert "lottery" in unsupported[0]
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "research_unconfirmed"
+    assert "confirm" in response.json()["detail"]["message"]
+    assert agent.calls == []
+    assert asyncio.run(memory.get_messages("session-r")) == []
 
 
-def test_extract_claims_unit():
-    text = "intro line\n- claim one\n* claim two\nnot a claim\n• claim three"
-    assert _extract_claims(text) == ["claim one", "claim two", "claim three"]
+def test_the_research_answer_is_saved_in_the_chat(api):
+    main, client, tokens, memory, agent = api
+    response = client.post(
+        "/api/chat/stream",
+        json=chat(research=True, research_confirmed=True, research_max_angles=3),
+        headers=headers(tokens["alice"]),
+    )
+    assert response.status_code == 200
+    final = frames(response.text)[-1]
+    assert final["type"] == "chat_complete"
+    assert final["usage"]["research"]["sources"][0]["url"] == "https://a.example/age"
+    _content, context = agent.calls[0]
+    assert context["wanted"] == {"cap": 3}
+    assert "research" not in context  # a flag, never a context key
+    stored = asyncio.run(memory.get_messages("session-r"))
+    assert [m["role"] for m in stored] == ["user", "assistant"]
+    assert stored[-1]["metadata"]["usage"]["research"]["angles"][1]["status"] == "failed"
 
 
-def test_budget_tracker_caps():
-    tracker = BudgetTracker("r1")
-    tracker.max_tokens = 100
-    tracker.max_cost_usd = 0.000001
-    from api.modes import BudgetExceeded
-
-    with pytest.raises(BudgetExceeded):
-        tracker.record(1000, 1000)
+def test_an_ordinary_chat_carries_no_research(api):
+    main, client, tokens, memory, agent = api
+    client.post("/api/chat/stream", json=chat(), headers=headers(tokens["alice"]))
+    _content, context = agent.calls[0]
+    assert context["wanted"] is None
 
 
-# ── compare ──────────────────────────────────────────────────────────────────
+def test_the_route_keeps_its_response_fields(api):
+    main, client, tokens, memory, agent = api
+    response = client.post(
+        "/api/modes/deep-research",
+        json={"query": "How do solar panels age?", "confirmed": True, "max_subquestions": 2},
+        headers=headers(tokens["alice"]),
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    for field in (
+        "run_id",
+        "query",
+        "answer",
+        "subquestions",
+        "worker_outputs",
+        "unsupported_claims",
+        "tokens_used",
+        "cost_usd",
+        "chat_id",
+        "sources",
+    ):
+        assert field in body
+    assert body["answer"] == "Panels lose about half a percent a year."
+    assert body["subquestions"] == ["how panels age", "recycling rules"]
+    assert body["worker_outputs"][0] == {
+        "subquestion": "how panels age",
+        "answer": "Panels lose 0.5%/yr https://a.example/age",
+        "ok": True,
+    }
+    assert body["worker_outputs"][1]["ok"] is False
+    assert body["unsupported_claims"] == ["Recycling is free everywhere."]
+    assert body["sources"] == RESEARCH["sources"]
+    assert body["tokens_used"] == 1200 + 400
+    assert body["cost_usd"] == pytest.approx(0.05)
+    # Saved in a chat of the caller's, with the angle cap passed on.
+    stored = asyncio.run(memory.get_messages(body["chat_id"]))
+    assert [m["role"] for m in stored] == ["user", "assistant"]
+    assert agent.calls[0][1]["wanted"] == {"cap": 2}
+
+
+def test_a_session_id_that_is_not_the_callers_is_404(api):
+    main, client, tokens, memory, agent = api
+    client.post("/api/chat/stream", json=chat(session="bobs-chat"), headers=headers(tokens["bob"]))
+    agent.calls.clear()
+    response = client.post(
+        "/api/modes/deep-research",
+        json={"query": "q", "confirmed": True, "session_id": "bobs-chat"},
+        headers=headers(tokens["alice"]),
+    )
+    assert response.status_code == 404
+    assert agent.calls == []
+
+
+def test_three_failed_angles_answer_research_failed(api):
+    main, client, tokens, memory, agent = api
+    failed = {
+        **RESEARCH,
+        "angles": [
+            {
+                "id": f"angle-{i}",
+                "objective": f"side {i}",
+                "status": "failed",
+                "error": "private trace",
+            }
+            for i in range(1, 4)
+        ],
+        "sources": [],
+    }
+    agent.result = {
+        "success": False,
+        "result": "",
+        "error": "internal detail",
+        "error_code": "research_failed",
+        "research": failed,
+        "usage": {"research": failed},
+    }
+    response = client.post(
+        "/api/modes/deep-research",
+        json={"query": "q", "confirmed": True},
+        headers=headers(tokens["alice"]),
+    )
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail["code"] == "research_failed"
+    assert all(f"side {i}" in detail["message"] for i in (1, 2, 3))
+    assert "private trace" not in detail["message"]  # public words only
+
+
+# ── parallel-model compare ────────────────────────────────────────────────────
 
 
 def test_compare_blind_labels_no_leak(monkeypatch):
@@ -265,9 +376,3 @@ def test_reveal_and_judge(monkeypatch):
 def test_merge_answer_shape():
     merged = _merge_answer({"consensus": ["a"], "contested": []})
     assert "## CONSENSUS" in merged and "## CONTESTED" in merged
-
-
-def test_emit_progress_without_sink():
-    event = asyncio.run(emit_progress("r1", "done", "ok", 0.01, 10))
-    assert event["type"] == "mode_progress"
-    assert event["stage"] == "done"

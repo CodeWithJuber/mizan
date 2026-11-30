@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { highlights, MAX_PAUSE_MS, outcome, pauses, type ReplayStep } from "./replay";
+import { grouped, highlights, MAX_PAUSE_MS, outcome, pauses, type ReplayStep } from "./replay";
 
 const tool = (seq: number, at: number, result: unknown, name = "bash"): ReplayStep => ({ seq, at, kind: "tool", tool: name, result });
+// A sub-agent's step as Katib records it: its angle id and label.
+const by = (step: ReplayStep, angle: number, label = `Objective ${angle}`): ReplayStep =>
+  ({ ...step, by: `angle-${angle}`, by_label: label });
 
 describe("run replay", () => {
   it("reads how a tool call ended from its kept result", () => {
@@ -36,6 +39,63 @@ describe("run replay", () => {
   it("a success between failures breaks the streak", () => {
     const steps = [tool(0, 0, { error: "x" }), tool(1, 1, { ok: true }), tool(2, 2, { error: "x" }), tool(3, 3, { error: "x" })];
     expect(highlights(steps).filter((h) => h.kind === "loop")).toEqual([]);
+  });
+
+  it("groups each sub-agent's steps under its label, where its first step was, in recorded order", () => {
+    const steps: ReplayStep[] = [
+      { seq: 0, at: 0, kind: "request" },
+      tool(1, 1, { ok: true }, "subtask"),
+      by(tool(2, 2, { ok: true }, "web_search"), 1),
+      by(tool(3, 2, { ok: true }, "web_search"), 2),
+      by(tool(4, 3, { ok: true }, "web_search"), 3),
+      by(tool(5, 4, { ok: true }, "web_browse"), 2),
+      by(tool(6, 4, { ok: true }, "web_browse"), 1),
+      by(tool(7, 5, { ok: true }, "web_browse"), 3),
+      by(tool(8, 6, { ok: true }, "web_search"), 1),
+      { seq: 9, at: 7, kind: "answer" },
+    ];
+    const entries = grouped(steps);
+    expect(entries.map((entry) => (entry.kind === "step" ? entry.step.seq : `${entry.label}: ${entry.steps.map((s) => s.seq).join(",")}`)))
+      .toEqual([0, 1, "Objective 1: 2,6,8", "Objective 2: 3,5", "Objective 3: 4,7", 9]);
+    expect(entries.filter((entry) => entry.kind === "agent").map((entry) => entry.kind === "agent" && entry.by))
+      .toEqual(["angle-1", "angle-2", "angle-3"]);
+    // Every step is shown once, and playback still goes in recorded order.
+    expect(entries.flatMap((entry) => (entry.kind === "step" ? [entry.step] : entry.steps)).map((s) => s.seq).sort((a, b) => a - b))
+      .toEqual(steps.map((s) => s.seq));
+    expect(pauses(steps, 1)).toEqual([0, 1000, 1000, 0, 1000, 1000, 0, 1000, 1000, 1000]);
+  });
+
+  it("a sub-agent with no label is named by its id", () => {
+    const steps = [{ ...tool(0, 0, { ok: true }), by: "angle-1" }, { ...tool(1, 1, { ok: true }), by: "angle-1", by_label: "Costs" }];
+    expect(grouped(steps)).toEqual([{ kind: "agent", by: "angle-1", label: "Costs", steps }]);
+    expect(grouped([{ ...tool(0, 0, { ok: true }), by: "angle-2" }])[0]).toMatchObject({ kind: "agent", label: "angle-2" });
+  });
+
+  it("a run with no sub-agent steps is unchanged: one entry per step, in order", () => {
+    const steps: ReplayStep[] = [
+      { seq: 0, at: 100, kind: "request" },
+      tool(1, 101, { error: "x" }),
+      tool(2, 102, { error: "x" }),
+      tool(3, 103, { error: "x" }),
+      { seq: 4, at: 200, kind: "answer" },
+    ];
+    expect(grouped(steps)).toEqual(steps.map((step) => ({ kind: "step", step })));
+    expect(highlights(steps).filter((h) => h.kind === "loop")).toEqual([{ seq: 3, kind: "loop", label: "bash failed 3 times in a row" }]);
+    expect(grouped([])).toEqual([]);
+  });
+
+  it("a failure streak is each sub-agent's own: interleaved failures of three do not add up", () => {
+    const apart = [1, 2, 3].map((angle) => by(tool(angle, angle, { error: "x" }, "web_browse"), angle));
+    expect(highlights(apart).filter((h) => h.kind === "loop")).toEqual([]);
+    expect(highlights(apart).filter((h) => h.kind === "error")).toHaveLength(3);
+    const one = [
+      by(tool(0, 0, { error: "x" }, "web_browse"), 1),
+      by(tool(1, 1, { ok: true }, "web_browse"), 2),
+      by(tool(2, 2, { error: "x" }, "web_browse"), 1),
+      by(tool(3, 3, { ok: true }, "web_browse"), 3),
+      by(tool(4, 4, { error: "x" }, "web_browse"), 1),
+    ];
+    expect(highlights(one).filter((h) => h.kind === "loop")).toEqual([{ seq: 4, kind: "loop", label: "web_browse failed 3 times in a row" }]);
   });
 
   it("plays at the recorded pace divided by the speed, long pauses capped", () => {

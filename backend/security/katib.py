@@ -280,19 +280,22 @@ def tool(name: str, params: Any, result: Any, receipt: dict | None) -> None:
     if handle is None:
         return
     try:
-        _step(
-            handle,
-            "tool",
-            {
-                "tool": name,
-                "input": _bounded(params),
-                "result": _bounded(result),
-                "receipt": (receipt or {}).get("hash"),
-                # What makes a later identical call the same call (resumable).
-                "params_sha256": _params_digest(params),
-                "ok": _ok(result),
-            },
-        )
+        data = {
+            "tool": name,
+            "input": _bounded(params),
+            "result": _bounded(result),
+            "receipt": (receipt or {}).get("hash"),
+            # What makes a later identical call the same call (resumable).
+            "params_sha256": _params_digest(params),
+            "ok": _ok(result),
+        }
+        from agents import research
+
+        angle = research.current_angle()
+        if angle is not None:
+            # A research sub-agent's step: which angle, so parallel ones read apart.
+            data["by"], data["by_label"] = angle.id, angle.objective[:200]
+        _step(handle, "tool", data)
         _hand_over(handle)  # kept on disk now, should the process stop mid-run
     except Exception:  # noqa: BLE001 - never masks the tool's own result
         logger.warning("[KATIB] tool step not recorded", exc_info=True)
@@ -304,7 +307,13 @@ def model(name: str, usage: dict | None) -> None:
     if handle is None:
         return
     try:
-        _step(handle, "model", {"model": name, "usage": usage or {}})
+        data: dict = {"model": name, "usage": usage or {}}
+        from agents import research
+
+        angle = research.current_angle()
+        if angle is not None:
+            data["by"], data["by_label"] = angle.id, angle.objective[:200]
+        _step(handle, "model", data)
     except Exception:  # noqa: BLE001
         logger.warning("[KATIB] model step not recorded", exc_info=True)
 
