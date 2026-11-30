@@ -6,7 +6,7 @@
 - [ ] T002 `gather`: one read-only `subtask` per angle through `_execute_tool_safe`, 3 at a time, stopped by the run cap read from `iqtisad.run_spend()`; a failed angle is a report that says so (FR-003, FR-004, FR-007) — `backend/agents/research.py`
 - [ ] T003 The run: `execute` runs the research step, the reports reach the lead fenced, and the answer passes Sidq, Isnad and Ahl al-Dhikr with `sources` on the result. Confirmed research runs in `mizan` mode too. A tainted sub-agent taints the run (FR-001, FR-005, FR-006, FR-011) — `backend/agents/base.py`
 - [ ] T004 [P] The chat request: `research` and `research_confirmed`, refusal before any model call, saved like any turn (FR-001, FR-008) — `backend/api/main.py`
-- [ ] T005 [P] The route on the same pipeline, with the same response fields plus `chat_id` and `sources` (FR-008, FR-009) — `backend/api/modes.py`, `tests/test_chat_upgrade_modes.py`
+- [ ] T005 [P] The route on the same pipeline, with the same response fields plus `chat_id` and `sources`, the old request fields mapped, every angle failing answered without a lead call, and the run cap as an admin setting (FR-007, FR-008, FR-009) — `backend/api/modes.py`, `tests/test_chat_upgrade_modes.py`, `backend/runtime_settings.py`, `docs/admin-settings.md`
 - [ ] T006 The toggle sends the chat stream (FR-001, FR-008) — `frontend/src/features/chat/ChatProvider.tsx`, `frontend/src/features/chat/Composer.tsx`, `frontend/e2e/mock-server.mjs`, `frontend/e2e/research.spec.ts`
 - [ ] T007 An ordinary chat is unchanged (FR-010) — `tests/test_research.py`
 - [ ] T008 Documents: `docs/research.md`, `CLAUDE.md`, the regenerated API reference (FR-001…FR-012) — `docs/research.md`, `CLAUDE.md`, `docs/api-reference.md`, `docs/openapi.json`
@@ -22,7 +22,7 @@
 - [ ] T018 Test: `test_an_injected_page_taints_the_run_and_is_not_repeated`: a fake page with an instruction (FR-006)
 - [ ] T019 Test: `test_the_run_cap_stops_new_sub_agents` and `test_an_exhausted_budget_answers_from_what_it_has` (FR-007)
 - [ ] T020 [P] Test: `test_unconfirmed_research_is_refused_before_any_model_call`: route 409 and chat refusal; Playwright `research.spec.ts` on desktop and phone (FR-008)
-- [ ] T021 Test: `test_the_route_keeps_its_response_fields` (FR-009)
+- [ ] T021 Test: `test_the_route_keeps_its_response_fields` plus `max_subquestions` capping the angles, a `session_id` not the caller's (404), and three failed angles with no lead call (`research_failed`) (FR-009)
 - [ ] T022 Test: `test_an_ordinary_chat_still_sends_only_discovery` (FR-010)
 - [ ] T023 Test: `test_confirmed_research_runs_in_mizan_mode_read_only` (FR-011)
 - [ ] T024 Test: `test_a_roman_hindi_question_searches_in_english_and_hindi` (FR-012)

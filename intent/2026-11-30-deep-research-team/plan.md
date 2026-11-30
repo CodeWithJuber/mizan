@@ -5,8 +5,9 @@
 - `backend/agents/research.py` (new): the effort limits, the plan prompt (Lisan task `research_plan`), `check()` (limits, dedupe, fallback), `brief()` (objective with search wide then narrow, output format of one sourced finding per line, primary sources first, out of bounds: the other angles and any action, stop after 3 empty searches, the language rule), `sources()` (the links the reports cite), and `gather()`, which runs the angles as sub-agents under the run cap.
 - `backend/agents/base.py`: `execute` runs `research.gather` before the answer path when the context asks for research. It gives the reports to the lead as one fenced block, lets the request reach the model in `mizan` mode, and puts `sources` and the research usage on the result. A sub-agent's own run returns the links its web read, fetch and search tools opened (`opened`, through `_tool_subtask`), so a cited link it never opened can be dropped in code.
 - `backend/api/main.py`: `StreamChatMessage.research` and `research_confirmed`. An unconfirmed request is refused before any model call; a confirmed one passes `research` into the context. The research runner is wired into `api/modes.py`.
-- `backend/api/modes.py`: `POST /api/modes/deep-research` runs the same pipeline through that runner and keeps its response fields, adding `chat_id` and `sources`. The old workers, `_verify_claims` and `BudgetTracker`'s fixed price estimate are removed.
-- `frontend/src/features/chat/ChatProvider.tsx`: the Deep research toggle sends the normal chat stream with `research: true` and `research_confirmed`, replacing the separate POST.
+- `backend/api/modes.py`: `POST /api/modes/deep-research` runs the same pipeline through that runner and keeps its response fields, adding `chat_id` and `sources`; `max_subquestions`, `model` and `session_id` keep the meaning FR-009 gives them. The old workers, `_verify_claims`, `BudgetTracker`'s fixed price estimate and the never-wired progress sink are removed (`modes-audit.md`).
+- `backend/runtime_settings.py`, `docs/admin-settings.md`: `DEEP_RESEARCH_MAX_COST_USD` registered as an admin setting (FR-007).
+- `frontend/src/features/chat/ChatProvider.tsx`: the Deep research toggle sends the normal chat stream with `research: true` and `research_confirmed`, replacing the separate POST; its dead `mode_progress` case goes.
 - `frontend/src/features/chat/Composer.tsx`: only what the new send path needs; the toggle and its cost confirmation stay as they look today.
 - `frontend/e2e/mock-server.mjs`, `frontend/e2e/research.spec.ts` (new): the toggle on desktop and phone.
 - `tests/test_research.py` (new); `tests/test_chat_upgrade_modes.py`: its deep research tests move to the new pipeline.
@@ -19,7 +20,7 @@
 2. `gather`: one read-only `subtask` per angle through `_execute_tool_safe`, 3 at a time, stopped by the run cap read from `iqtisad.run_spend()`; a failed angle is a report that says so (FR-003, FR-004, FR-007) — `backend/agents/research.py`
 3. The run: `execute` runs the research step, the reports reach the lead fenced, and the answer passes Sidq, Isnad and Ahl al-Dhikr with `sources` on the result. Confirmed research runs in `mizan` mode too. A tainted sub-agent taints the run (FR-001, FR-005, FR-006, FR-011) — `backend/agents/base.py`
 4. The chat request: `research` and `research_confirmed`, refusal before any model call, saved like any turn (FR-001, FR-008) — `backend/api/main.py`
-5. The route on the same pipeline, with the same response fields plus `chat_id` and `sources` (FR-008, FR-009) — `backend/api/modes.py`, `tests/test_chat_upgrade_modes.py`
+5. The route on the same pipeline, with the same response fields plus `chat_id` and `sources`, the old request fields mapped, every angle failing answered without a lead call, and the run cap as an admin setting (FR-007, FR-008, FR-009) — `backend/api/modes.py`, `tests/test_chat_upgrade_modes.py`, `backend/runtime_settings.py`, `docs/admin-settings.md`
 6. The toggle sends the chat stream (FR-001, FR-008) — `frontend/src/features/chat/ChatProvider.tsx`, `frontend/src/features/chat/Composer.tsx`, `frontend/e2e/mock-server.mjs`, `frontend/e2e/research.spec.ts`
 7. An ordinary chat is unchanged (FR-010) — `tests/test_research.py`
 8. Documents: `docs/research.md`, `CLAUDE.md`, the regenerated API reference (FR-001…FR-012) — `docs/research.md`, `CLAUDE.md`, `docs/api-reference.md`, `docs/openapi.json`
@@ -38,7 +39,7 @@
 - `test_an_injected_page_taints_the_run_and_is_not_repeated`: a fake page with an instruction (FR-006)
 - `test_the_run_cap_stops_new_sub_agents` and `test_an_exhausted_budget_answers_from_what_it_has` (FR-007)
 - `test_unconfirmed_research_is_refused_before_any_model_call`: route 409 and chat refusal; Playwright `research.spec.ts` on desktop and phone (FR-008)
-- `test_the_route_keeps_its_response_fields` (FR-009)
+- `test_the_route_keeps_its_response_fields` plus `max_subquestions` capping the angles, a `session_id` not the caller's (404), and three failed angles with no lead call (`research_failed`) (FR-009)
 - `test_an_ordinary_chat_still_sends_only_discovery` (FR-010)
 - `test_confirmed_research_runs_in_mizan_mode_read_only` (FR-011)
 - `test_a_roman_hindi_question_searches_in_english_and_hindi` (FR-012)
