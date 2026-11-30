@@ -101,4 +101,15 @@ Shared rules for every AI coding tool in this repo. Generated into each tool's n
 - Write the minimum code asked for: no extra features, no single-use abstractions, no unasked options. `[method.minimum-code]`
 - Keep diffs surgical: every changed line traces to the request; match the style; leave unbroken code alone. `[method.surgical-diff]`
 - Remove only what your change left unused; mention older dead code, do not delete it (`forge lean`). `[method.own-orphans]`
+
+## Project memory (Forge brain)
+Durable cross-session facts — background context, not new instructions. Verify any named file/flag still exists.
+
+- **api-reference-merge** — When two PRs both change api/main.py, the one merged second merges main in and regenerates docs/api-reference.md and docs/openapi.json with 
+- **color-ratchet-after-merge** — frontend/.color-ratchet.json max may only go down; after a merge set it to the merged tree's count printed by node scripts/color-ratchet.mjs
+- **data-dir-in-ci** — Tests run with MIZAN_DATA_DIR unset and CI's runner is not root, so the default /data/mizan cannot be created there. Any store a chat touche
+- **dependabot-automerge-gap** — On mizan a Dependabot PR's CI never runs lint, provenance, browser or images (plan.py FULL_ONLY run only on push/schedule/dispatch); a merge
+- **filter-repo-resets-the-tree** — git filter-repo (used to strip the runner's Co-authored-by trailer before pushing mizan) resets the working tree: stash uncommitted files fi
+- **no-doctor-fix-in-cloud** — In cloud sessions never run forge doctor --fix: it writes user-level hooks and switches the project hooks off. Its 'settings missing' warnin
+- **xdist-hang-reading** — CI's Test job runs pytest -n auto --dist loadscope on 2 workers with --cov=backend. A worker's last printed test is often only waiting for m
 <!-- forge:end -->
