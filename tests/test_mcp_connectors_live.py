@@ -585,6 +585,13 @@ async def test_policies_never_and_ask(env):
     manager.client_factory = lambda connection: Client(server)
     record = add(ALICE, "Demo", "http", url="https://demo.example/mcp")
     await manager.connect(ALICE.user_id, record["id"])
+    # A new connector's tools ask until their owner allows them (default_policy "ask").
+    defaults = {
+        t["name"]: t["policy"]
+        for t in store.public(store.get_server("alice", record["id"]))["tools"]
+    }
+    assert defaults["big"] == "ask"
+    manager_module.set_policy("alice", record["id"], "big", "allow")
     manager_module.set_policy("alice", record["id"], "lookup", "never")
     assert "mcp__demo__lookup" not in {s["name"] for s in tools_module.user_tool_schemas("alice")}
     manager_module.set_policy("alice", record["id"], "add", "ask")
