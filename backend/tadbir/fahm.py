@@ -695,6 +695,16 @@ _WORDS_ONLY = {
 }
 
 
+def family(intent: str) -> str:
+    """The family of recipes an intent belongs to (the intent itself when it has none)."""
+    return _FAMILY.get(intent, intent)
+
+
+def decisive_family(text: str) -> str | None:
+    """The family of action a message asks for when it is decisive (P > ½), else None."""
+    return _decisive_action(text)
+
+
 def _decisive_action(text: str) -> str | None:
     """The family of action a clause asks for, when Qasd finds that family more
     probable than all the alternatives together (P > ½); otherwise None."""

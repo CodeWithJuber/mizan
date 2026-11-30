@@ -31,6 +31,16 @@ MAX_RESPONSE_CHARACTERS = 1_000_000
 TERMINAL_EVENTS = frozenset({"chat_complete", "error"})
 
 
+def withdrawn(streamed: str, draft: Any) -> str | None:
+    """What stays of a reply's streamed text when the agent withdraws ``draft``, the
+    text its current model turn streamed (a stream ``retract`` frame); None when that
+    is not what streamed last (it was held back, or never reached this transport)."""
+    text = str(draft or "")
+    if not text or not streamed.endswith(text):
+        return None
+    return streamed[: len(streamed) - len(text)]
+
+
 class StreamDeliveryError(Exception):
     """A disconnected or excessively slow reader must not hold an agent open."""
 

@@ -51,11 +51,12 @@ APPROVAL_TIMEOUT_SECONDS = 600
 READ_ONLY_TOOLS = frozenset(
     {
         "mizan_discover_tools",
-        "run_result",  # a result this run already holds (agents/siyaq.py)
         "recall_memory",
         "query_knowledge",
         "disambiguate_sense",
         "compact_context",
+        # A tool result of this run, read again whole (agents/harness.py offload).
+        "read_result",
         "todo_write",
         # 'Azm: writes only MIZAN's own record of what the person decided.
         "record_decision",

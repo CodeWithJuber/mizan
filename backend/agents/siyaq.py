@@ -3,14 +3,15 @@
 A run that appends every step to the model's window drags its whole history through
 every model call. Siyaq keeps it flat, for every provider:
 
-1. **Results by id.** A tool result longer than ``STUB_CHARS`` is kept whole for the
-   run (``Results``); the window gets its id, its size and its beginning, and the
-   ``run_result`` tool reads the rest on demand. Outside text stays fenced as data
-   (Amanah) when it is read back.
+1. **Results by ref.** A tool result longer than ``STUB_CHARS`` is kept whole for the
+   run in the harness's store (``agents.harness.ResultStore``, the one the run's
+   excerpts use); the window gets its ref, its size and its beginning (``stub``), and
+   the ``read_result`` tool reads the rest on demand. Outside text stays fenced as data
+   (Amanah) in the window and when it is read back.
 2. **Checkpoints.** Every ``MIZAN_COMPACT_EVERY`` tool turns (10; 0 = off), once the run
    holds more than ``FLOOR_TOKENS``, the turns before the last two are replaced by a
    summary on the request message: a ledger of every step (tool, arguments, outcome,
-   result id), written by MIZAN, plus a short recap of what was found, written by the
+   result ref), written by MIZAN, plus a short recap of what was found, written by the
    cheapest ready model (Lisan task ``recap``, Wazn). The person's words sent during
    the run (steering) are kept as they were.
 3. **Resume.** A run continued from an interrupted run's record (Katib) is told what
@@ -26,38 +27,18 @@ import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field
 from typing import Any
 
 logger = logging.getLogger("mizan.siyaq")
 
-TOOL = "run_result"
-STUB_CHARS = 4000  # a longer result is kept by id
+TOOL = "read_result"  # the harness's tool (agents/harness.py) reads a kept result
+STUB_CHARS = 4000  # a longer result is kept by ref
 HEAD_CHARS = 1500  # what of it stays in the window
-KEPT_CHARS = 400_000  # the most of one result kept for the run
-READ_CHARS = 8000  # the most one run_result call returns
 FLOOR_TOKENS = 6000  # a smaller run is not worth a checkpoint
 LEDGER_LINE = 200
 LEDGER_SHOWN = 60  # the summary lists the latest steps; a long run's earlier ones are counted
 STEERING = "[The person added this while you were working."
 SUMMARY = "[RUN SO FAR"
-
-SCHEMA = {
-    "name": TOOL,
-    "description": (
-        "Read more of a tool result this run kept by id (a long result shows only its "
-        "beginning). Give the result_id and where to start; read it in parts."
-    ),
-    "input_schema": {
-        "type": "object",
-        "properties": {
-            "result_id": {"type": "string", "description": "The id, e.g. r3"},
-            "offset": {"type": "integer", "minimum": 0, "description": "Character to start at"},
-            "length": {"type": "integer", "minimum": 1, "maximum": READ_CHARS},
-        },
-        "required": ["result_id"],
-    },
-}
 
 
 def every() -> int:
@@ -68,61 +49,26 @@ def every() -> int:
         return 10
 
 
-@dataclass
-class Kept:
-    tool: str
-    text: str
-    untrusted: bool
+def is_stub(content: str) -> bool:
+    """A window entry ``stub`` wrote (it already names its ref; never excerpted again)."""
+    return content.startswith('{"ref": "r') and '"more": "call ' + TOOL in content[:400]
 
 
-@dataclass
-class Results:
-    """The long results of one run, by id; nothing leaves the run."""
+def stub(ref: str, tool: str, head: str, untrusted: bool) -> str:
+    """What the window holds instead of a long result kept by ``ref``: a note naming the
+    ref and how to read on, then the result's beginning (fenced when it is outside text)."""
+    shown = head[:HEAD_CHARS]
+    if untrusted:
+        from tadbir import amanah
 
-    items: dict[str, Kept] = field(default_factory=dict)
-
-    def keep(self, tool: str, text: str, untrusted: bool) -> str:
-        rid = f"r{len(self.items) + 1}"
-        self.items[rid] = Kept(tool, text[:KEPT_CHARS], untrusted)
-        return rid
-
-    def stub(self, rid: str) -> str:
-        """What the window holds instead of the whole result."""
-        kept = self.items[rid]
-        head = kept.text[:HEAD_CHARS]
-        if kept.untrusted:
-            from tadbir import amanah
-
-            head = amanah.fence(head, kept.tool)
-        note = {
-            "result_id": rid,
-            "tool": kept.tool,
-            "chars": len(kept.text),
-            "shown": f"the first {min(HEAD_CHARS, len(kept.text))} characters",
-            "more": f"call {TOOL} with result_id {rid!r} and offset {HEAD_CHARS} to read on",
-        }
-        return json.dumps(note, ensure_ascii=False) + "\n" + head
-
-    def read(self, rid: str, offset: int = HEAD_CHARS, length: int = READ_CHARS) -> dict:
-        kept = self.items.get(str(rid))
-        if kept is None:
-            return {"error": f"No result {rid!r} in this run", "kept": sorted(self.items)}
-        start = max(0, int(offset or 0))
-        size = max(1, min(READ_CHARS, int(length or READ_CHARS)))
-        part = kept.text[start : start + size]
-        if kept.untrusted:
-            from tadbir import amanah
-
-            part = amanah.fence(part, kept.tool)
-        end = start + size
-        return {
-            "result_id": rid,
-            "from": start,
-            "to": min(end, len(kept.text)),
-            "chars": len(kept.text),
-            "text": part,
-            **({"next_offset": end} if end < len(kept.text) else {"end": True}),
-        }
+        shown = amanah.fence(shown, tool)
+    note = {
+        "ref": ref,
+        "tool": tool,
+        "shown": f"the first {len(head[:HEAD_CHARS])} characters",
+        "more": f"call {TOOL} with ref {ref!r} and start {HEAD_CHARS} to read on",
+    }
+    return json.dumps(note, ensure_ascii=False) + "\n" + shown
 
 
 # ── checkpoints ──────────────────────────────────────────────────────────
@@ -185,7 +131,7 @@ def compact(
         )
     summary = (
         f"{SUMMARY} — MIZAN compacted the earlier steps of this run to keep it within its "
-        f"window. Results kept by id can be read again with {TOOL}.]\n"
+        f"window. Results kept by ref can be read again with {TOOL}.]\n"
         + (f"({earlier} earlier steps not listed)\n" if earlier else "")
         + "\n".join(shown)
         + notes

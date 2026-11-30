@@ -117,6 +117,22 @@ Two more guards act on every tool call, whatever the mode:
   the run takes no more steps (one tool-less turn reports what it found) and
   `result.tawbah_loops` records `{"kind": "repeat"}`. Reading a file again after
   changing it is not a repeat.
+  Successful edits are counted per file too: the 4th, 8th, …
+  edit of one file carries an `edit_loop` note to reconsider the approach
+  (`MIZAN_EDIT_LOOP`).
+
+The model-driven loop also gets a few notes that never block anything
+([harness.md](harness.md)): a coding request on a project starts with one fenced block
+on the project (its files, manifests, test command and sandbox tools), and a run on a
+project has build/verify guidance in its system prompt; each successful edit of a
+Python, JavaScript or TypeScript file gets fast diagnostics from the project's live
+sandbox session (`diagnostics` on the result); budget warnings at 50/75/90% of the steps
+or the run's time; one checklist turn (PreCompletion) before the final answer of a run
+that changed something it has not checked (a passing `workspace_verify` or test run
+after the last change is the check), its withdrawn draft taken off the screen too
+(`chat_retract`); one effort step more for planning and verification on Claude models;
+and long tool results shortened to excerpts keep a `ref` that `read_result` reads whole,
+middle included.
 
 A project's own **rules** can allow, ask or refuse a tool for matching commands or
 paths (`deny` holds in every mode, `auto` included):
@@ -126,8 +142,9 @@ paths (`deny` holds in every mode, `auto` included):
 mode, under any rule and after any "Always", for every tool that runs one (`bash`,
 `workspace_run`, `workspace_sandbox serve`, `run_tests`, `lint_code`,
 `git_operation`): a recursive delete of `/`, `~`, `$HOME` or a system folder, a fork
-bomb, a download piped into a shell, `dd` or `mkfs` on a disk, shutdown and reboot,
-`chmod -R` of `/`, and overwriting the system's account files. It reads the program a
+bomb, `dd` or `mkfs` on a disk, shutdown and reboot, `chmod -R` of `/`, and
+overwriting the system's account files. A download run by a shell (`curl … | bash`) is
+not on the floor: Wara' asks the person on every call ([wara.md](wara.md)). It reads the program a
 command really runs, whatever path names it (`/sbin/reboot`) and past `sudo -n`,
 `env FOO=1`, `timeout 5` and similar wrappers, and also the scripts a command runs
 (`sh -c '…'`, `eval`, `$(…)`, backticks). Cheap disguises are undone first (`r\m`,
@@ -287,16 +304,18 @@ their own turn works in that thread join it the same way, and `stop` ends it
 A run that appended every step to the model's window would drag its whole history
 through every model call. Siyaq (`agents/siyaq.py`) keeps it flat for every provider:
 
-- **Results by id.** A tool result longer than 4,000 characters is kept whole for the
-  run (up to 400,000); the window holds its id (`r1`, `r2`, …), its size and its first
-  1,500 characters, and the `run_result` tool (offered only once a run has kept one, a
-  read that never asks) reads the rest in parts of up to 8,000. Outside text stays
-  fenced as data (Amanah) when read back. In the coding hand-off nothing is kept by id:
-  the agent reads project files whole and writes them back byte for byte.
+- **Results by ref.** A tool result longer than 4,000 characters is kept whole for the
+  run in the same store the harness's excerpts use (`agents/harness.py` `ResultStore`:
+  Satr-covered, the oldest dropped past 16 million characters); the window holds its ref
+  (`r1`, `r2`, …) and its first 1,500 characters, and the `read_result` tool (offered
+  once a run has kept one, a read that never asks) reads the rest in slices. Outside
+  text stays fenced as data (Amanah) in the window and when read back. In the coding
+  hand-off nothing is kept by ref: the agent reads project files whole and writes them
+  back byte for byte.
 - **Checkpoints.** Every `MIZAN_COMPACT_EVERY` tool turns (10; `0` turns it off), once
   the turns since the last checkpoint hold more than about 6,000 tokens, the turns before
   the last two are replaced by a summary added to the request: a ledger of every step
-  (tool, arguments, done or failed, result id; the latest 60, with a count of the
+  (tool, arguments, done or failed, result ref; the latest 60, with a count of the
   earlier) written by MIZAN, and notes on what was found written by the cheapest ready
   model (Lisan task `recap`, Wazn) and fenced as data, since they come from outside
   text. With no model, or when outside text in the run tried to instruct (Amanah), the
@@ -388,7 +407,8 @@ the project's tools only (Tadbir `_workspace_agent`):
    (`workspace` event).
 4. **The model works with the project's tools only**: tree, read, glob, grep,
    edit, write, run, sandbox, git, diff, checkpoint, ForgeKit's verify, impact
-   and docs check, and `todo_write`. They are
+   and docs check, `todo_write`, `activate_skill` (a skill's steps for the work)
+   and `read_result` (a long tool result of the run, whole). They are
    sent directly (no `mizan_discover_tools`); any other tool, or another
    project, is refused. What the tools read from the project reaches the model
    fenced as data, and an instruction found in it makes later changes ask. Each
@@ -559,7 +579,7 @@ Runner settings (environment of the `workspace-runner` service):
 | `MIZAN_SESSION_MEMORY` / `_CPUS` / `_PIDS` | 768m / 1 / 256 | per-session limits |
 | `MIZAN_SESSION_IDLE_SECONDS` | 1800 | idle stop |
 | `MIZAN_SANDBOX_EGRESS` | `allowlist` | `off` keeps sessions fully offline |
-| `MIZAN_SANDBOX_EGRESS_ALLOW` | built-in list | comma list; `.example.com` allows subdomains |
+| `MIZAN_SANDBOX_EGRESS_ALLOW` | built-in list | comma list; `.example.com` allows subdomains; a value replaces the built-in list (the bundled Gemini skills' scripts need `generativelanguage.googleapis.com`, [agent-skills.md](agent-skills.md#googles-gemini-skills-vendored-pinned)) |
 | `MIZAN_MCP_SESSION_MAX` / `_MEMORY` / `_CPUS` / `_PIDS` | 4 / 384m / 0.5 / 128 | containers for users' stdio MCP servers |
 
 **Rollout.** Deploys move the managed runner and runtime to the deployed

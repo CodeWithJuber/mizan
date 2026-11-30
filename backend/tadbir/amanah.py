@@ -422,6 +422,9 @@ def untrusted(tool_name: str) -> bool:
 
 
 _PASTED = (
+    # Amanah's own fence (``fence``) around outside text put into a request, such as a
+    # webhook's payload values: the whole block, its random tag closing it.
+    re.compile(r"(<<untrusted ([0-9a-f]{8}) from [^>\n]*>>\n.*?\n<<end untrusted \2>>)", re.DOTALL),
     re.compile(r"[\"\u201c\u00ab]([^\"\u201d\u00bb]{30,})[\"\u201d\u00bb]"),
     re.compile(r"(?<![a-z])'([^'\n]{30,}(?:\n[^'\n]+)*)'"),
     re.compile(r"^-{3,}\s*$\n(.*?)(?:^-{3,}\s*$|\Z)", re.MULTILINE | re.DOTALL),
@@ -435,7 +438,8 @@ _PASTED = (
 
 
 def pasted(text: str) -> list[str]:
-    """Parts of a user's message that quote outside text (quotes, fences, labelled blocks)."""
+    """Parts of a user's message that quote outside text (quotes, fences, labelled blocks,
+    and Amanah's own ``<<untrusted …>>`` fences)."""
     regions: list[str] = []
     for pattern in _PASTED:
         regions.extend(match.group(1) for match in pattern.finditer(text or ""))

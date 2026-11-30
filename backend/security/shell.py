@@ -256,7 +256,6 @@ def reads_only(command: str) -> bool:
 
 _AT_COMMAND = r"(?:^|[;&|(]\s*|\b(?:sudo|doas|exec|nohup|time|env)\s+)(?:\S*/)?"
 _DISK = r"/dev/(?:sd|hd|nvme|vd|xvd|mmcblk|disk)"
-_SHELL_AT = r"(?:\S*/)?(?:sudo\s+(?:-\S+\s+)*)?(?:\S*/)?(?:ba|z|da|k)?sh\b"
 FLOOR: list[tuple[re.Pattern[str], str]] = [
     (re.compile(pattern), why)
     for pattern, why in [
@@ -269,7 +268,6 @@ FLOOR: list[tuple[re.Pattern[str], str]] = [
         (_AT_COMMAND + r"mkfs\S*", "formatting a filesystem"),
         (r"\bdd\b[^;&|]*\bof=" + _DISK, "raw write to a disk"),
         (r">\s*" + _DISK, "raw write to a disk"),
-        (r"\b(?:curl|wget)\b[^;&]*\|\s*" + _SHELL_AT, "piping a download into a shell"),
         (_AT_COMMAND + r"(?:shutdown|reboot|halt|poweroff)\b", "changing the machine's power state"),
         (
             _AT_COMMAND + r"ch(?:mod|own)\s[^;&|]*-\w*R[^;&|]*\s/\*?(?:\s|$)",

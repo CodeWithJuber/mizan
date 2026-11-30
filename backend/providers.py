@@ -36,8 +36,9 @@ load_dotenv(Path(__file__).parent.parent / ".env")
 logger = logging.getLogger("mizan.providers")
 
 
-# A lower reasoning effort for one call, set by the agent when the model's
-# reasoning used the whole output limit and no answer text came back.
+# One call's reasoning effort, set by the agent: low when the model's reasoning used the
+# whole output limit and no answer text came back, one step above the run's effort for
+# the planning and verification calls of the reasoning sandwich (Anthropic only).
 REASONING_EFFORT: ContextVar[str | None] = ContextVar("mizan_reasoning_effort", default=None)
 # An agent's own Claude effort (its settings.effort), bound for one run; it stands in
 # for MIZAN_CHAT_EFFORT.
@@ -59,6 +60,10 @@ def _answer_reasoning_options(provider_name: str, model: str, max_tokens: int) -
     if lowered and provider_name == "openrouter":
         # OpenRouter's unified reasoning parameter; models without reasoning ignore it.
         return {"extra_body": {"reasoning": {"effort": lowered}}}
+    if lowered and COMPATIBLE_ENDPOINTS.get(provider_name, {}).get("reasoning_effort"):
+        # An endpoint whose docs take OpenAI's own field (Google's: "low" is a thinking
+        # level on every family; it cannot be sent beside a thinking_config).
+        return {"reasoning_effort": lowered}
     if provider_name != "openrouter" or model not in {
         "nvidia/nemotron-3.5-super-vl",
         "nvidia/nemotron-3.5-super-vl:free",
@@ -349,8 +354,24 @@ def claude_version(model: str) -> tuple[str, float] | None:
     return family, int(major) + minor_value / 10
 
 
-def anthropic_effort(model: str) -> str | None:
-    """Configured effort for models that accept ``output_config.effort``."""
+def configured_effort() -> str:
+    """The run's base effort: the agent's own (``settings.effort``), else
+    ``MIZAN_CHAT_EFFORT``, else high."""
+    level = str(AGENT_EFFORT.get() or os.getenv("MIZAN_CHAT_EFFORT") or "high").strip().lower()
+    return level if level in _EFFORT_LEVELS else "high"
+
+
+def raise_effort(level: str) -> str:
+    """One step up the ladder low < medium < high < xhigh < max (max stays max); an
+    unknown level counts as high."""
+    value = str(level or "").strip().lower()
+    index = _EFFORT_LEVELS.index(value) if value in _EFFORT_LEVELS else 2
+    return _EFFORT_LEVELS[min(index + 1, len(_EFFORT_LEVELS) - 1)]
+
+
+def anthropic_effort(model: str, requested: str | None = None) -> str | None:
+    """Effort for models that accept ``output_config.effort``: ``requested`` (one call's
+    level) or the configured one, clamped to what the model supports."""
     version = claude_version(model)
     if version is None:
         return None
@@ -363,9 +384,9 @@ def anthropic_effort(model: str) -> str | None:
     )
     if not supported:
         return None
-    level = str(AGENT_EFFORT.get() or os.getenv("MIZAN_CHAT_EFFORT") or "high").strip().lower()
+    level = str(requested or "").strip().lower()
     if level not in _EFFORT_LEVELS:
-        level = "high"
+        level = configured_effort()
     # xhigh arrived with 4.7; Opus 4.5 knows only low/medium/high.
     if level == "xhigh" and family in {"opus", "sonnet"} and number < 4.7:
         level = "high"
@@ -509,9 +530,11 @@ class AnthropicProvider(BaseLLMProvider):
             kwargs["tools"] = (
                 [{**tool, "eager_input_streaming": True} for tool in tools] if streaming else tools
             )
-        effort = anthropic_effort(model)
+        # One call's own level (the low retry, the reasoning sandwich) is clamped like
+        # the configured one: an older model never receives a level it rejects.
+        effort = anthropic_effort(model, REASONING_EFFORT.get())
         if effort:
-            kwargs["output_config"] = {"effort": REASONING_EFFORT.get() or effort}
+            kwargs["output_config"] = {"effort": effort}
         if _env_flag("MIZAN_ANTHROPIC_PROMPT_CACHE", True):
             kwargs["cache_control"] = {"type": "ephemeral"}
         betas: list[str] = []
@@ -808,9 +831,21 @@ class OpenAICompatibleProvider(BaseLLMProvider):
 
         return openai_messages
 
+    def _no_model(self, model: str) -> None:
+        # A provider whose models are only listed live has no default until a list is
+        # read; say what to do instead of sending an empty id to the provider.
+        if not str(model or "").strip():
+            raise ValueError(
+                f"No {self.provider_name} model is chosen: pick one in Settings → Providers "
+                "or set DEFAULT_MODEL"
+            )
+
     def create(self, model, max_tokens, system, messages, tools=None, temperature=None):
+        self._no_model(model)
+        # The OpenRouter catalog knows a direct provider's model by its priced id
+        # (google/<model>), so its image input is read there.
         openai_messages = self._convert_messages_to_openai(
-            system, messages, images=accepts_images(model) is not False
+            system, messages, images=accepts_images(self._priced(model)) is not False
         )
 
         kwargs = {
@@ -926,12 +961,13 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         )
 
     def stream(self, model, max_tokens, system, messages, tools=None, temperature=None):
+        self._no_model(model)
         wrapper = _OpenAIStreamWrapper(
             self._client,
             model,
             max_tokens,
             self._convert_messages_to_openai(
-                system, messages, images=accepts_images(model) is not False
+                system, messages, images=accepts_images(self._priced(model)) is not False
             ),
             self._convert_tools_to_openai(tools) if tools else None,
             temperature,
@@ -1406,6 +1442,20 @@ COMPATIBLE_ENDPOINTS: dict[str, dict[str, Any]] = {
         "price_prefix": "meta",
         "fallback_model": "muse-spark-1.1",  # fallback until the live list is read
     },
+    "gemini": {
+        # Google's OpenAI-compatible Chat Completions with a Gemini API key from Google
+        # AI Studio as the Bearer token (aistudio.google.com/docs/openai, read
+        # 29 Nov 2026). It takes OpenAI's reasoning_effort, which MIZAN sends only to
+        # lower a model's thinking (always "low", valid on every Gemini family).
+        "display": "Google (Gemini)",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "keys": ("GEMINI_API_KEY",),
+        "price_prefix": "google",
+        # No fallback id: Google's list also holds embedding, image and speech models,
+        # so the default is chosen from it (compatible_default), never written here.
+        "fallback_model": "",
+        "reasoning_effort": True,
+    },
 }
 _LIVE_MODELS: dict[str, tuple[float, list[dict]]] = {}
 LIVE_MODELS_SECONDS = 3600
@@ -1424,6 +1474,28 @@ def compatible_models(provider: str) -> list[dict]:
     """The provider's models as last read live (empty before the first read)."""
     cached = _LIVE_MODELS.get(provider)
     return list(cached[1]) if cached else []
+
+
+def compatible_default(provider: str) -> str:
+    """An OpenAI-compatible provider's default model, from live lists only.
+
+    With a fallback id: the first model the provider lists, else that fallback. Without
+    one (Google's list mixes chat with embedding, image and speech models): the newest
+    model it lists that OpenRouter's live catalog shows as a chat model taking tools, or
+    "" until both lists are read; DEFAULT_MODEL or an explicit choice wins over both.
+    """
+    endpoint = COMPATIBLE_ENDPOINTS.get(provider, {})
+    live = compatible_models(provider)
+    fallback = str(endpoint.get("fallback_model") or "")
+    if fallback:
+        return str(live[0]["id"]) if live else fallback
+    prefix = str(endpoint.get("price_prefix") or "")
+    chat = [
+        (int(info.get("created") or 0), str(model["id"]))
+        for model in live
+        if (info := _OPENROUTER_CATALOG.get(f"{prefix}/{model['id']}")) and info.get("tools")
+    ]
+    return max(chat)[1] if chat else ""
 
 
 async def fetch_compatible_models(provider: str, *, transport: Any = None) -> list[dict]:
@@ -1451,6 +1523,10 @@ async def fetch_compatible_models(provider: str, *, transport: Any = None) -> li
     models = []
     for row in rows if isinstance(rows, list) else []:
         model_id = str((row or {}).get("id") or "").strip() if isinstance(row, dict) else ""
+        # Google's own API names a model "models/<id>" and its docs do not show whether
+        # this list does; chat takes the bare id, and a "/" in a model id would route the
+        # call to OpenRouter (create_provider), so the prefix is dropped when present.
+        model_id = model_id.removeprefix("models/")
         if not model_id:
             continue
         context = row.get("context_length") or row.get("context_window") or 0
@@ -1518,6 +1594,8 @@ def create_provider(
             provider = "xai"
         elif model.startswith("muse") and compatible_key("meta"):
             provider = "meta"
+        elif model.startswith("gemini") and compatible_key("gemini"):
+            provider = "gemini"
         elif model.startswith(("llama", "mistral", "phi", "gemma", "qwen", "codellama", "inkling")):
             # Local models (Inkling 2 Mini: inkling-2-mini on Ollama).
             provider = "ollama"
@@ -1534,6 +1612,8 @@ def create_provider(
             provider = "xai"
         elif compatible_key("meta"):
             provider = "meta"
+        elif compatible_key("gemini"):
+            provider = "gemini"
         else:
             provider = "anthropic"  # fallback
 
@@ -1701,12 +1781,7 @@ def get_default_model(provider_name: str) -> str:
     if env_model:
         return normalize_model_for_provider(env_model, provider_name)
     if provider_name in COMPATIBLE_ENDPOINTS:
-        live = compatible_models(provider_name)
-        return (
-            str(live[0]["id"])
-            if live
-            else str(COMPATIBLE_ENDPOINTS[provider_name]["fallback_model"])
-        )
+        return compatible_default(provider_name)
 
     return PROVIDER_DEFAULT_MODELS.get(provider_name, DEFAULT_CLAUDE_MODEL)
 
@@ -2000,6 +2075,7 @@ async def refresh_model_limits() -> int:
                             "free": model_id.endswith(":free"),
                             "tools": "tools" in (entry.get("supported_parameters") or []),
                             "context": int(entry.get("context_length") or 0),
+                            "created": int(entry.get("created") or 0),
                             "images": "image"
                             in ((entry.get("architecture") or {}).get("input_modalities") or []),
                         }
@@ -2066,7 +2142,7 @@ def get_provider_status() -> dict:
         }
     )
 
-    # xAI (Grok) and Meta (Muse Spark): OpenAI-compatible, models listed live.
+    # xAI (Grok), Meta (Muse Spark), Google (Gemini): OpenAI-compatible, models listed live.
     for name, endpoint in COMPATIBLE_ENDPOINTS.items():
         providers.append(
             {
@@ -2076,9 +2152,7 @@ def get_provider_status() -> dict:
                 "base_url": endpoint["base_url"],
                 "models": compatible_models(name),
                 "models_live": True,
-                "default_model": (compatible_models(name) or [{"id": endpoint["fallback_model"]}])[
-                    0
-                ]["id"],
+                "default_model": compatible_default(name),
             }
         )
 

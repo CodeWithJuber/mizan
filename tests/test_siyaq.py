@@ -55,7 +55,7 @@ def agent_with(script, monkeypatch, result):
     async def checked(name, params):
         calls.append((name, params))
         if name == siyaq.TOOL:
-            return await agent._tool_run_result(**params)
+            return await agent._tool_read_result(**params)
         return result(params)
 
     monkeypatch.setattr(agent, "_execute_tool_checked", checked)
@@ -77,29 +77,29 @@ async def run(agent, task):
     return [chunk async for chunk in agent._agentic_loop("sys", messages, SCHEMAS, False, task)]
 
 
-# ── results by id ─────────────────────────────────────────────────────────
+# ── results by ref (the harness's store) ──────────────────────────────────
 
 
-def test_a_long_result_is_kept_by_id_and_read_back_in_parts():
-    results = siyaq.Results()
+def test_a_long_result_is_kept_by_ref_and_read_back_in_parts():
+    from agents import harness
+
+    store = harness.ResultStore()
     body = "".join(f"line {n}\n" for n in range(3000))
-    rid = results.keep("http_get", body, untrusted=False)
-    stub = results.stub(rid)
+    store.hold("c1", body)
+    ref = store.keep(body[:5000], "c1")  # the whole held result, not the clipped one
+    stub = siyaq.stub(ref, "http_get", body, untrusted=False)
     note = json.loads(stub.splitlines()[0])
-    assert note["result_id"] == "r1" and note["chars"] == len(body)
+    assert note["ref"] == ref and "read_result" in note["more"]
     assert len(stub) < siyaq.HEAD_CHARS + 400 and body[: siyaq.HEAD_CHARS] in stub
-    part = results.read("r1", siyaq.HEAD_CHARS, 100)
-    assert part["text"] == body[siyaq.HEAD_CHARS : siyaq.HEAD_CHARS + 100]
-    assert part["next_offset"] == siyaq.HEAD_CHARS + 100
-    assert results.read("r1", len(body) - 5)["end"] is True
-    assert "No result" in results.read("r9")["error"]
+    part = store.read(ref, siyaq.HEAD_CHARS, 100)
+    assert part["content"] == body[siyaq.HEAD_CHARS : siyaq.HEAD_CHARS + 100]
+    assert part["more"] is True and part["total_characters"] == len(body)
+    assert store.read(ref, len(body) - 5)["more"] is False
+    assert "No shortened result" in store.read("r9")["error"]
 
 
-def test_outside_text_stays_fenced_when_read_back():
-    results = siyaq.Results()
-    rid = results.keep("mcp__web__fetch", "page text " * 1000, untrusted=True)
-    assert "<<untrusted" in results.stub(rid)
-    assert "<<untrusted" in results.read(rid)["text"]
+def test_outside_text_stays_fenced_in_the_window():
+    assert "<<untrusted" in siyaq.stub("r1", "mcp__web__fetch", "page text " * 1000, untrusted=True)
 
 
 # ── checkpoints ───────────────────────────────────────────────────────────
@@ -173,11 +173,11 @@ async def test_a_fifty_step_run_keeps_a_flat_window(monkeypatch):
     print(f"\nwindow at step 50: {grown[-1]} tokens without, {flat[-1]} with checkpoints")
 
 
-async def test_a_run_reads_a_long_result_back_by_id(monkeypatch):
+async def test_a_run_reads_a_long_result_back_by_ref(monkeypatch):
     body = "".join(f"row {n}\n" for n in range(4000))
     script = [
         tool_call("http_get", "c1", url="https://example.com/big"),
-        tool_call(siyaq.TOOL, "c2", result_id="r1", offset=siyaq.HEAD_CHARS, length=50),
+        tool_call(siyaq.TOOL, "c2", ref="r1", start=siyaq.HEAD_CHARS, length=50),
         text("done"),
     ]
     agent, _calls = agent_with(script, monkeypatch, lambda params: {"body": body})
@@ -185,8 +185,12 @@ async def test_a_run_reads_a_long_result_back_by_id(monkeypatch):
     second, third = agent.ai_client.sent[1], agent.ai_client.sent[2]
     stubbed = json.dumps(second[-1]["content"])
     assert "r1" in stubbed and "row 3999" not in stubbed  # only its beginning came along
-    read = json.loads(third[-1]["content"][0]["content"])
-    assert read["result_id"] == "r1" and read["from"] == siyaq.HEAD_CHARS
+    read = third[-1]["content"][0]["content"]
+    # Read back through the harness's read_result: fenced as data, from where it was asked.
+    assert (
+        "<<untrusted" in read and '"ref": "r1"' in read and f'"start": {siyaq.HEAD_CHARS}' in read
+    )
+    assert '"length": 50' in read
 
 
 # ── resume ────────────────────────────────────────────────────────────────
@@ -228,13 +232,13 @@ async def test_a_read_is_run_again_never_answered_from_the_record(tmp_path, monk
     page = {"url": "https://example.com/status"}
     with katib.recording("alice", "chat-1", "Coder", "Watch the status page"):
         katib.tool("http_get", page, {"status": 200, "body": "down"}, None)
-        katib.tool(siyaq.TOOL, {"result_id": "r1"}, {"text": "old run's r1"}, None)
+        katib.tool(siyaq.TOOL, {"ref": "r1"}, {"content": "old run's r1"}, None)
     assert katib.flush()
     record = katib.resumable("alice", katib.runs("alice")[0]["id"])
     agent, calls = agent_with([], monkeypatch, lambda params: {"status": 200, "body": "up"})
     with siyaq.bind_resume(record):
         fresh = await agent._execute_tool_safe("http_get", dict(page))
-        assert siyaq.recorded(siyaq.TOOL, {"result_id": "r1"}) is None
+        assert siyaq.recorded(siyaq.TOOL, {"ref": "r1"}) is None
     assert fresh == {"status": 200, "body": "up"} and calls == [("http_get", page)]
 
 

@@ -38,6 +38,23 @@ export class StreamBuffer {
     this.schedule();
   }
 
+  /**
+   * Drop the last `characters` of the text: a draft the agent withdrew (the server's
+   * `chat_retract`, counted in code points as the server counts them). The rest is
+   * shown at once, so the withdrawn words do not linger on screen.
+   */
+  retract(characters: number): void {
+    if (this.settled || !(characters > 0)) return;
+    const points = Array.from(this.text);
+    this.text = points.slice(0, Math.max(0, points.length - characters)).join("");
+    if (this.rafId) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    }
+    this.lastFlush = typeof performance !== "undefined" ? performance.now() : Date.now();
+    this.onFlush(this.text);
+  }
+
   /** Current accumulated text (for finalization paths). */
   getText(): string {
     return this.text;
@@ -96,4 +113,14 @@ export class StreamBuffer {
       typeof performance !== "undefined" ? performance.now() : Date.now();
     this.onFlush(this.text);
   }
+}
+
+/** One stream event into the live reply: `chat_stream` text is appended, and
+ *  `chat_retract` drops the draft the agent withdrew. */
+export function streamInto(
+  buffer: StreamBuffer,
+  event: { type?: unknown; chunk?: unknown; characters?: unknown },
+): void {
+  if (event.type === "chat_retract") buffer.retract(Number(event.characters) || 0);
+  else if (typeof event.chunk === "string") buffer.push(event.chunk);
 }

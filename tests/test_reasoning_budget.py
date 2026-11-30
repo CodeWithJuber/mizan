@@ -439,3 +439,138 @@ def test_a_lowered_effort_reaches_openrouter_as_its_reasoning_parameter():
         assert _answer_reasoning_options("openai", "gpt-5", 4096) == {}
     finally:
         REASONING_EFFORT.reset(token)
+
+
+# ── The reasoning sandwich: more effort to plan and to verify ─────────────
+
+
+@pytest.mark.parametrize(
+    "model, requested, expected",
+    [
+        ("claude-opus-4-5", "xhigh", "high"),  # no xhigh on this version
+        ("claude-opus-4-5", "max", "high"),  # nor max
+        ("claude-opus-4-6", "max", "max"),
+        ("claude-sonnet-4-6", "xhigh", "high"),
+        ("claude-opus-4-7", "xhigh", "xhigh"),
+        ("claude-opus-5-5", "low", "low"),
+        ("claude-opus-5-5", "turbo", "high"),  # not a level: the configured one
+    ],
+)
+def test_a_per_call_effort_is_clamped_to_what_the_model_supports(
+    monkeypatch, model, requested, expected
+):
+    from providers import anthropic_effort
+
+    monkeypatch.delenv("MIZAN_CHAT_EFFORT", raising=False)
+    assert anthropic_effort(model, requested) == expected
+
+
+@pytest.mark.parametrize(
+    "requested, expected", [("xhigh", "high"), ("max", "high"), ("low", "low")]
+)
+def test_the_request_never_sends_an_older_model_an_effort_it_rejects(
+    monkeypatch, requested, expected
+):
+    from providers import REASONING_EFFORT, AnthropicProvider
+
+    monkeypatch.delenv("MIZAN_CHAT_EFFORT", raising=False)
+    provider = AnthropicProvider(api_key="test-placeholder")
+    token = REASONING_EFFORT.set(requested)
+    try:
+        kwargs = provider._request(
+            "claude-opus-4-5", 64, "s", [{"role": "user", "content": "x"}], None, streaming=False
+        )
+    finally:
+        REASONING_EFFORT.reset(token)
+    assert kwargs["output_config"] == {"effort": expected}
+
+
+def test_the_effort_ladder_steps_up_once_and_stops_at_max():
+    from providers import raise_effort
+
+    assert [raise_effort(level) for level in ("low", "medium", "high", "xhigh", "max")] == [
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "max",
+    ]
+    assert raise_effort("turbo") == "xhigh"  # an unknown level is the default, high
+
+
+class ClaudeScripted(ScriptedProvider):
+    provider_name = "anthropic"
+
+
+def call_tool(n, name="workspace_edit"):
+    return LLMResponse(
+        [ContentBlock(type="tool_use", id=f"t{n}", name=name, input={"path": "a.py"})],
+        "tool_use",
+        "claude-opus-5-5",
+    )
+
+
+async def sandwich_run(agent, script, model="claude-opus-5-5", stream=False):
+    agent.ai_model = model
+    agent.ai_client = ClaudeScripted(script)
+
+    async def run_tool(name, params):
+        return {"ok": True, "path": params.get("path")}
+
+    agent._execute_tool_safe = run_tool
+    schemas = [{"name": "workspace_edit", "description": "d", "input_schema": {"type": "object"}}]
+    async for _chunk in agent._agentic_loop(
+        "sys", [{"role": "user", "content": "fix it"}], schemas, stream, "fix it"
+    ):
+        pass
+    return [request["effort"] for request in agent.ai_client.requests]
+
+
+@pytest.fixture
+def sandwich(monkeypatch):
+    monkeypatch.setenv("MIZAN_EFFORT_SANDWICH", "on")
+    monkeypatch.setenv("MIZAN_PRECOMPLETION", "on")
+    monkeypatch.setenv("MIZAN_BUDGET_WARNINGS", "off")
+    monkeypatch.delenv("MIZAN_CHAT_EFFORT", raising=False)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_planning_and_verification_think_one_step_harder(agent, sandwich, streaming):
+    efforts = await sandwich_run(
+        agent,
+        [call_tool(1), call_tool(2), receipt("draft"), receipt("checked")],
+        stream=streaming,
+    )
+    # Plan (first call) and verify (after the checklist) one above high; the middle at high.
+    assert efforts == ["xhigh", None, None, "xhigh"]
+
+
+async def test_the_sandwich_follows_the_agents_own_effort_and_the_model(agent, sandwich):
+    from providers import AGENT_EFFORT
+
+    token = AGENT_EFFORT.set("low")
+    try:
+        assert (await sandwich_run(agent, [receipt("hi")]))[0] == "medium"
+    finally:
+        AGENT_EFFORT.reset(token)
+    token = AGENT_EFFORT.set("max")
+    try:
+        assert await sandwich_run(agent, [receipt("hi")]) == [None]  # nothing above max
+    finally:
+        AGENT_EFFORT.reset(token)
+    # A version with no xhigh: one step above high is clamped back to high, so unchanged.
+    assert await sandwich_run(agent, [receipt("hi")], model="claude-opus-4-6") == [None]
+
+
+async def test_no_sandwich_off_anthropic_or_when_turned_off(agent, sandwich, monkeypatch):
+    agent.ai_client = ScriptedProvider([receipt("hi")])  # OpenRouter-style: no base effort sent
+    async for _chunk in agent._agentic_loop("sys", [{"role": "user", "content": "x"}], []):
+        pass
+    assert agent.ai_client.requests[0]["effort"] is None
+    monkeypatch.setenv("MIZAN_EFFORT_SANDWICH", "off")
+    assert await sandwich_run(agent, [call_tool(1), receipt("d"), receipt("c")]) == [None] * 3
+
+
+async def test_the_low_effort_retry_still_wins_over_the_sandwich(agent, sandwich):
+    empty = receipt(finish="max_tokens", usage={"output": 2048, "reasoning_tokens": 2048})
+    assert await sandwich_run(agent, [empty, receipt("short answer")]) == ["xhigh", "low"]

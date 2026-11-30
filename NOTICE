@@ -23,6 +23,15 @@ frontend/src/components/ui/
   Components generated with shadcn/ui (https://ui.shadcn.com) and adapted.
   Copyright (c) 2023 shadcn. MIT License (LICENSES/MIT.txt).
 
+backend/agent_skills/library/gemini-*/
+  Four Agent Skills from google-gemini/gemini-skills
+  (https://github.com/google-gemini/gemini-skills), by Google. Apache License
+  2.0 (backend/agent_skills/library/GEMINI_SKILLS.LICENSE,
+  LICENSES/Apache-2.0.txt). Vendored unmodified at commit
+  c4d0c62c1240e08a90546186bf320600ab6a039a; GEMINI_SKILLS.lock.json records
+  each file's SHA-256 (docs/agent-skills.md). Upstream ships no NOTICE file.
+  gemini-api-cli/MIZAN_NOTE.md is MIZAN's own file.
+
 nlp/artifacts/
   The sense-disambiguation models and their sense inventories. Apache License
   2.0, as each manifest.json declares (LICENSES/Apache-2.0.txt). They were

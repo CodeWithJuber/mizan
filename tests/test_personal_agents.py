@@ -3,6 +3,9 @@ skill_write, persona in Lisan, sandboxed host tools, and the blocks that became
 settings (docs/personal-agents.md)."""
 
 import asyncio
+import json
+import logging
+import secrets
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -624,6 +627,275 @@ def test_compatible_calls_are_priced_by_their_openrouter_id(monkeypatch):
     )
     assert provider._priced("grok-9") == "x-ai/grok-9"
     assert provider._priced("x-ai/grok-9") == "x-ai/grok-9"
+
+
+# ── Google (Gemini) ──────────────────────────────────────────────────────
+
+GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
+OTHER_KEYS = ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "XAI_API_KEY")
+OTHER_KEYS += ("META_API_KEY", "MODEL_API_KEY", "DEFAULT_MODEL", "LLM_PROVIDER")
+
+
+def gemini_fixture_key() -> str:
+    # Made at run time, so no key-shaped value is ever written in the repository.
+    return "gemini-fixture-" + secrets.token_hex(12)
+
+
+def gemini_listing(request=None):
+    # Model ids are neutral placeholders; the list's shape follows OpenAI's.
+    ids = ("embedding-fixture", "gemini-fixture-older", "gemini-fixture-newer")
+    return httpx.Response(
+        200,
+        json={
+            "object": "list",
+            "data": [{"id": f"models/{i}", "object": "model", "owned_by": "google"} for i in ids],
+        },
+    )
+
+
+def gemini_provider(respond, key):
+    import providers
+
+    provider = providers.OpenAICompatibleProvider(
+        api_key=key, base_url=GEMINI_BASE, provider_name="gemini", price_prefix="google"
+    )
+    original = provider._client
+    provider._client = original.with_options(
+        http_client=httpx.Client(transport=httpx.MockTransport(respond), trust_env=False)
+    )
+    original.close()
+    return provider
+
+
+async def test_gemini_is_openai_compatible_with_a_live_model_list(monkeypatch):
+    import providers
+
+    for name in OTHER_KEYS:
+        monkeypatch.delenv(name, raising=False)
+    key = gemini_fixture_key()
+    monkeypatch.setenv("GEMINI_API_KEY", key)
+    monkeypatch.setattr(providers, "_LIVE_MODELS", {})
+    monkeypatch.setattr(providers, "_OPENROUTER_CATALOG", {})
+    built = {}
+
+    class Compatible:
+        def __init__(self, **kwargs):
+            built.update(kwargs)
+            self.provider_name = kwargs["provider_name"]
+
+    monkeypatch.setattr(providers, "OpenAICompatibleProvider", Compatible)
+    assert providers.create_provider().provider_name == "gemini"  # detected from the key
+    assert built["base_url"] == GEMINI_BASE and built["price_prefix"] == "google"
+    assert built["api_key"] == key
+    assert providers.create_provider(model="gemini-fixture-newer").provider_name == "gemini"
+    monkeypatch.setenv("XAI_API_KEY", "xai-fixture")
+    assert providers.create_provider().provider_name == "xai"  # earlier in the auto order
+    assert providers.create_provider(model="gemini-fixture-newer").provider_name == "gemini"
+    monkeypatch.delenv("XAI_API_KEY")
+
+    calls = []
+
+    def answer(request):
+        calls.append((str(request.url), request.headers["authorization"]))
+        return gemini_listing()
+
+    models = await providers.fetch_compatible_models(
+        "gemini", transport=httpx.MockTransport(answer)
+    )
+    # Google's "models/" prefix is dropped: a "/" would send the id to OpenRouter.
+    assert [m["id"] for m in models] == [
+        "embedding-fixture",
+        "gemini-fixture-older",
+        "gemini-fixture-newer",
+    ]
+    assert calls == [(f"{GEMINI_BASE}/models", f"Bearer {key}")]
+    # The list mixes chat with other models: no default is guessed from it alone.
+    assert providers.get_default_model("gemini") == ""
+    providers._OPENROUTER_CATALOG.update(
+        {
+            "google/embedding-fixture": {"tools": False, "created": 30},
+            "google/gemini-fixture-older": {"tools": True, "created": 10},
+            "google/gemini-fixture-newer": {"tools": True, "created": 20},
+        }
+    )
+    assert providers.get_default_model("gemini") == "gemini-fixture-newer"
+    status = {item["name"]: item for item in providers.get_provider_status()["providers"]}
+    assert status["gemini"]["display"] == "Google (Gemini)" and status["gemini"]["configured"]
+    assert status["gemini"]["models_live"] and status["gemini"]["base_url"] == GEMINI_BASE
+    assert status["gemini"]["default_model"] == "gemini-fixture-newer"
+    monkeypatch.setenv("DEFAULT_MODEL", "gemini-fixture-older")
+    assert providers.get_default_model("gemini") == "gemini-fixture-older"
+    # xAI keeps its own rule: the first model it lists.
+    providers._LIVE_MODELS["xai"] = (0.0, [{"id": "grok-fixture"}])
+    monkeypatch.delenv("DEFAULT_MODEL")
+    assert providers.get_default_model("xai") == "grok-fixture"
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_gemini_call_is_openai_chat_with_lowered_effort_and_images(
+    monkeypatch, tmp_path, streaming
+):
+    import providers
+
+    monkeypatch.setenv("MIZAN_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(providers, "_OPENROUTER_CATALOG", {})
+    key = gemini_fixture_key()
+    seen = []
+
+    def respond(request):
+        seen.append(
+            (str(request.url), request.headers["authorization"], json.loads(request.content))
+        )
+        shared = {"id": "fixture", "created": 1, "model": "gemini-fixture-newer"}
+        usage = {"prompt_tokens": 12, "completion_tokens": 3}
+        if streaming:
+            chunk = {
+                **shared,
+                "object": "chat.completion.chunk",
+                "choices": [{"index": 0, "delta": {"content": "Salaam."}, "finish_reason": "stop"}],
+                "usage": usage,
+            }
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n",
+            )
+        message = {"role": "assistant", "content": "Salaam."}
+        return httpx.Response(
+            200,
+            json={
+                **shared,
+                "object": "chat.completion",
+                "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+                "usage": usage,
+            },
+        )
+
+    provider = gemini_provider(respond, key)
+    image = {
+        "type": "image",
+        "source": {"type": "base64", "media_type": "image/png", "data": "AA=="},
+    }
+    messages = [{"role": "user", "content": [image, {"type": "text", "text": "What is this?"}]}]
+    lowered = providers.REASONING_EFFORT.set("low")
+    try:
+        if streaming:
+            with provider.stream(
+                "gemini-fixture-newer", 1024, "system", messages, temperature=0.5
+            ) as stream:
+                text = "".join(stream.text_stream)
+        else:
+            reply = provider.create(
+                "gemini-fixture-newer", 1024, "system", messages, temperature=0.5
+            )
+            text = reply.content[0].text
+    finally:
+        providers.REASONING_EFFORT.reset(lowered)
+        provider._client.close()
+    assert text == "Salaam."
+    url, authorization, body = seen[0]
+    assert url == f"{GEMINI_BASE}/chat/completions" and authorization == f"Bearer {key}"
+    assert body["model"] == "gemini-fixture-newer" and body["max_tokens"] <= 1024
+    # Google's own field, never OpenRouter's extension; temperature as for other providers.
+    assert body["reasoning_effort"] == "low" and "reasoning" not in body
+    assert body["temperature"] == 0.5
+    assert any(part.get("type") == "image_url" for part in body["messages"][-1]["content"])
+
+
+def test_gemini_images_follow_openrouters_entry_for_the_priced_id(monkeypatch, tmp_path):
+    import providers
+
+    monkeypatch.setenv("MIZAN_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        providers, "_OPENROUTER_CATALOG", {"google/gemini-fixture-text": {"images": False}}
+    )
+    seen = []
+
+    def respond(request):
+        seen.append(json.loads(request.content))
+        message = {"role": "assistant", "content": "ok"}
+        return httpx.Response(
+            200,
+            json={
+                "id": "f",
+                "created": 1,
+                "model": "gemini-fixture-text",
+                "object": "chat.completion",
+                "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+            },
+        )
+
+    provider = gemini_provider(respond, gemini_fixture_key())
+    image = {
+        "type": "image",
+        "source": {"type": "base64", "media_type": "image/png", "data": "AA=="},
+    }
+    try:
+        provider.create("gemini-fixture-text", 64, "s", [{"role": "user", "content": [image]}])
+    finally:
+        provider._client.close()
+    content = json.dumps(seen[0]["messages"])
+    assert "image_url" not in content and "cannot read images" in content
+    assert "reasoning_effort" not in seen[0]  # sent only to lower a model's thinking
+
+
+def test_a_gemini_call_with_no_model_says_what_to_do():
+    import providers
+
+    provider = providers.OpenAICompatibleProvider(
+        api_key=gemini_fixture_key(),
+        base_url=GEMINI_BASE,
+        provider_name="gemini",
+        price_prefix="google",
+    )
+    messages = [{"role": "user", "content": "hi"}]
+    with pytest.raises(ValueError, match="No gemini model is chosen"):
+        provider.create("", 16, "s", messages)
+    with pytest.raises(ValueError, match="DEFAULT_MODEL"):
+        provider.stream(" ", 16, "s", messages)
+
+
+def test_the_gemini_key_never_reaches_a_settings_response_or_a_log(api, monkeypatch, caplog):
+    import providers
+
+    for name in OTHER_KEYS:
+        monkeypatch.delenv(name, raising=False)
+    key = gemini_fixture_key()
+    monkeypatch.setenv("GEMINI_API_KEY", key)
+    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:9")  # refused at once
+    monkeypatch.setattr(providers, "_LIVE_MODELS", {})
+    monkeypatch.setattr(api.main, "get_provider_status", providers.get_provider_status)
+    state = {"fail": True}
+    real = providers.fetch_compatible_models
+
+    def respond(request):
+        if state["fail"]:
+            return httpx.Response(401, json={"error": {"message": "API key not valid"}})
+        return gemini_listing()
+
+    async def fetch(provider, *, transport=None):
+        return await real(provider, transport=httpx.MockTransport(respond))
+
+    monkeypatch.setattr(providers, "fetch_compatible_models", fetch)
+    monkeypatch.setattr(api.main, "fetch_compatible_models", fetch)
+    caplog.set_level(logging.DEBUG)
+    responses = [api.client.get("/api/settings", headers=api.admin)]  # health fails: logged
+    state["fail"] = False
+    for path in (
+        "/api/settings",
+        "/api/settings/runtime",
+        "/api/providers",
+        "/api/providers/gemini/models",
+        "/api/providers/gemini/health",
+    ):
+        responses.append(api.client.get(path, headers=api.admin))
+    for response in responses:
+        assert response.status_code == 200, (str(response.request.url), response.text)
+        assert key not in response.text
+    gemini = {p["name"]: p for p in responses[1].json()["providers"]}["gemini"]
+    assert gemini["key_set"] and gemini["healthy"]
+    assert "gemini models unavailable: HTTPStatusError" in caplog.text
+    assert key not in caplog.text
 
 
 # ── Approvals in every chat: SSE and WebSocket ───────────────────────────

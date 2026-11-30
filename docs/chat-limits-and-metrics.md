@@ -24,8 +24,14 @@ prompt caching (`MIZAN_ANTHROPIC_PROMPT_CACHE`, default on) and, on the current
 Opus/Sonnet/Fable models, server-side refusal fallbacks
 (`MIZAN_ANTHROPIC_FALLBACKS`, default on). Thinking blocks are sent back
 unchanged inside one tool loop. A refusal ends the run with the
-`model_refused` code. Agent telemetry and recalled memory travel with the
-request context so the system prompt stays cacheable.
+`model_refused` code. The reasoning sandwich (`MIZAN_EFFORT_SANDWICH`,
+[harness.md](harness.md)) raises one call's effort one step, for the first
+call of a loop (planning) and the call after the PreCompletion checklist
+(verification); every per-call level, the low-effort retry's too, is clamped
+to what the model supports (the same per-model rules as `MIZAN_CHAT_EFFORT`),
+so an older model never receives a level it rejects. Agent telemetry and
+recalled memory travel with the request context so the system prompt stays
+cacheable.
 
 For the two explicitly supported OpenRouter Nemotron 3.5 Super VL IDs, Mizan
 requests at most 1,024 reasoning tokens and at most a quarter of the output
@@ -141,6 +147,9 @@ A conversation is not limited by the model's context window:
 - **Steps.** A run may use `MIZAN_CHAT_MAX_STEPS` (default 100) tool rounds,
   independent of the Nafs level (which still decides *which* tools exist).
   At the limit the model writes a progress report instead of the run failing.
+  Before that it is told, once each at 50%, 75% and 90% of the steps or of the
+  run's time (`MIZAN_CHAT_RUN_SECONDS`), how many steps and minutes are left
+  (`MIZAN_BUDGET_WARNINGS`, [harness.md](harness.md)).
 - **Continuations.** A length-limited answer continues up to
   `MIZAN_CHAT_MAX_CONTINUATIONS` (default 20) times; it stops early if a
   continuation repeats earlier text.
@@ -149,8 +158,11 @@ A conversation is not limited by the model's context window:
   told to split large inputs.
 - **One long run.** Claude runs use server-side compaction
   (`MIZAN_ANTHROPIC_COMPACTION`); other providers replace older tool results
-  with excerpts once a run passes ~60% of the window. Tool results are capped
-  at `MIZAN_CHAT_TOOL_RESULT_CHARS` with valid JSON.
+  with excerpts once a run passes ~60% of the window. Each excerpt names a
+  `ref`, and the read-only `read_result` tool (found by discovery, never
+  pinned) returns the whole result or a slice of it (`MIZAN_RESULT_OFFLOAD`,
+  [harness.md](harness.md)). Tool results are capped at
+  `MIZAN_CHAT_TOOL_RESULT_CHARS` with valid JSON.
 - **History in the UI.** `GET /api/chat/{session_id}?limit=50&before=<id>`
   pages older messages; the chat view offers "Load earlier messages".
 - **Small models.** A provider that serves a fixed window declares it (the
@@ -253,6 +265,7 @@ Generation temperature uses the explicit agent `temperature` or
 | `MIZAN_TOOL_CALLS_PER_MINUTE` | 120 | Calls of one tool by one agent per minute (Izn). |
 | `MIZAN_DEFAULT_PERMISSION_MODE` | `auto` | The permission mode of a chat that sends none. |
 | `MIZAN_ALWAYS_ASK_TOOLS` | empty | Tools that ask a person in every mode. |
+| `MIZAN_PRECOMPLETION`, `MIZAN_EDIT_LOOP`, `MIZAN_BUDGET_WARNINGS`, `MIZAN_EFFORT_SANDWICH`, `MIZAN_BUILD_VERIFY`, `MIZAN_LOCAL_CONTEXT`, `MIZAN_EDIT_DIAGNOSTICS`, `MIZAN_RESULT_OFFLOAD` | `on` | The agent loop's harness nudges: notes for the model, never limits ([harness.md](harness.md)). |
 
 Each agent's own `settings` ([personal-agents.md](personal-agents.md)) win over the
 server's values for that agent's runs: `temperature` (other providers only: Claude

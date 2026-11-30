@@ -4,7 +4,7 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-375 routes in 70 areas.
+379 routes in 70 areas.
 
 Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [yaqin](#yaqin)
 
@@ -88,12 +88,15 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 
 | Method | Path | Who | What it does |
 |---|---|---|---|
-| GET | `/api/automation/jobs` | admin | List all scheduled jobs |
-| POST | `/api/automation/jobs` | admin | Create a new scheduled job |
-| DELETE | `/api/automation/jobs/{job_id}` | admin | Remove a scheduled job |
-| GET | `/api/automation/webhooks` | admin | List all webhook triggers |
-| POST | `/api/automation/webhooks` | admin | Create a new webhook trigger |
-| POST | `/api/automation/webhooks/{webhook_id}/trigger` | admin | Handle an incoming webhook trigger |
+| GET | `/api/automation/jobs` | admin | Your scheduled jobs (administrators: everyone's), each with its owner |
+| POST | `/api/automation/jobs` | admin | Create a scheduled job; it runs as you, and what needs you is held for you |
+| DELETE | `/api/automation/jobs/{job_id}` | admin | Remove one of your scheduled jobs |
+| PATCH | `/api/automation/jobs/{job_id}` | admin | Change or pause one of your jobs. An administrator saving a job that has no owner (made before jobs had owners) becomes its owner. |
+| GET | `/api/automation/webhooks` | admin | Your webhook triggers (administrators: everyone's); secrets are masked |
+| POST | `/api/automation/webhooks` | admin | Create a webhook trigger that runs as you. With a secret (yours, or `signed: true` for a new one) it is called at /api/public/webhooks/{id} and accepts only calls signed with it; the secret is in this answer only. |
+| DELETE | `/api/automation/webhooks/{webhook_id}` | admin | Remove one of your webhooks |
+| PATCH | `/api/automation/webhooks/{webhook_id}` | admin | Change or pause one of your webhooks. An administrator saving one that has no owner becomes its owner. |
+| POST | `/api/automation/webhooks/{webhook_id}/trigger` | admin | Run one of your webhooks now, as its owner (a signed one still needs its signature) |
 
 ## azm
 
@@ -487,6 +490,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | GET | `/api/public/reliability` | public | MIZAN's published AGI-test results (aggregates only) and its signed Sakk roots. |
 | GET | `/api/public/reliability/{run_id}` | public | Public reliability run |
 | GET | `/api/public/sakk` | public | MIZAN's receipt-signing public key and its recent signed daily roots. |
+| POST | `/api/public/webhooks/{webhook_id}` | public | A webhook call from outside (GitHub, a CI, a form): accepted only when the raw body is signed with the webhook's secret (`X-Mizan-Signature` or GitHub's `X-Hub-Signature-256`, `sha256=<hex HMAC-SHA256>`); runs as its owner, after the answer. |
 | GET | `/api/public/whatsapp` | public | Meta's webhook subscription check (hub.mode, hub.verify_token, hub.challenge). |
 | POST | `/api/public/whatsapp` | public | Meta's webhook: accepted only when signed with the app secret. |
 

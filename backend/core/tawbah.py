@@ -18,6 +18,7 @@ Errors are not failures — they are opportunities for Tazkiyah (purification).
 import hashlib
 import json
 import logging
+import posixpath
 import re
 import time
 from dataclasses import dataclass, field
@@ -33,6 +34,11 @@ logger = logging.getLogger("mizan.tawbah")
 # stops that path with a diagnosis instead of a fourth try.
 
 THRASH_K = 3
+# The same file edited this many times in one run (and every multiple of it) gets a note to
+# step back: ForgeKit's per-file LoopDetection threshold. Successful edits only; a note,
+# never a block (MIZAN_EDIT_LOOP).
+EDIT_LOOP_K = 4
+EDIT_TOOLS = frozenset({"workspace_edit", "workspace_write"})
 
 _NORMALISE: tuple[tuple[re.Pattern[str], str], ...] = (
     (
@@ -110,8 +116,16 @@ def failure_signature(tool_name: str, result: Any) -> str | None:
     return hashlib.sha256(key.encode("utf-8", "replace")).hexdigest()[:16]
 
 
+def edit_path(path: Any) -> str:
+    """A project path as one key however it is spelt (``./a``, ``a//b``, ``/a``)."""
+    value = str(path or "").replace("\\", "/").strip().lstrip("/")
+    value = posixpath.normpath(value) if value else ""
+    return "" if value in {"", "."} else value
+
+
 class TawbahLoop:
-    """One run's failed tool calls, counted by signature, and its repeated calls.
+    """One run's failed tool calls, counted by signature, its edits, counted by file,
+    and its repeated calls.
 
     Repeats (ported from the Harness Engineering reference harness, R18: cheap caps
     instead of elaborate stuck detection): the same batch of tool calls with the same
@@ -121,10 +135,12 @@ class TawbahLoop:
     WARN_REPEATS = 3
     HALT_REPEATS = 8
 
-    def __init__(self, k: int = THRASH_K):
+    def __init__(self, k: int = THRASH_K, edit_k: int = EDIT_LOOP_K):
         self.k = k
+        self.edit_k = edit_k
         self.counts: dict[str, int] = {}
         self.diagnoses: list[dict] = []
+        self.edits: dict[str, int] = {}
         self._last_batch = ""
         self._batch_count = 0
 
@@ -150,6 +166,30 @@ class TawbahLoop:
             "it will not change the result: try something different, or finish and tell "
             "the person what you found.",
         }
+
+    def observe_edit(self, tool_name: str, params: Any, result: Any) -> str | None:
+        """The note for the ``edit_k``-th (2·``edit_k``-th, …) successful edit of one file."""
+        from agents.execution_contract import tool_result_failed
+
+        if tool_name not in EDIT_TOOLS or tool_result_failed(result):
+            return None
+        named = result.get("path") if isinstance(result, dict) else None
+        path = edit_path(named or (params.get("path") if isinstance(params, dict) else None))
+        if not path:
+            return None
+        count = self.edits[path] = self.edits.get(path, 0) + 1
+        if count % self.edit_k:
+            return None
+        return (
+            f"You have edited {path} {count} times in this run. Consider reconsidering your "
+            "approach: re-read the error and the request, and change approach rather than "
+            "make another small variation."
+        )
+
+    @staticmethod
+    def edit_note(result: Any, note: str) -> dict:
+        base = result if isinstance(result, dict) else {"result": result}
+        return {**base, "edit_loop": note}
 
     def observe(self, tool_name: str, result: Any) -> dict | None:
         """The diagnosis when this failure is the k-th (or a later) identical one."""

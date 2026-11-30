@@ -15630,6 +15630,45 @@
     "x-mizan-access": "public"
    }
   },
+  "/api/public/webhooks/{webhook_id}": {
+   "post": {
+    "summary": "Public Webhook",
+    "description": "A webhook call from outside (GitHub, a CI, a form): accepted only when the raw\nbody is signed with the webhook's secret (`X-Mizan-Signature` or GitHub's\n`X-Hub-Signature-256`, `sha256=<hex HMAC-SHA256>`); runs as its owner, after the answer.",
+    "operationId": "public_webhook_api_public_webhooks__webhook_id__post",
+    "parameters": [
+     {
+      "name": "webhook_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Webhook Id"
+      }
+     }
+    ],
+    "responses": {
+     "202": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "public"
+   }
+  },
   "/api/public/reliability": {
    "get": {
     "summary": "Public Reliability",
@@ -16159,7 +16198,7 @@
   "/api/automation/jobs": {
    "get": {
     "summary": "List Jobs",
-    "description": "List all scheduled jobs",
+    "description": "Your scheduled jobs (administrators: everyone's), each with its owner",
     "operationId": "list_jobs_api_automation_jobs_get",
     "parameters": [
      {
@@ -16227,7 +16266,7 @@
    },
    "post": {
     "summary": "Create Job",
-    "description": "Create a new scheduled job",
+    "description": "Create a scheduled job; it runs as you, and what needs you is held for you",
     "operationId": "create_job_api_automation_jobs_post",
     "parameters": [
      {
@@ -16305,9 +16344,96 @@
    }
   },
   "/api/automation/jobs/{job_id}": {
+   "patch": {
+    "summary": "Update Job",
+    "description": "Change or pause one of your jobs. An administrator saving a job that has no\nowner (made before jobs had owners) becomes its owner.",
+    "operationId": "update_job_api_automation_jobs__job_id__patch",
+    "parameters": [
+     {
+      "name": "job_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/JobUpdateRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
    "delete": {
     "summary": "Delete Job",
-    "description": "Remove a scheduled job",
+    "description": "Remove one of your scheduled jobs",
     "operationId": "delete_job_api_automation_jobs__job_id__delete",
     "parameters": [
      {
@@ -16386,7 +16512,7 @@
   "/api/automation/webhooks": {
    "get": {
     "summary": "List Webhooks",
-    "description": "List all webhook triggers",
+    "description": "Your webhook triggers (administrators: everyone's); secrets are masked",
     "operationId": "list_webhooks_api_automation_webhooks_get",
     "parameters": [
      {
@@ -16454,7 +16580,7 @@
    },
    "post": {
     "summary": "Create Webhook",
-    "description": "Create a new webhook trigger",
+    "description": "Create a webhook trigger that runs as you. With a secret (yours, or\n`signed: true` for a new one) it is called at /api/public/webhooks/{id} and\naccepts only calls signed with it; the secret is in this answer only.",
     "operationId": "create_webhook_api_automation_webhooks_post",
     "parameters": [
      {
@@ -16531,10 +16657,176 @@
     ]
    }
   },
+  "/api/automation/webhooks/{webhook_id}": {
+   "patch": {
+    "summary": "Update Webhook",
+    "description": "Change or pause one of your webhooks. An administrator saving one that has\nno owner becomes its owner.",
+    "operationId": "update_webhook_api_automation_webhooks__webhook_id__patch",
+    "parameters": [
+     {
+      "name": "webhook_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Webhook Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/WebhookUpdateRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "delete": {
+    "summary": "Delete Webhook",
+    "description": "Remove one of your webhooks",
+    "operationId": "delete_webhook_api_automation_webhooks__webhook_id__delete",
+    "parameters": [
+     {
+      "name": "webhook_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Webhook Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/automation/webhooks/{webhook_id}/trigger": {
    "post": {
     "summary": "Trigger Webhook",
-    "description": "Handle an incoming webhook trigger",
+    "description": "Run one of your webhooks now, as its owner (a signed one still needs its signature)",
     "operationId": "trigger_webhook_api_automation_webhooks__webhook_id__trigger_post",
     "parameters": [
      {
@@ -16544,6 +16836,38 @@
       "schema": {
        "type": "string",
        "title": "Webhook Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
       }
      }
     ],
@@ -29362,6 +29686,73 @@
     ],
     "title": "IntegrationCreate"
    },
+   "JobUpdateRequest": {
+    "properties": {
+     "name": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 200,
+        "minLength": 1
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "cron": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 100,
+        "minLength": 1
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Cron"
+     },
+     "task": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 10000,
+        "minLength": 1
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Task"
+     },
+     "agent_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Agent Id"
+     },
+     "enabled": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Enabled"
+     }
+    },
+    "type": "object",
+    "title": "JobUpdateRequest"
+   },
    "KnowledgeIngest": {
     "properties": {
      "source": {
@@ -32879,13 +33270,20 @@
      "secret": {
       "anyOf": [
        {
-        "type": "string"
+        "type": "string",
+        "maxLength": 256,
+        "minLength": 16
        },
        {
         "type": "null"
        }
       ],
       "title": "Secret"
+     },
+     "signed": {
+      "type": "boolean",
+      "title": "Signed",
+      "default": false
      }
     },
     "type": "object",
@@ -32894,6 +33292,60 @@
      "task_template"
     ],
     "title": "WebhookCreateRequest"
+   },
+   "WebhookUpdateRequest": {
+    "properties": {
+     "name": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 200,
+        "minLength": 1
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "task_template": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 10000,
+        "minLength": 1
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Task Template"
+     },
+     "agent_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Agent Id"
+     },
+     "enabled": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Enabled"
+     }
+    },
+    "type": "object",
+    "title": "WebhookUpdateRequest"
    },
    "WorkspaceCreate": {
     "properties": {

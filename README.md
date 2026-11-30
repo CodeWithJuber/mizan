@@ -124,7 +124,7 @@ Then open `http://localhost:3100` for the web app. The API is on `http://localho
 - **Agentic coding** ([docs/agentic-coding.md](docs/agentic-coding.md), [docs/coding-workspaces.md](docs/coding-workspaces.md)): project tools, sandboxed server sessions with previews and a terminal, and an in-browser IDE.
 - **Shahid** ([docs/shahid.md](docs/shahid.md)): a sandboxed browser on the user's own sites. Every step is a receipt; submissions need approval.
 - **Connectors** ([docs/connectors.md](docs/connectors.md)): MCP servers with pinned tool descriptions.
-- **Agent Skills** ([docs/agent-skills.md](docs/agent-skills.md)): `SKILL.md` skills.
+- **Agent Skills** ([docs/agent-skills.md](docs/agent-skills.md)): `SKILL.md` skills, with Google's Gemini skills bundled at a pinned commit.
 - **Hugging Face** ([docs/huggingface.md](docs/huggingface.md)): read on the server, never from the sandbox.
 
 **Channels and senses**
@@ -158,7 +158,7 @@ This section separates what the repository demonstrates from what it does not.
 | Human approval | Allow/deny/always in the live chat; held actions for unattended runs, decided once against a SHA-256 fingerprint | [`backend/security/approvals.py`](backend/security/approvals.py), `/api/chat/approvals/{id}`, `/api/chat/held/{id}` | In-process futures: run one uvicorn worker |
 | Memory | SQLite memory (Dhikr), Daftar ledger, FSRS strength, Masalik pathways, knowledge graph; Chroma when `MIZAN_VECTOR_URL` is set | [`backend/memory/`](backend/memory) | Local and per-user; vector recall is optional |
 | Evaluation | Imtihan suite with base-vs-MIZAN arms, rule scorers, Wilson intervals, faculty profile, human panel | [`backend/imtihan/`](backend/imtihan), [`tests/test_imtihan.py`](tests/test_imtihan.py) | The human baseline exists only once panel members answer |
-| Providers | Anthropic, OpenAI, OpenRouter, Ollama, the local Ruh model | [`backend/providers.py`](backend/providers.py), [`backend/providers_ruh.py`](backend/providers_ruh.py) | Tests do not prove live calls to every provider |
+| Providers | Anthropic, OpenAI, OpenRouter, xAI, Meta, Google (Gemini), Ollama, the local Ruh model | [`backend/providers.py`](backend/providers.py), [`backend/providers_ruh.py`](backend/providers_ruh.py) | Tests do not prove live calls to every provider |
 | mizan.nlp | 48 per-lemma scikit-learn classifiers, 5.4 MB artifact with a validated manifest | [`nlp/`](nlp), [`nlp/artifacts/default/manifest.json`](nlp/artifacts/default/manifest.json), [`tests/test_nlp.py`](tests/test_nlp.py) | Accuracy 0.8150, macro-F1 0.6380 on a whole-surah holdout (n=627); off unless `MIZAN_NLP_NATIVE_WSD=1` |
 
 ### Test and build proof
@@ -273,6 +273,7 @@ Set one provider in `.env` ([`backend/providers.py`](backend/providers.py) is au
 | Anthropic | `ANTHROPIC_API_KEY` | Used directly only when the key starts with `sk-ant-`; otherwise Claude models route through OpenRouter |
 | OpenAI | `OPENAI_API_KEY` | OpenAI-compatible adapter |
 | OpenRouter | `OPENROUTER_API_KEY` | OpenAI-compatible endpoint |
+| xAI, Meta, Google (Gemini) | `XAI_API_KEY`, `META_API_KEY`, `GEMINI_API_KEY` | OpenAI-compatible endpoints, models listed live ([docs/personal-agents.md](docs/personal-agents.md)) |
 | Ollama | `OLLAMA_URL` | Local or operator-hosted server |
 
 **Inkling 2 Mini on your own machine.** Thinking Machines'
@@ -471,7 +472,7 @@ In SQLite and files under `$MIZAN_DATA_DIR`, per user where it concerns them. Ma
 | Truth and learning | [sidq](docs/sidq.md), [isnad](docs/isnad.md), [ahl-dhikr](docs/ahl-dhikr.md), [nazm](docs/nazm.md), [automatic learning](docs/automatic-learning.md), [talaqqi](docs/talaqqi.md), [teacher calls](docs/teacher-calls.md), [talim](docs/talim.md) |
 | Quran, hadith, Arabic | [fihris](docs/fihris.md), [sarf](docs/sarf.md), [nlp](docs/nlp.md) |
 | Safety and data | [amanah](docs/amanah.md), [hudud](docs/hudud.md), [sakk](docs/sakk.md), [iqtisad](docs/iqtisad.md), [daftar](docs/daftar.md), [mahw](docs/mahw.md), [consent](docs/consent.md) |
-| Work and channels | [agentic coding](docs/agentic-coding.md), [coding workspaces](docs/coding-workspaces.md), [shahid](docs/shahid.md), [connectors](docs/connectors.md), [agent skills](docs/agent-skills.md), [huggingface](docs/huggingface.md), [bab](docs/bab.md), [muraqabah](docs/muraqabah.md), [sama](docs/sama.md), [basar](docs/basar.md) |
+| Work and channels | [agentic coding](docs/agentic-coding.md), [coding workspaces](docs/coding-workspaces.md), [shahid](docs/shahid.md), [connectors](docs/connectors.md), [agent skills](docs/agent-skills.md), [huggingface](docs/huggingface.md), [bab](docs/bab.md), [muraqabah](docs/muraqabah.md), [automation](docs/automation.md), [sama](docs/sama.md), [basar](docs/basar.md) |
 | Evaluation | [imtihan](docs/imtihan.md), [debug mode](docs/debug-mode.md), [chat limits and metrics](docs/chat-limits-and-metrics.md) |
 | Operating | [runbook](docs/runbook.md), [deployment](docs/deployment.md), [runner setup](docs/runner-setup.md), [admin settings](docs/admin-settings.md), [API reference](docs/api-reference.md), [API testing](docs/api-testing.md) |
 | Own models | [Ruh training](docs/TRAINING.md), [own architecture integration](docs/OWN_ARCHITECTURE_INTEGRATION.md), [Bayan release](docs/BAYAN_RELEASE.md) |

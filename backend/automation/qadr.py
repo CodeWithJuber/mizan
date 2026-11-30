@@ -5,6 +5,11 @@ Qadr Scheduler (قَدَر — Predestination)
 "Indeed, all things We created with predestination (Qadr)" — Quran 54:49
 
 Cron-like task scheduler that executes through the full agent pipeline.
+
+Every job runs for its owner, the person who made it, through that person's
+own gates (the executor binds them); a job with no owner never runs. Jobs are
+kept in :class:`automation.store.AutomationStore` once :meth:`QadrScheduler.load`
+has given the scheduler a store, so they outlive a restart.
 """
 
 import asyncio
@@ -13,9 +18,26 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Optional, cast
+from typing import TYPE_CHECKING, Optional, cast
+
+if TYPE_CHECKING:
+    from automation.store import AutomationStore
 
 logger = logging.getLogger("mizan.qadr")
+
+NO_OWNER_NOTE = (
+    "Switched off: this job was made before jobs had owners, so MIZAN does not know whom "
+    "it runs for. An administrator who saves it again becomes its owner."
+)
+
+
+def valid_cron(cron: str) -> bool:
+    """Whether ``cron`` is a cron expression croniter can schedule."""
+    try:
+        from croniter import croniter
+    except ImportError:
+        return bool(cron.strip())
+    return bool(croniter.is_valid(cron))
 
 
 @dataclass
@@ -27,7 +49,9 @@ class ScheduledJob:
     cron: str = ""  # Cron expression (e.g., "0 9 * * *")
     task: str = ""  # Task description for agent
     agent_id: str | None = None
+    owner_id: str | None = None  # whom it runs for; None only for rows older than owners
     enabled: bool = True
+    note: str | None = None  # why it is switched off, when MIZAN switched it off
     last_run: str | None = None
     next_run: str | None = None
     run_count: int = 0
@@ -40,17 +64,27 @@ class ScheduledJob:
             "cron": self.cron,
             "task": self.task,
             "agent_id": self.agent_id,
+            "owner_id": self.owner_id,
             "enabled": self.enabled,
+            "note": self.note,
             "last_run": self.last_run,
             "next_run": self.next_run,
             "run_count": self.run_count,
+            "created_at": self.created_at,
         }
+
+    def row(self) -> dict:
+        """What the store keeps (``next_run`` is computed again at load)."""
+        data = self.to_dict()
+        data.pop("next_run")
+        return data
 
 
 class QadrScheduler:
     """
     Cron-like task scheduler.
-    Jobs execute through the full MIZAN agent pipeline.
+    Jobs execute through the full MIZAN agent pipeline, each as its owner:
+    the executor is called as ``executor(task, agent_id, owner_id)``.
     """
 
     def __init__(self):
@@ -58,47 +92,105 @@ class QadrScheduler:
         self._running = False
         self._task: asyncio.Task | None = None
         self._executor: Callable | None = None
+        self.store: AutomationStore | None = None
 
     def set_executor(self, executor: Callable):
         """Set the function to execute scheduled tasks"""
         self._executor = executor
 
+    def load(self, store: "AutomationStore") -> int:
+        """Keep jobs in ``store`` from now on, and take back the ones it holds.
+        A job without an owner comes back switched off, with a note."""
+        self.store = store
+        loaded = 0
+        for row in store.jobs():
+            job = ScheduledJob(
+                id=row["id"],
+                name=row["name"],
+                cron=row["cron"],
+                task=row["task"],
+                agent_id=row.get("agent_id"),
+                owner_id=row.get("owner_id") or None,
+                enabled=bool(row["enabled"]),
+                note=row.get("note"),
+                last_run=row.get("last_run"),
+                run_count=int(row.get("run_count") or 0),
+                created_at=row["created_at"],
+            )
+            if job.owner_id is None and (job.enabled or job.note != NO_OWNER_NOTE):
+                job.enabled, job.note = False, NO_OWNER_NOTE
+                logger.warning(
+                    "[QADR] Job %s (%s) has no owner: loaded switched off", job.id, job.name
+                )
+                self._persist(job)
+            job.next_run = self._next_run_time(job.cron) if job.enabled else None
+            self.jobs[job.id] = job
+            loaded += 1
+        if loaded:
+            logger.info(f"[QADR] {loaded} scheduled jobs loaded")
+        return loaded
+
+    def _persist(self, job: ScheduledJob) -> None:
+        if self.store is not None:
+            self.store.save_job(job.row())
+
+    def get_job(self, job_id: str) -> ScheduledJob | None:
+        return self.jobs.get(job_id)
+
     async def add_job(
-        self, name: str, cron: str, task: str, agent_id: str | None = None
+        self, name: str, cron: str, task: str, agent_id: str | None = None, *, owner_id: str
     ) -> ScheduledJob:
-        """Add a new scheduled job"""
+        """Add a new scheduled job, run for ``owner_id``"""
+        if not owner_id:
+            raise ValueError("A scheduled job needs an owner")
         job = ScheduledJob(
             name=name,
             cron=cron,
             task=task,
             agent_id=agent_id,
+            owner_id=owner_id,
         )
 
         # Calculate next run
         job.next_run = self._next_run_time(cron)
 
         self.jobs[job.id] = job
+        self._persist(job)
         logger.info(f"[QADR] Job added: {name} ({cron}) -> next: {job.next_run}")
+        return job
+
+    async def update_job(self, job_id: str, **changes) -> ScheduledJob | None:
+        """Change a job's name, cron, task, agent, owner or enabled state."""
+        job = self.jobs.get(job_id)
+        if not job:
+            return None
+        for name in ("name", "cron", "task", "agent_id", "owner_id", "enabled"):
+            if name in changes and changes[name] is not None:
+                setattr(job, name, changes[name])
+        if job.owner_id is None:
+            job.enabled = False  # never runs for no one
+        elif job.note == NO_OWNER_NOTE:
+            job.note = None
+        job.next_run = self._next_run_time(job.cron) if job.enabled else None
+        self._persist(job)
         return job
 
     async def remove_job(self, job_id: str) -> bool:
         """Remove a scheduled job"""
         if job_id in self.jobs:
             del self.jobs[job_id]
+            if self.store is not None:
+                self.store.delete_job(job_id)
             return True
         return False
 
     async def set_job_enabled(self, job_id: str, enabled: bool) -> bool:
         """Enable or pause a scheduled job"""
-        job = self.jobs.get(job_id)
-        if not job:
+        job = await self.update_job(job_id, enabled=enabled)
+        if job is None:
             return False
-        job.enabled = enabled
-        if enabled:
-            # Recalculate next run when re-enabling
-            job.next_run = self._next_run_time(job.cron)
-        logger.info(f"[QADR] Job {'enabled' if enabled else 'paused'}: {job.name}")
-        return True
+        logger.info(f"[QADR] Job {'enabled' if job.enabled else 'paused'}: {job.name}")
+        return job.enabled == enabled
 
     async def start(self):
         """Start the scheduler loop"""
@@ -115,30 +207,39 @@ class QadrScheduler:
             self._task.cancel()
         logger.info("[QADR] Scheduler stopped")
 
+    def pending(self) -> list[ScheduledJob]:
+        """Jobs that will run: switched on, scheduled and owned."""
+        return [job for job in self.jobs.values() if job.enabled and job.next_run and job.owner_id]
+
+    async def run_due(self, now: datetime | None = None) -> tuple[int, list[str]]:
+        """Run every pending job whose time has come, each as its owner.
+        Returns how many ran and the errors met."""
+        now = now or datetime.now(UTC)
+        executed = 0
+        errors: list[str] = []
+        for job in self.pending():
+            if now < datetime.fromisoformat(cast(str, job.next_run)):
+                continue
+            logger.info(f"[QADR] Executing job: {job.name}")
+            if self._executor:
+                try:
+                    await self._executor(job.task, job.agent_id, job.owner_id)
+                except Exception as e:
+                    message = f"Job {job.name} failed: {e}"
+                    logger.error(f"[QADR] {message}")
+                    errors.append(message)
+            executed += 1
+            job.last_run = now.isoformat()
+            job.run_count += 1
+            job.next_run = self._next_run_time(job.cron)
+            self._persist(job)
+        return executed, errors
+
     async def _scheduler_loop(self):
         """Main scheduler loop — checks every 60 seconds"""
         while self._running:
             try:
-                now = datetime.now(UTC)
-
-                for job in list(self.jobs.values()):
-                    if not job.enabled or not job.next_run:
-                        continue
-
-                    next_run = datetime.fromisoformat(job.next_run)
-                    if now >= next_run:
-                        # Execute the job
-                        logger.info(f"[QADR] Executing job: {job.name}")
-                        if self._executor:
-                            try:
-                                await self._executor(job.task, job.agent_id)
-                            except Exception as e:
-                                logger.error(f"[QADR] Job {job.name} failed: {e}")
-
-                        job.last_run = now.isoformat()
-                        job.run_count += 1
-                        job.next_run = self._next_run_time(job.cron)
-
+                await self.run_due(datetime.now(UTC))
             except asyncio.CancelledError:
                 break
             except Exception as e:
@@ -293,32 +394,9 @@ class HeartbeatScheduler:
         pending_count = 0
 
         if self._scheduler:
-            for job in list(self._scheduler.jobs.values()):
-                if not job.enabled:
-                    continue
-                if not job.next_run:
-                    continue
-
-                pending_count += 1
-                next_run = datetime.fromisoformat(job.next_run)
-
-                if now >= next_run:
-                    # Job is due — execute it
-                    logger.info(f"[HEARTBEAT] Executing due job: {job.name}")
-                    if self._scheduler._executor:
-                        try:
-                            await self._scheduler._executor(job.task, job.agent_id)
-                            due_executed += 1
-                        except Exception as exc:
-                            msg = f"Job {job.name} failed: {exc}"
-                            logger.error(f"[HEARTBEAT] {msg}")
-                            errors.append(msg)
-                    else:
-                        due_executed += 1  # counted but no executor
-
-                    job.last_run = now.isoformat()
-                    job.run_count += 1
-                    job.next_run = self._scheduler._next_run_time(job.cron)
+            # The scheduler runs due jobs itself, each as its owner (never ownerless).
+            pending_count = len(self._scheduler.pending())
+            due_executed, errors = await self._scheduler.run_due(now)
 
         entry = HeartbeatEntry(
             timestamp=now.isoformat(),

@@ -78,6 +78,15 @@ function describeCron(cron: string): string {
   return "Custom schedule";
 }
 
+/** The full address to give another service for a webhook's route. */
+function webhookUrl(path: string): string {
+  try {
+    return new URL(path, window.location.origin).toString();
+  } catch {
+    return path;
+  }
+}
+
 const CRON_PRESETS = [
   { label: "Every day", cron: "0 9 * * *" },
   { label: "Every week", cron: "0 9 * * 1" },
@@ -103,7 +112,14 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
     name: "",
     task_template: "",
     agent_id: "",
+    signed: true,
   });
+  // A new webhook's secret, shown this once: the server masks it from then on.
+  const [createdSecret, setCreatedSecret] = useState<{
+    name: string;
+    url: string;
+    secret: string;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [cronIsCustom, setCronIsCustom] = useState(false);
@@ -221,11 +237,19 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
 
   const addWebhookHandler = async () => {
     try {
-      await api.post("/automation/webhooks", newWebhook);
+      const made = await api.post("/automation/webhooks", newWebhook);
       addToast({ type: "success", title: "Webhook created" });
       addTerminalLine?.(`Webhook created: ${newWebhook.name}`, "gold");
+      if (typeof made.secret === "string" && made.secret) {
+        setCreatedSecret({
+          name: String(made.name ?? newWebhook.name),
+          url: webhookUrl(String(made.path ?? "")),
+          secret: made.secret,
+        });
+      }
       setShowAddWebhook(false);
-      setNewWebhook({ name: "", task_template: "", agent_id: "" });
+      setActiveTab("webhooks");
+      setNewWebhook({ name: "", task_template: "", agent_id: "", signed: true });
       loadWebhooks();
     } catch (e) {
       addToast({
@@ -236,9 +260,9 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
     }
   };
 
-  const copyWebhookUrl = async (path: string) => {
+  const copyText = async (text: string) => {
     try {
-      await navigator.clipboard.writeText(path);
+      await navigator.clipboard.writeText(text);
       addToast({ type: "success", title: "Copied" });
     } catch {
       addToast({ type: "error", title: "Could not copy to the clipboard" });
@@ -388,6 +412,9 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
                 <div className="detail-panel font-mono text-xs text-muted-foreground wrap-break-word">
                   Task: {job.task}
                 </div>
+                {job.note && (
+                  <div className="text-2xs text-muted-foreground mt-1">{job.note}</div>
+                )}
               </div>
             ))}
           </>
@@ -395,6 +422,42 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
 
         {!loadError && activeTab === "webhooks" && (
           <>
+            {createdSecret && (
+              <div className="detail-panel mb-3" aria-live="polite">
+                <div className="text-sm font-semibold text-foreground">
+                  Signing secret for {createdSecret.name}
+                </div>
+                <div className="text-2xs text-muted-foreground mt-1">
+                  This is the only time MIZAN shows it. Give it to the service
+                  that calls this webhook: each call must carry an HMAC-SHA256
+                  of its body in X-Mizan-Signature (GitHub's
+                  X-Hub-Signature-256 works too).
+                </div>
+                <code className="block font-mono text-xs text-foreground break-all mt-2">
+                  {createdSecret.secret}
+                </code>
+                <div className="flex gap-2 flex-wrap mt-2">
+                  <button
+                    className="btn-secondary btn-sm min-h-[44px]"
+                    onClick={() => copyText(createdSecret.secret)}
+                  >
+                    Copy secret
+                  </button>
+                  <button
+                    className="btn-secondary btn-sm min-h-[44px]"
+                    onClick={() => copyText(createdSecret.url)}
+                  >
+                    Copy URL
+                  </button>
+                  <button
+                    className="btn-ghost btn-sm min-h-[44px]"
+                    onClick={() => setCreatedSecret(null)}
+                  >
+                    I saved it
+                  </button>
+                </div>
+              </div>
+            )}
             {webhooks.length === 0 && (
               <div className="empty-state">
                 <div className="empty-arabic">خطاف</div>
@@ -406,52 +469,64 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
             )}
             {webhooks.map((wh) => (
               <div key={wh.id} className="memory-item">
-                <div className="flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-full bg-blue-500/15 border border-blue-500/30 flex items-center justify-center text-sm shrink-0">
-                    🔗
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="text-sm font-semibold text-foreground truncate">
-                      {wh.name}
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
+                  <div className="flex items-center gap-3 flex-1 min-w-0">
+                    <div className="w-8 h-8 rounded-full bg-blue-500/15 border border-blue-500/30 flex items-center justify-center text-sm shrink-0">
+                      🔗
                     </div>
-                    <div className="text-2xs font-mono text-blue-500 dark:text-blue-400 break-all">
-                      {wh.path}
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm font-semibold text-foreground truncate">
+                        {wh.name}
+                      </div>
+                      <div className="text-2xs font-mono text-blue-500 dark:text-blue-400 break-all">
+                        {wh.path}
+                      </div>
+                      <div className="text-2xs text-muted-foreground">
+                        {wh.signed
+                          ? "Signed: each call must carry its secret's signature"
+                          : "Not signed: runs only with an administrator's sign-in"}
+                      </div>
+                      {wh.note && (
+                        <div className="text-2xs text-muted-foreground">{wh.note}</div>
+                      )}
                     </div>
                   </div>
-                  <div className="text-2xs font-mono text-muted-foreground/80 shrink-0">
-                    Triggered: {wh.trigger_count}x
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <div className="text-2xs font-mono text-muted-foreground/80 shrink-0">
+                      Triggered: {wh.trigger_count}x
+                    </div>
+                    <button
+                      className="btn-secondary btn-sm min-h-[44px] shrink-0"
+                      onClick={() => copyText(webhookUrl(wh.path))}
+                    >
+                      Copy URL
+                    </button>
+                    <button
+                      className="btn-sm min-h-[44px] shrink-0 px-3 rounded-lg text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors"
+                      onClick={async () => {
+                        if (!(await confirmDialog({ title: `Delete webhook "${wh.name}"?`, destructive: true })))
+                          return;
+                        try {
+                          await api.del(`/automation/webhooks/${wh.id}`);
+                          setWebhooks((prev) =>
+                            prev.filter((w) => w.id !== wh.id),
+                          );
+                          addToast({
+                            type: "success",
+                            title: "Webhook deleted",
+                          });
+                        } catch {
+                          addToast({
+                            type: "error",
+                            title: "Delete failed",
+                            description: "Could not delete the webhook.",
+                          });
+                        }
+                      }}
+                    >
+                      Delete
+                    </button>
                   </div>
-                  <button
-                    className="btn-secondary btn-sm min-h-[44px] shrink-0"
-                    onClick={() => copyWebhookUrl(wh.path)}
-                  >
-                    Copy URL
-                  </button>
-                  <button
-                    className="btn-sm min-h-[44px] shrink-0 px-3 rounded-lg text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors"
-                    onClick={async () => {
-                      if (!(await confirmDialog({ title: `Delete webhook "${wh.name}"?`, destructive: true })))
-                        return;
-                      try {
-                        await api.del(`/automation/webhooks/${wh.id}`);
-                        setWebhooks((prev) =>
-                          prev.filter((w) => w.id !== wh.id),
-                        );
-                        addToast({
-                          type: "success",
-                          title: "Webhook deleted",
-                        });
-                      } catch {
-                        addToast({
-                          type: "error",
-                          title: "Delete failed",
-                          description: "Could not delete the webhook.",
-                        });
-                      }
-                    }}
-                  >
-                    Delete
-                  </button>
                 </div>
               </div>
             ))}
@@ -733,6 +808,29 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
                   }
                 />
               )}
+            </div>
+
+            <div className="form-group">
+              <label
+                className="text-sm text-foreground flex items-center gap-2 min-h-[44px]"
+                htmlFor="webhook-signed"
+              >
+                <input
+                  id="webhook-signed"
+                  type="checkbox"
+                  className="size-5"
+                  checked={newWebhook.signed}
+                  onChange={(e) =>
+                    setNewWebhook({ ...newWebhook, signed: e.target.checked })
+                  }
+                />
+                Sign calls with a secret (recommended)
+              </label>
+              <div className="text-2xs text-muted-foreground/80 mt-1">
+                {newWebhook.signed
+                  ? "MIZAN makes a secret and shows it once. Other services (GitHub, a CI) can then call the webhook without signing in."
+                  : "Without a secret the webhook runs only for a caller with an administrator's sign-in."}
+              </div>
             </div>
 
             <div className="modal-footer">

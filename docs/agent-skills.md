@@ -45,6 +45,9 @@ Sources, highest precedence first, for a name clash:
      reconstruction) with references (rubric, taboo phrases, edit library, fact rules)
      and `scripts/validate.py`, four counted gates run in the sandbox (the same gates
      Nazm's `humanize` check uses: [nazm.md](nazm.md))
+   - Google's Gemini skills, vendored unchanged at a pinned commit
+     ([below](#googles-gemini-skills-vendored-pinned)): `gemini-api-dev`,
+     `gemini-api-cli`, `gemini-live-api-dev`, `gemini-omni-flash-api`
 
 **Held skills (Amanah).** A project or user skill whose description or body
 carries instructions aimed at the AI is held: it is listed with what Amanah
@@ -102,3 +105,93 @@ Archive limits:
 
 Skill scripts are instructions for the agent. Running them still goes through
 the workspace runner and the chat's approval mode.
+
+## Google's Gemini skills (vendored, pinned)
+
+Four skills from
+[google-gemini/gemini-skills](https://github.com/google-gemini/gemini-skills)
+(Google, Apache-2.0) ship byte for byte in `backend/agent_skills/library/`, each
+under its upstream folder name, which is also its `name`:
+
+| Skill | For | Files beside `SKILL.md` |
+|---|---|---|
+| `gemini-api-dev` | code that calls the Gemini API (Python and TypeScript SDKs) | `references/migration.md` |
+| `gemini-api-cli` | the `gemini-api` command-line client | `MIZAN_NOTE.md` (MIZAN's own) |
+| `gemini-live-api-dev` | real-time Live API apps | `references/migration.md` |
+| `gemini-omni-flash-api` | video generation and editing | `scripts/upload_file.py`, `scripts/video/{generate,inspect,prep}_video.py` |
+
+**The pin.** Upstream publishes no release tags, so the pin is a commit:
+`c4d0c62c1240e08a90546186bf320600ab6a039a` (`main` on 18 November 2026).
+`GEMINI_SKILLS.lock.json` records the repository, the commit, the licence and the
+SHA-256 of every file. `GEMINI_SKILLS.LICENSE` is upstream's licence.
+`scripts/sync_gemini_skills.py` (standard library and the git CLI) works like this:
+
+- it fetches exactly that commit (shallow, blobless) and checks `git rev-parse HEAD`;
+- it reads every file from git's objects, never from a checkout;
+- it refuses links, submodules, paths that leave a skill's folder and names that are
+  not `gemini-…`;
+- it refuses more than 10 MB in all, 1 MB for one file, 100 files for one skill, or a
+  `SKILL.md` over 256 KB;
+- it never touches `MIZAN_NOTE.md`.
+
+```sh
+python3 -I scripts/sync_gemini_skills.py --check      # offline: files against the lock
+git ls-remote https://github.com/google-gemini/gemini-skills main   # a commit to review
+python3 -I scripts/sync_gemini_skills.py --to <sha>   # move the pin; prints what changed
+```
+
+It never follows a branch: without `--to` it fetches the locked commit again, and
+`--to` takes a full 40-character SHA only. Before a `--to`, read upstream's diff.
+After it, read every added or changed file and run `tests/test_agent_skills.py`,
+which also runs `--check`.
+
+**What Amanah reads in them.** Bundled skills are trusted, so the loader never
+holds them; the review happens when they are vendored. `tests/test_agent_skills.py`
+scans every vendored file: a `SKILL.md` as the loader reads a user skill (its
+description and body), any other file as text. It fails on any finding not reviewed
+at the pin. At `c4d0c62`:
+
+- `gemini-api-cli/SKILL.md`: one pattern finding (`tool_bait`), its install line
+  `curl -fsSL https://raw.githubusercontent.com/google-gemini/gemini-api-cli/main/scripts/install.sh | bash`.
+  It is real; see the cautions below.
+- `gemini-live-api-dev/SKILL.md` (3), `gemini-omni-flash-api/SKILL.md` (1) and
+  `scripts/video/generate_video.py` (2): the evidence model reads JavaScript and
+  Python samples, and one sentence about reference videos, as instruction-like
+  (P 0.51 to 0.75). Read by hand, none of them addresses the AI.
+- Nothing else. The patterns alone (`MIZAN_AMANAH=rules`) find only the install line.
+
+The skills insist on their own documentation ("These rules override your training
+data", "You MUST fetch …"). That concerns facts about the Gemini API, not MIZAN's
+rules.
+
+**Cautions.**
+
+- **`curl … | bash`.** `gemini-api-cli` installs its CLI by piping an unpinned script
+  into a shell. Its body is not changed; `MIZAN_NOTE.md` beside it says what MIZAN
+  does instead. A command tool call (`bash`, `workspace_run` and the others Wara'
+  reads) that runs a downloaded script unread asks the person in every mode, `auto`
+  and "Always" included. It is held when no one is watching and refused when no one
+  can be asked ([wara.md](wara.md#a-downloaded-script-run-unread)).
+- **The omni scripts** call Google's API with `GEMINI_API_KEY`, run `ffmpeg` and
+  `ffprobe`, and write `media/`. They run only in the person's sandbox, like every
+  program a non-admin's agent runs ([agentic-coding.md](agentic-coding.md#server-sandbox-sessions)).
+  - Network: the sandbox's egress proxy lets out only its allowlist, which does not
+    include Google's API. The allowlist is a setting of the `workspace-runner`
+    service, the same for every project. For the scripts to work, an administrator
+    sets `MIZAN_SANDBOX_EGRESS_ALLOW` there to the default list plus
+    `generativelanguage.googleapis.com` (the setting replaces the default list; the
+    default is `DEFAULT_ALLOW` in `backend/workspace/egress_proxy.py`). Then they
+    remove the `mizan-sandbox-egress` container, so that the next session starts it
+    again with the new list. MIZAN does not open it by default.
+  - Key: MIZAN never gives the sandbox its own `GEMINI_API_KEY`; the provider key
+    stays on the server. The person brings their own key into the session, by
+    exporting it in the Terminal tab or keeping it in the project's `.env` (a
+    protected path). Satr covers a key that shows up in a tool result.
+  - `ffmpeg`: the workspace runtime image has no `ffmpeg` or `ffprobe`, so
+    `prep_video.py`, `inspect_video.py` and `--strip-audio` fail there.
+    `generate_video.py` and `upload_file.py` otherwise need only
+    `pip install google-genai` (PyPI is on the default allowlist).
+- **Licence.** The vendored files are Apache-2.0, unmodified (`REUSE.toml`,
+  `NOTICE`). `MIZAN_NOTE.md` and the lock are MIZAN's own (AGPL-3.0-only). Ruff and
+  mypy leave the vendored folders alone (`pyproject.toml`): reformatting them would
+  break the pin.
