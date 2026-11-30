@@ -282,6 +282,34 @@ each counts against the chat's message limit. In Slack, a person's words sent wh
 their own turn works in that thread join it the same way, and `stop` ends it
 ([bab](bab.md#slack)).
 
+## A long run keeps a flat window (Siyaq)
+
+A run that appended every step to the model's window would drag its whole history
+through every model call. Siyaq (`agents/siyaq.py`) keeps it flat for every provider:
+
+- **Results by id.** A tool result longer than 4,000 characters is kept whole for the
+  run (up to 400,000); the window holds its id (`r1`, `r2`, …), its size and its first
+  1,500 characters, and the `run_result` tool (offered only once a run has kept one, a
+  read that never asks) reads the rest in parts of up to 8,000. Outside text stays
+  fenced as data (Amanah) when read back. In the coding hand-off nothing is kept by id:
+  the agent reads project files whole and writes them back byte for byte.
+- **Checkpoints.** Every `MIZAN_COMPACT_EVERY` tool turns (10; `0` turns it off), once
+  the turns since the last checkpoint hold more than about 6,000 tokens, the turns before
+  the last two are replaced by a summary added to the request: a ledger of every step
+  (tool, arguments, done or failed, result id; the latest 60, with a count of the
+  earlier) written by MIZAN, and notes on what was found written by the cheapest ready
+  model (Lisan task `recap`, Wazn) and fenced as data, since they come from outside
+  text. With no model, or when outside text in the run tried to instruct (Amanah), the
+  ledger stands alone. History before the run and the request are never changed, every
+  `tool_use` stays next to its `tool_result`, and words the person sent during the run
+  (steering) are carried over word for word.
+- **Resume.** See [oversight](oversight.md#katib-every-step-of-a-run-replayed-and-judged):
+  a run continued from an interrupted one repeats no finished call.
+
+Measured on one 50-step run of ~3,400-character results (`tests/test_siyaq.py`), the
+window at step 50 is 13,817 estimated tokens without checkpoints and 3,406 with them,
+and it never passes about 6,000.
+
 ## A chat and its project
 
 A chat is bound to at most one project (`chat_sessions.workspace_id`).

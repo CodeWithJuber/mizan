@@ -1048,6 +1048,9 @@ class StreamChatMessage(ChatMessage):
     # Either gives the request to the model with the project's tools (Tadbir).
     plan_approved: bool = False
     fix: CodingFix | None = None
+    # A button, never words: continue this person's interrupted run (Katib) without
+    # repeating a tool call it finished (agents/siyaq.py, docs/agentic-coding.md).
+    continue_run: str | None = Field(None, pattern=r"^[0-9a-f]{32}$")
 
     @model_validator(mode="after")
     def _coding_button(self) -> "StreamChatMessage":
@@ -2755,6 +2758,14 @@ async def _chat_turn(
     agent = (
         await chat_agent_for(user, active_agents[agent_id]) if agent_id in active_agents else None
     )
+    resume = None
+    if req.continue_run:
+        # Checked before the request is claimed: a refusal leaves the chat free.
+        from security import katib
+
+        resume = await asyncio.to_thread(katib.resumable, user.user_id, req.continue_run)
+        if resume is None or resume["session"] != req.session_id:
+            raise HTTPException(404, "No interrupted run of yours to continue in this chat")
     # Decoding and re-encoding is CPU work; keep it off the event loop.
     attached = await asyncio.to_thread(_prepare_images, user.user_id, req.images)
     request_id, message_id = str(req.request_id), str(uuid.uuid4())
@@ -2829,6 +2840,7 @@ async def _chat_turn(
 
     if req.fix and not workspace_id:
         raise HTTPException(422, "Fix with MIZAN needs the chat's project")
+
     if req.workspace_id and req.workspace_id != stored_workspace:
         # Sending with a project binds the chat to it, so later messages keep it.
         await memory.bind_session_workspace(user.user_id, req.session_id, req.workspace_id)
@@ -3113,6 +3125,7 @@ async def _chat_turn(
                         elapsed_ms=lease.public()["elapsed_ms"],
                     )
 
+                from agents import siyaq
                 from agents.events import bind_event_sink
                 from security.approvals import bind_approvals
                 from security.approvals import chat_context as approvals_for_chat
@@ -3159,6 +3172,8 @@ async def _chat_turn(
                             )
                         # The person's message this run answers ('Azm's decisions name it).
                         context["message_id"] = user_message_id
+                        if resume is not None:
+                            context["resume"] = resume
                         await phase_cb("queued")
                         from agents import steering
 
@@ -3172,6 +3187,7 @@ async def _chat_turn(
                             steering.bind(user.user_id, req.session_id),
                             # AG-UI: what this run holds becomes its interrupts.
                             agui.collect() if agui is not None else nullcontext(),
+                            siyaq.bind_resume(resume),
                         ):
                             result = await agent.execute(
                                 task_content,

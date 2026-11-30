@@ -169,6 +169,8 @@ export interface SendOptions {
   fix?: { source: "preview" | "server" | "terminal"; error: string };
   /** The mode for this message only (the buttons need one that may change files). */
   permissionMode?: PermissionMode;
+  /** "Continue the run": an interrupted run of this chat, its finished calls not repeated. */
+  continueRun?: string;
 }
 
 export interface ChatActions {
@@ -1573,6 +1575,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             ...(workspaceId ? { workspace_id: workspaceId } : {}),
             ...(options.planApproved ? { plan_approved: true } : {}),
             ...(options.fix ? { fix: options.fix } : {}),
+            ...(options.continueRun ? { continue_run: options.continueRun } : {}),
             ...(override ? { model_override: override } : {}),
             ...(imagePayload.length ? { images: imagePayload } : {}),
           }),

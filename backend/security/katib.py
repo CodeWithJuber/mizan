@@ -8,6 +8,12 @@ Sakk receipt), every model call (model and usage, never the prompt text), and th
 answer. Steps are append-only and hash-chained (each step's SHA-256 covers the one
 before), so a changed or removed step shows when the chain is checked.
 
+The record is written as the run goes (the run's row first, as ``running``, then its
+steps in order), so a run cut off by a crash keeps every step it took: a ``running`` row
+no live run of this process owns reads as ``interrupted``, and ``resumable`` gives the
+tool calls it completed, so a run continued from the record never repeats one
+(``docs/oversight.md``).
+
 A person marks a run of theirs ``sound`` or ``flawed`` with a note. A flawed run is an
 Islah correction signal and stays listed as a candidate for an Ibrah regression task. Administrators may judge a sample of runs only of people who chose
 ``review: on`` (``MIZAN_REVIEW_RATE``, off by default); a scorecard counts verdicts
@@ -120,6 +126,25 @@ def _bounded(value: Any) -> Any:
     return {"cut": True, "text": text[:FIELD_CHARS]}
 
 
+def _params_digest(params: Any) -> str:
+    from security.approvals import params_digest
+
+    return str(params_digest(params if isinstance(params, dict) else {"value": params}))
+
+
+def _ok(result: Any) -> bool:
+    from agents.execution_contract import tool_result_failed
+
+    return not tool_result_failed(result)
+
+
+def _status(row: Any) -> str | None:
+    """A run's status as a person reads it: ``running`` only while this process runs it;
+    a running row no live run owns was cut off (a crash or restart): ``interrupted``."""
+    status = row["status"]
+    return "interrupted" if status == "running" and row["id"] not in _live else status
+
+
 def _words(text: Any) -> str:
     """A person's or the answer's words, with secrets covered (Satr), cut to size."""
     from security.satr import cover_text
@@ -132,7 +157,7 @@ def _hash(prev: str, kind: str, at: float, data: str) -> str:
 
 
 def _step(handle: dict, kind: str, data: dict) -> None:
-    """Chain one step onto the run in memory: no disk work while the run works."""
+    """Chain one step onto the run in memory; ``_hand_over`` sends it to the writer."""
     if len(handle["steps"]) >= MAX_STEPS:
         return
     body = _dumps(data)
@@ -142,45 +167,62 @@ def _step(handle: dict, kind: str, data: dict) -> None:
     handle["head"] = digest
 
 
-# One writer thread keeps the records: a run hands its steps over when it ends and goes
-# on at once, so the event loop never waits on the disk.
+# One writer thread keeps the records, in the order the steps were taken, so the event
+# loop never waits on the disk; a run hands over its new steps as it goes.
 _jobs: queue.Queue[dict] = queue.Queue()
 _writer: threading.Thread | None = None
+_live: set[str] = set()  # runs of this process still working
 
 
-def _write(handle: dict) -> None:
-    with _lock, _connect(handle["owner"]) as conn:
-        conn.execute(
-            "INSERT INTO runs (id, session, agent, request, started, ended, status, head, "
-            "steps, sampled) VALUES (?,?,?,?,?,?,?,?,?,?)",
-            (handle["id"], handle["session"], handle["agent"], handle["request"],
-             handle["started"], handle["ended"], handle["status"], handle["head"],
-             len(handle["steps"]), int(handle["sampled"])),
-        )  # fmt: skip
+def _write(job: dict) -> None:
+    with _lock, _connect(job["owner"]) as conn:
+        if job["first"]:
+            conn.execute(
+                "INSERT OR IGNORE INTO runs (id, session, agent, request, started, ended, "
+                "status, head, steps, sampled) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (job["id"], job["session"], job["agent"], job["request"], job["started"],
+                 None, "running", GENESIS, 0, int(job["sampled"])),
+            )  # fmt: skip
         conn.executemany(
-            "INSERT INTO steps VALUES (?,?,?,?,?,?,?)",
-            [(handle["id"], *step) for step in handle["steps"]],
+            "INSERT OR IGNORE INTO steps VALUES (?,?,?,?,?,?,?)",
+            [(job["id"], *step) for step in job["steps"]],
+        )
+        conn.execute(
+            "UPDATE runs SET head = ?, steps = ?, ended = ?, status = ? WHERE id = ?",
+            (job["head"], job["count"], job["ended"], job["status"] or "running", job["id"]),
         )
 
 
 def _drain() -> None:
     while True:
-        handle = _jobs.get()
+        job = _jobs.get()
         try:
-            _write(handle)
-        except Exception:  # noqa: BLE001 - one record lost, never the writer
+            _write(job)
+        except Exception:  # noqa: BLE001 - one part of a record lost, never the writer
             logger.warning("[KATIB] run record not written", exc_info=True)
         finally:
             _jobs.task_done()
 
 
 def _hand_over(handle: dict) -> None:
+    """Send the steps taken since the last hand-over (and how the run stands) to the
+    writer; the first hand-over also writes the run's row."""
     global _writer
     with _lock:
         if _writer is None or not _writer.is_alive():
             _writer = threading.Thread(target=_drain, name="katib-writer", daemon=True)
             _writer.start()
-    _jobs.put(handle)
+        sent = handle.get("sent", 0)
+        steps = handle["steps"][sent:]
+        handle["sent"] = sent + len(steps)
+        job = {
+            "owner": handle["owner"], "id": handle["id"], "first": sent == 0,
+            "session": handle["session"], "agent": handle["agent"],
+            "request": handle["request"], "started": handle["started"],
+            "sampled": handle["sampled"], "steps": steps, "head": handle["head"],
+            "count": handle["sent"], "ended": handle["ended"], "status": handle["status"],
+        }  # fmt: skip
+    _jobs.put(job)
 
 
 def flush(timeout: float = 30.0) -> bool:
@@ -218,6 +260,8 @@ def recording(owner: str, session: str, agent: str, request: str) -> Iterator[di
             "steps": [],
         }
         _step(handle, "request", {"text": words})
+        _live.add(handle["id"])
+        _hand_over(handle)  # the run exists on disk from its first step
     except Exception:  # noqa: BLE001 - a record that cannot be kept never stops a run
         logger.warning("[KATIB] run not recorded", exc_info=True)
         yield None
@@ -227,6 +271,7 @@ def recording(owner: str, session: str, agent: str, request: str) -> Iterator[di
         yield handle
     finally:
         _run.reset(token)
+        _live.discard(handle["id"])
 
 
 def tool(name: str, params: Any, result: Any, receipt: dict | None) -> None:
@@ -243,8 +288,12 @@ def tool(name: str, params: Any, result: Any, receipt: dict | None) -> None:
                 "input": _bounded(params),
                 "result": _bounded(result),
                 "receipt": (receipt or {}).get("hash"),
+                # What makes a later identical call the same call (resumable).
+                "params_sha256": _params_digest(params),
+                "ok": _ok(result),
             },
         )
+        _hand_over(handle)  # kept on disk now, should the process stop mid-run
     except Exception:  # noqa: BLE001 - never masks the tool's own result
         logger.warning("[KATIB] tool step not recorded", exc_info=True)
 
@@ -289,7 +338,7 @@ def runs(
             "ORDER BY started DESC LIMIT ?",
             (session_, session_, verdict_, verdict_, max(1, min(200, limit))),
         ).fetchall()
-    return [dict(row) for row in rows]
+    return [{**dict(row), "status": _status(row)} for row in rows]
 
 
 def replay(owner: str, run: str) -> dict | None:
@@ -320,7 +369,36 @@ def replay(owner: str, run: str) -> dict | None:
         # The step's own place and kind win over anything its stored data says.
         shown.append({**data, "seq": step["seq"], "at": step["at"], "kind": step["kind"]})
     intact = intact and prev == found["head"] and len(steps) == found["steps"]
-    return {**dict(found), "steps": shown, "intact": intact}
+    return {**dict(found), "status": _status(found), "steps": shown, "intact": intact}
+
+
+def resumable(owner: str, run: str) -> dict | None:
+    """An interrupted run of this person to continue: its request and chat, and the
+    tool calls it completed (tool, parameters' SHA-256, recorded result), so the run that
+    continues it is told what is done and never runs one of them again. None when the
+    run is not theirs or was not interrupted."""
+    found = replay(owner, run)
+    # A record changed after it was written is not trusted to stand in for a call.
+    if found is None or found["status"] != "interrupted" or not found["intact"]:
+        return None
+    done = [
+        {
+            "tool": step.get("tool"),
+            "params_sha256": step.get("params_sha256"),
+            "input": step.get("input"),
+            "result": step.get("result"),
+        }
+        for step in found["steps"]
+        if step.get("kind") == "tool" and step.get("ok") and step.get("params_sha256")
+    ]
+    request = next((s.get("text") for s in found["steps"] if s.get("kind") == "request"), "")
+    return {
+        "run": run,
+        "session": found["session"],
+        "agent": found["agent"],
+        "request": request or found["request"],
+        "done": done,
+    }
 
 
 def judge(owner: str, run: str, verdict: str, note: str, by: str) -> dict | None:

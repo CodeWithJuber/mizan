@@ -5,6 +5,7 @@
  * (only of people who chose review: on) and a scorecard per agent.
  */
 import { useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { AskAdmin } from "../components/AskAdmin";
@@ -134,6 +135,7 @@ function Playback({ id, steps }: { id: string; steps: Step[] }) {
 
 function RunReplay({ id, owner, onJudged }: { id: string; owner?: string; onJudged: () => void }) {
   const [note, setNote] = useState("");
+  const navigate = useNavigate();
   const path = owner ? `/admin/reviews/${encodeURIComponent(owner)}/${id}` : `/runs/${id}`;
   const run = useQuery({
     queryKey: ["oversight", "run", owner ?? "me", id],
@@ -164,6 +166,11 @@ function RunReplay({ id, owner, onJudged }: { id: string; owner?: string; onJudg
         <Button size="sm" variant="outline" onClick={() => void judge("sound")}>Sound</Button>
         <Button size="sm" variant="destructive" onClick={() => void judge("flawed")}>Flawed</Button>
         {!owner && <AskAdmin kind="run" refId={id} />}
+        {!owner && run.data.status === "interrupted" && run.data.session && (
+          <Button size="sm" onClick={() => navigate(`/chat/${encodeURIComponent(run.data.session)}?continue=${id}`)}>
+            Continue in its chat
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -180,7 +187,7 @@ export function RunList({ rows, owner, onJudged }: { rows: RunRow[]; owner?: boo
             aria-expanded={open === row.id} onClick={() => setOpen(open === row.id ? null : row.id)}>
             <span className="min-w-0 flex-1 truncate">{row.request}</span>
             <span className="text-xs text-muted-foreground">
-              {row.agent} · {row.steps} steps · {seconds(row.started)}{row.verdict ? ` · ${row.verdict}` : ""}
+              {row.agent} · {row.steps} steps · {seconds(row.started)}{row.status === "interrupted" ? " · interrupted" : ""}{row.verdict ? ` · ${row.verdict}` : ""}
             </span>
           </button>
           {open === row.id && (

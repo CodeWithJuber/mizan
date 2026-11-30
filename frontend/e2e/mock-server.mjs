@@ -109,6 +109,11 @@ const sessions = new Map();
 const approvals = new Map();
 const active = new Map();
 let nextId = 1;
+// The chat of an interrupted run: its request was saved before a restart cut the run off.
+sessions.set("chat-cut", {
+  title: "Invoices", started: new Date().toISOString(),
+  messages: [{ id: nextId++, role: "user", content: "Check the three invoices", created_at: new Date().toISOString(), metadata: {} }],
+});
 
 const ANSWER = [
   "Sabr and shukr are two halves of faith.\n\n",
@@ -597,6 +602,18 @@ function replay() {
   };
 }
 
+// A run a restart cut off after one finished call (Siyaq: continue it from its record).
+function interrupted() {
+  const t = Date.now() / 1000 - 600;
+  return {
+    id: "b".repeat(32), session: "chat-cut", agent: "coder", request: "Check the three invoices", started: t, status: "interrupted", verdict: null, note: null, intact: true,
+    steps: [
+      { seq: 0, at: t, kind: "request", text: "Check the three invoices" },
+      { seq: 1, at: t + 3, kind: "tool", tool: "http_get", input: { url: "https://example.com/1" }, result: { status: 200 }, ok: true, params_sha256: "c".repeat(64) },
+    ],
+  };
+}
+
 // Standup: one run per status, a sub-agent under its caller; the admin view has no words.
 function standup(own) {
   const now = Date.now() / 1000;
@@ -662,6 +679,7 @@ const server = http.createServer(async (req, res) => {
   }
   if (path === "/api/standup" || path === "/api/admin/standup") return json(res, 200, standup(path === "/api/standup"));
   if (path === `/api/runs/${"a".repeat(32)}`) return json(res, 200, replay());
+  if (path === `/api/runs/${"b".repeat(32)}`) return json(res, 200, interrupted());
   if (path === "/api/memory/list") return json(res, 200, { results: [] });
   if (path === "/api/chat/preferences") return json(res, 200, { preferences: [...preferences.values()] });
   if (path === "/api/tadrib/lessons") return json(res, 200, { lessons: [], total: 0, limit: 20, offset: 0 });

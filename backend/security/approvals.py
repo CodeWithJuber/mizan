@@ -51,6 +51,7 @@ APPROVAL_TIMEOUT_SECONDS = 600
 READ_ONLY_TOOLS = frozenset(
     {
         "mizan_discover_tools",
+        "run_result",  # a result this run already holds (agents/siyaq.py)
         "recall_memory",
         "query_knowledge",
         "disambiguate_sense",

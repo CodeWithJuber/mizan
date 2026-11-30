@@ -104,11 +104,12 @@ top-level run of an agent is kept per person in
 - the request, every tool call (its input and result, the hash of its Sakk receipt),
   every model call (model and usage, never the prompt), and the answer or the error;
   every text is cut at 4,000 characters and has its secrets covered by Satr;
-- steps are hash-chained (each step's SHA-256 covers the one before) as the run works, in
-  memory; when the run ends, one writer thread stores the whole record in one
-  transaction, so a run never waits on the disk (a run cut off by a crash is not kept;
-  its Sakk receipts are). A changed, removed or unreadable step shows as "Record changed"
-  when the run is opened;
+- steps are hash-chained (each step's SHA-256 covers the one before) and written as the
+  run works: the run's row first (`running`), then each tool call as it finishes, by one
+  writer thread in order, so a run never waits on the disk and a run cut off by a crash
+  or restart keeps every step it took. A `running` record no live run of this server
+  owns reads as **interrupted**. A changed, removed or unreadable step shows as "Record
+  changed" when the run is opened;
 - delegated agents and sub-agents add their steps to the run that called them.
 
 Settings → Oversight → **Your recent runs** (and Agents → Standup) opens a run step by
@@ -120,6 +121,17 @@ is marked **sound** or **flawed** with a note (`GET /api/runs`, `GET /api/runs/{
 `POST /api/runs/{id}/verdict`). A flawed run is an Islah correction signal and stays
 listed (`GET /api/runs?verdict=flawed`) as a candidate for an Ibrah regression task;
 turning one into a task needs a scoring rule a person writes, so none is made by itself.
+
+**Continuing an interrupted run.** An interrupted run of yours shows **Continue in its
+chat**; the chat then offers **Continue the run**, which sends the run's request again
+with `continue_run` (a button, never words). The new run is told which tool calls
+finished. A finished call that may have changed something (any tool that is not a read)
+is answered once from the record when the new run asks for exactly it again (same tool,
+same parameters' SHA-256), so a payment or a message is never repeated; asked for a
+second time, it is a new action. Reads (a file, a page, a test run) run again, since
+what they read may have changed, and a call that failed or never finished may run again
+(`agents/siyaq.py`). Only your own interrupted run in that chat can be continued, and
+not one whose record was changed after it was written (404 otherwise).
 
 **Sampled review.** With `MIZAN_REVIEW_RATE` (0 to 1; 0, off, by default), that share of
 runs is picked when it starts, but only people who chose `review: on`
