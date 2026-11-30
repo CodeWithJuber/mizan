@@ -96,7 +96,8 @@ export function statusTone(status: Status): string {
     case "needs_review":
       return "bg-primary text-primary-foreground";
     case "failed":
-      return "bg-destructive/10 text-destructive";
+      // The tint carries the meaning; red text on a red tint is under 4.5:1 on the light page.
+      return "bg-destructive/10 text-foreground";
     case "validated":
       return "bg-success/10 text-foreground";
     default:

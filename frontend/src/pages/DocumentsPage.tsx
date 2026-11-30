@@ -42,8 +42,8 @@ function Outcome({ check }: { check: Check }) {
   return (
     <li className="flex gap-1 text-xs">
       {check.ok
-        ? <CheckIcon className="mt-px size-3.5 shrink-0 text-success" aria-hidden />
-        : <X className="mt-px size-3.5 shrink-0 text-destructive" aria-hidden />}
+        ? <CheckIcon className="size-4 shrink-0 text-success" aria-hidden />
+        : <X className="size-4 shrink-0 text-destructive" aria-hidden />}
       <span>
         <span className="font-medium">{check.ok ? "Passed" : "Failed"}</span>
         <span className="text-muted-foreground">: {check.check}</span>
@@ -87,7 +87,7 @@ function Upload({ onDone }: { onDone: (doc: Doc) => void }) {
           event.target.value = "";
         }}
       />
-      <FileUp className="size-4 text-brand" aria-hidden />
+      <FileUp className="size-4" aria-hidden />
       {sending ? "Uploading…" : "Choose an invoice: PDF, image, CSV or text, up to 20 MB"}
     </label>
   );
@@ -181,7 +181,7 @@ function Detail({ id, onGone }: { id: string; onGone: () => void }) {
       {busy(doc.status) && <p className="text-sm text-muted-foreground" aria-live="polite">MIZAN is reading this document. This page updates by itself.</p>}
       {doc.status === "failed" && (
         <div role="alert" className="space-y-2 rounded-lg border border-destructive/30 bg-destructive/8 p-3 text-sm">
-          <p className="text-destructive">{doc.error ?? "It could not be read."}</p>
+          <p className="font-medium">{doc.error ?? "It could not be read."}</p>
           <Button size="sm" variant="outline" disabled={working} onClick={() => void act("Reading it again", () => call<Doc>(`/documents/${id}/retry`, { method: "POST" }))}>
             Read it again
           </Button>

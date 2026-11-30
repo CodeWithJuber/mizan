@@ -54,8 +54,12 @@ go down (`npm run lint` checks it).
   dialog, sheet, select, tabs, tooltip, command, sidebar, …). Reuse these; do not
   hand-roll a dialog, menu or select.
 - **Buttons:** `default` (gold fill) for the one primary action of a view; `outline` for
-  secondary; `ghost` for quiet actions in toolbars and lists; `destructive` (tinted, not
-  solid red) for deleting or denying. Sizes `xs` 24px, `sm` 28px, `default` 32px, `lg`
+  secondary; `ghost` for quiet actions in toolbars and lists; `destructive` (red text and
+  a red outline on the surface, no fill) for deleting or denying. Red text on a red tint
+  fails contrast (3.98:1 light, 4.45:1 dark): new UI puts normal text on a tint. Older
+  red-on-red spots not yet changed: the `destructive` badge (`ui/badge.tsx`), connector
+  `ToneBadge`, Standup's blocked chip, run-record marks, and the error boxes in Knowledge,
+  chat messages, the agent dialog and the project workspace. Sizes `xs` 24px, `sm` 28px, `default` 32px, `lg`
   36px. States come from the component: hover, `focus-visible` ring, `disabled` at 50%.
 - **Status:** `ToneBadge`-style pills with the semantic tokens (success, warning,
   destructive, info, muted), always with a word, never colour alone.
