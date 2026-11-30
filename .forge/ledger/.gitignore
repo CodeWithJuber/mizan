@@ -1,2 +1,6 @@
 # derived read cache — rebuilt from the claim files whenever they change (forge)
 .state-cache.json
+# local index of committed Markdown (forge)
+project-memory.stamp*
+# which claims were served, and when — local use log (forge)
+.usage.jsonl

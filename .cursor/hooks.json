@@ -44,6 +44,12 @@
         "timeout": 30
       }
     ],
+    "preCompact": [
+      {
+        "command": "command -v forge >/dev/null 2>&1 || exit 0; forge hooks run cursor preCompact",
+        "timeout": 30
+      }
+    ],
     "stop": [
       {
         "command": "command -v forge >/dev/null 2>&1 || exit 0; forge hooks run cursor stop",
