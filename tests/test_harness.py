@@ -661,8 +661,10 @@ async def test_read_result_returns_the_middle_of_a_long_log_the_model_never_saw(
         if m["role"] == "user" and isinstance(m["content"], list)
         for part in m["content"]
     ]
-    excerpt = json.loads(results[0])
-    assert excerpt["compacted"] is True and excerpt["ref"] == "r1"
+    # Kept by ref the moment it arrived (Siyaq's stub names it), never excerpted again.
+    note = json.loads(results[0].split("\n", 1)[0])
+    assert note["ref"] == "r1" and "read_result" in note["more"]
+    assert "compacted" not in results[0]
     reread_text = results[-1]
     assert reread_text.startswith("<<untrusted")  # fenced as data on read
     body = json.loads(reread_text.split("\n", 1)[1].rsplit("\n", 1)[0])
@@ -688,16 +690,22 @@ def test_the_store_caps_each_result_and_the_run_and_drops_the_oldest(harness_on,
     assert len(store._entries) <= 3
 
 
-async def test_claude_runs_hold_nothing_they_compact_on_the_server(harness_on, monkeypatch):
+@pytest.mark.parametrize(("size", "kept"), [(3_000, 0), (50_000, 1)])
+async def test_claude_runs_hold_nothing_they_compact_on_the_server(
+    harness_on, monkeypatch, size, kept
+):
+    """Claude runs hold no result in case it is excerpted (the server compacts); only a
+    result too long for the window is kept, by Siyaq's ref (agents/siyaq.py)."""
     monkeypatch.setenv("MIZAN_PRECOMPLETION", "off")
     agent = make_agent([tool(1, "bash", {"command": "make"}), text("done")])
     agent.ai_client.provider_name = "anthropic"
 
     async def run_tool(name, params):
-        return {"stdout": "x" * 50_000}
+        return {"stdout": "x" * size}
 
     agent._execute_tool_safe = run_tool
     schemas = [{"name": "bash", "description": "d", "input_schema": {"type": "object"}}]
     async for _chunk in agent._agentic_loop("sys", [{"role": "user", "content": "go"}], schemas):
         pass
-    assert agent._result_store._entries == {}
+    assert len(agent._result_store._entries) == kept
+    assert not any(key.startswith("held:") for key in agent._result_store._entries)

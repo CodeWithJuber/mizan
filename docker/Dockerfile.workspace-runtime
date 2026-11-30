@@ -32,6 +32,13 @@ RUN --mount=type=secret,id=proxy_ca,target=/run/proxy-ca.pem \
     if [ -f /run/proxy-ca.pem ]; then export NODE_EXTRA_CA_CERTS=/run/proxy-ca.pem; fi; \
     npm install --global --no-fund --no-audit @codewithjuber/forgekit@1.26.0 \
     && forge --version
+# Language servers for workspace_lsp (workspace/lsp_client.py runs them by path): pyright
+# for Python, TypeScript 7's own `tsc --lsp` for TypeScript and JavaScript.
+RUN --mount=type=secret,id=proxy_ca,target=/run/proxy-ca.pem \
+    if [ -f /run/proxy-ca.pem ]; then export NODE_EXTRA_CA_CERTS=/run/proxy-ca.pem; fi; \
+    npm install --global --no-fund --no-audit pyright@1.1.414 typescript@7.0.2 \
+    && pyright --version && tsc --version
+COPY --chmod=444 backend/workspace/lsp_client.py /lsp_client.py
 COPY --chmod=444 backend/workspace/runtime.py /runtime.py
 COPY --chmod=444 backend/workspace/session_agent.py /session_agent.py
 COPY --chmod=444 backend/workspace/egress_proxy.py /egress_proxy.py

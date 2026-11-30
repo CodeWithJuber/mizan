@@ -109,7 +109,7 @@ Then open `http://localhost:3100` for the web app. The API is on `http://localho
 - **Tathabbut, Hifz, Muhasaba** ([docs/automatic-learning.md](docs/automatic-learning.md)): independent cross-checks, reuse of checked programs, and a daily re-check of unverified answers.
 
 **Safety and trust**
-- **Approvals** ([docs/agentic-coding.md](docs/agentic-coding.md)): per-chat modes `auto`, `auto_edits`, `ask` and `plan`. Unattended runs hold their actions for the owner (see the [approval lifecycle](docs/diagrams/approval.html)).
+- **Approvals** ([docs/agentic-coding.md](docs/agentic-coding.md)): per-chat modes `auto`, `auto_edits`, `ask` and `plan`, a hard floor of catastrophic commands refused in every mode, "Always" scoped to a kind of command, and per-project allow/ask/deny rules ([docs/coding-workspaces.md](docs/coding-workspaces.md#rules)). Unattended runs hold their actions for the owner (see the [approval lifecycle](docs/diagrams/approval.html)).
 - **Amanah** ([docs/amanah.md](docs/amanah.md)): prompt-injection containment, learned from licensed datasets.
 - **Hudud** ([docs/hudud.md](docs/hudud.md)): a guard on what programs MIZAN runs may write.
 - **Sakk** ([docs/sakk.md](docs/sakk.md)): hash-chained receipts and Ed25519-signed checkpoints, with a public reliability page.
@@ -134,7 +134,7 @@ Then open `http://localhost:3100` for the web app. The API is on `http://localho
 - **Basar** ([docs/basar.md](docs/basar.md)): images in chat, re-encoded without EXIF.
 
 **Evaluation**
-- **Imtihan** ([docs/imtihan.md](docs/imtihan.md)): 186 tasks sent to the base model alone and to MIZAN, scored by rule, with Wilson intervals. It includes:
+- **Imtihan** ([docs/imtihan.md](docs/imtihan.md)): 189 tasks sent to the base model alone and to MIZAN, scored by rule, with Wilson intervals. It includes:
   - agentic tasks;
   - ARC-style games;
   - a ten-faculty cognitive profile (Quwa) against a human panel.
@@ -276,6 +276,25 @@ Set one provider in `.env` ([`backend/providers.py`](backend/providers.py) is au
 | xAI, Meta, Google (Gemini) | `XAI_API_KEY`, `META_API_KEY`, `GEMINI_API_KEY` | OpenAI-compatible endpoints, models listed live ([docs/personal-agents.md](docs/personal-agents.md)) |
 | Ollama | `OLLAMA_URL` | Local or operator-hosted server |
 
+**Inkling 2 Mini on your own machine.** Thinking Machines'
+[Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (released 20 Nov
+2026, Apache 2.0 plus their [acceptable use policy](https://thinkingmachines.ai/model-acceptable-use-policy/))
+is a 26.4B-parameter looped mixture-of-experts model with 3.4B active per token and tool
+calling. Its 4-bit GGUF is about 16.6 GB; the vendor recommends 32 GB of memory or more.
+
+1. `ollama pull inkling-2-mini` (or `ollama pull hf.co/unsloth/Inkling-2-Mini-GGUF:UD-Q4_K_M`).
+2. Start Ollama with a window MIZAN can use: `OLLAMA_CONTEXT_LENGTH=32768 ollama serve`.
+   MIZAN fits each request into 32K in and 8K out for local models; the model's native 1M
+   window needs far more memory.
+3. In `.env`: `OLLAMA_URL=http://localhost:11434`, `LLM_PROVIDER=ollama`,
+   `DEFAULT_MODEL=inkling-2-mini` (an `inkling…` or `hf.co/…` model name always routes
+   to Ollama).
+
+As a local model it is in the weak tier: its project edits get the fuzzy fallback
+([docs/agentic-coding.md](docs/agentic-coding.md)). The vendor's agentic benchmark numbers
+are not measured by MIZAN; run the AGI test ([docs/imtihan.md](docs/imtihan.md)) against it
+before relying on it.
+
 Two known CLI limits with Ollama:
 
 - `mizan setup` prompts only for Anthropic and OpenRouter keys; other providers are set in `.env`.
@@ -383,6 +402,7 @@ mizan/
 │   ├── gateway/         # Bab: Telegram, email, WhatsApp, Web Push
 │   ├── workspace/       # sandbox runner client, sessions, browser (Shahid)
 │   ├── perception/      # Sama' (voice), Basar (images)
+│   ├── documents/       # invoices read into fields MIZAN checks (docs/documents.md)
 │   ├── automation/      # Muraqabah watchers, Qadr scheduler, triggers
 │   ├── connectors/      # MCP connectors
 │   ├── agent_skills/    # SKILL.md loader and bundled skills

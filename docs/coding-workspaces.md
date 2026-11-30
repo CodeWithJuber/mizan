@@ -5,11 +5,40 @@ checkpoints you can restore, actual diffs, and saved code/HTML/markdown/image
 artifacts. Files survive chat and backend restarts.
 
 **Projects.** `PATCH /api/workspaces/{id}` renames one (`{"name"}`), sets its
-goal (`{"goal"}`, see Niyyah below) and its protected paths
-(`{"protected_paths": [...]}`, below), `DELETE /api/workspaces/{id}` deletes it
+goal (`{"goal"}`, see Niyyah below), its protected paths
+(`{"protected_paths": [...]}`, below), its rules (`{"rules": [...]}`, below) and its
+GitHub repository (`{"github": {...}}`, [below](#github); `null` unlinks),
+`DELETE /api/workspaces/{id}` deletes it
 (its server session is stopped first) and `GET /api/workspaces/{id}/export.zip`
 downloads its files without `.git`.
 Delete and restore answer 409 while a chat is working in the project.
+
+<a id="rules"></a>**Rules.** A project can allow, ask or refuse a tool by rule:
+`{"rules": [{"effect": "allow" | "ask" | "deny", "tool": "<pattern>", "match": "<pattern>"}]}`
+on the PATCH, at most 100, returned as `rules` (none by default). `tool` is matched
+against the tool's name (`workspace_run`, `mcp__github__*`); `match` (default `*`)
+against each simple command a tool runs (`git push*`), also those inside `sh -c`,
+`eval`, `$(…)` and backticks, both as written and as the program past `sudo`/`env`/
+`VAR=` (so `deny rm *` also refuses `sudo rm x`); for a tool that composes its command
+(`lint_code`, `run_tests`, `git_operation`) that is the command it composes, never a
+field; else the path of a file tool (`docs/*`), else `*`. `*` also crosses `/`. They apply to every tool call in a chat
+bound to the project:
+
+- the most restrictive matching rule wins (`deny` over `ask` over `allow`), and a
+  command line is judged by each of its simple commands (`pytest -q && make deploy`
+  is allowed only if both are);
+- `deny` refuses the call in every mode, `auto` included;
+- `ask` asks a person in every mode, is held when no one is watching and refused
+  with no one to ask;
+- `allow` stands in for the permission mode: the call needs no prompt in `ask` or
+  `auto_edits` and runs in unattended runs. It never overrides plan mode, the hard
+  floor, protected paths, Amanah, Wara', a connector set to ask or a tool the admin
+  set to always ask, and outside `auto` mode it cannot vouch for a command the shell
+  computes or redirects (`git status $(touch x)` still asks);
+- no matching rule leaves the call to the permission mode.
+
+Rules live in the project's record, not in its files, so the agent cannot grant
+itself a permission by writing one. When the rules cannot be read, the call asks.
 
 **Protected paths.** A `workspace_write` or `workspace_edit` the agent makes to a
 protected path asks you in every permission mode, `auto` included and after an
@@ -150,6 +179,37 @@ verified carries `verification: {verdict, passed, checked_at}`. Records follow
 the checkpoint limit (the newest 30 trees). A verification is bound to the
 project's files, not to its installed dependencies.
 
+**Language servers in the sandbox.** The runtime image also carries pyright
+(Python) and TypeScript 7, whose own `tsc --lsp` answers for TypeScript and
+JavaScript (exact versions in `docker/Dockerfile.workspace-runtime`, which runs
+`pyright --version` and `tsc --version`), and `/lsp_client.py`
+(`backend/workspace/lsp_client.py`, standard library only). `workspace_lsp` runs
+that client by the image's paths, like ForgeKit: in the live session when one runs
+(TypeScript then reads the project's installed packages), otherwise in a one-shot
+job that copies nothing back. The client starts the server for the file's
+language over stdio, opens the one file, asks one question and prints the answer
+after a fresh random mark:
+
+| `action` | Returns |
+|---|---|
+| `diagnostics` (default) | `diagnostics`: each error or warning with its line, character, severity, message and code |
+| `definition`, `references` | `locations`: each `path` (relative to the project), line and character, for the name at `line`/`character` (1-based) |
+| `hover` | `hover`: the server's text for the name there |
+
+Only Python, TypeScript and JavaScript files inside the project are asked about
+(`backend/workspace/lsp.py`: no absolute path or traversal). The servers read the
+project's own `pyrightconfig.json`/`tsconfig.json` and run none of its code, so the
+tool is a read, never asked about. That holds although a session puts the project's
+directories first on `PATH` and its user site-packages in `PYTHONUSERBASE`: the client
+runs isolated (`python3 -I`), starts each server with the image's own `node` by path on
+its package's entry file, and gives the servers an environment whose `PATH` names no
+directory, so pyright's search for a Python interpreter (which would run in the project's
+directory) finds none; it is given the image's and the project's site-packages as
+directories instead. `tests/test_workspace_lsp.py` plants a `python3`, a `node`, a
+`json.py`, a `.pth` file and `NODE_OPTIONS` in a project and checks none runs (where the
+servers are installed). A runtime built before it answers that the runner needs
+upgrading.
+
 After rebuilding the runtime image, verify a real chart run and artifact export:
 
 ```sh
@@ -199,6 +259,17 @@ model understands image attachments or can generate images.
 
 See also `agentic-coding.md` for the agent coding tools, approvals and the in-browser preview.
 
+## Project conventions (AGENTS.md)
+
+A chat bound to a project reads the project's own instructions for coding agents: the
+first of `AGENTS.md`, `CLAUDE.md` or `GEMINI.md` at the project's root goes into the
+system prompt (at most 8 KB, as `<context-file path="…">`), to be followed where it does
+not conflict with MIZAN's own rules. A conventions file in a folder below is shown once
+a run, with the first file the agent reads under that folder (`context_notes` on the
+`workspace_read` result). Each file is read through Amanah's rules first: one holding an
+instruction aimed at overriding the AI, hidden text or an exfiltration link is not
+loaded, and the agent is told so (`backend/workspace/conventions.py`).
+
 ## Niyyah: the project's goal
 
 "Actions are judged by intentions" (Bukhari 1). A project keeps its goal: the
@@ -228,3 +299,56 @@ answer's sources row, which opens to the goal and the off-goal actions
 chart is kept per project with no words, in the person's `azm.sqlite3`; with
 no store it starts from zero for that run. The goal also heads the project's
 hand-off ([azm.md](azm.md)), which a new chat on the project starts from.
+
+<a id="github"></a>
+## GitHub pull requests
+
+A project can propose its changes to a GitHub repository as a pull request. The code is
+in `backend/workspace/github.py`; in the web app, Code → a project's menu → **GitHub…**.
+
+1. **Link** the project: `PATCH /api/workspaces/{id}` with
+   `{"github": {"repo": "owner/name", "base": "main", "via": null}}`. `via` pins a
+   credential (`token`, `connector`, `app`); none tries them in that order.
+2. **Import** the base branch: `POST /api/workspaces/{id}/github/import`. A checkpoint is
+   taken first, then the project's files are replaced by the branch's (its tarball;
+   regular files only, `.git`, links and paths outside the project left out; the
+   download is followed only to `codeload.github.com`, which gets no token). MIZAN keeps
+   the base commit and each imported file's hash in `github-base.json` beside the files.
+   Answers 409 while a chat works in the project.
+3. **Work** on the project as usual (chat, Slack thread, editor).
+4. **Propose**: ask MIZAN to open a pull request. The tool `workspace_pull_request`
+   `{title, body?, branch?}` commits the files that differ from the import (added,
+   modified, deleted; an executable keeps its mode) on the base commit with GitHub's Git
+   Data API (blobs → a tree on the base tree → a commit → branch `mizan/<title>-<6 hex>`,
+   or the `branch` given) and opens a pull request **ready for review** on the base
+   branch. The answer carries its link.
+
+**Always asked.** `workspace_pull_request` is in `approvals.ALWAYS_ASK`: a person decides
+it every time, in every permission mode, "Always" never covers it, an unattended run
+holds it, and with no one to ask it is refused. The approval card lists the files
+(`A`/`M`/`D`) and warns when `.github/workflows/` changes.
+`GET /api/workspaces/{id}/github/changes` gives the same list.
+
+**Refused before GitHub is called:** nothing changed since the import (409), more than
+300 files (413), or a changed file holding what Satr reads as a secret (422, the paths
+named), as is a title or description holding one. The files are read once, so the list approved and the files committed are the same reading; a pull request held for later approval proposes the project as it is when allowed. After a pull request merges, import again before the next one. A token GitHub refuses (revoked, expired) answers 403, never 401.
+
+**Credentials** (only on the server: the sandbox never sees a token and nothing runs
+`git push`):
+
+- **Your token**: `PUT /api/github/token {"token"}` (checked with GitHub's `/user`, then
+  sealed with the connectors key under `$MIZAN_DATA_DIR/github/`); `DELETE` removes it.
+  A fine-grained token with Contents and Pull requests read/write on the repository is
+  enough. `GET /api/github` says which credentials exist, never their values.
+- **Your GitHub connector**: the token of your connector to GitHub's own MCP server
+  (`api.githubcopilot.com`): a personal access token in its header, or an unexpired
+  OAuth token.
+- **MIZAN's GitHub App**: `MIZAN_GITHUB_APP_ID` and `MIZAN_GITHUB_APP_PRIVATE_KEY` (PEM,
+  or its base64 on one line) in System settings. Admins may use it on any repository it
+  is installed on; others only on repositories `MIZAN_GITHUB_APP_REPOS` lists
+  (`owner/name` or `owner/*`). Each use asks GitHub for an installation token for that
+  one repository with `contents` and `pull_requests` write only.
+
+Requests send `X-GitHub-Api-Version: 2026-03-10`. Each pull request is a Sakk receipt like
+any tool call, and its body ends with a line saying MIZAN opened it after its owner
+allowed it.

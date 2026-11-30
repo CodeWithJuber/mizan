@@ -52,6 +52,7 @@ in the server's memory.
 | `GET /api/agents/{id}/export` | `{"format": "mizan-agent/1", "agent": {name, type, provider, model, system_prompt, settings}}`: no keys, no memory, no record. |
 | `POST /api/agents/import` | That JSON, made again as your own agent. |
 | `GET` / `PUT /api/agents/default` | `{agent_id}`: your default agent (`null`: Khalifah). |
+| `GET /api/agents/starters` | Starter agents by kind of work, each with the body `POST /api/agents/import` takes. |
 
 ## Settings
 
@@ -64,6 +65,8 @@ the server's own setting.
 | `effort` | `low` … `max` or `null` | Claude's effort for this agent's runs, instead of `MIZAN_CHAT_EFFORT` (`providers.AGENT_EFFORT`). |
 | `max_steps` | 1–1000 or `null` | Tool rounds per answer, instead of `MIZAN_CHAT_MAX_STEPS`. |
 | `max_output_tokens` | 256–128000 or `null` | Output tokens per call, instead of `MIZAN_CHAT_MAX_OUTPUT_TOKENS`. |
+| `max_run_tokens` | 1000–100000000 or `null` | Tokens per run (one message), over every paid call the run and the runs it starts make (Iqtisad). At the cap the run takes no more steps: one tool-less turn of at most 1024 output tokens reports what was done, and the result carries `run_budget {limit, max, used}`. `null`: no cap. |
+| `max_run_usd` | more than 0 up to 1000, or `null` | The same, in US dollars as Iqtisad charges them. The person's daily and monthly limits still apply. |
 | `orchestration` | `mizan`, `hybrid`, `llm` or `null` | Who directs this agent's runs, instead of `MIZAN_ORCHESTRATION` ([tadbir.md](tadbir.md#modes)). Bound per run (`tadbir.engine.bind_mode`). Only an administrator may choose `llm` (403 otherwise): it turns MIZAN's recipes off, so the model would answer Quran and hadith requests itself. |
 | `permission_mode` | `auto`, `auto_edits`, `ask`, `plan` or `null` | The mode of a chat with this agent that sends none, instead of `MIZAN_DEFAULT_PERMISSION_MODE` ([agentic-coding.md](agentic-coding.md#permission-modes-izn-approvals)). |
 | `tools_allow` | tool names, `*` and `?` allowed | Only these tools are offered (connector tools are chosen by `connectors`). |
@@ -146,6 +149,26 @@ step budget changes, whatever the stage (`tests/test_martaba.py` holds this).
 
 With none chosen, or when the chosen agent was deleted or is no longer theirs, Khalifah
 answers.
+
+## Starter agents
+
+Agents → **From a starter** offers eight plain starting points (`agents/starters.py`):
+Researcher, Writer, Support triage, Operations, Coder, SEO writer, Competitor & price
+watch, and Connector operator. Each is a `mizan-agent/1` export made yours through the
+same import as any exported agent (Amanah reads the persona first), then changed like any
+agent of yours. Each begins careful: the coder edits its project and asks before anything
+else (`auto_edits`); the others ask before every change (`ask`); none starts in `auto`.
+Each also names its **review points**, the moments it stops and asks a person (the coder:
+a protected file, deleting files or data, a new package, pushing or opening a pull
+request; the SEO writer: publishing, naming a competitor, an uncited statistic; and so
+on). They are added to its instructions when it is made, and the dialog shows them
+("Stops to ask you before: …").
+
+The agent's settings show **Before you give this agent more access**, a short checklist:
+what it may do without asking and which tools it has, only the connectors it needs, no
+secrets or other people's data in its instructions, small low-risk tasks first in Plan or
+Ask mode with its run records read (Settings → Oversight), and a person's approval kept
+for anything that sends, pays, deletes or publishes.
 
 ## Providers: xAI (Grok), Meta (Muse Spark) and Google (Gemini)
 

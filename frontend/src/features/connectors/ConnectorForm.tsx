@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { cn } from "@/lib/utils";
 import { KeyValueEditor } from "./KeyValueEditor";
-import { type Draft, type DraftErrors, isRemote, stdioUnavailable, validateDraft } from "./logic";
+import { type Draft, type DraftErrors, isRemote, stdioUnavailable, usesOAuth, validateDraft } from "./logic";
 import { OfficialBadge } from "./parts";
 import type { Capabilities, Transport } from "./types";
 
@@ -111,6 +111,7 @@ export function ConnectorForm({
             <option value="http">Remote · streamable HTTP</option>
             <option value="sse">Remote · server-sent events (SSE)</option>
             <option value="stdio" disabled={stdioDisabled}>Local command (stdio)</option>
+            <option value="agui">Outside agent (AG-UI)</option>
           </select>
           {stdioDisabled && <p id={id("transport-hint")} className="text-xs text-muted-foreground">{stdioBlocked}</p>}
         </div>
@@ -120,11 +121,13 @@ export function ConnectorForm({
         <div className="space-y-1.5">
           <Label htmlFor={id("url")}>Server URL</Label>
           <Input id={id("url")} type="url" inputMode="url" autoComplete="off" spellCheck={false} className="font-mono"
-            placeholder={draft.transport === "sse" ? "https://example.com/sse" : "https://example.com/mcp"}
+            placeholder={draft.transport === "sse" ? "https://example.com/sse" : draft.transport === "agui" ? "https://example.com/agent" : "https://example.com/mcp"}
             value={draft.url} onChange={(event) => set({ url: event.target.value })} {...described("url", "hint")} />
           {errors.url && <p id={id("url-error")} className="text-xs text-destructive">{errors.url}</p>}
           <p id={id("url-hint")} className="text-xs text-muted-foreground">
-            Servers that use OAuth open a sign-in window when you connect.
+            {draft.transport === "agui"
+              ? "MIZAN's agents get one tool that sends this agent a message and reads its answer. Sign in with a header such as Authorization."
+              : "Servers that use OAuth open a sign-in window when you connect."}
           </p>
         </div>
       ) : (
@@ -160,10 +163,10 @@ export function ConnectorForm({
       <details className="group rounded-lg border" open={advancedOpen}
         onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}>
         <summary className="cursor-pointer select-none rounded-lg px-3 py-2 text-sm font-medium hover:bg-muted">
-          Advanced{remote ? ": OAuth client and timeouts" : ": timeouts"}
+          Advanced{usesOAuth(draft.transport) ? ": OAuth client and timeouts" : ": timeouts"}
         </summary>
         <div className="space-y-4 border-t p-3">
-          {remote && (
+          {usesOAuth(draft.transport) && (
             <fieldset className="space-y-3">
               <legend className="text-sm font-medium">OAuth client</legend>
               <p className="text-xs text-muted-foreground">

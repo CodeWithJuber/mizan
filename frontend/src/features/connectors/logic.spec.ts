@@ -159,6 +159,20 @@ describe("the form's requests", () => {
     });
   });
 
+  it("an AG-UI agent signs in with headers: an OAuth client typed earlier is never sent", () => {
+    const draft = {
+      ...emptyDraft("agui"), name: "Travel", url: "https://agent.example/run",
+      headers: [newRow({ key: "Authorization", value: "Bearer t" })],
+      oauth: { client_id: "left-over", client_secret: "", scopes: "" },
+    };
+    expect(createBody(draft)).toEqual({
+      name: "Travel", transport: "agui", source: "", url: "https://agent.example/run", headers: { Authorization: "Bearer t" },
+    });
+    const agent = normalizeConnector({ ...existing, id: "c3", transport: "agui", url: "https://agent.example/run" });
+    expect(agent.transport).toBe("agui");
+    expect(patchBody({ ...draftFromConnector(agent), oauth: { client_id: "x", client_secret: "", scopes: "" } }, agent)).toEqual({});
+  });
+
   it("an edit with nothing changed sends nothing", () => {
     expect(patchBody(draftFromConnector(existing), existing)).toEqual({});
   });

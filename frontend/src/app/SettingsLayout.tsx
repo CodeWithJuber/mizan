@@ -23,6 +23,7 @@ const USER: Item[] = [
   { to: "/settings/skills", label: "Skills" },
   { to: "/settings/spending", label: "Spending" },
   { to: "/settings/receipts", label: "Receipts" },
+  { to: "/settings/oversight", label: "Oversight" },
 ];
 
 export const DEVELOPER_GROUPS: { label: string; items: Item[] }[] = [

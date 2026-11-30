@@ -186,9 +186,14 @@ async def test_always_allow_is_scoped_to_the_session_context():
     agent = agent_with([])
     context = ApprovalContext(USER.user_id, "chat-1", "ask")
     await run_with_decision(agent, context, "always")
-    assert "workspace_run" in context.always
-    assert not context.needs_approval("workspace_run")
-    assert ApprovalContext(USER.user_id, "chat-2", "ask").needs_approval("workspace_run")
+    # "Always" on a command allows that kind of command in this chat, not every command.
+    assert "workspace_run:^pytest" in context.always
+    same_kind = {"command": "pytest -q tests"}
+    assert not context.needs_approval("workspace_run", params=same_kind)
+    assert context.needs_approval("workspace_run", params={"command": "npm publish"})
+    assert ApprovalContext(USER.user_id, "chat-2", "ask").needs_approval(
+        "workspace_run", params=same_kind
+    )
 
 
 async def test_cross_user_resolution_rejected():
@@ -224,11 +229,14 @@ async def test_without_a_sink_legacy_runs_are_not_prompted():
 
     agent.tools["workspace_run"] = handler
     agent._chat_tool_allowed = lambda name: True
-    assert await agent._execute_tool_safe("workspace_run", {"command": "ls"}) == {"ok": True}
+    changes = {"command": "touch notes.txt"}  # a command that changes something
+    assert await agent._execute_tool_safe("workspace_run", changes) == {"ok": True}
     # A context without a deliverable sink can never silently approve.
     with bind_approvals(ApprovalContext(USER.user_id, "s", "ask")):
-        result = await agent._execute_tool_safe("workspace_run", {"command": "ls"})
-    assert result["declined"] is True and len(ran) == 1
+        result = await agent._execute_tool_safe("workspace_run", changes)
+        # A command that only reads the project is a read: it asks no one.
+        assert await agent._execute_tool_safe("workspace_run", {"command": "ls"}) == {"ok": True}
+    assert result["declined"] is True and len(ran) == 2
 
 
 async def test_request_approval_without_sink_denies():

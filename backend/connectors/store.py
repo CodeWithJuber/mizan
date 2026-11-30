@@ -117,11 +117,15 @@ def timeouts(server: dict) -> dict[str, float]:
 
 
 def policy(server: dict, tool_name: str) -> str:
-    """allow (default) · ask (approval even in auto mode) · never (not offered)."""
+    """allow · ask (approval even in auto mode) · never (not offered). A tool with no
+    policy of its own takes its connector's default: ask for connectors added since
+    tools asked first by default, allow for older ones (kept as their owners set them)."""
     if tool_name in (server.get("disabled_tools") or []):
         return "never"
-    value = str((server.get("policies") or {}).get(tool_name, "allow"))
-    return value if value in POLICIES else "allow"
+    default = str(server.get("default_policy") or "allow")
+    default = default if default in POLICIES else "ask"
+    value = str((server.get("policies") or {}).get(tool_name, default))
+    return value if value in POLICIES else default
 
 
 def held_reason(tool: dict) -> str | None:
@@ -298,6 +302,8 @@ def add_server(user_id: str, config: dict) -> dict:
                 key: value for key, value in (config.get("timeouts") or {}).items() if value
             },
             "policies": {},
+            # A new connector's tools ask before each call until its owner allows them.
+            "default_policy": "ask",
             "enabled": True,
             "disabled_tools": [],
             "tools": [],

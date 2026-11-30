@@ -29,6 +29,14 @@ export interface ApprovalRequest {
   decision?: string;
   /** The diff a project edit or write would make, sent with the prompt. */
   preview?: { path: string; diff: string; truncated: boolean; newFile: boolean };
+  /** Approval fatigue: allows in a row given within seconds (only sent from 10 on). */
+  quickAllows?: number;
+}
+
+function quickAllows(value: unknown): number | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const count = (value as Record<string, unknown>).quick_allows;
+  return typeof count === "number" && count > 0 ? count : undefined;
 }
 
 function parsePreview(value: unknown): ApprovalRequest["preview"] {
@@ -122,6 +130,7 @@ export function reduceActivity(state: AgentActivity, event: Record<string, unkno
           approvalId, tool: text(event.tool, "tool"), input: event.input,
           category: text(event.category, "execute"), reason: text(event.reason),
           ...(parsePreview(event.preview) ? { preview: parsePreview(event.preview) } : {}),
+          ...(quickAllows(event.fatigue) ? { quickAllows: quickAllows(event.fatigue) } : {}),
         }],
       };
     }
@@ -199,9 +208,17 @@ const ALLOWED_KINDS: Record<string, string> = {
   workspace_sandbox: "Sandbox",
 };
 
-/** What an "Always in this chat" grant allows, in words: "workspace_git:commit" → "Git commit". */
+/**
+ * What an "Always in this chat" grant allows, in words: "workspace_git:commit" → "Git commit";
+ * a kind of command: "workspace_run:^git commit" → "Run commands: git commit …", exact text
+ * "workspace_run:=rm *.pyc" → "Run commands: rm *.pyc".
+ */
 export function allowedLabel(key: string): string {
-  const [tool, action] = key.split(":");
+  const split = key.indexOf(":");
+  const tool = split < 0 ? key : key.slice(0, split);
+  const action = split < 0 ? "" : key.slice(split + 1);
   const name = ALLOWED_KINDS[tool] ?? toolLabel({ callId: "", name: tool, input: {}, status: "done" });
+  if (action.startsWith("^")) return `${name}: ${action.slice(1)} …`;
+  if (action.startsWith("=")) return `${name}: ${action.slice(1)}`;
   return action ? `${name} ${action}` : name;
 }

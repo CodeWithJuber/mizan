@@ -1,4 +1,4 @@
-# Bab (باب): your own MIZAN from Telegram, WhatsApp, email and on your devices
+# Bab (باب): your own MIZAN from Telegram, Slack, WhatsApp, email and on your devices
 
 When an administrator saves a Telegram bot token, MIZAN runs the bot itself. It uses long polling over the Bot API (`httpx`), so no public webhook is needed. Each user links their own Telegram account. The code is in `backend/gateway/telegram.py` and `backend/gateway/store.py`.
 
@@ -37,6 +37,9 @@ When an administrator saves a Telegram bot token, MIZAN runs the bot itself. It 
 | `GET /api/bab/telegram` | Whether the bot runs, its username, and whether you are linked |
 | `POST /api/bab/telegram/link` | A one-time link for your account |
 | `DELETE /api/bab/telegram/link` | Unlink your account |
+| `GET /api/bab/slack` | Whether MIZAN runs in Slack, the workspace name, and whether you are linked |
+| `POST /api/bab/slack/link` | A one-time code: send `link <code>` to the MIZAN app in a Slack DM |
+| `DELETE /api/bab/slack/link` | Unlink your Slack account |
 | `GET /api/bab/whatsapp` | Whether MIZAN is on WhatsApp, your linked number, its country and mode |
 | `POST /api/bab/whatsapp/link` | A one-time code and a `wa.me` link with `link <code>` ready to send |
 | `DELETE /api/bab/whatsapp/link` | Unlink your number |
@@ -46,6 +49,37 @@ When an administrator saves a Telegram bot token, MIZAN runs the bot itself. It 
 | `DELETE /api/bab/email/link` | Unlink your address |
 
 Links, codes and the poll positions live in `$MIZAN_DATA_DIR/bab.db`.
+
+## Slack
+
+MIZAN joins a Slack workspace over **Socket Mode**: it opens an outbound WebSocket to Slack (the official `slack_sdk` client), so no public URL or webhook is needed. Web API calls go over `httpx` with the bot token. The code is in `backend/gateway/slack.py`.
+
+**Turning it on (administrator).**
+
+1. At api.slack.com/apps, create an app in your workspace. Turn on **Socket Mode** and make an app-level token with `connections:write` (it starts `xapp-`).
+2. Under **OAuth & Permissions**, add the bot scopes `app_mentions:read`, `chat:write`, `channels:history`, `groups:history` and `im:history`, and install the app. Copy the bot token (it starts `xoxb-`).
+3. Under **Event Subscriptions**, subscribe the bot to `app_mention`, `message.channels`, `message.groups` and `message.im`. Under **Interactivity**, turn it on (Socket Mode needs no request URL). Under **App Home**, allow messages in the Messages tab.
+4. In MIZAN → System settings → Channels, save `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN` and restart. `MIZAN_SLACK=off` keeps it stopped.
+
+**Linking (each person).** MIZAN → Channels → **Link Slack** gives a one-time code. Send `link <code>` to the MIZAN app in a **direct message**. A code posted in a channel where the app is mentioned is spent at once (anyone there could have read it), and the bot says so; a code posted where the app cannot read it cannot be spent, so never post one in a channel. The Slack card in MIZAN shows which Slack user is linked: unlink at once if it is not you. `unlink` in Slack, or **Unlink** in MIZAN, removes the link.
+
+**Threads.**
+
+- Mention the app in a channel and the thread under that message is the conversation. Once MIZAN is in a thread, replies there steer it without a mention.
+- **Each message runs as the linked person who wrote it**: their default agent, projects, permission mode, spending limits and memory. No one acts with the authority of whoever started the thread. Each person has their own MIZAN chat per thread (`threads` table in `bab.db`).
+- What others wrote in the thread since your last message there (teammates, and MIZAN's answers to them) is passed in a fence, as data to work on and never as your request ([Amanah](amanah.md)). MIZAN's answers to you are left out: they are in your chat already. Its replies carry Slack message metadata (`mizan_turn`) naming whom they answered.
+- People who are not linked get a private hint when they mention the app, and are otherwise ignored. Bots, edits and MIZAN's own messages are never taken. Slack's redeliveries run once.
+- In a direct message, top-level messages are one running chat; `new` starts another.
+- While your turn works in a thread, what you send there joins it before its next step ("Added to what MIZAN is working on."), and `stop` ends it ([steering](agentic-coding.md#steering-a-run-that-is-working)). A teammate's message starts their own turn, never joins yours.
+- `project <name>` binds your chat for this thread (or DM) to one of your projects, `project none` unbinds it. Coding requests then work in that project, like a web chat bound to it ([coding workspaces](coding-workspaces.md)).
+
+**Approvals are live.** You are present in Slack, so a run is the web chat's run: it uses your permission mode and waits for you. A question comes as a card **only you see** (ephemeral in a channel, so the parameters stay private), with the tool, why, the exact input, a change's diff and **Allow once / Always in this chat / Deny**. A tool that asks every time (`MIZAN_ALWAYS_ASK_TOOLS`) gets no Always. Only the person whose run asked can answer; anyone else's press is refused. Unanswered, the question is denied after 10 minutes. Answers arrive through Slack's response URL (only `https://hooks.slack.com/` is used).
+
+**Progress.** A status message is posted in the thread ("Working on it…") and edited at most every 2 seconds with the step and the tool running. The answer comes as a new message (Slack notifies people of new messages, not of edits), and the status line then reads "Done · N steps". Answers use Block Kit markdown blocks and are split to fit Slack's limit of 12,000 characters per message. In the thread context, only MIZAN's own bot is labelled MIZAN; other bots are "another bot".
+
+**Notices.** Watcher notices go to your Slack DM, with fingerprinted Allow / Deny cards for anything held (the same rules as on Telegram).
+
+**Limits.** One turn at a time per person per thread and at most two per person at once (a run waiting on your approval card holds only your own turns, never anyone else's), and the web chat's message limit per person (`MIZAN_CHAT_PER_MINUTE`).
 
 ## Email
 

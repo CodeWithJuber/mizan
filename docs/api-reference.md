@@ -4,9 +4,27 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-335 routes in 62 areas.
+379 routes in 70 areas.
 
-Areas: [agent-skills](#agent-skills) · [agents](#agents) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [yaqin](#yaqin)
+Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [yaqin](#yaqin)
+
+## admin
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/admin/escalations` | admin | Cases people handed up, oldest first (administrators). |
+| GET | `/api/admin/escalations/{case_id}` | admin | One case with what its person let administrators see (administrators). |
+| POST | `/api/admin/escalations/{case_id}/answer` | admin | Answer a case once, with advice; for a held action, also deny it (never allow). |
+| GET | `/api/admin/held/checks` | admin | Dual control: other people's held actions that need an administrator's decision (``MIZAN_DUAL_CONTROL_TOOLS``), with their exact parameters. |
+| POST | `/api/admin/held/{held_id}` | admin | Dual control: an administrator's decision on someone else's held action. It runs once, as its owner, only when the owner has allowed it too. |
+| GET | `/api/admin/pause` | admin | Waqf: every pause in force (administrators). |
+| POST | `/api/admin/pause` | admin | Waqf: pause everything, one person's runs, one agent or every unattended run. Runs stop before their next step; only a person resumes them. |
+| POST | `/api/admin/pause/repair` | admin | Replace an unreadable pause list with one pause of everything (audited); resume it once checked. Refused while the list reads fine. |
+| DELETE | `/api/admin/pause/{pause_id}` | admin | Lift pause |
+| GET | `/api/admin/reviews` | admin | Runs sampled for review (MIZAN_REVIEW_RATE) of people who chose review: on, not judged yet, and the verdicts per agent across them (administrators). |
+| GET | `/api/admin/reviews/{owner}/{run_id}` | admin | Review run |
+| POST | `/api/admin/reviews/{owner}/{run_id}/verdict` | admin | Review verdict |
+| GET | `/api/admin/standup` | admin | Everyone's live runs: status, agent and tool names only, never their words (administrators). |
 
 ## agent-skills
 
@@ -31,12 +49,20 @@ Areas: [agent-skills](#agent-skills) · [agents](#agents) · [artifacts](#artifa
 | GET | `/api/agents/default` | user | Your default agent: it answers your chats that name none, your Telegram, email and WhatsApp messages and your watchers' tasks (None: Khalifah). |
 | PUT | `/api/agents/default` | user | Choose your default agent (one you may use); null goes back to Khalifah. |
 | POST | `/api/agents/import` | user | An agent exported with GET /api/agents/{id}/export, made again as yours. Its persona is read by Amanah first: one that tries to override MIZAN's rules, hide something from the user or send their data away is refused. |
+| GET | `/api/agents/starters` | user | Starter agents by kind of work, each a mizan-agent/1 export to make yours with POST /api/agents/import (agents/starters.py). |
 | DELETE | `/api/agents/{agent_id}` | user | Delete an agent you own (administrators: any); its saved profile goes too. |
 | GET | `/api/agents/{agent_id}` | user | One agent you may use, with its settings and the tools its model is offered. |
 | PUT | `/api/agents/{agent_id}` | user | Change an agent's name, model, persona or settings (each setting merged on its own; null resets it). Its record (tasks, success, Nafs) is kept. |
 | POST | `/api/agents/{agent_id}/clone` | user | A copy of an agent you may use, as your own ("<name> (copy)"). The persona is copied only when you may see it. |
 | GET | `/api/agents/{agent_id}/export` | user | The agent as ``mizan-agent/1`` JSON, for POST /api/agents/import here or on another server (no keys, no memory, no record). The persona is included only when you may see it. |
 | POST | `/api/agents/{agent_id}/model` | user | Set the model of an agent you own (administrators: any); others keep theirs. |
+
+## agui
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| POST | `/api/agui` | user | One AG-UI 1.0 run with the person's default agent (or ``forwardedProps.agent_id``): the web chat's own turn, its stream as AG-UI events. Actions that need the person are held and returned as the run's interrupts; the next run answers them in ``resume``. |
+| POST | `/api/agui/{agent_id}` | user | One AG-UI 1.0 run with this agent (one the person may use), as ``POST /api/agui``. |
 
 ## artifacts
 
@@ -92,6 +118,9 @@ Areas: [agent-skills](#agent-skills) · [agents](#agents) · [artifacts](#artifa
 | DELETE | `/api/bab/push/subscription` | user | Push unsubscribe |
 | POST | `/api/bab/push/subscription` | user | Turn notifications on for this browser (a known push service only). |
 | POST | `/api/bab/push/test` | user | Send yourself a test notice on every device you turned notifications on for. |
+| GET | `/api/bab/slack` | user | Whether MIZAN runs in a Slack workspace, and whether your Slack account is linked. |
+| DELETE | `/api/bab/slack/link` | user | Slack unlink |
+| POST | `/api/bab/slack/link` | user | A one-time code (10 minutes): send "link <code>" to the MIZAN app in a Slack DM. |
 | GET | `/api/bab/telegram` | user | Whether MIZAN runs a Telegram bot, and whether your account is linked. |
 | DELETE | `/api/bab/telegram/link` | user | Telegram unlink |
 | POST | `/api/bab/telegram/link` | user | A one-time link (10 minutes) that ties a Telegram account to you. |
@@ -116,7 +145,7 @@ Areas: [agent-skills](#agent-skills) · [agents](#agents) · [artifacts](#artifa
 | GET | `/api/chat/approvals` | user | List chat approvals |
 | POST | `/api/chat/approvals/{approval_id}` | user | Answer a pending tool approval of one of the caller's own live chats. |
 | POST | `/api/chat/elicitations/{elicitation_id}` | user | Answer a connector's pending question in one of the caller's own live chats. |
-| GET | `/api/chat/held` | user | Actions your watchers and other unattended runs held for your approval. |
+| GET | `/api/chat/held` | user | Actions your watchers and other unattended runs held for your approval, the ones that expired undecided, and how many wait and since when. |
 | POST | `/api/chat/held/{held_id}` | user | Allow or deny one held action. Allowed, it runs exactly once, as it was held, through your own agent and its gates; the result is posted to the chat. |
 | GET | `/api/chat/memory/summary` | user | Get conversation memory summary |
 | GET | `/api/chat/preferences` | user | Get chat preferences |
@@ -128,8 +157,9 @@ Areas: [agent-skills](#agent-skills) · [agents](#agents) · [artifacts](#artifa
 | GET | `/api/chat/{session_id}` | user | Newest ``limit`` messages; pass ``before=<message id>`` to page further back. ``workspace_id`` is the project the chat is bound to (null when none). |
 | PATCH | `/api/chat/{session_id}` | user | Name one of the user's chats (the chat list shows the title and searches it), or bind it to one of their projects so its messages work on that project. |
 | GET | `/api/chat/{session_id}/always` | user | What the user allowed "always" in this chat; each can be revoked. |
-| DELETE | `/api/chat/{session_id}/always/{key}` | user | Ask again before this tool (or tool action) in this chat, from now on. |
+| DELETE | `/api/chat/{session_id}/always/{key:path}` | user | Ask again before this tool (or tool action, or kind of command) in this chat, from now on. A command's key may hold a slash. |
 | GET | `/api/chat/{session_id}/run-state` | user | Chat run state |
+| POST | `/api/chat/{session_id}/steer` | user | Add words to your run that is working in this chat: it reads them before its next step (priority "next"). 409 when no run of yours works there: send it as a message. |
 | POST | `/api/chat/{session_id}/stop` | user | Stop the user's active run in this chat (the Stop button). A dropped connection never does this: the run goes on and saves its answer. |
 
 ## cognitive
@@ -208,6 +238,27 @@ Areas: [agent-skills](#agent-skills) · [agents](#agents) · [artifacts](#artifa
 | GET | `/api/doctor` | admin | Self-healing diagnostic — check system health and auto-fix issues. "And We send down of the Quran that which is a healing (shifa)" — 17:82 |
 | POST | `/api/doctor/fix` | admin | Run doctor with auto-fix enabled. |
 
+## documents
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/documents` | user | Your documents, newest first, with their status and fields. |
+| POST | `/api/documents` | user | Keep a PDF, image, CSV or text file and read it into checked invoice fields in the background; the same file again returns its first document (``duplicate``). |
+| DELETE | `/api/documents/{doc_id}` | user | Forget a document and its original file. |
+| GET | `/api/documents/{doc_id}` | user | One document of yours: its fields, every check with its outcome, and the beginning of the text they were read from. |
+| PATCH | `/api/documents/{doc_id}` | user | Correct fields: they are checked again, and stay to review until every check passes. |
+| POST | `/api/documents/{doc_id}/confirm` | user | You confirm the fields (with any corrections): the document is valid, and the checks that failed stay listed beside it. |
+| GET | `/api/documents/{doc_id}/file` | user | The original file, as a download (never rendered in MIZAN's own origin). |
+| POST | `/api/documents/{doc_id}/retry` | user | Read a document that failed again. |
+
+## escalations
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/escalations` | user | The cases you handed to an administrator, and their answers. |
+| POST | `/api/escalations` | user | Ask an administrator about one held action, run or chat of yours, with a note. Opening it lets administrators see that one case: the held action's parameters, the run's steps or the chat's latest messages (secrets covered). |
+| POST | `/api/escalations/{case_id}/close` | user | Close escalation |
+
 ## events
 
 | Method | Path | Who | What it does |
@@ -235,6 +286,14 @@ Areas: [agent-skills](#agent-skills) · [agents](#agents) · [artifacts](#artifa
 |---|---|---|---|
 | GET | `/api/gateway/channels` | admin | Every channel with its real state. |
 | GET | `/api/gateway/status` | admin | Get gateway status |
+
+## github
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/github` | user (more for admin) | Which GitHub credentials MIZAN can use for you (never their values). |
+| DELETE | `/api/github/token` | user | Github forget token |
+| PUT | `/api/github/token` | user | Save your own GitHub token (checked with GitHub first, sealed at rest). MIZAN uses it on the server only, for pull requests you allow. |
 
 ## health
 
@@ -301,6 +360,14 @@ Areas: [agent-skills](#agent-skills) · [agents](#agents) · [artifacts](#artifa
 | GET | `/api/learner/recent` | user | Get recent learning candidates |
 | POST | `/api/learner/review/{interaction_id}` | user | Review learning candidate |
 | GET | `/api/learner/stats` | user | Get learning data capture statistics. |
+
+## me
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/me/pause` | user | The pauses that stop your runs now: your own, or an administrator's. |
+| POST | `/api/me/pause` | user | Pause your own watchers, schedules and other unattended runs until you resume. |
+| DELETE | `/api/me/pause/{pause_id}` | user | Resume my unattended |
 
 ## media
 
@@ -457,6 +524,14 @@ Areas: [agent-skills](#agent-skills) · [agents](#agents) · [artifacts](#artifa
 | POST | `/api/ruh/tokenize` | user | Tokenize text using the Bayān tokenizer and return analysis. |
 | GET | `/api/ruh/{agent_id}` | user | Get Ruh energy state for an agent. |
 
+## runs
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/runs` | user | Katib: your recent runs, each with its steps kept to replay and judge. |
+| GET | `/api/runs/{run_id}` | user | One of your runs step by step, and whether its chain of steps still holds. |
+| POST | `/api/runs/{run_id}/verdict` | user | Mark one of your runs sound or flawed; a flawed one teaches MIZAN (Islah). |
+
 ## sakk
 
 | Method | Path | Who | What it does |
@@ -503,6 +578,13 @@ Areas: [agent-skills](#agent-skills) · [agents](#agents) · [artifacts](#artifa
 | POST | `/api/skills/execute` | admin | Execute a skill action — routes to the appropriate built-in skill |
 | POST | `/api/skills/install` | admin | Install a skill |
 | POST | `/api/skills/uninstall` | admin | Uninstall a skill |
+
+## standup
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/standup` | user | Standup: your agents' runs live (needs you, blocked, waiting, working, stalled, done; sub-agents under their callers) and your runs of the last 12 hours. |
+| POST | `/api/standup/external` | user | Your computer's Claude Code and Codex sessions, sent by scripts/standup_reporter.py: statuses, tool names and timings (no prompts, answers or files), shown on your Standup for two minutes after the last report. |
 
 ## status
 
@@ -621,7 +703,7 @@ Areas: [agent-skills](#agent-skills) · [agents](#agents) · [artifacts](#artifa
 | POST | `/api/workspaces/preview/{cap}/{port}/{path:path}` | capability URL | Preview |
 | PUT | `/api/workspaces/preview/{cap}/{port}/{path:path}` | capability URL | Preview |
 | DELETE | `/api/workspaces/{workspace_id}` | user | Delete a whole project, its checkpoints and its sandbox session. |
-| PATCH | `/api/workspaces/{workspace_id}` | user | Rename a project, set its goal (Niyyah: each run's work is read against it) or its protected paths: a change the agent makes to one of them asks the person in every permission mode (docs/coding-workspaces.md). |
+| PATCH | `/api/workspaces/{workspace_id}` | user | Rename a project, set its goal (Niyyah: each run's work is read against it), its protected paths (a change the agent makes to one of them asks the person in every permission mode) or its rules (allow / ask / deny a tool for matching commands or paths; deny holds in every mode) (docs/coding-workspaces.md). |
 | POST | `/api/workspaces/{workspace_id}/artifact` | user | Artifact |
 | POST | `/api/workspaces/{workspace_id}/checkpoint` | user | Checkpoint |
 | GET | `/api/workspaces/{workspace_id}/checkpoints` | user | The project's checkpoints and its ForgeKit verification (stale once files change). |
@@ -634,6 +716,8 @@ Areas: [agent-skills](#agent-skills) · [agents](#agents) · [artifacts](#artifa
 | GET | `/api/workspaces/{workspace_id}/file` | user | Read file |
 | PUT | `/api/workspaces/{workspace_id}/file` | user | Write file |
 | GET | `/api/workspaces/{workspace_id}/files` | user | The project's text files in one response (for browser previews), bounded. |
+| GET | `/api/workspaces/{workspace_id}/github/changes` | user | The files a pull request from this project would add, change or delete. |
+| POST | `/api/workspaces/{workspace_id}/github/import` | user (more for admin) | Replace the project's files with its repository's base branch (a checkpoint is taken first, so it can be restored) and remember the base for pull requests. |
 | POST | `/api/workspaces/{workspace_id}/rename` | user | Rename file |
 | POST | `/api/workspaces/{workspace_id}/run` | user | Execute project |
 | DELETE | `/api/workspaces/{workspace_id}/session` | user | Session stop |

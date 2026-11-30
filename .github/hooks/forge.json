@@ -46,6 +46,15 @@
         "timeoutSec": 30
       }
     ],
+    "preCompact": [
+      {
+        "type": "command",
+        "bash": "command -v forge >/dev/null 2>&1 || exit 0; forge hooks run copilot preCompact",
+        "powershell": "if (Get-Command forge -ErrorAction SilentlyContinue) { forge hooks run copilot preCompact }",
+        "cwd": ".",
+        "timeoutSec": 30
+      }
+    ],
     "agentStop": [
       {
         "type": "command",

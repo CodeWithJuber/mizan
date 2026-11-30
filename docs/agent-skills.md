@@ -41,6 +41,10 @@ Sources, highest precedence first, for a name clash:
    - `python-project`
    - `quran-hadith-sources`: exact surah:ayah citations and graded hadith
      references
+   - `humanize-writing`: rewrite AI-sounding text in two passes (diagnosis, then
+     reconstruction) with references (rubric, taboo phrases, edit library, fact rules)
+     and `scripts/validate.py`, four counted gates run in the sandbox (the same gates
+     Nazm's `humanize` check uses: [nazm.md](nazm.md))
    - Google's Gemini skills, vendored unchanged at a pinned commit
      ([below](#googles-gemini-skills-vendored-pinned)): `gemini-api-dev`,
      `gemini-api-cli`, `gemini-live-api-dev`, `gemini-omni-flash-api`
@@ -67,6 +71,13 @@ whatever its words (`loader.hold`), and the list marks it `earned`
    compaction never folds them away.
 
 Typing `/skill-name your request` activates a skill directly.
+
+**Skills for some files only.** A SKILL.md may name the files it is for in its
+frontmatter (`paths: ['db/*.sql', 'migrations/*']`, at most 20 relative globs). Such a
+skill is not listed in `activate_skill`'s description; the first time a run reads a
+project file matching one of its globs, the read's result says once
+`[skill available for this file: <name>: <description> — load it with activate_skill]`
+(`agent_skills.loader.skills_for_path`).
 
 ## Installing
 

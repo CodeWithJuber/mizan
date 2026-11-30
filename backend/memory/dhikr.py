@@ -104,9 +104,11 @@ CHAT_PREFERENCE_LIMITS = {
     "learning": 8,
     # "on" lets your chats be kept as training candidates (opt-in; docs/consent.md).
     "training": 8,
+    # "on" lets an administrator review a sample of your runs (opt-in; docs/oversight.md).
+    "review": 8,
 }
 # Consent choices are "on" or "off", whoever writes them (docs/consent.md).
-CONSENT_PREFERENCES = ("learning", "training")
+CONSENT_PREFERENCES = ("learning", "training", "review")
 
 
 # ── Phase 2: mizan.nlp native Arabic WSD (IP-4) ──────────────────────────

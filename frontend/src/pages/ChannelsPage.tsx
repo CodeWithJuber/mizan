@@ -15,6 +15,7 @@ import { SkeletonCard } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
 import { PasswordInput } from "../components/PasswordInput";
 import { EmailLink } from "../components/EmailLink";
+import { SlackLink } from "../components/SlackLink";
 import { TelegramLink } from "../components/TelegramLink";
 import { WhatsAppLink } from "../components/WhatsAppLink";
 import { NotificationsCard } from "../components/NotificationsCard";
@@ -290,6 +291,7 @@ export default function ChannelsPage({ api }: PageProps) {
         <div className="mb-4 grid gap-3 lg:grid-cols-2">
           <NotificationsCard api={api} />
           <TelegramLink api={api} />
+          <SlackLink api={api} />
           <EmailLink api={api} />
           <WhatsAppLink api={api} />
         </div>

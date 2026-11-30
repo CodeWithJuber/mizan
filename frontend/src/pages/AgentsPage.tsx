@@ -24,6 +24,7 @@ import { useAuth, useIsAdmin, useMe } from "../app/auth";
 import { useAgents, useRefreshAgents, useSelectedAgent, useSelectedAgentId } from "../features/agents/agents";
 import type { Agent } from "../types";
 import { PageHeader } from "../app/PageHeader";
+import { StarterAgents } from "../components/StarterAgents";
 
 const IMPORT_MAX_BYTES = 1024 * 1024;
 
@@ -161,6 +162,7 @@ export default function AgentsPage() {
         description="Your AI team. The selected agent answers in chat."
         actions={
           <div className="flex flex-wrap gap-2">
+            <StarterAgents api={api} onMade={refresh} />
             <Button variant="outline" onClick={() => importRef.current?.click()}>
               <Upload /> Import agent
             </Button>

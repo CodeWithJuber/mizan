@@ -13,7 +13,7 @@ from fastapi import HTTPException
 from agents.events import emit
 from api.coding_workspace import hardware, publish_artifact
 from security.auth import TokenPayload, current_user_id, request_has_role
-from workspace import forgekit, session_client
+from workspace import forgekit, lsp, session_client
 from workspace.context import artifact_session, bound_workspace_id, selected_workspace
 from workspace.execution import run_project
 from workspace.store import WorkspaceStore
@@ -55,6 +55,10 @@ SCRATCH_PROJECT = "Scratch"
 # workspace_verify runs the project's tests (its code), so it is an execution, like
 # workspace_run.
 FORGEKIT_READS = frozenset({"workspace_impact", "workspace_docs_check"})
+# A language server's answer about a file: static analysis that runs none of the
+# project's code and writes nothing, so a read like ForgeKit's.
+PROJECT_READS = FORGEKIT_READS | {"workspace_lsp"}
+LSP_TIMEOUT = 90
 VERIFY_TIMEOUT = 600
 # What a verification keeps with the files it tested (never their output).
 VERIFICATION_KEPT = (
@@ -127,6 +131,8 @@ class CodingWorkspaceSkill(SkillBase):
                 "verify",
                 "impact",
                 "docs_check",
+                "lsp",
+                "pull_request",
             )
         }
 
@@ -473,6 +479,55 @@ class CodingWorkspaceSkill(SkillBase):
         except forgekit.ForgeKitError as exc:
             return cast(dict, exc.result())
 
+    async def lsp(
+        self,
+        workspace_id: str | None = None,
+        action: str = "diagnostics",
+        path: str = "",
+        line: int = 1,
+        character: int = 1,
+    ) -> dict:
+        """One question to the file's language server, in the project's sandbox."""
+        store = self.store()
+        project = selected_workspace(workspace_id)
+        mark = secrets.token_hex(16)
+        try:
+            script = lsp.command(action, path, mark, int(line), int(character))
+        except HTTPException as exc:  # a path outside the project
+            return {"error": str(exc.detail)}
+        except (TypeError, ValueError) as exc:
+            return {"error": str(exc)}
+        user_id = current_user_id() or ""
+        # In the live session when one runs (the project's installed packages are there);
+        # otherwise a one-shot run that copies nothing back.
+        if await session_client.running(user_id, project):
+            run = await session_client.execute(user_id, project, script, "shell", LSP_TIMEOUT)
+        else:
+            run = await run_project(store, project, script, "shell", LSP_TIMEOUT, apply=False)
+        return {
+            **lsp.read(str(run.get("stdout", "")), mark, str(run.get("stderr", ""))),
+            "sandbox": str(run.get("sandbox") or ""),
+        }
+
+    async def pull_request(
+        self, workspace_id: str | None = None, title: str = "", body: str = "", branch: str = ""
+    ) -> dict:
+        """Propose the project's changes to its GitHub repository (workspace/github.py).
+        A person allows each one (approvals.ALWAYS_ASK); the token stays on the server."""
+        from workspace import github
+
+        self.store(edit=True)
+        project = selected_workspace(workspace_id)
+        opened = await github.pull_request(
+            current_user_id() or "",
+            project,
+            title,
+            body,
+            branch,
+            admin=request_has_role("admin"),
+        )
+        return cast(dict, opened)
+
     def get_tool_schemas(self) -> builtins.list[dict]:
         string = {"type": "string"}
         project = {
@@ -636,6 +691,34 @@ class CodingWorkspaceSkill(SkillBase):
                 "function, class or Class.method) or path, not both.",
                 {**project, "symbol": string, "path": string},
                 ["workspace_id"],
+            ),
+            (
+                "pull_request",
+                "Propose the project's changes to its linked GitHub repository as a pull "
+                "request, ready for review: the files that differ from the imported base "
+                "branch are committed on a new branch mizan/... and the pull request is "
+                "opened. A person is asked every time before it runs. Needs a project linked "
+                "to a repository and imported from it. Returns the pull request's URL; give "
+                "that link to the person.",
+                {**project, "title": string, "body": string, "branch": string},
+                ["workspace_id", "title"],
+            ),
+            (
+                "lsp",
+                "Ask the language server about a Python, TypeScript or JavaScript file in the "
+                "project's sandbox (pyright; TypeScript 7's tsc --lsp). action diagnostics "
+                "(default) lists the file's type errors and warnings; definition, references "
+                "and hover answer for the name at a 1-based line and character. A read: it "
+                "runs none of the project's code. Locations come back relative to the project. "
+                "Run diagnostics after an edit to check it before you say it works.",
+                {
+                    **project,
+                    "action": {"type": "string", "enum": list(lsp.ACTIONS)},
+                    "path": string,
+                    "line": {"type": "integer", "minimum": 1},
+                    "character": {"type": "integer", "minimum": 1},
+                },
+                ["workspace_id", "path"],
             ),
             (
                 "docs_check",

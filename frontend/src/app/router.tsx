@@ -24,9 +24,12 @@ const LoginPage = lazy(() => import("../pages/LoginPage"));
 const WelcomePage = lazy(() => import("../pages/WelcomePage"));
 const CodePage = lazy(() => import("../pages/code/CodePage"));
 const AgentsPage = lazy(() => import("../pages/AgentsPage"));
+const OversightPage = lazy(() => import("../pages/OversightPage"));
 const MajlisPage = lazy(() => import("../pages/MajlisPage"));
+const StandupPage = lazy(() => import("../pages/StandupPage"));
 const MemoryPage = lazy(() => import("../pages/MemoryPage"));
 const KnowledgePage = lazy(() => import("../pages/KnowledgePage"));
+const DocumentsPage = lazy(() => import("../pages/DocumentsPage"));
 const NotebookPage = lazy(() => import("../pages/NotebookPage"));
 const WatchersPage = lazy(() => import("../pages/WatchersPage"));
 const AutomationPage = lazy(() => import("../pages/AutomationPage"));
@@ -139,9 +142,10 @@ export const router = createBrowserRouter([
       { path: "code/:projectId?", element: <CodePage /> },
       {
         path: "agents",
-        element: <SectionLayout title="Agents" tabs={[{ to: "/agents", label: "Your agents", end: true }, { to: "/agents/majlis", label: "Majlis" }]} />,
+        element: <SectionLayout title="Agents" tabs={[{ to: "/agents", label: "Your agents", end: true }, { to: "/agents/standup", label: "Standup" }, { to: "/agents/majlis", label: "Majlis" }]} />,
         children: [
           { index: true, element: <AgentsPage /> },
+          { path: "standup", ...page(<StandupPage />) },
           { path: "majlis", ...page(<WithApi page={MajlisPage} />) },
         ],
       },
@@ -153,6 +157,7 @@ export const router = createBrowserRouter([
             tabs={[
               { to: "/library/memory", label: "Memory" },
               { to: "/library/knowledge", label: "Knowledge" },
+              { to: "/library/documents", label: "Documents" },
               { to: "/library/notebooks", label: "Notebooks" },
             ]}
           />
@@ -161,6 +166,7 @@ export const router = createBrowserRouter([
           { index: true, element: <Navigate to="memory" replace /> },
           { path: "memory", element: <MemoryPage /> },
           { path: "knowledge", element: <KnowledgePage /> },
+          { path: "documents", element: <DocumentsPage /> },
           { path: "notebooks", ...page(<WithApi page={NotebookPage} />) },
         ],
       },
@@ -197,6 +203,7 @@ export const router = createBrowserRouter([
           { path: "skills", ...page(<WithApi page={SkillsPage} />) },
           { path: "spending", element: <SpendingRoute /> },
           { path: "receipts", element: <ReceiptsRoute /> },
+          { path: "oversight", element: <OversightPage /> },
           // Debug compare: administrators, and everyone when MIZAN_DEBUG_MODE=users.
           { path: "developer/debug", element: <Panel><DebugPage /></Panel> },
           {

@@ -85,6 +85,45 @@ def bind_task(task: str) -> Iterator[None]:
         _TASK.reset(token)
 
 
+# What the paid calls of one agent run have used so far (tokens, USD, calls), for
+# an agent's own per-run limits (``max_run_tokens``, ``max_run_usd``).
+_RUN: ContextVar[dict | None] = ContextVar("iqtisad_run", default=None)
+
+
+@contextmanager
+def bind_run() -> Iterator[dict]:
+    """Count what every paid call made inside uses, for one agent run. A run started
+    inside another (a delegated task, a sub-agent) adds to the outer run's count."""
+    spend = _RUN.get()
+    if spend is not None:
+        yield spend
+        return
+    spend = {"tokens": 0, "usd": 0.0, "calls": 0}
+    token = _RUN.set(spend)
+    try:
+        yield spend
+    finally:
+        _RUN.reset(token)
+
+
+def run_spend() -> dict | None:
+    """The bound run's count, or None outside a run."""
+    return _RUN.get()
+
+
+def _count_run(usage: dict, cost: float) -> None:
+    spend = _RUN.get()
+    if spend is None:
+        return
+    spend["tokens"] += sum(
+        value
+        for key in ("input", "output", "cache_read", "cache_creation")
+        if (value := _int(usage.get(key))) is not None
+    )
+    spend["usd"] += max(0.0, float(cost or 0.0))
+    spend["calls"] += 1
+
+
 # Anthropic prompt-cache prices relative to input (pricing page).
 CACHE_WRITE = 1.25
 CACHE_READ = 0.10
@@ -455,6 +494,19 @@ def _family(model: str) -> str:
     return (model or "").strip().lower()
 
 
+def tokens_per_byte(model: str) -> float | None:
+    """What this model's prompts have really cost in tokens per UTF-8 byte, learned
+    from the usage providers report; None before three calls were seen."""
+    store = ledger()
+    if store is None:
+        return None
+    try:
+        stats = store.stats(f"ratio:{_family(model)}")
+    except sqlite3.Error:
+        return None
+    return float(stats.mean) if stats.count >= 3 and stats.mean > 0 else None
+
+
 # ── admission and settlement ─────────────────────────────────────────────
 
 _INFLIGHT: dict[str, float] = {}
@@ -499,12 +551,14 @@ class Ticket:
             return 0.0
         self.settled = True
         try:
-            return self._charge(usage or {}, model or self.model, streamed_bytes)
+            cost = self._charge(usage or {}, model or self.model, streamed_bytes)
         except Exception:  # noqa: BLE001 - accounting must never break a reply
             logger.exception("[IQTISAD] could not record spend")
-            return 0.0
+            cost = 0.0
         finally:
             self._release()
+        _count_run(usage or {}, cost)
+        return cost
 
     def _charge(self, usage: dict, model: str, streamed_bytes: int) -> float:
         store = ledger()

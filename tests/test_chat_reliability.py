@@ -138,6 +138,8 @@ class TestParallelTools:
 
         agent.tools["tool_a"] = tool_a
         agent.tools["tool_b"] = tool_b
+        # Calls that only observe run together; one that may change something runs alone.
+        agent._read_only_hint = lambda name: name in {"tool_a", "tool_b"}
         agent.ai_client = FakeProvider(
             [
                 LLMResponse(
@@ -368,8 +370,18 @@ class TestPreCompletion:
 
     async def test_the_withdrawn_draft_is_retracted_from_the_stream(self):
         agent = make_test_agent()
+        # A bash call with a command (its schema requires one; a call without is refused
+        # before it runs, and a refused call changes nothing).
+        edit = LLMResponse(
+            content=[
+                ContentBlock(
+                    type="tool_use", id="p1", name="bash", input={"command": "sed -i s/x/y/ a.py"}
+                )
+            ],
+            stop_reason="tool_use",
+        )
         agent.ai_client = RecordingProvider(
-            [tool_resp(1, "bash"), text_resp("Fixed."), text_resp("Checked: fixed.")]
+            [edit, text_resp("Fixed."), text_resp("Checked: fixed.")]
         )
         frames: list[tuple[str, dict]] = []
 

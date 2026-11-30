@@ -23,7 +23,8 @@ import { useAuth } from "../app/auth";
 import { PERMISSION_MODES, type PermissionMode } from "../utils/agentActivity";
 import {
   AGENT_AVATAR_MAX, AGENT_CREATION_TYPES, AGENT_EFFORTS, AGENT_NAME_MAX, AGENT_ORCHESTRATIONS, AGENT_PROMPT_MAX,
-  MAX_OUTPUT_TOKENS_MAX, MAX_OUTPUT_TOKENS_MIN, MAX_STEPS_MAX, ORCHESTRATION_LABELS, STARTER_PROMPT_MAX, STARTER_PROMPTS_MAX,
+  MAX_OUTPUT_TOKENS_MAX, MAX_OUTPUT_TOKENS_MIN, MAX_RUN_TOKENS_MAX, MAX_RUN_TOKENS_MIN, MAX_RUN_USD_MAX, MAX_STEPS_MAX,
+  ORCHESTRATION_LABELS, STARTER_PROMPT_MAX, STARTER_PROMPTS_MAX,
   TEMPERATURE_MAX, agentCatalogSource, agentCatalogSources, agentFormData, agentModelOptions, agentModelValue,
   agentSettingsFrom, agentSettingsProblem, agentToolCatalog, cycleTool, isClaudeModel, loadAgentModels, parseSettingNumber,
   textLength, toggled, toolChoice,
@@ -32,6 +33,7 @@ import {
 import { PERMISSION_LABELS } from "./PermissionModeSwitch";
 import { AgentAvatar } from "./AgentCard";
 import { addToast } from "./Toast";
+import { AccessChecklist } from "./StarterAgents";
 
 interface AgentModalProps {
   editingAgent: Agent | null;
@@ -46,7 +48,10 @@ interface AgentModalProps {
 }
 
 type Tab = "basics" | "behaviour" | "tools" | "starters";
-type NumberField = "temperature" | "max_steps" | "max_output_tokens";
+type NumberField = "temperature" | "max_steps" | "max_output_tokens" | "max_run_tokens" | "max_run_usd";
+const NUMBER_FIELDS: readonly NumberField[] = [
+  "temperature", "max_steps", "max_output_tokens", "max_run_tokens", "max_run_usd",
+];
 
 const EFFORT_LABELS: Record<AgentEffort, string> = {
   low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max",
@@ -136,6 +141,8 @@ export function AgentModal({
     temperature: numberText(formData.settings.temperature),
     max_steps: numberText(formData.settings.max_steps),
     max_output_tokens: numberText(formData.settings.max_output_tokens),
+    max_run_tokens: numberText(formData.settings.max_run_tokens),
+    max_run_usd: numberText(formData.settings.max_run_usd),
   }));
   const [tab, setTab] = useState<Tab>("basics");
   const [problem, setProblem] = useState<{ tab: Tab; message: string } | null>(null);
@@ -231,7 +238,7 @@ export function AgentModal({
       return fail("basics", "Choose a model from a configured provider before creating the agent.");
     }
     const parsed = {} as Record<NumberField, number | null>;
-    for (const field of ["temperature", "max_steps", "max_output_tokens"] as const) {
+    for (const field of NUMBER_FIELDS) {
       const { value, valid } = parseSettingNumber(numbers[field]);
       if (!valid) return fail("behaviour", "Use a number, or leave the field empty for the server's default.");
       parsed[field] = value;
@@ -533,6 +540,36 @@ export function AgentModal({
                     The longest answer the model may write ({MAX_OUTPUT_TOKENS_MIN}–{MAX_OUTPUT_TOKENS_MAX.toLocaleString()}).
                   </p>
                 </div>
+                <div>
+                  <Label htmlFor="agent-max-run-tokens" className={cn(fieldLabel, "mb-1.5")}>Tokens per run</Label>
+                  <Input
+                    id="agent-max-run-tokens"
+                    type="number"
+                    inputMode="numeric"
+                    min={MAX_RUN_TOKENS_MIN}
+                    max={MAX_RUN_TOKENS_MAX}
+                    step={1}
+                    placeholder="No cap"
+                    value={numbers.max_run_tokens}
+                    onChange={(event) => setNumbers({ ...numbers, max_run_tokens: event.target.value })}
+                  />
+                  <p className={hint}>Over every paid model call of one message; at the cap it stops and reports.</p>
+                </div>
+                <div>
+                  <Label htmlFor="agent-max-run-usd" className={cn(fieldLabel, "mb-1.5")}>Cost per run (USD)</Label>
+                  <Input
+                    id="agent-max-run-usd"
+                    type="number"
+                    inputMode="decimal"
+                    min={0.01}
+                    max={MAX_RUN_USD_MAX}
+                    step={0.01}
+                    placeholder="No cap"
+                    value={numbers.max_run_usd}
+                    onChange={(event) => setNumbers({ ...numbers, max_run_usd: event.target.value })}
+                  />
+                  <p className={hint}>Inside your daily and monthly spending limits, which still apply.</p>
+                </div>
               </div>
             </TabsContent>
 
@@ -562,6 +599,8 @@ export function AgentModal({
                   {tools.length > 0 && shownTools.length === 0 && <p className={hint}>No tool matches.</p>}
                 </div>
               </section>
+
+              <AccessChecklist />
 
               <section aria-labelledby="agent-connectors-heading">
                 <h4 id="agent-connectors-heading" className={fieldLabel}>Connectors</h4>

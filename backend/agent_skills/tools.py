@@ -38,7 +38,10 @@ def tool_schemas(user_id: str, workspace_id: str | None, only=None) -> list[dict
         skills = {name: skill for name, skill in skills.items() if only(name)}
     if not skills:
         return []
-    catalog = "\n".join(f"- {name}: {skill.description}" for name, skill in skills.items())
+    # A path-gated skill is offered when a file it is for is read, not listed up front.
+    catalog = "\n".join(
+        f"- {name}: {skill.description}" for name, skill in skills.items() if not skill.paths
+    )
     return [
         {
             "name": "activate_skill",

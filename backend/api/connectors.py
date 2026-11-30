@@ -20,7 +20,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from api.artifacts import require_auth
-from connectors import net_guard, presets, registry, store
+from connectors import agui_client, net_guard, presets, registry, store
 from connectors.manager import (
     CALLBACK_PATH,
     METADATA_PATH,
@@ -40,7 +40,8 @@ _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,100}$")
 _SCOPE = re.compile(r"^[\x21\x23-\x5B\x5D-\x7E]{1,200}$")  # RFC 6749 scope-token
 _RUNNER_CHECK: dict[str, float | bool] = {"at": 0.0, "ok": False}
 
-Transport = Literal["http", "sse", "stdio"]
+# agui: an outside agent speaking AG-UI 1.0, one tool `run` (connectors/agui_client.py)
+Transport = Literal["http", "sse", "stdio", "agui"]
 
 
 def require_editor(user: TokenPayload = Depends(require_auth)) -> TokenPayload:
@@ -254,7 +255,12 @@ async def add_connector(body: ConnectorCreate, user: TokenPayload = Depends(requ
     _validate_secrets(body.headers, body.env)
     _validate_oauth(body.oauth)
     config = body.model_dump()
-    if body.transport in {"http", "sse"}:
+    if body.transport == "agui":
+        if body.oauth is not None:
+            raise HTTPException(422, "An AG-UI agent signs in with headers, not OAuth")
+        await _check_remote(body.url)
+        config.update(command="", args=[], env={}, oauth=None)
+    elif body.transport in {"http", "sse"}:
         await _check_remote(body.url)
         config.update(command="", args=[], env={})
     else:
@@ -266,6 +272,12 @@ async def add_connector(body: ConnectorCreate, user: TokenPayload = Depends(requ
         server = store.add_server(user.user_id, config)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from None
+    if server["transport"] == "agui":
+        # Its one tool is MIZAN's own: nothing to list or pin; it asks first by default.
+        server = (
+            store.update_server(user.user_id, server["id"], tools=[agui_client.tool(server)])
+            or server
+        )
     manager.log(user.user_id, server["id"], f"[mizan] added ({server['transport']})")
     return _view(user.user_id, server)
 
@@ -423,13 +435,29 @@ async def update_connector(
                 merged.pop(key, None)
         changes["timeouts"] = merged
     drop_tokens = False
-    if transport in {"http", "sse"}:
+    if transport == "agui":
+        if "oauth" in given and body.oauth is not None:
+            raise HTTPException(422, "An AG-UI agent signs in with headers, not OAuth")
+        url = body.url if body.url is not None else server.get("url", "")
+        if transport != server.get("transport") or url != server.get("url"):
+            await _check_remote(url)
+        changes.update(
+            transport="agui", url=url, command="", args=[], env={}, runtime="",
+            oauth_config={}, oauth_secret="",
+        )  # fmt: skip
+        drop_tokens = server.get("transport") != "agui" or bool(server.get("oauth_config"))
+        if body.headers is not None:
+            changes["headers"] = _merge(headers, body.headers)
+        changes["tools"] = [agui_client.tool({**server, **changes})]
+    elif transport in {"http", "sse"}:
         url = body.url if body.url is not None else server.get("url", "")
         if transport != server.get("transport") or url != server.get("url"):
             await _check_remote(url)
         if url != server.get("url") or server.get("transport") == "stdio":
             drop_tokens = True
         changes.update(transport=transport, url=url, command="", args=[], env={}, runtime="")
+        if server.get("transport") == "agui":
+            changes["tools"] = []  # listed by the MCP server when it connects
         if body.headers is not None:
             changes["headers"] = _merge(headers, body.headers)
         if "oauth" in given:
@@ -454,6 +482,8 @@ async def update_connector(
         if not str(command).strip() or any(len(a) > 500 for a in args):
             raise HTTPException(422, "A command (and arguments up to 500 characters) is required")
         changes.update(transport="stdio", command=command, args=args[:40], url="", headers={})
+        if server.get("transport") == "agui":
+            changes["tools"] = []
         if server.get("transport") != "stdio":
             changes["runtime"] = _stdio_runtime(user.has_role("admin"))
             changes.update(oauth_config={}, oauth_secret="")
@@ -490,7 +520,9 @@ async def connect_connector(
     server_id: str, request: Request, user: TokenPayload = Depends(require_editor)
 ):
     """Connect now; OAuth servers return an authorization URL to open in a new window."""
-    _owned(user, server_id)
+    if _owned(user, server_id).get("transport") == "agui":
+        # Nothing to open: each call to an AG-UI agent is a request of its own.
+        return {"status": "connected", "connector": _view(user.user_id, _owned(user, server_id))}
     store.update_server(user.user_id, server_id, callback_url=_public_base(request) + CALLBACK_PATH)
     await manager.disconnect(user.user_id, server_id)
     try:

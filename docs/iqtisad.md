@@ -24,6 +24,11 @@ When a call ends, MIZAN records what it cost:
 - **Rejected with an explicit HTTP error** (a status code, such as 429 or 5xx): nothing was generated, so nothing is charged and the reservation is freed.
 
 Each settled call also updates the model's learned input ratio and output size.
+The learned ratio also sizes the agent's prompts to the model's window
+(`iqtisad.tokens_per_byte`, used by `providers.token_scale`). Each settled call
+inside an agent run is counted for that run (`iqtisad.bind_run`: tokens, USD,
+calls; a run started inside it adds to the same count), which an agent's own
+`max_run_tokens` and `max_run_usd` settings are read against.
 
 ## Fixed-price actions
 

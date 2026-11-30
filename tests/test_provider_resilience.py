@@ -92,8 +92,13 @@ def test_openrouter_request_carries_models_and_keeps_reasoning(catalog):
 
 
 def test_retry_policy_only_covers_explicit_rejections():
-    assert provider_retry_delay(StatusError(502), 0) == pytest.approx(1.5)
-    assert provider_retry_delay(StatusError(503), 1) == pytest.approx(3.0)
+    # Full jitter: a random share of the exponential cap (here the whole of it).
+    assert provider_retry_delay(StatusError(502), 0, rng=lambda: 1.0) == pytest.approx(1.5)
+    assert provider_retry_delay(StatusError(503), 1, rng=lambda: 1.0) == pytest.approx(3.0)
+    assert provider_retry_delay(StatusError(503), 1, rng=lambda: 0.25) == pytest.approx(0.75)
+    assert 0 <= provider_retry_delay(StatusError(500), 9) < 8.0
+    for rejected in (408, 409, 425):  # nothing ran upstream
+        assert provider_retry_delay(StatusError(rejected), 0, rng=lambda: 1.0) == pytest.approx(1.5)
     assert provider_retry_delay(StatusError(429, "7"), 0) == pytest.approx(7.0)
     assert provider_retry_delay(StatusError(429, "999"), 0) == pytest.approx(20.0)
     for ambiguous in (StatusError(504), StatusError(400), TimeoutError(), ConnectionError()):

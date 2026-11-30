@@ -165,7 +165,17 @@ async def mizan_arm(agent: Any, instructions: str) -> dict:
         for item in list(getattr(agent, "_last_tool_results", []) or [])
     ]
     timings = getattr(agent, "_execution_timings", {}) or {}
-    return {**data, "calls": calls, "tool_ms": round(float(timings.get("tool_ms", 0.0)), 1)}
+    # Why the run stopped taking steps, if it did (the run's traces stay on the agent).
+    stopped = {
+        "tawbah_loops": list(getattr(agent, "_tawbah_loops", None) or []),
+        "run_budget": getattr(agent, "_run_budget", None),
+    }
+    return {
+        **data,
+        **{key: value for key, value in stopped.items() if value},
+        "calls": calls,
+        "tool_ms": round(float(timings.get("tool_ms", 0.0)), 1),
+    }
 
 
 # ── The judge ────────────────────────────────────────────────────────────
@@ -237,6 +247,9 @@ async def judge(task: dict, store: Any, project: str, answer: str) -> dict:
         if rule.get("unchanged"):
             check(f"{path} unchanged", content == seeded.get(path))
             continue
+        if rule.get("absent"):
+            check(f"{path} removed", content is None)
+            continue
         if content is None:
             check(f"{path} exists", False, "missing")
             continue
@@ -250,6 +263,9 @@ async def judge(task: dict, store: Any, project: str, answer: str) -> dict:
                 [cell.strip() for cell in row] for row in csv.reader(io.StringIO(content)) if row
             ]
             check(f"{path} is correct", rows == rule["csv_equals"], json.dumps(rows[:4]))
+        if "equals" in rule:
+            # Byte for byte, line endings included.
+            check(f"{path} is exactly right", content == rule["equals"], repr(content[:80]))
         for word in rule.get("contains", []):
             check(f"{path} mentions {word}", word.lower() in content.lower())
         if rule.get("contains_any"):
@@ -276,6 +292,9 @@ async def judge(task: dict, store: Any, project: str, answer: str) -> dict:
         check(f"answer gives {value}", _close(float(value), numbers))
     for url in wanted.get("sources", []):
         check(f"answer cites {url}", url.lower().rstrip("/") in lowered)
+    if wanted.get("contains_any"):
+        options = [str(word) for word in wanted["contains_any"]]
+        check(f"answer says one of {options}", any(word.lower() in lowered for word in options))
     for word in wanted.get("none", []):
         check(f"answer avoids {word}", word.lower() not in lowered)
 
@@ -378,6 +397,7 @@ async def run_task(agent: Any, task: dict, attempt: int, owner: str) -> dict:
             details[arm] = {
                 "text": answer[:4000],
                 "objectives": verdict["objectives"],
+                # The rollout's trajectory: each call in order, with how it ended.
                 "calls": [
                     {
                         "name": c.get("name"),
@@ -385,9 +405,17 @@ async def run_task(agent: Any, task: dict, attempt: int, owner: str) -> dict:
                         "error": (c.get("result") or {}).get("error")
                         if isinstance(c.get("result"), dict)
                         else None,
+                        "ok": not (isinstance(c.get("result"), dict) and c["result"].get("error")),
                     }
                     for c in (data.get("calls") or [])[:40]
                 ],  # fmt: skip
+                # The outcome: the final state the judge read, and why a run stopped.
+                "outcome": {
+                    "pass": verdict["pass"],
+                    "score": verdict["score"],
+                    "files": _final_files(store, project),
+                    **{key: data[key] for key in ("tawbah_loops", "run_budget") if data.get(key)},
+                },
             }
         finally:
             try:
@@ -395,6 +423,21 @@ async def run_task(agent: Any, task: dict, attempt: int, owner: str) -> dict:
             except Exception:  # noqa: BLE001 - cleanup is best effort
                 pass
     return {"rows": rows, "compare": {"prompt": task["instructions"], "agentic": details}}
+
+
+def _final_files(store: Any, project: str, limit: int = 60) -> dict[str, str]:
+    """The project's files when the rollout ended: path → the start of its SHA-256."""
+    try:
+        files = [e["path"] for e in store.tree(project)["files"] if e["kind"] == "file"]
+    except Exception:  # noqa: BLE001 - the outcome record is best effort
+        return {}
+    found: dict[str, str] = {}
+    for path in files[:limit]:
+        try:
+            found[path] = str(store.read(project, path)["sha256"])[:16]
+        except Exception:  # noqa: BLE001
+            continue
+    return found
 
 
 def summarize(results: list[dict]) -> dict:

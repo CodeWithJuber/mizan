@@ -7,6 +7,7 @@
 import { useState } from "react";
 import { config } from "../config";
 import { authFetch } from "../utils/authFetch";
+import { AskAdmin } from "./AskAdmin";
 
 export interface HeldAction {
   id: string;
@@ -98,6 +99,7 @@ function HeldActionRow({ item }: { item: HeldAction }) {
             >
               Deny
             </button>
+            <AskAdmin kind="held" refId={item.id} />
           </>
         )}
         {state === "working" && <span className="text-2xs text-gray-500">Running…</span>}

@@ -83,6 +83,17 @@ SETTINGS: tuple[Setting, ...] = (
             "Comma-separated tool names that wait for a person in every permission mode (and "
             "are held when no one is watching), for example shahid_submit. Empty: the chat's "
             "permission mode decides for every tool.", ""),
+    Setting("OTEL_EXPORTER_OTLP_ENDPOINT", "Agents", "Traces: OTLP endpoint", "url",
+            "An OpenTelemetry collector (OTLP/HTTP), e.g. http://collector:4318. Empty: "
+            "nothing is exported.", "", apply="restart"),
+    Setting("OTEL_EXPORTER_OTLP_HEADERS", "Agents", "Traces: OTLP headers", "secret",
+            "Headers for the collector, e.g. Authorization=Bearer …", "", apply="restart"),
+    Setting("MIZAN_OTEL_CONTENT", "Agents", "Traces: include the request", "bool",
+            "Send each run's request (first 1,000 characters, secrets covered). Off: no "
+            "words leave.", "false", ("true", "false")),
+    Setting("MIZAN_DUAL_CONTROL_TOOLS", "Agents", "Tools two people must allow", "text",
+            "Comma-separated tool names that run only after their owner AND a different "
+            "administrator allow them (Settings → Oversight). Empty: none.", ""),
     Setting("MIZAN_TABAYYUN", "Agents", "Ask before guessing (Tabayyun)", "choice",
             "ask: before an action the model chose changes something, for a request MIZAN did "
             "not read decisively, MIZAN asks one question when a reference the action needs (an "
@@ -412,6 +423,16 @@ SETTINGS: tuple[Setting, ...] = (
             "sandbox.", "admin", ("admin", "all", "off")),
     Setting("MIZAN_MCP_ALLOW_PRIVATE_HOSTS", "Connectors & coding",
             "Private hosts connectors may reach", "text", "Comma-separated host names.", ""),
+    Setting("MIZAN_GITHUB_APP_ID", "Connectors & coding", "GitHub App: ID", "text",
+            "MIZAN's own GitHub App, for pull requests on repositories it is installed on "
+            "(admins; others only on the repositories listed below).", ""),
+    Setting("MIZAN_GITHUB_APP_PRIVATE_KEY", "Connectors & coding", "GitHub App: private key",
+            "secret", "The app's private key (PEM, or the PEM base64-encoded on one line).",
+            ""),
+    Setting("MIZAN_GITHUB_APP_REPOS", "Connectors & coding",
+            "GitHub App: repositories for everyone", "text",
+            "Comma-separated owner/name or owner/* that non-admins may open pull requests on "
+            "through the App. Empty: admins only.", ""),
     Setting("MIZAN_PROJECT_SKILLS", "Connectors & coding", "Project skills", "bool",
             "Load .agents/skills and .claude/skills from the bound project.", "true", _BOOL),
     # ── Channels ──
@@ -440,7 +461,12 @@ SETTINGS: tuple[Setting, ...] = (
             "sender's domain.", "", apply="restart"),
     Setting("DISCORD_BOT_TOKEN", "Channels", "Discord bot token", "secret", "",
             apply="restart"),
-    Setting("SLACK_APP_TOKEN", "Channels", "Slack app token", "secret", "", apply="restart"),
+    Setting("SLACK_BOT_TOKEN", "Channels", "Slack: bot token", "secret",
+            "xoxb-… from your Slack app (OAuth & Permissions). With the app token, MIZAN "
+            "joins Slack over Socket Mode.", "", apply="restart"),
+    Setting("SLACK_APP_TOKEN", "Channels", "Slack: app token", "secret",
+            "xapp-… with connections:write (Basic Information → App-Level Tokens).", "",
+            apply="restart"),
     Setting("WHATSAPP_TOKEN", "Channels", "WhatsApp: access token", "secret",
             "A permanent System User token for the WhatsApp Cloud API (Meta Business).", "",
             apply="restart"),

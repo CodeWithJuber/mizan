@@ -64,6 +64,16 @@ async function agentRoutes(req, res, path, method) {
     }
     return json(res, 200, { agent_id: agents.find((agent) => agent.is_default)?.id ?? null });
   }
+  if (path === "/api/agents/starters") {
+    const starter = (id, name, summary, points, mode = "ask") => ({
+      id, summary, review_points: points,
+      import: { format: "mizan-agent/1", agent: { name, type: "general", system_prompt: `${summary} Stop and ask the person before: ${points.join("; ")}.`, settings: { permission_mode: mode } } },
+    });
+    return json(res, 200, { starters: [
+      starter("seo", "SEO writer", "Finds what searchers want and drafts pages for the person's site.", ["publishing or changing anything on a live site", "naming or comparing a competitor"]),
+      starter("coding", "Coder", "Works in one project: reads first, small changes, runs the tests.", ["deleting files or data", "installing a new package"], "auto_edits"),
+    ] });
+  }
   if (path === "/api/agents/import" && method === "POST") {
     if (body.format !== "mizan-agent/1" || !body.agent) return json(res, 422, { detail: "Not a MIZAN agent file" });
     return json(res, 200, makeAgent({ ...body.agent }));
@@ -99,6 +109,11 @@ const sessions = new Map();
 const approvals = new Map();
 const active = new Map();
 let nextId = 1;
+// The chat of an interrupted run: its request was saved before a restart cut the run off.
+sessions.set("chat-cut", {
+  title: "Invoices", started: new Date().toISOString(),
+  messages: [{ id: nextId++, role: "user", content: "Check the three invoices", created_at: new Date().toISOString(), metadata: {} }],
+});
 
 const ANSWER = [
   "Sabr and shukr are two halves of faith.\n\n",
@@ -570,6 +585,144 @@ async function connectorsApi(req, res, url) {
 // The person's saved choices (learning, training, reply preferences).
 const preferences = new Map();
 
+// A run record to replay: a failure three times in a row, a denial and a long wait.
+function replay() {
+  const t = Date.now() / 1000 - 7200;
+  const tool = (seq, at, result, name = "workspace_run") => ({ seq, at: t + at, kind: "tool", tool: name, input: { command: "pytest -q" }, result, receipt: "f".repeat(64) });
+  return {
+    id: "a".repeat(32), session: "chat-old", agent: "coder", request: "Fix the login test", started: t, status: "complete", verdict: null, note: null, intact: true,
+    steps: [
+      { seq: 0, at: t, kind: "request", text: "Fix the login test" },
+      tool(1, 2, { exit_code: 1, stdout: "1 failed" }),
+      tool(2, 3, { exit_code: 1, stdout: "1 failed" }),
+      tool(3, 4, { exit_code: 1, stdout: "1 failed" }),
+      tool(4, 5, { error: "Denied by you", declined: true }, "workspace_write"),
+      { seq: 5, at: t + 95, kind: "answer", text: "The login test passes now." },
+    ],
+  };
+}
+
+// A run a restart cut off after one finished call (Siyaq: continue it from its record).
+function interrupted() {
+  const t = Date.now() / 1000 - 600;
+  return {
+    id: "b".repeat(32), session: "chat-cut", agent: "coder", request: "Check the three invoices", started: t, status: "interrupted", verdict: null, note: null, intact: true,
+    steps: [
+      { seq: 0, at: t, kind: "request", text: "Check the three invoices" },
+      { seq: 1, at: t + 3, kind: "tool", tool: "http_get", input: { url: "https://example.com/1" }, result: { status: 200 }, ok: true, params_sha256: "c".repeat(64) },
+    ],
+  };
+}
+
+// Standup: one run per status, a sub-agent under its caller; the admin view has no words.
+function standup(own) {
+  const now = Date.now() / 1000;
+  const run = (id, agent, status, extra = {}) => ({
+    id, parent: null, agent, agent_id: agent.toLowerCase(), status, outcome: null, started: now - 300,
+    seconds: 300, quiet_seconds: 4, tools: 6, errors: 0, tokens: { input: 5200, output: 640 }, doing: null,
+    ...(own ? { session: `chat-${id}`, request: `Request ${id}`, record: null, paused: null } : { owner: "u1", owner_name: "tester" }),
+    ...extra,
+  });
+  const live = [
+    run("r1", "Coder", "needs_you", { doing: { tool: "bash", seconds: 42, ...(own ? { about: "npm" } : {}) }, ...(own ? { request: "Deploy the landing page" } : {}) }),
+    run("r2", "Lead", "waiting", { doing: { tool: "subtask", seconds: 30, ...(own ? { about: "read the changelog" } : {}) } }),
+    run("r3", "Explorer", "working", { parent: "r2", doing: { tool: "workspace_read", seconds: 2, ...(own ? { about: "CHANGELOG.md" } : {}) } }),
+    run("r4", "Researcher", "stalled", { quiet_seconds: 190 }),
+    run("r5", "Writer", "done", { outcome: "complete", seconds: 75 }),
+  ];
+  const counts = {};
+  for (const item of live) counts[item.status] = (counts[item.status] || 0) + 1;
+  const recent = own
+    ? [{ id: "a".repeat(32), session: "chat-old", agent: "coder", request: "Fix the login test", started: now - 7200, status: "complete", steps: 7, verdict: null, note: null }]
+    : undefined;
+  const session = (id, source, status, extra = {}) => ({
+    id, source, project: "shop", title: "", status, tool: "", about: "", tool_seconds: 0, quiet_seconds: 3, subagents: 0, subagents_live: 0, ...extra,
+  });
+  const external = own
+    ? [{ machine: "laptop", seconds_ago: 2, sessions: [
+        session("e1".padEnd(24, "0"), "claude-code", "needs_you", { tool: "AskUserQuestion", tool_seconds: 12 }),
+        session("e2".padEnd(24, "0"), "codex", "waiting", { tool: "exec_command", tool_seconds: 40, subagents: 2, subagents_live: 1 }),
+      ] }]
+    : undefined;
+  return { now, live, counts, ...(recent ? { recent } : {}), ...(external ? { external } : {}) };
+}
+
+// Documents (docs/documents.md): one invoice that waits for review, and uploads that are
+// read on the next request. A correction is "checked" by the one rule the spec exercises.
+const docId = (n) => String(n).padStart(32, "d");
+const invoiceText = "Acme Trading LLC\nInvoice INV-7\nSubtotal 500.00\nVAT 25.00\nTotal AED 520.00";
+function invoiceChecks(fields) {
+  const total = Number(fields.total?.value);
+  const ok = total === 525;
+  return [
+    { check: "vendor is given", field: "vendor", ok: true },
+    { check: "total is in the document", field: "total", ok: fields.total?.quote ? String(fields.total.quote).includes(String(fields.total.value).replace(/\.0+$/, "")) : false },
+    { check: "subtotal + tax = total", field: "total", ok, ...(ok ? {} : { detail: `500 + 25 = 525, total says ${fields.total?.value}` }) },
+  ];
+}
+function makeDoc(n, name, extra = {}) {
+  const fields = {
+    vendor: { value: "Acme Trading LLC", quote: "Acme Trading LLC" },
+    subtotal: { value: 500, quote: "Subtotal 500.00" },
+    tax: { value: 25, quote: "VAT 25.00" },
+    total: { value: 520, quote: "Total AED 520.00" },
+    lines: [{ description: { value: "Hosting", quote: "Hosting" }, amount: { value: 500, quote: "500.00" } }],
+  };
+  return {
+    id: docId(n), name, kind: "pdf", media_type: "application/pdf", size: 2048, status: "needs_review", error: null,
+    text_source: "document", fields, checks: invoiceChecks(fields), reviewed_by: null, created: 1764460800, updated: 1, text: invoiceText,
+    ...extra,
+  };
+}
+const documents = [makeDoc(1, "invoice-acme.pdf")];
+let documentCount = 1;
+
+async function documentsApi(req, res, path, method) {
+  const strip = (doc) => {
+    const { text: _text, ...rest } = doc;
+    return rest;
+  };
+  if (path === "/api/documents" && method === "GET") return json(res, 200, { documents: documents.map(strip), limit: 50, offset: 0 });
+  if (path === "/api/documents" && method === "POST") {
+    let size = 0;
+    for await (const chunk of req) size += chunk.length;
+    documentCount += 1;
+    const doc = makeDoc(documentCount, "uploaded.pdf", { status: "received", fields: null, checks: [], size, created: 1764547200 });
+    documents.unshift(doc);
+    return json(res, 200, { ...strip(doc), duplicate: false });
+  }
+  const match = path.match(/^\/api\/documents\/([^/]+)(?:\/(confirm|retry|file))?$/);
+  const doc = match && documents.find((d) => d.id === match[1]);
+  if (!doc) return json(res, 404, { detail: "No such document of yours" });
+  if (!match[2] && method === "GET") {
+    if (doc.status === "received") {
+      // Read on the next request, as the queue would.
+      Object.assign(doc, makeDoc(Number(doc.id.replace(/d/g, "") || 0), doc.name, { created: doc.created, size: doc.size, updated: doc.updated + 1 }));
+    }
+    return json(res, 200, doc);
+  }
+  if (!match[2] && method === "PATCH") {
+    const body = await readBody(req);
+    if (body.fields) doc.fields = body.fields;
+    doc.checks = invoiceChecks(doc.fields);
+    doc.status = doc.checks.every((c) => c.ok) ? "validated" : "needs_review";
+    doc.updated += 1;
+    return json(res, 200, doc);
+  }
+  if (match[2] === "confirm" && method === "POST") {
+    const body = await readBody(req);
+    if (body.fields) doc.fields = body.fields;
+    doc.checks = invoiceChecks(doc.fields);
+    Object.assign(doc, { status: "validated", reviewed_by: "u1", updated: doc.updated + 1 });
+    return json(res, 200, doc);
+  }
+  if (!match[2] && method === "DELETE") {
+    documents.splice(documents.indexOf(doc), 1);
+    return json(res, 200, { id: doc.id, removed: true });
+  }
+  return json(res, 405, { detail: "Not here" });
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
   const path = url.pathname;
@@ -600,6 +753,15 @@ const server = http.createServer(async (req, res) => {
     resetConnectors();
     return json(res, 200, { ok: true });
   }
+  if (path === "/api/e2e/documents/reset" && method === "POST") {
+    documents.splice(0, documents.length, makeDoc(1, "invoice-acme.pdf"));
+    documentCount = 1;
+    return json(res, 200, { ok: true });
+  }
+  if (path === "/api/documents" || path.startsWith("/api/documents/")) return documentsApi(req, res, path, method);
+  if (path === "/api/standup" || path === "/api/admin/standup") return json(res, 200, standup(path === "/api/standup"));
+  if (path === `/api/runs/${"a".repeat(32)}`) return json(res, 200, replay());
+  if (path === `/api/runs/${"b".repeat(32)}`) return json(res, 200, interrupted());
   if (path === "/api/memory/list") return json(res, 200, { results: [] });
   if (path === "/api/chat/preferences") return json(res, 200, { preferences: [...preferences.values()] });
   if (path === "/api/tadrib/lessons") return json(res, 200, { lessons: [], total: 0, limit: 20, offset: 0 });

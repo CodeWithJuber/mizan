@@ -71,3 +71,21 @@ test("the connectors page has no serious accessibility problems and fits a phone
   });
   expect(overflow).toBeLessThanOrEqual(0);
 });
+
+test("an outside AG-UI agent is added with headers, never OAuth", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/settings/connectors");
+  await page.getByRole("button", { name: "Add connector", exact: true }).click();
+  await page.getByRole("tab", { name: "Custom" }).click();
+  await page.getByLabel("Type", { exact: true }).selectOption("agui");
+  await expect(page.getByText("MIZAN's agents get one tool that sends this agent a message")).toBeVisible();
+  await expect(page.getByText("Advanced: timeouts")).toBeVisible();
+  await page.getByText("Advanced: timeouts").click();
+  await expect(page.getByText("OAuth client", { exact: true })).toHaveCount(0);
+  await page.getByLabel("Name", { exact: true }).fill("Travel");
+  await page.getByLabel("Server URL", { exact: true }).fill("https://agent.example/run");
+  if (process.env.SCREENSHOTS) await page.screenshot({ path: `test-results/agui-form-${test.info().project.name}.png`, fullPage: true });
+  await page.getByRole("button", { name: "Add connector", exact: true }).click();
+  const card = page.getByRole("article", { name: "Travel" });
+  await expect(card.getByText("Outside agent · AG-UI")).toBeVisible();
+});

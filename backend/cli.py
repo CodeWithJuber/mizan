@@ -7,6 +7,7 @@ Usage:
     mizan serve         Start the API server
     mizan status        Show system status
     mizan setup         Interactive setup wizard
+    mizan run "<task>"  One task on a running server, headless (--json for scripts)
 """
 
 import asyncio
@@ -272,6 +273,80 @@ def setup():
     console.print("\n[bold green]Setup complete![/]")
     console.print("  Start the server: [cyan]mizan serve[/]")
     console.print("  Or chat directly: [cyan]mizan chat[/]\n")
+
+
+@main.command()
+@click.argument("task")
+@click.option(
+    "--url",
+    envvar="MIZAN_URL",
+    default="http://localhost:8000",
+    show_default=True,
+    help="The MIZAN server (MIZAN_URL)",
+)
+@click.option("--json", "as_json", is_flag=True, help="Print one JSON object instead of the text")
+@click.option("--session", default=None, help="Continue this chat (default: a new one)")
+@click.option("--project", default=None, help="Work in this project (its id)")
+@click.option("--agent", default=None, help="Use this agent (its id)")
+@click.option(
+    "--mode",
+    type=click.Choice(["plan", "ask", "auto_edits", "auto"]),
+    default=None,
+    help="Permission mode; questions are answered Deny (no one is here)",
+)
+@click.option("--timeout", default=900.0, show_default=True, help="Seconds to wait")
+def run(task, url, as_json, session, project, agent, mode, timeout):
+    """Run one TASK on a MIZAN server and exit: 0 when it answered, 1 when it failed
+    (refused, the run failed, or the time ran out), 2 when it could not start (no
+    credential, a wrong URL, the server unreachable).
+
+    \b
+    Authenticate with MIZAN_TOKEN or MIZAN_API_KEY. Runs go through every gate the web
+    chat's do; an approval the run asks for is answered Deny, because no one is here.
+    Several can run at once from a shell, each in its own chat.
+    """
+    import json as json_module
+    import sys
+    from typing import NoReturn
+
+    import httpx
+    from backend import headless
+
+    # The answer alone on stdout (one JSON object with --json); notes go to stderr, as
+    # plain text: a server's message is never read as markup.
+    notes = Console(stderr=True, markup=False, highlight=False)
+
+    def stop(code: str, message: str) -> NoReturn:
+        if as_json:
+            print(json_module.dumps({"ok": False, "error": {"code": code, "message": message}}))
+        notes.print(message, style="red")
+        sys.exit(2)
+
+    try:
+        outcome = headless.run(
+            task,
+            url=url,
+            session=session,
+            project=project,
+            agent=agent,
+            mode=mode,
+            timeout=timeout,
+            on_text=None if as_json else lambda text: print(text, end="", flush=True),
+        )
+    except ValueError as exc:
+        stop("usage", str(exc))
+    except (httpx.HTTPError, OSError) as exc:
+        stop("unreachable", f"The server did not answer: {type(exc).__name__}")
+    if as_json:
+        print(json_module.dumps(outcome.to_dict(), ensure_ascii=False))
+    else:
+        print()
+        if outcome.denied:
+            notes.print(f"Denied (no one to approve): {', '.join(outcome.denied)}", style="yellow")
+        if not outcome.ok:
+            error = outcome.error
+            notes.print(str(error.get("message") or error.get("detail") or error), style="red")
+    sys.exit(0 if outcome.ok else 1)
 
 
 @main.command()

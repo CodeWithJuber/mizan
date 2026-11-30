@@ -19,10 +19,10 @@ When a chat is bound to a project (`workspace_id`), the agent gets these tools:
 | Tool | What it does |
 |------|--------------|
 | `workspace_read` | Read a file. `offset`/`limit` return numbered lines for large files. |
-| `workspace_edit` | Replace an exact snippet. It must match once unless `replace_all` is set. A hash lock refuses an edit if the file changed in between. Returns the diff. |
+| `workspace_edit` | Replace an exact snippet. It must match once unless `replace_all` is set. A hash lock refuses an edit if the file changed in between. Returns the diff. A file with CRLF line endings keeps them; text not found says which lines come closest. For a local (weak-tier) model, served by Ollama or MIZAN's own model, text not found exactly may still land on the one block it clearly means (whitespace squashed, or similarity ≥ 0.8 and 0.05 ahead of the next block, re-indented to fit); two candidates are refused, never guessed. |
 | `workspace_write` | Create or overwrite a whole file. |
 | `workspace_glob` | Find files by pattern (`src/**/*.tsx`). |
-| `workspace_grep` | Regex search across the project. Bounded: 300 matches, no nested quantifiers, binary files skipped. |
+| `workspace_grep` | Regex search across the project. Bounded: 300 matches, no nested quantifiers, binary files skipped. Like `workspace_glob` it never follows a symlink or reads a special file (skipped, not an error) and skips `node_modules`, `__pycache__`, `.venv`, `venv`, `dist`, `build`, `.next` and `.cache` unless the pattern names that folder. |
 | `workspace_run` | Run a command in the isolated runner (see `coding-workspaces.md`). Without a selected project it runs in the user's private Scratch project. |
 | `workspace_sandbox` | Start, stop or inspect the project's server sandbox session; run a dev server and get its preview URL (see below). |
 | `workspace_checkpoint`, `workspace_diff` | Keep a checkpoint (the 30 latest are kept; see `coding-workspaces.md`) and review changes against one. |
@@ -31,9 +31,26 @@ When a chat is bound to a project (`workspace_id`), the agent gets these tools:
 | `workspace_verify` | Run the project's own tests with ForgeKit (`forge verify`) in its sandbox: the verdict (`PASS`, `FAIL`, `INCOMPLETE`, `NOT_CONFIGURED`, `SUSPECT`), each test command with pass/fail counts, and the digest of the files it tested; the verdict is kept with those files and goes stale on the next edit (see `coding-workspaces.md`). Asks like `workspace_run`: it runs the project's code. |
 | `workspace_impact` | The files an edit to a `symbol` or `path` will probably touch, from ForgeKit's code graph (`forge impact`). A read: it runs none of the project's code, and git never reads the project's config (see `coding-workspaces.md`). |
 | `workspace_docs_check` | The docs the uncommitted changes made stale (`forge docs sync` against the project's git `HEAD`). A read, like impact; needs the project's git history. |
+| `workspace_lsp` | Ask the language server about a Python, TypeScript or JavaScript file: `diagnostics` (type errors and warnings), or `definition`, `references`, `hover` at a 1-based `line` and `character`. pyright and TypeScript 7's `tsc --lsp` in the sandbox; a read: static analysis that runs none of the project's code (see `coding-workspaces.md`). |
 | `workspace_list`, `workspace_tree`, `workspace_create` | List projects, show a project's files, create one. `workspace_hardware` (administrators) reports the backend's CPU, memory and disk. |
 | `todo_write` | Keep a short plan. It is saved per chat and shown live in the UI. |
 | `web_search`, `web_browse` | Search the web and read a page. Fetches resolve DNS and refuse private, loopback and metadata addresses on every redirect. |
+
+Three rules hold for every tool call the model chooses (Harness Engineering port):
+
+- **Arguments are checked against the tool's own schema** before it runs
+  (`agents/tool_args.py`): harmless drift is repaired (`"42"` to 42, `"true"` to
+  true, 7 to `"7"`); a missing or unknown argument, a wrong type or a value outside
+  an `enum` goes back to the model as an error result and nothing runs.
+- **A file is read before it is changed.** `workspace_edit` or `workspace_write` of
+  an existing project file needs a `workspace_read` of it in the same run (its own
+  earlier write or edit counts), and the file must not have changed since (SHA-256);
+  otherwise the model is told to read it first (`read_first`). A new file needs no
+  read, and MIZAN's own recipes are not held to it.
+- **Reads run together, changes one at a time.** Consecutive calls that only observe
+  (and never ask anyone) run at once in every mode; each call that may change
+  something, discovery, a connector tool and a read that carries data out
+  (`http_get`) runs alone. Results keep the order the model asked.
 
 The tool window grows while a project is bound, to every project tool plus
 discovery and one more (at least 16 tools) within 32 KB. An ordinary chat still
@@ -62,6 +79,8 @@ binds an interactive approval context, so a tool that asks is asked, not refused
 These actions ask in every mode, `auto` included, even after an `always`, and
 are held for the owner when no one is watching the run:
 
+- `workspace_pull_request`, which opens a pull request on GitHub for you
+  (`approvals.ALWAYS_ASK`, [coding workspaces](coding-workspaces.md#github));
 - a tool an administrator named in `MIZAN_ALWAYS_ASK_TOOLS` (empty by default;
   `shahid_submit`, which sends something to a site on your behalf, is the
   usual one to name: [Shahid](shahid.md));
@@ -92,7 +111,13 @@ Two more guards act on every tool call, whatever the mode:
   identical failure closes that path: the model is told it failed three times the
   same way and must change approach, the diagnosis is kept (`result.tawbah_loops`),
   and where `MIZAN_LISAN_MODELS` lists the run's model, the rest of the run uses the
-  next stronger one (Wazn). Successful edits are counted per file too: the 4th, 8th, …
+  next stronger one (Wazn). Tawbah also counts **repeats**: the same batch of tool
+  calls with the same inputs asked for again in a row, whatever its result. The third
+  gets a note that repeating it will not change the result; the eighth is not run,
+  the run takes no more steps (one tool-less turn reports what it found) and
+  `result.tawbah_loops` records `{"kind": "repeat"}`. Reading a file again after
+  changing it is not a repeat.
+  Successful edits are counted per file too: the 4th, 8th, …
   edit of one file carries an `edit_loop` note to reconsider the approach
   (`MIZAN_EDIT_LOOP`).
 
@@ -109,12 +134,43 @@ after the last change is the check), its withdrawn draft taken off the screen to
 and long tool results shortened to excerpts keep a `ref` that `read_result` reads whole,
 middle included.
 
+A project's own **rules** can allow, ask or refuse a tool for matching commands or
+paths (`deny` holds in every mode, `auto` included):
+[coding-workspaces.md](coding-workspaces.md#rules).
+
+**The hard floor.** A command line that would wreck a machine is refused in every
+mode, under any rule and after any "Always", for every tool that runs one (`bash`,
+`workspace_run`, `workspace_sandbox serve`, `run_tests`, `lint_code`,
+`git_operation`): a recursive delete of `/`, `~`, `$HOME` or a system folder, a fork
+bomb, `dd` or `mkfs` on a disk, shutdown and reboot, `chmod -R` of `/`, and
+overwriting the system's account files. A download run by a shell (`curl … | bash`) is
+not on the floor: Wara' asks the person on every call ([wara.md](wara.md)). It reads the program a
+command really runs, whatever path names it (`/sbin/reboot`) and past `sudo -n`,
+`env FOO=1`, `timeout 5` and similar wrappers, and also the scripts a command runs
+(`sh -c '…'`, `eval`, `$(…)`, backticks). Cheap disguises are undone first (`r\m`,
+`r''m`, `${IFS}`, `$'…'`, `{rm,-rf,/}`). It is a seatbelt, not a sandbox
+(`backend/security/shell.py`, ported from the Harness Engineering reference harness and
+hardened after review).
+
+**Commands that only read.** `workspace_run`, and `bash` for everyone but an
+administrator (both run in the person's own sandbox), treat a command made only of
+known read-only commands as a read: it asks no one and plan mode allows it. That is
+`ls`, `cat`, `head`, `tail`, `wc`, `grep`, `diff`, `tree` and the like, and
+`git status`, `diff`, `log`, `show`, `blame`, joined by `&&`, `;` or `|`, with every
+path inside the project. A path outside it (absolute, `~`, `..`), anything the shell
+computes (`$(…)`, backticks, `eval`, `$VAR`) or output written to a file makes it a
+command that may change something. An administrator's host shell is never read this
+way: relative paths there are the server's own files.
+
 ### Host tools for everyone, in their own sandbox
 
 `bash`, `python_exec`, `read_file`, `write_file`, `list_files`, `http_get` and
 `http_post` are offered to every signed-in user, not only administrators. For an
-administrator they act on the backend host as before. For everyone else they never
-touch the host:
+administrator they act on the backend host as before; an administrator's `bash`
+runs with no credential-named variable (`*KEY*`, `*TOKEN*`, `*SECRET*`, `*PASSWORD*`,
+`*AUTH*` …) in its environment, in its own process group that is killed whole when its
+timeout (at most 60 s) passes, and keeps the start and the end of long output. For
+everyone else they never touch the host:
 
 - `bash` and `python_exec` run in the user's own sandbox session
   (`workspace.session_client`): the chat's project, or their private Scratch project
@@ -139,7 +195,20 @@ same way instead of failing.
   prompt, in plan mode too. The other actions of those tools still ask.
 - **"Always" lasts the chat.** It is kept for the chat's later messages
   (`chat_always` in `held_actions.db`) and allows one action of an action tool
-  (`workspace_git:commit`), not the whole tool. `GET /api/chat/{id}/always`
+  (`workspace_git:commit`), not the whole tool. For a tool that runs a command line
+  (`bash`, `workspace_run`, `workspace_sandbox`) it allows the kind of command you
+  approved: "Always" on `npm test -- --watch=false` allows `npm test …`
+  (`workspace_run:^npm test`) but not `npm publish`; for `git`, `npm`, `pip`,
+  `cargo`, `docker`, `make` and similar tools the first two words are the kind
+  (three for `gh`). Shells and interpreters (`python`, `node`, `awk`, `sed` …),
+  wrappers that run another command (`sudo`, `env`, `timeout`, `nice`, `xargs` …),
+  `rm`, `mv`, `curl` and the like, a command that starts with `VAR=value`, and one
+  with an option among the words that name its kind (`git -c …`, `make -C dir`) are
+  allowed only as the exact text approved (`workspace_run:=rm *.pyc`), and a command
+  the shell computes, expands (`$VAR`) or redirects is allowed once and granted
+  nothing. A grant of the
+  whole shell tool made before this change no longer covers commands, so you are
+  asked again. `GET /api/chat/{id}/always`
   lists what you allowed; `DELETE /api/chat/{id}/always/{key}` takes it back,
   also for a run going on now. Erasing the chat erases them. When the store
   cannot be opened (`MIZAN_DATA_DIR` not writable), the chat still runs with no
@@ -166,13 +235,15 @@ gates. Every action that needs a person is **held** instead of run:
 - What is held: host commands, outside writes, connector actions, anything
   Izn asks about, and anything Amanah marked tainted.
 - Each held action is stored with its exact parameters and their SHA-256
-  (`$MIZAN_DATA_DIR/held_actions.db`) and expires after 24 hours.
+  (`$MIZAN_DATA_DIR/held_actions.db`) and expires after 24 hours. One past its time is
+  marked `expired` (kept and listed, never run), and its owner is reminded once at
+  half its time ([oversight](oversight.md)).
 - A watcher's notice says what waits and shows **Allow once / Deny** under the
   message, with **what it will do**: the exact parameters and the first 12
   characters of their SHA-256 (the fingerprint). Allow is offered only once
   every parameter can be read there. `GET /api/chat/held` lists your held
   actions with their parameters.
-- `POST /api/chat/held/{id}` with `{"decision": "allow" | "deny"}` decides one.
+- `POST /api/chat/held/{id}` with `{"decision": "allow" | "deny", "reason"?}` decides one.
   Add `"params_sha256"` (the fingerprint or the full digest) and the decision
   holds only for exactly the parameters you were shown; the web app and
   Telegram always send it. The Sakk receipt of the decision names the digest.
@@ -194,7 +265,8 @@ The chat stream (SSE and WebSocket) carries these extra events:
 | `tool_start` | `call_id`, `name`, bounded `input` |
 | `tool_result` | `call_id`, `ok`, `summary`, `duration_ms`, `diff` |
 | `todo` | the plan items |
-| `approval_request` / `approval_resolved` | the approval and its decision (with `preview` for edits) |
+| `approval_request` / `approval_resolved` | the approval and its decision (with `preview` for edits, `fatigue` after many fast allows) |
+| `steer_applied` | `id`, `text`: the run read words the person sent while it worked |
 | `skill` | an activated Agent Skill |
 | `workspace` | `workspace_id`, `name`, `created`: MIZAN made a project and the chat is bound to it |
 | `checkpoint` | `workspace_id`, `checkpoint_id`, `checkpoint_kind`, `reused`, `created_at` (or `error`): the project as it was before this message |
@@ -206,6 +278,56 @@ transports that asked for them; REST callers and broadcasts never see them.
 
 The chat shows these as an **Activity** card: steps with diffs, the plan, and
 Allow / Always / Deny buttons. The card is kept with the finished message.
+
+## Steering a run that is working
+
+A message sent while a run works is not refused (`agents/steering.py`):
+
+- **Next** (Enter, the default): `POST /api/chat/{id}/steer {"content"}` puts the words
+  in the running chat's inbox, and the agent loop reads them before its next model call,
+  as the person's own words after the tool results they arrived during. Each one read
+  is a `steer_applied` event and is saved in the chat as a user message. 409 when no
+  run of yours works in that chat.
+- **Now**: the run is stopped, then the words are sent as a new message.
+- **Later**: the words are sent as a new message when the run ends.
+
+What a run never read (it finished first, or it was one of MIZAN's own recipes with no
+model loop) is sent as the next message when it ends, so nothing is lost. An inbox
+exists only while its chat's run is bound, per owner and chat: words never reach
+another person's run or another chat. At most 10 wait, 8,000 characters each, and
+each counts against the chat's message limit. In Slack, a person's words sent while
+their own turn works in that thread join it the same way, and `stop` ends it
+([bab](bab.md#slack)).
+
+## A long run keeps a flat window (Siyaq)
+
+A run that appended every step to the model's window would drag its whole history
+through every model call. Siyaq (`agents/siyaq.py`) keeps it flat for every provider:
+
+- **Results by ref.** A tool result longer than 4,000 characters is kept whole for the
+  run in the same store the harness's excerpts use (`agents/harness.py` `ResultStore`:
+  Satr-covered, the oldest dropped past 16 million characters); the window holds its ref
+  (`r1`, `r2`, …) and its first 1,500 characters, and the `read_result` tool (offered
+  once a run has kept one, a read that never asks) reads the rest in slices. Outside
+  text stays fenced as data (Amanah) in the window and when read back. In the coding
+  hand-off nothing is kept by ref: the agent reads project files whole and writes them
+  back byte for byte.
+- **Checkpoints.** Every `MIZAN_COMPACT_EVERY` tool turns (10; `0` turns it off), once
+  the turns since the last checkpoint hold more than about 6,000 tokens, the turns before
+  the last two are replaced by a summary added to the request: a ledger of every step
+  (tool, arguments, done or failed, result ref; the latest 60, with a count of the
+  earlier) written by MIZAN, and notes on what was found written by the cheapest ready
+  model (Lisan task `recap`, Wazn) and fenced as data, since they come from outside
+  text. With no model, or when outside text in the run tried to instruct (Amanah), the
+  ledger stands alone. History before the run and the request are never changed, every
+  `tool_use` stays next to its `tool_result`, and words the person sent during the run
+  (steering) are carried over word for word.
+- **Resume.** See [oversight](oversight.md#katib-every-step-of-a-run-replayed-and-judged):
+  a run continued from an interrupted one repeats no finished call.
+
+Measured on one 50-step run of ~3,400-character results (`tests/test_siyaq.py`), the
+window at step 50 is 13,817 estimated tokens without checkpoints and 3,406 with them,
+and it never passes about 6,000.
 
 ## A chat and its project
 
@@ -238,6 +360,31 @@ not apply are listed in the answer. A reply the model cut at its output limit
 saves nothing. Changed TypeScript, TSX and JSX files are parsed by esbuild in
 the sandbox (the project's own copy, else the one in the runtime image); where
 there is none the check says "not run".
+
+## Sub-agents and hooks
+
+**`subtask`** (offered through `mizan_discover_tools`, never in every request) starts a
+sub-agent: a fresh MIZAN run with no chat history for one self-contained part of the
+work. Only its final report comes back (`{status, profile, report}`), so what it read
+does not fill the conversation. `profile: "explore"` (the default) runs in plan mode:
+it can only read, so it is a read itself (no prompt, allowed in plan mode, run beside
+other reads). `"worker"` keeps the chat's permission mode, rules and grants, and asks
+like any change. A sub-agent cannot start sub-agents, at most 3 of one run's run at
+once, each gets 25 steps, it shares the run's Iqtisad count (and the agent's
+`max_run_tokens`/`max_run_usd`) and is cancelled with it. Ported from the Harness
+Engineering reference harness; Majlis still routes whole parts to other agents.
+
+**Plugin hooks** (`core/hooks.py`, registered by plugins) now act in every run:
+
+| Hook | Data | What a handler may return |
+|---|---|---|
+| `chat.input` | `{prompt, agent}` | `deny` (the run is refused, `error_code: hook_denied`) or `context` (added after the person's words) |
+| `agent.tool.before` | `{tool, params, agent}` | `deny` (the call is refused, `hook_denied`) or new `params`; rewritten arguments meet every later check (the floor, rules, approvals) |
+| `agent.tool.after` | `{tool, params, result, agent}` | a new `result`, or `context` (a `hook_note` on the result for the model) |
+| `agent.stop` | `{answer, agent}` | `again`: the model is sent back to work with that message, at most 3 times a run |
+
+A hook cannot grant what MIZAN refuses. There are no shell-command hooks: a hook is a
+plugin's code, installed by an administrator.
 
 ## Coding beyond MIZAN's recipes
 

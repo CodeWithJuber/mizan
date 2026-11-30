@@ -375,3 +375,51 @@ async def test_lessons_earned_skills_and_replay_runs_of_the_chat_go_too(stores):
     assert name not in {skill.name for skill in loader.user_skills(OWNER)}
     assert [e["chat"] for f in athar._load(kept) for e in f["examples"]] == ["chat-kept"]
     assert "Maryam" not in str(kept.get(islah.KEY)) + str(kept.get(itqan.KEY))
+
+
+async def test_the_chats_run_records_go_too(stores, monkeypatch):
+    """Katib (docs/oversight.md): the step-by-step records of the erased chat's runs
+    are deleted with it; another chat's run is kept."""
+    from security import katib
+
+    monkeypatch.delenv("MIZAN_RUN_RECORD", raising=False)
+    chat, private, folder = stores
+    await seed_chat(chat, private, folder, "chat-secret", SECRET)
+    for session in ("chat-secret", "chat-kept"):
+        with katib.recording(OWNER, session, "general", "deploy the site") as handle:
+            katib.finish(handle, "Deployed.", "complete")
+    assert katib.flush()
+
+    receipt = await mahw.erase_chat(
+        chat_db=chat.db_path,
+        artifacts_db=chat.db_path,
+        private=private,
+        owner=OWNER,
+        session_id="chat-secret",
+    )
+
+    assert receipt["removed"]["run records"] == 1
+    assert [run["session"] for run in katib.runs(OWNER)] == ["chat-kept"]
+
+
+async def test_the_cases_handed_to_an_administrator_about_the_chat_go_too(stores):
+    """Escalation (docs/oversight.md): the person's cases about the erased chat, its runs
+    or its held actions are deleted; a case about another chat is kept."""
+    from security import escalation
+
+    chat, private, folder = stores
+    await seed_chat(chat, private, folder, "chat-secret", SECRET)
+    escalation.open_case(OWNER, "chat", "chat-secret", SECRET[:40], session="chat-secret")
+    escalation.open_case(OWNER, "run", "a" * 32, "why?", session="chat-secret")
+    escalation.open_case(OWNER, "chat", "chat-kept", "?", session="chat-kept")
+
+    receipt = await mahw.erase_chat(
+        chat_db=chat.db_path,
+        artifacts_db=chat.db_path,
+        private=private,
+        owner=OWNER,
+        session_id="chat-secret",
+    )
+
+    assert receipt["removed"]["escalations"] == 2
+    assert [case["ref"] for case in escalation.mine(OWNER)] == ["chat-kept"]

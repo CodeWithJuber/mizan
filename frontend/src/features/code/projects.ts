@@ -12,6 +12,8 @@ export interface Project {
   reserved?: boolean;
   /** Niyyah: what the project is for ("" or absent: its chat's first request). */
   goal?: string;
+  /** The GitHub repository its pull requests go to (GitHubDialog). */
+  github?: { repo: string; base: string; via?: "token" | "connector" | "app" };
 }
 
 export interface Capabilities {

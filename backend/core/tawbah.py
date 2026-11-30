@@ -124,7 +124,16 @@ def edit_path(path: Any) -> str:
 
 
 class TawbahLoop:
-    """One run's failed tool calls, counted by signature, and its edits, counted by file."""
+    """One run's failed tool calls, counted by signature, its edits, counted by file,
+    and its repeated calls.
+
+    Repeats (ported from the Harness Engineering reference harness, R18: cheap caps
+    instead of elaborate stuck detection): the same batch of tool calls with the same
+    inputs, in a row, whatever its result. The WARN_REPEATS-th gets a note; the
+    HALT_REPEATS-th is not run and the run stops taking steps."""
+
+    WARN_REPEATS = 3
+    HALT_REPEATS = 8
 
     def __init__(self, k: int = THRASH_K, edit_k: int = EDIT_LOOP_K):
         self.k = k
@@ -132,6 +141,31 @@ class TawbahLoop:
         self.counts: dict[str, int] = {}
         self.diagnoses: list[dict] = []
         self.edits: dict[str, int] = {}
+        self._last_batch = ""
+        self._batch_count = 0
+
+    def repeats(self, calls: list[tuple[str, Any]]) -> int:
+        """How many times in a row this exact batch of (tool, input) calls has now
+        been asked for."""
+        digest = hashlib.sha256(
+            json.dumps(calls, sort_keys=True, default=str).encode("utf-8")
+        ).hexdigest()
+        if digest == self._last_batch:
+            self._batch_count += 1
+        else:
+            self._last_batch, self._batch_count = digest, 1
+        return self._batch_count
+
+    @staticmethod
+    def repeat_note(result: Any, count: int) -> dict:
+        """The result the model reads when it asks for the same calls again."""
+        base = result if isinstance(result, dict) else {"result": result}
+        return {
+            **base,
+            "tawbah": f"This exact call has now been made {count} times in a row. Repeating "
+            "it will not change the result: try something different, or finish and tell "
+            "the person what you found.",
+        }
 
     def observe_edit(self, tool_name: str, params: Any, result: Any) -> str | None:
         """The note for the ``edit_k``-th (2·``edit_k``-th, …) successful edit of one file."""

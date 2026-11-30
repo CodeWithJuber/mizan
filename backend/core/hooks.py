@@ -118,7 +118,7 @@ class HookRegistry:
         for name in list(self._hooks.keys()):
             self._hooks[name] = [h for h in self._hooks[name] if h.source != source]
 
-    async def apply(self, hook_name: str, data: Any) -> Any:
+    async def apply(self, hook_name: str, data: Any, *, strict: bool = False) -> Any:
         """
         Apply all handlers for a hook in priority order.
 
@@ -136,6 +136,9 @@ class HookRegistry:
                     data = result
             except Exception as e:
                 logger.error(f"[TA'LIQ] Hook error in '{hook_name}' from '{handler.source}': {e}")
+                if strict:
+                    # A guarding hook that fails must not let its call through.
+                    raise
 
         return data
 

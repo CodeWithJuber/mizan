@@ -83,3 +83,14 @@ test("the agent builder has no serious accessibility problems", async ({ page })
   const serious = results.violations.filter((v) => v.impact === "critical" || v.impact === "serious");
   expect(serious.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`)).toEqual([]);
 });
+
+test("a starter agent shows when it stops to ask, and is made yours", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/agents");
+  await page.getByRole("button", { name: "From a starter" }).click();
+  const dialog = page.getByRole("dialog", { name: "Start from a starter agent" });
+  await expect(dialog.getByText("SEO writer")).toBeVisible();
+  await expect(dialog.getByText(/Stops to ask you before:.*naming or comparing a competitor/)).toBeVisible();
+  await dialog.getByRole("listitem").filter({ hasText: "SEO writer" }).getByRole("button", { name: "Use" }).click();
+  await expect(page.getByText("SEO writer is yours")).toBeVisible();
+});

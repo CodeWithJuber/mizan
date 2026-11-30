@@ -501,7 +501,10 @@ async def before_action(
         inquiry.asked = inquiry.asked or {**record, "outcome": "held"}
         held_id = hold_action(approvals, tool_name, params, f"Tabayyun: {record['question']}")
         return {
-            "error": "Held for the owner: MIZAN would have asked first, and no one is watching "
+            "error": "Held for the user: MIZAN would have asked first; they allow or deny it "
+            "after this answer"
+            if approvals.attended
+            else "Held for the owner: MIZAN would have asked first, and no one is watching "
             "this run",
             "held_for_approval": held_id,
             "tabayyun": record,

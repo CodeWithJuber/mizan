@@ -44,7 +44,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from connectors import naming, net_guard, secrets, store
+from connectors import agui_client, naming, net_guard, secrets, store
 
 logger = logging.getLogger("mizan.connectors")
 
@@ -592,8 +592,9 @@ def set_policy(user_id: str, server_id: str, name: str, value: str) -> dict | No
     disabled = [tool for tool in server.get("disabled_tools") or [] if tool != name]
     if value == "never":
         disabled.append(name)
-    elif value == "ask":
-        policies[name] = "ask"
+    elif value != str(server.get("default_policy") or "allow"):
+        # Kept only where it differs from the connector's default (ask or allow).
+        policies[name] = value
     updated: dict | None = store.update_server(
         user_id, server_id, policies=policies, disabled_tools=disabled
     )
@@ -1353,6 +1354,11 @@ class ConnectorManager:
                 raise ConnectorError("Connector not found", code="not_found")
             if not server.get("enabled", True):
                 raise ConnectorError("Connector is disabled", code="disabled")
+            if server.get("transport") == "agui":
+                raise ConnectorError(
+                    "An AG-UI agent keeps no connection: each request is a run of its own",
+                    code="not_applicable",
+                )
             limit = store.timeouts(server)["connect_s"] if wait is None else wait
             current = self.connections.get(key)
             if current is not None and current.alive:
@@ -1431,6 +1437,8 @@ class ConnectorManager:
         if resolved is None:
             return {"error": f"Unknown connector tool {exposed}", "code": "unknown_tool"}
         server, tool = resolved
+        if tool.get("synthetic") == agui_client.SYNTHETIC:
+            return await self._agui_call(user_id, server, arguments or {})
         name = server["name"]
         limits = store.timeouts(server)
         caller = _Caller.capture()
@@ -1494,6 +1502,82 @@ class ConnectorManager:
             "connector": name,
             "code": "connector_disconnected",
         }
+
+    async def _agui_call(self, user_id: str, server: dict, arguments: dict) -> dict:
+        """One run of an outside AG-UI agent: a request of its own, no connection kept."""
+        from security.approvals import current_approvals
+
+        name, server_id = server["name"], server["id"]
+        try:
+            headers = store.secrets_of(server)[0]
+        except secrets.SecretsUnreadable as exc:
+            return {"error": str(exc), "connector": name, "code": exc.code}
+        known = tuple(str(value) for value in headers.values() if value)
+        approvals = current_approvals()
+        limit = store.timeouts(server)["call_s"]
+        self.log(user_id, server_id, "[mizan] run sent")
+        try:
+            result = await asyncio.wait_for(
+                agui_client.run(
+                    server,
+                    arguments,
+                    headers,
+                    user_id=user_id,
+                    session_id=approvals.session_id if approvals is not None else "",
+                    timeout=limit,
+                ),
+                timeout=limit + 5,
+            )
+        except TimeoutError:
+            self.log(user_id, server_id, f"[mizan] run timed out after {limit:.0f}s")
+            return {
+                "error": f"{name} did not finish within {limit:.0f} seconds",
+                "connector": name,
+                "code": "connector_timeout",
+            }
+        except agui_client.AguiError as exc:
+            self.log(user_id, server_id, redact(f"[mizan] run failed: {exc}", known))
+            return {"error": str(exc)[:300], "connector": name, "code": exc.code}
+        except Exception as exc:  # noqa: BLE001 - a receipt, not a crash
+            message = redact(_describe(exc), known)
+            self.log(user_id, server_id, f"[mizan] run failed: {message[:300]}")
+            return {"error": message[:300], "connector": name, "code": "tool_error"}
+        if "error" in result:
+            self.log(user_id, server_id, redact(f"[mizan] run failed: {result['error']}", known))
+        else:
+            waiting = len(result.get("interrupts") or [])
+            self.log(
+                user_id,
+                server_id,
+                "[mizan] run finished" + (f", waiting on {waiting} answer(s)" if waiting else ""),
+            )
+        return {**result, "connector": name}
+
+    async def _agui_reachable(self, server: dict) -> None:
+        """An AG-UI server has no ping and a run could act: any HTTP answer to a GET of its
+        address shows it is there (most answer 405). Raises ConnectorError."""
+        import httpx2
+
+        url = str(server.get("url") or "")
+        try:
+            await net_guard.check_url(url, require_https=True)
+            async with httpx2.AsyncClient(
+                transport=net_guard.pinned_transport(),
+                follow_redirects=False,
+                timeout=HEALTH_TIMEOUT_SECONDS,
+                event_hooks={"request": [net_guard.connector_request_hook(url)]},
+            ) as client:
+                response = await client.get(url, headers=store.secrets_of(server)[0])
+        except net_guard.BlockedDestination as exc:
+            raise ConnectorError(str(exc), code="blocked_destination") from None
+        except secrets.SecretsUnreadable as exc:
+            raise ConnectorError(str(exc), code=exc.code) from None
+        except httpx2.HTTPError as exc:
+            raise ConnectorError(
+                f"{server['name']} could not be reached: {type(exc).__name__}"
+            ) from None
+        if response.status_code >= 500:
+            raise ConnectorError(f"{server['name']} answered HTTP {response.status_code}")
 
     async def _invoke(
         self, connection: Connection, tool: dict, arguments: dict, caller: _Caller, call_s: float
@@ -1623,6 +1707,21 @@ class ConnectorManager:
     async def test(self, user_id: str, server_id: str) -> dict:
         """Open a fresh connection (unless calls are running), list the tools, ping."""
         started = time.monotonic()
+        server = store.get_server(user_id, server_id) or {}
+        if server.get("transport") == "agui":
+            try:
+                await self._agui_reachable(server)
+            except ConnectorError as exc:
+                self.log(user_id, server_id, f"[mizan] test failed: {str(exc)[:300]}")
+                return {
+                    "ok": False,
+                    "latency_ms": int((time.monotonic() - started) * 1000),
+                    "tools": 0,
+                    "error": str(exc)[:300],
+                }
+            latency = int((time.monotonic() - started) * 1000)
+            self.log(user_id, server_id, f"[mizan] test passed in {latency} ms (it answered)")
+            return {"ok": True, "latency_ms": latency, "tools": len(server.get("tools") or [])}
         current = self.connections.get((user_id, server_id))
         if current is not None and current.inflight == 0:
             await self._close(current)
@@ -1669,6 +1768,8 @@ class ConnectorManager:
             return "disabled", None
         if not store.secrets_readable(server):
             return "error", str(secrets.SecretsUnreadable())
+        if server.get("transport") == "agui":
+            return "connected", None  # nothing to keep open: each call is its own request
         connection = self.connections.get((user_id, server["id"]))
         if connection is not None:
             if connection.alive:

@@ -1,7 +1,7 @@
 /** /code: the person's projects. Open one beside its chat, or rename, export or delete it. */
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Download, FolderCode, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
+import { Download, FolderCode, GitPullRequest, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
 import { PageHeader } from "../../app/PageHeader";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,7 +15,9 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { addToast } from "../../components/Toast";
-import { exportProject, type Project, useProjectActions, useProjects, WorkspaceError } from "../../features/code/projects";
+import { useQueryClient } from "@tanstack/react-query";
+import { exportProject, PROJECTS_KEY, type Project, useProjectActions, useProjects, WorkspaceError } from "../../features/code/projects";
+import { GitHubDialog } from "./GitHubDialog";
 
 function when(value?: string): string {
   if (!value) return "";
@@ -31,6 +33,8 @@ export default function ProjectList() {
   const [renaming, setRenaming] = useState<Project | null>(null);
   const [newName, setNewName] = useState("");
   const [newGoal, setNewGoal] = useState("");
+  const [linking, setLinking] = useState<Project | null>(null);
+  const queryClient = useQueryClient();
   const projects = (data?.workspaces ?? []).filter((project) => !project.reserved);
 
   const failed = (title: string) => (problem: unknown) =>
@@ -118,6 +122,9 @@ export default function ProjectList() {
                     <DropdownMenuItem onClick={() => { setRenaming(project); setNewName(project.name); setNewGoal(project.goal ?? ""); }}>
                       <Pencil /> Rename or set goal
                     </DropdownMenuItem>
+                    <DropdownMenuItem onClick={() => setLinking(project)}>
+                      <GitPullRequest /> GitHub…
+                    </DropdownMenuItem>
                     <DropdownMenuItem onClick={() => void exportProject(project).catch(failed("Could not export the project"))}>
                       <Download /> Export as zip
                     </DropdownMenuItem>
@@ -131,6 +138,12 @@ export default function ProjectList() {
           </ul>
         )}
       </div>
+
+      <GitHubDialog
+        project={linking ? (projects.find((p) => p.id === linking.id) ?? linking) : null}
+        onClose={() => setLinking(null)}
+        onSaved={() => void queryClient.invalidateQueries({ queryKey: PROJECTS_KEY })}
+      />
 
       <Dialog open={renaming !== null} onOpenChange={(open) => !open && setRenaming(null)}>
         <DialogContent className="sm:max-w-md">

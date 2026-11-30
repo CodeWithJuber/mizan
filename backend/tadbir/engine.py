@@ -3346,7 +3346,7 @@ class Tadbir:
 
         approvals = current_approvals()
         store = getattr(self.agent, "memory", None)
-        if store is None or (approvals is not None and approvals.deferred):
+        if store is None or (approvals is not None and approvals.unattended):
             raise Defer  # no store, or a watcher's task: nobody asked in person
         from memory import stateless
 

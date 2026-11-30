@@ -97,6 +97,11 @@ class ChatStreamingResponse(StreamingResponse):
         super().__init__(*args, **kwargs)
         self._release_stream = release_stream
 
+    def take_release(self) -> Callable[[], None] | None:
+        """Hand this run's capacity release to a response that wraps its body (AG-UI)."""
+        release, self._release_stream = self._release_stream, None
+        return release
+
     async def close(self) -> None:
         try:
             close = getattr(self.body_iterator, "aclose", None)
@@ -137,10 +142,12 @@ class ChatTransportGuard:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        path = str(scope.get("path") or "")
         if (
             scope["type"] != "http"
             or scope.get("method") != "POST"
-            or scope.get("path") != "/api/chat/stream"
+            # AG-UI's runs (POST /api/agui[/agent]) wrap the same chat stream.
+            or not (path in ("/api/chat/stream", "/api/agui") or path.startswith("/api/agui/"))
         ):
             await self.app(scope, receive, send)
             return

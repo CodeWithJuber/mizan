@@ -200,3 +200,35 @@ python scripts/mizan_client.py verify
 ```
 
 `python scripts/mizan_client.py --help` lists every command.
+
+## One task from a shell (`mizan run`)
+
+`mizan run` sends one task to a running server, prints the answer as it streams and exits:
+0 when the run answered; 1 when it did not (the server refused it, a rejected credential
+too, the run failed, or the time ran out); 2 when it could not start (no credential, a wrong
+URL, the server unreachable or the connection broken). Only the answer goes to stdout
+(with `--json`, one object, also `{"ok": false, "error": {"code", "message"}}` on exit 2);
+notes go to stderr. It uses the web chat's own route (`POST /api/chat/stream`), so the run
+goes through every gate a chat's does: your agent, the permission mode, approvals,
+spending limits, the kill switch and receipts (`backend/headless.py`).
+
+```bash
+export MIZAN_URL=https://your-mizan.example
+export MIZAN_TOKEN=[REDACTED]            # or MIZAN_API_KEY=[REDACTED]
+mizan run "Summarise the open todos in the Billing project" --project <project-id>
+mizan run "List the failing tests" --mode plan --json | jq .answer
+```
+
+| Option | What it does |
+|--------|--------------|
+| `--json` | Print one object instead of the text: `ok`, `answer`, `session_id`, `usage`, `error`, `denied` (tools whose approval was answered Deny), `tools` (tools the run started) |
+| `--session <id>` | Continue that chat (default: a new chat per run) |
+| `--project <id>`, `--agent <id>` | Work in that project, with that agent |
+| `--mode plan\|ask\|auto_edits\|auto` | The permission mode (default: the agent's own, else the server's) |
+| `--timeout <s>` | Seconds the whole run may take (900); then exit 1 with `error.code` `timeout` |
+| `--url` | The server (`MIZAN_URL`, default `http://localhost:8000`) |
+
+No one is there to answer, so an approval the run asks for is answered Deny with that as
+the reason, and the agent goes another way or says what it needs. Pick the mode for that:
+`plan` only reads; `auto` acts within your rules and still asks (and so is denied) for
+what always asks. Several runs can go at once from one shell, each in its own chat.

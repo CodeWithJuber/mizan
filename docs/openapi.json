@@ -667,6 +667,76 @@
     ]
    }
   },
+  "/api/agents/starters": {
+   "get": {
+    "summary": "Agent Starters",
+    "description": "Starter agents by kind of work, each a mizan-agent/1 export to make yours with\nPOST /api/agents/import (agents/starters.py).",
+    "operationId": "agent_starters_api_agents_starters_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/agents/import": {
    "post": {
     "summary": "Import Agent",
@@ -1571,6 +1641,95 @@
     ]
    }
   },
+  "/api/chat/{session_id}/steer": {
+   "post": {
+    "summary": "Steer Chat",
+    "description": "Add words to your run that is working in this chat: it reads them before its next\nstep (priority \"next\"). 409 when no run of yours works there: send it as a message.",
+    "operationId": "steer_chat_api_chat__session_id__steer_post",
+    "parameters": [
+     {
+      "name": "session_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Session Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SteerRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/chat/{session_id}": {
    "delete": {
     "summary": "Delete Chat",
@@ -1964,6 +2123,165 @@
       "application/json": {
        "schema": {
         "$ref": "#/components/schemas/StreamChatMessage"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response"
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/agui": {
+   "post": {
+    "summary": "Agui Run",
+    "description": "One AG-UI 1.0 run with the person's default agent (or ``forwardedProps.agent_id``):\nthe web chat's own turn, its stream as AG-UI events. Actions that need the person are\nheld and returned as the run's interrupts; the next run answers them in ``resume``.",
+    "operationId": "agui_run_api_agui_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RunAgentInput"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response"
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/agui/{agent_id}": {
+   "post": {
+    "summary": "Agui Run Agent",
+    "description": "One AG-UI 1.0 run with this agent (one the person may use), as ``POST /api/agui``.",
+    "operationId": "agui_run_agent_api_agui__agent_id__post",
+    "parameters": [
+     {
+      "name": "agent_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Agent Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RunAgentInput"
        }
       }
      }
@@ -2689,7 +3007,7 @@
   "/api/chat/held": {
    "get": {
     "summary": "List Held Actions",
-    "description": "Actions your watchers and other unattended runs held for your approval.",
+    "description": "Actions your watchers and other unattended runs held for your approval, the\nones that expired undecided, and how many wait and since when.",
     "operationId": "list_held_actions_api_chat_held_get",
     "parameters": [
      {
@@ -2746,6 +3064,1912 @@
      }
     },
     "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/runs": {
+   "get": {
+    "summary": "List Runs",
+    "description": "Katib: your recent runs, each with its steps kept to replay and judge.",
+    "operationId": "list_runs_api_runs_get",
+    "parameters": [
+     {
+      "name": "session",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "maxLength": 100
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Session"
+      }
+     },
+     {
+      "name": "verdict",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "enum": [
+          "sound",
+          "flawed"
+         ],
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Verdict"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 200,
+       "minimum": 1,
+       "default": 50,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/runs/{run_id}": {
+   "get": {
+    "summary": "Replay Run",
+    "description": "One of your runs step by step, and whether its chain of steps still holds.",
+    "operationId": "replay_run_api_runs__run_id__get",
+    "parameters": [
+     {
+      "name": "run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Run Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/runs/{run_id}/verdict": {
+   "post": {
+    "summary": "Judge Run",
+    "description": "Mark one of your runs sound or flawed; a flawed one teaches MIZAN (Islah).",
+    "operationId": "judge_run_api_runs__run_id__verdict_post",
+    "parameters": [
+     {
+      "name": "run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Run Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RunVerdict"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/standup": {
+   "get": {
+    "summary": "My Standup",
+    "description": "Standup: your agents' runs live (needs you, blocked, waiting, working, stalled,\ndone; sub-agents under their callers) and your runs of the last 12 hours.",
+    "operationId": "my_standup_api_standup_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/standup/external": {
+   "post": {
+    "summary": "Report External Sessions",
+    "description": "Your computer's Claude Code and Codex sessions, sent by scripts/standup_reporter.py:\nstatuses, tool names and timings (no prompts, answers or files), shown on your\nStandup for two minutes after the last report.",
+    "operationId": "report_external_sessions_api_standup_external_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ExternalReport"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/admin/standup": {
+   "get": {
+    "summary": "Everyone Standup",
+    "description": "Everyone's live runs: status, agent and tool names only, never their words\n(administrators).",
+    "operationId": "everyone_standup_api_admin_standup_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/admin/reviews": {
+   "get": {
+    "summary": "Review Queue",
+    "description": "Runs sampled for review (MIZAN_REVIEW_RATE) of people who chose review: on, not\njudged yet, and the verdicts per agent across them (administrators).",
+    "operationId": "review_queue_api_admin_reviews_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/admin/reviews/{owner}/{run_id}": {
+   "get": {
+    "summary": "Review Run",
+    "operationId": "review_run_api_admin_reviews__owner___run_id__get",
+    "parameters": [
+     {
+      "name": "owner",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Owner"
+      }
+     },
+     {
+      "name": "run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Run Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/admin/reviews/{owner}/{run_id}/verdict": {
+   "post": {
+    "summary": "Review Verdict",
+    "operationId": "review_verdict_api_admin_reviews__owner___run_id__verdict_post",
+    "parameters": [
+     {
+      "name": "owner",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Owner"
+      }
+     },
+     {
+      "name": "run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Run Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RunVerdict"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/escalations": {
+   "post": {
+    "summary": "Open Escalation",
+    "description": "Ask an administrator about one held action, run or chat of yours, with a note.\nOpening it lets administrators see that one case: the held action's parameters, the\nrun's steps or the chat's latest messages (secrets covered).",
+    "operationId": "open_escalation_api_escalations_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/EscalationRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "get": {
+    "summary": "My Escalations",
+    "description": "The cases you handed to an administrator, and their answers.",
+    "operationId": "my_escalations_api_escalations_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/escalations/{case_id}/close": {
+   "post": {
+    "summary": "Close Escalation",
+    "operationId": "close_escalation_api_escalations__case_id__close_post",
+    "parameters": [
+     {
+      "name": "case_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Case Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/admin/escalations": {
+   "get": {
+    "summary": "Escalation Queue",
+    "description": "Cases people handed up, oldest first (administrators).",
+    "operationId": "escalation_queue_api_admin_escalations_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/admin/escalations/{case_id}": {
+   "get": {
+    "summary": "Escalation Case",
+    "description": "One case with what its person let administrators see (administrators).",
+    "operationId": "escalation_case_api_admin_escalations__case_id__get",
+    "parameters": [
+     {
+      "name": "case_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Case Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/admin/escalations/{case_id}/answer": {
+   "post": {
+    "summary": "Answer Escalation",
+    "description": "Answer a case once, with advice; for a held action, also deny it (never allow).",
+    "operationId": "answer_escalation_api_admin_escalations__case_id__answer_post",
+    "parameters": [
+     {
+      "name": "case_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Case Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/EscalationAnswer"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/admin/pause": {
+   "get": {
+    "summary": "List Pauses",
+    "description": "Waqf: every pause in force (administrators).",
+    "operationId": "list_pauses_api_admin_pause_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "post": {
+    "summary": "Add Pause",
+    "description": "Waqf: pause everything, one person's runs, one agent or every unattended run.\nRuns stop before their next step; only a person resumes them.",
+    "operationId": "add_pause_api_admin_pause_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PauseRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/admin/pause/repair": {
+   "post": {
+    "summary": "Repair Pauses",
+    "description": "Replace an unreadable pause list with one pause of everything (audited); resume\nit once checked. Refused while the list reads fine.",
+    "operationId": "repair_pauses_api_admin_pause_repair_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/admin/pause/{pause_id}": {
+   "delete": {
+    "summary": "Lift Pause",
+    "operationId": "lift_pause_api_admin_pause__pause_id__delete",
+    "parameters": [
+     {
+      "name": "pause_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Pause Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/me/pause": {
+   "get": {
+    "summary": "My Pauses",
+    "description": "The pauses that stop your runs now: your own, or an administrator's.",
+    "operationId": "my_pauses_api_me_pause_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "post": {
+    "summary": "Pause My Unattended",
+    "description": "Pause your own watchers, schedules and other unattended runs until you resume.",
+    "operationId": "pause_my_unattended_api_me_pause_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/OwnPauseRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/me/pause/{pause_id}": {
+   "delete": {
+    "summary": "Resume My Unattended",
+    "operationId": "resume_my_unattended_api_me_pause__pause_id__delete",
+    "parameters": [
+     {
+      "name": "pause_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Pause Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/admin/held/checks": {
+   "get": {
+    "summary": "Held Checks",
+    "description": "Dual control: other people's held actions that need an administrator's decision\n(``MIZAN_DUAL_CONTROL_TOOLS``), with their exact parameters.",
+    "operationId": "held_checks_api_admin_held_checks_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/admin/held/{held_id}": {
+   "post": {
+    "summary": "Decide Held Check",
+    "description": "Dual control: an administrator's decision on someone else's held action. It runs\nonce, as its owner, only when the owner has allowed it too.",
+    "operationId": "decide_held_check_api_admin_held__held_id__post",
+    "parameters": [
+     {
+      "name": "held_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Held Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/HeldDecision"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
     "security": [
      {
       "bearer": []
@@ -2927,7 +5151,7 @@
   "/api/chat/{session_id}/always/{key}": {
    "delete": {
     "summary": "Revoke Chat Always",
-    "description": "Ask again before this tool (or tool action) in this chat, from now on.",
+    "description": "Ask again before this tool (or tool action, or kind of command) in this chat,\nfrom now on. A command's key may hold a slash.",
     "operationId": "revoke_chat_always_api_chat__session_id__always__key__delete",
     "parameters": [
      {
@@ -5625,6 +7849,430 @@
     ]
    }
   },
+  "/api/bab/slack": {
+   "get": {
+    "summary": "Slack Status",
+    "description": "Whether MIZAN runs in a Slack workspace, and whether your Slack account is linked.",
+    "operationId": "slack_status_api_bab_slack_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/bab/slack/link": {
+   "post": {
+    "summary": "Slack Link",
+    "description": "A one-time code (10 minutes): send \"link <code>\" to the MIZAN app in a Slack DM.",
+    "operationId": "slack_link_api_bab_slack_link_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "delete": {
+    "summary": "Slack Unlink",
+    "operationId": "slack_unlink_api_bab_slack_link_delete",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/github": {
+   "get": {
+    "summary": "Github Status",
+    "description": "Which GitHub credentials MIZAN can use for you (never their values).",
+    "operationId": "github_status_api_github_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user (more for admin)",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/github/token": {
+   "put": {
+    "summary": "Github Save Token",
+    "description": "Save your own GitHub token (checked with GitHub first, sealed at rest). MIZAN uses\nit on the server only, for pull requests you allow.",
+    "operationId": "github_save_token_api_github_token_put",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/GitHubTokenBody"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "delete": {
+    "summary": "Github Forget Token",
+    "operationId": "github_forget_token_api_github_token_delete",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/bab/email": {
    "get": {
     "summary": "Email Status",
@@ -6848,6 +9496,664 @@
      }
     },
     "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/documents": {
+   "post": {
+    "summary": "Upload Document",
+    "description": "Keep a PDF, image, CSV or text file and read it into checked invoice fields in the\nbackground; the same file again returns its first document (``duplicate``).",
+    "operationId": "upload_document_api_documents_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "multipart/form-data": {
+       "schema": {
+        "$ref": "#/components/schemas/Body_upload_document_api_documents_post"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "get": {
+    "summary": "List Documents",
+    "description": "Your documents, newest first, with their status and fields.",
+    "operationId": "list_documents_api_documents_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 50,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 0,
+       "title": "Offset"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/documents/{doc_id}": {
+   "get": {
+    "summary": "Get Document",
+    "description": "One document of yours: its fields, every check with its outcome, and the\nbeginning of the text they were read from.",
+    "operationId": "get_document_api_documents__doc_id__get",
+    "parameters": [
+     {
+      "name": "doc_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Doc Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "patch": {
+    "summary": "Correct Document",
+    "description": "Correct fields: they are checked again, and stay to review until every check\npasses.",
+    "operationId": "correct_document_api_documents__doc_id__patch",
+    "parameters": [
+     {
+      "name": "doc_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Doc Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/DocumentReview"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "delete": {
+    "summary": "Delete Document",
+    "description": "Forget a document and its original file.",
+    "operationId": "delete_document_api_documents__doc_id__delete",
+    "parameters": [
+     {
+      "name": "doc_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Doc Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/documents/{doc_id}/file": {
+   "get": {
+    "summary": "Get Document File",
+    "description": "The original file, as a download (never rendered in MIZAN's own origin).",
+    "operationId": "get_document_file_api_documents__doc_id__file_get",
+    "parameters": [
+     {
+      "name": "doc_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Doc Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/documents/{doc_id}/confirm": {
+   "post": {
+    "summary": "Confirm Document",
+    "description": "You confirm the fields (with any corrections): the document is valid, and the\nchecks that failed stay listed beside it.",
+    "operationId": "confirm_document_api_documents__doc_id__confirm_post",
+    "parameters": [
+     {
+      "name": "doc_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Doc Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/DocumentReview"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/documents/{doc_id}/retry": {
+   "post": {
+    "summary": "Retry Document",
+    "description": "Read a document that failed again.",
+    "operationId": "retry_document_api_documents__doc_id__retry_post",
+    "parameters": [
+     {
+      "name": "doc_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Doc Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
     "security": [
      {
       "bearer": []
@@ -17849,7 +21155,7 @@
      "coding workspaces"
     ],
     "summary": "Update Workspace",
-    "description": "Rename a project, set its goal (Niyyah: each run's work is read against it) or\nits protected paths: a change the agent makes to one of them asks the person in\nevery permission mode (docs/coding-workspaces.md).",
+    "description": "Rename a project, set its goal (Niyyah: each run's work is read against it), its\nprotected paths (a change the agent makes to one of them asks the person in every\npermission mode) or its rules (allow / ask / deny a tool for matching commands or\npaths; deny holds in every mode) (docs/coding-workspaces.md).",
     "operationId": "update_workspace_api_workspaces__workspace_id__patch",
     "parameters": [
      {
@@ -17997,6 +21303,178 @@
          "type": "object",
          "additionalProperties": true,
          "title": "Response Delete Workspace Api Workspaces  Workspace Id  Delete"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/workspaces/{workspace_id}/github/import": {
+   "post": {
+    "tags": [
+     "coding workspaces"
+    ],
+    "summary": "Import Github",
+    "description": "Replace the project's files with its repository's base branch (a checkpoint is\ntaken first, so it can be restored) and remember the base for pull requests.",
+    "operationId": "import_github_api_workspaces__workspace_id__github_import_post",
+    "parameters": [
+     {
+      "name": "workspace_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Workspace Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Import Github Api Workspaces  Workspace Id  Github Import Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user (more for admin)",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/workspaces/{workspace_id}/github/changes": {
+   "get": {
+    "tags": [
+     "coding workspaces"
+    ],
+    "summary": "Github Changes",
+    "description": "The files a pull request from this project would add, change or delete.",
+    "operationId": "github_changes_api_workspaces__workspace_id__github_changes_get",
+    "parameters": [
+     {
+      "name": "workspace_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Workspace Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Github Changes Api Workspaces  Workspace Id  Github Changes Get"
         }
        }
       }
@@ -22987,6 +26465,61 @@
  },
  "components": {
   "schemas": {
+   "ActivityMessage": {
+    "properties": {
+     "subagentRunId": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Subagentrunid"
+     },
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "role": {
+      "type": "string",
+      "const": "activity",
+      "title": "Role",
+      "default": "activity"
+     },
+     "activityType": {
+      "type": "string",
+      "title": "Activitytype"
+     },
+     "content": {
+      "additionalProperties": true,
+      "type": "object",
+      "title": "Content"
+     },
+     "metadata": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Metadata"
+     }
+    },
+    "additionalProperties": true,
+    "type": "object",
+    "required": [
+     "id",
+     "activityType",
+     "content"
+    ],
+    "title": "ActivityMessage",
+    "description": "Structured progress that is not conversation content, materialised as a\nmessage so it keeps its place in the sequence. Stands alone rather than\ncomposing BaseMessage, because its content is an object rather than a\nstring."
+   },
    "AgentCreate": {
     "properties": {
      "name": {
@@ -23240,6 +26773,32 @@
        }
       ],
       "title": "Max Output Tokens"
+     },
+     "max_run_tokens": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "maximum": 100000000.0,
+        "minimum": 1000.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Max Run Tokens"
+     },
+     "max_run_usd": {
+      "anyOf": [
+       {
+        "type": "number",
+        "maximum": 1000.0,
+        "exclusiveMinimum": 0.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Max Run Usd"
      },
      "orchestration": {
       "anyOf": [
@@ -23496,6 +27055,18 @@
       "type": "string",
       "pattern": "^(allow|deny|always)$",
       "title": "Decision"
+     },
+     "reason": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 500
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Reason"
      }
     },
     "type": "object",
@@ -23650,6 +27221,156 @@
     ],
     "title": "ArtifactVersionCreate"
    },
+   "AssistantMessage": {
+    "properties": {
+     "subagentRunId": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Subagentrunid"
+     },
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "role": {
+      "type": "string",
+      "const": "assistant",
+      "title": "Role",
+      "default": "assistant"
+     },
+     "name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "encryptedValue": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Encryptedvalue"
+     },
+     "metadata": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Metadata"
+     },
+     "content": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Content"
+     },
+     "toolCalls": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/ToolCall"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Toolcalls"
+     }
+    },
+    "additionalProperties": true,
+    "type": "object",
+    "required": [
+     "id"
+    ],
+    "title": "AssistantMessage",
+    "description": "A message from the agent. Content is optional because a turn may consist\nonly of tool calls."
+   },
+   "AudioPart": {
+    "properties": {
+     "type": {
+      "type": "string",
+      "const": "audio",
+      "title": "Type",
+      "default": "audio"
+     },
+     "id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Id"
+     },
+     "source": {
+      "oneOf": [
+       {
+        "$ref": "#/components/schemas/DataSource"
+       },
+       {
+        "$ref": "#/components/schemas/UrlSource"
+       },
+       {
+        "$ref": "#/components/schemas/FileSource"
+       }
+      ],
+      "title": "Source",
+      "discriminator": {
+       "propertyName": "type",
+       "mapping": {
+        "data": "#/components/schemas/DataSource",
+        "file": "#/components/schemas/FileSource",
+        "url": "#/components/schemas/UrlSource"
+       }
+      }
+     },
+     "metadata": {
+      "anyOf": [
+       {},
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Metadata"
+     }
+    },
+    "additionalProperties": true,
+    "type": "object",
+    "required": [
+     "source"
+    ],
+    "title": "AudioPart",
+    "description": "An audio part."
+   },
    "BlindResult": {
     "properties": {
      "label": {
@@ -23667,6 +27388,20 @@
      "response"
     ],
     "title": "BlindResult"
+   },
+   "Body_upload_document_api_documents_post": {
+    "properties": {
+     "file": {
+      "type": "string",
+      "contentMediaType": "application/octet-stream",
+      "title": "File"
+     }
+    },
+    "type": "object",
+    "required": [
+     "file"
+    ],
+    "title": "Body_upload_document_api_documents_post"
    },
    "Body_upload_file_api_upload_post": {
     "properties": {
@@ -24048,7 +27783,8 @@
       "enum": [
        "http",
        "sse",
-       "stdio"
+       "stdio",
+       "agui"
       ],
       "title": "Transport"
      },
@@ -24155,7 +27891,8 @@
         "enum": [
          "http",
          "sse",
-         "stdio"
+         "stdio",
+         "agui"
         ]
        },
        {
@@ -24286,6 +28023,26 @@
     "type": "object",
     "title": "ConnectorUpdate",
     "description": "Only the fields given change. ``headers``/``env`` merge per key (null removes\na key); ``oauth: null`` removes a pre-registered client."
+   },
+   "Context": {
+    "properties": {
+     "description": {
+      "type": "string",
+      "title": "Description"
+     },
+     "value": {
+      "type": "string",
+      "title": "Value"
+     }
+    },
+    "additionalProperties": true,
+    "type": "object",
+    "required": [
+     "description",
+     "value"
+    ],
+    "title": "Context",
+    "description": "A named piece of ambient information given to the agent for the run,\ndistinct from the conversation."
    },
    "ContextRequest": {
     "properties": {
@@ -24433,6 +28190,32 @@
     },
     "type": "object",
     "title": "DaftarForget"
+   },
+   "DataSource": {
+    "properties": {
+     "type": {
+      "type": "string",
+      "const": "data",
+      "title": "Type",
+      "default": "data"
+     },
+     "value": {
+      "type": "string",
+      "title": "Value"
+     },
+     "mimeType": {
+      "type": "string",
+      "title": "Mimetype"
+     }
+    },
+    "additionalProperties": true,
+    "type": "object",
+    "required": [
+     "value",
+     "mimeType"
+    ],
+    "title": "DataSource",
+    "description": "Bytes carried inline."
    },
    "DebugCompareRequest": {
     "properties": {
@@ -24708,6 +28491,77 @@
     "type": "object",
     "title": "DefaultAgent"
    },
+   "DeveloperMessage": {
+    "properties": {
+     "subagentRunId": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Subagentrunid"
+     },
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "role": {
+      "type": "string",
+      "const": "developer",
+      "title": "Role",
+      "default": "developer"
+     },
+     "name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "encryptedValue": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Encryptedvalue"
+     },
+     "metadata": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Metadata"
+     },
+     "content": {
+      "type": "string",
+      "title": "Content"
+     }
+    },
+    "additionalProperties": true,
+    "type": "object",
+    "required": [
+     "id",
+     "content"
+    ],
+    "title": "DeveloperMessage",
+    "description": "Instructions from the application developer."
+   },
    "DisambiguateRequest": {
     "properties": {
      "word": {
@@ -24886,6 +28740,83 @@
     "type": "object",
     "title": "DiscoverRequest"
    },
+   "DocumentPart": {
+    "properties": {
+     "type": {
+      "type": "string",
+      "const": "document",
+      "title": "Type",
+      "default": "document"
+     },
+     "id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Id"
+     },
+     "source": {
+      "oneOf": [
+       {
+        "$ref": "#/components/schemas/DataSource"
+       },
+       {
+        "$ref": "#/components/schemas/UrlSource"
+       },
+       {
+        "$ref": "#/components/schemas/FileSource"
+       }
+      ],
+      "title": "Source",
+      "discriminator": {
+       "propertyName": "type",
+       "mapping": {
+        "data": "#/components/schemas/DataSource",
+        "file": "#/components/schemas/FileSource",
+        "url": "#/components/schemas/UrlSource"
+       }
+      }
+     },
+     "metadata": {
+      "anyOf": [
+       {},
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Metadata"
+     }
+    },
+    "additionalProperties": true,
+    "type": "object",
+    "required": [
+     "source"
+    ],
+    "title": "DocumentPart",
+    "description": "A document part."
+   },
+   "DocumentReview": {
+    "properties": {
+     "fields": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Fields"
+     }
+    },
+    "type": "object",
+    "title": "DocumentReview"
+   },
    "ElicitationAnswer": {
     "properties": {
      "action": {
@@ -24926,6 +28857,169 @@
     ],
     "title": "ElicitationAnswer",
     "description": "A person's answer to a question a connected server asked during a tool call."
+   },
+   "EscalationAnswer": {
+    "properties": {
+     "answer": {
+      "type": "string",
+      "maxLength": 2000,
+      "minLength": 1,
+      "title": "Answer"
+     },
+     "deny": {
+      "type": "boolean",
+      "title": "Deny",
+      "default": false
+     }
+    },
+    "type": "object",
+    "required": [
+     "answer"
+    ],
+    "title": "EscalationAnswer"
+   },
+   "EscalationRequest": {
+    "properties": {
+     "kind": {
+      "type": "string",
+      "enum": [
+       "held",
+       "run",
+       "chat"
+      ],
+      "title": "Kind"
+     },
+     "ref": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Ref"
+     },
+     "note": {
+      "type": "string",
+      "maxLength": 1000,
+      "title": "Note",
+      "default": ""
+     }
+    },
+    "type": "object",
+    "required": [
+     "kind",
+     "ref"
+    ],
+    "title": "EscalationRequest"
+   },
+   "ExternalReport": {
+    "properties": {
+     "machine": {
+      "type": "string",
+      "maxLength": 60,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9 ._-]+$",
+      "title": "Machine"
+     },
+     "sessions": {
+      "items": {
+       "$ref": "#/components/schemas/ExternalSession"
+      },
+      "type": "array",
+      "maxItems": 100,
+      "title": "Sessions"
+     }
+    },
+    "type": "object",
+    "required": [
+     "machine"
+    ],
+    "title": "ExternalReport"
+   },
+   "ExternalSession": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8,64}$",
+      "title": "Id"
+     },
+     "source": {
+      "type": "string",
+      "enum": [
+       "claude-code",
+       "codex"
+      ],
+      "title": "Source"
+     },
+     "project": {
+      "type": "string",
+      "maxLength": 120,
+      "title": "Project",
+      "default": ""
+     },
+     "title": {
+      "type": "string",
+      "maxLength": 200,
+      "title": "Title",
+      "default": ""
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "needs_you",
+       "blocked",
+       "waiting",
+       "working",
+       "stalled",
+       "idle"
+      ],
+      "title": "Status"
+     },
+     "tool": {
+      "type": "string",
+      "maxLength": 80,
+      "title": "Tool",
+      "default": ""
+     },
+     "about": {
+      "type": "string",
+      "maxLength": 120,
+      "title": "About",
+      "default": ""
+     },
+     "tool_seconds": {
+      "type": "number",
+      "maximum": 10000000.0,
+      "minimum": 0.0,
+      "title": "Tool Seconds",
+      "default": 0.0
+     },
+     "quiet_seconds": {
+      "type": "number",
+      "maximum": 100000000.0,
+      "minimum": 0.0,
+      "title": "Quiet Seconds",
+      "default": 0.0
+     },
+     "subagents": {
+      "type": "integer",
+      "maximum": 10000.0,
+      "minimum": 0.0,
+      "title": "Subagents",
+      "default": 0
+     },
+     "subagents_live": {
+      "type": "integer",
+      "maximum": 10000.0,
+      "minimum": 0.0,
+      "title": "Subagents Live",
+      "default": 0
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "source",
+     "status"
+    ],
+    "title": "ExternalSession"
    },
    "FederationTaskRequest": {
     "properties": {
@@ -24983,6 +29077,49 @@
     ],
     "title": "FileRename"
    },
+   "FileSource": {
+    "properties": {
+     "type": {
+      "type": "string",
+      "const": "file",
+      "title": "Type",
+      "default": "file"
+     },
+     "value": {
+      "type": "string",
+      "title": "Value"
+     },
+     "provider": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Provider"
+     },
+     "mimeType": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Mimetype"
+     }
+    },
+    "additionalProperties": true,
+    "type": "object",
+    "required": [
+     "value"
+    ],
+    "title": "FileSource",
+    "description": "Bytes already at the provider, named by a handle the provider issued: an\nOpenAI or Anthropic file id, a Gemini file URI, a storage URL only that\nprovider can read. No bytes travel and nothing is fetched. Only the\nprovider that minted the handle can resolve it; a peer that cannot drops\nthe part as it drops any part it cannot use."
+   },
    "FileWrite": {
     "properties": {
      "path": {
@@ -25015,6 +29152,78 @@
      "content"
     ],
     "title": "FileWrite"
+   },
+   "FunctionCall": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "arguments": {
+      "type": "string",
+      "title": "Arguments"
+     }
+    },
+    "additionalProperties": true,
+    "type": "object",
+    "required": [
+     "name",
+     "arguments"
+    ],
+    "title": "FunctionCall",
+    "description": "The name and arguments of a tool call."
+   },
+   "GitHubLink": {
+    "properties": {
+     "repo": {
+      "type": "string",
+      "maxLength": 140,
+      "minLength": 3,
+      "title": "Repo"
+     },
+     "base": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Base",
+      "default": "main"
+     },
+     "via": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "token",
+         "connector",
+         "app"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Via"
+     }
+    },
+    "type": "object",
+    "required": [
+     "repo"
+    ],
+    "title": "GitHubLink",
+    "description": "The GitHub repository a project proposes its changes to (docs/coding-workspaces.md)."
+   },
+   "GitHubTokenBody": {
+    "properties": {
+     "token": {
+      "type": "string",
+      "title": "Token"
+     }
+    },
+    "type": "object",
+    "required": [
+     "token"
+    ],
+    "title": "GitHubTokenBody"
    },
    "GroundedAnalysisRequest": {
     "properties": {
@@ -25252,6 +29461,18 @@
        }
       ],
       "title": "Params Sha256"
+     },
+     "reason": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 500
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Reason"
      }
     },
     "type": "object",
@@ -25280,6 +29501,65 @@
      "data"
     ],
     "title": "ImageIn"
+   },
+   "ImagePart": {
+    "properties": {
+     "type": {
+      "type": "string",
+      "const": "image",
+      "title": "Type",
+      "default": "image"
+     },
+     "id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Id"
+     },
+     "source": {
+      "oneOf": [
+       {
+        "$ref": "#/components/schemas/DataSource"
+       },
+       {
+        "$ref": "#/components/schemas/UrlSource"
+       },
+       {
+        "$ref": "#/components/schemas/FileSource"
+       }
+      ],
+      "title": "Source",
+      "discriminator": {
+       "propertyName": "type",
+       "mapping": {
+        "data": "#/components/schemas/DataSource",
+        "file": "#/components/schemas/FileSource",
+        "url": "#/components/schemas/UrlSource"
+       }
+      }
+     },
+     "metadata": {
+      "anyOf": [
+       {},
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Metadata"
+     }
+    },
+    "additionalProperties": true,
+    "type": "object",
+    "required": [
+     "source"
+    ],
+    "title": "ImagePart",
+    "description": "An image part."
    },
    "ImtihanPanelAnswers": {
     "properties": {
@@ -26045,6 +30325,18 @@
     ],
     "title": "Observation"
    },
+   "OwnPauseRequest": {
+    "properties": {
+     "reason": {
+      "type": "string",
+      "maxLength": 300,
+      "title": "Reason",
+      "default": "Paused by me"
+     }
+    },
+    "type": "object",
+    "title": "OwnPauseRequest"
+   },
    "OwnedRequest": {
     "properties": {
      "system": {
@@ -26087,6 +30379,39 @@
      "answers"
     ],
     "title": "PanelSelfAnswers"
+   },
+   "PauseRequest": {
+    "properties": {
+     "scope": {
+      "type": "string",
+      "enum": [
+       "all",
+       "user",
+       "agent",
+       "user_agent",
+       "unattended"
+      ],
+      "title": "Scope"
+     },
+     "target": {
+      "type": "string",
+      "maxLength": 200,
+      "title": "Target",
+      "default": ""
+     },
+     "reason": {
+      "type": "string",
+      "maxLength": 300,
+      "minLength": 1,
+      "title": "Reason"
+     }
+    },
+    "type": "object",
+    "required": [
+     "scope",
+     "reason"
+    ],
+    "title": "PauseRequest"
    },
    "PlaceRequest": {
     "properties": {
@@ -26203,6 +30528,39 @@
      "goal"
     ],
     "title": "PlanRequest"
+   },
+   "ProjectRule": {
+    "properties": {
+     "effect": {
+      "type": "string",
+      "enum": [
+       "allow",
+       "ask",
+       "deny"
+      ],
+      "title": "Effect"
+     },
+     "tool": {
+      "type": "string",
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Tool"
+     },
+     "match": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Match",
+      "default": "*"
+     }
+    },
+    "type": "object",
+    "required": [
+     "effect",
+     "tool"
+    ],
+    "title": "ProjectRule",
+    "description": "allow / ask / deny a tool (a name pattern such as ``workspace_run`` or ``mcp__*``)\nfor commands or paths matching ``match`` (``*`` crosses ``/``)."
    },
    "PromptRequest": {
     "properties": {
@@ -26338,6 +30696,19 @@
       "additionalProperties": true,
       "type": "object",
       "title": "Metadata"
+     },
+     "idempotency_key": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 200,
+        "minLength": 1
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Idempotency Key"
      }
     },
     "type": "object",
@@ -26426,6 +30797,66 @@
     "title": "ReaderInstall",
     "description": "A version of MIZAN's own reader trained and gated elsewhere, read from a\nHugging Face model repository at a pinned commit."
    },
+   "ReasoningMessage": {
+    "properties": {
+     "subagentRunId": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Subagentrunid"
+     },
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "role": {
+      "type": "string",
+      "const": "reasoning",
+      "title": "Role",
+      "default": "reasoning"
+     },
+     "content": {
+      "type": "string",
+      "title": "Content"
+     },
+     "encryptedValue": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Encryptedvalue"
+     },
+     "metadata": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Metadata"
+     }
+    },
+    "additionalProperties": true,
+    "type": "object",
+    "required": [
+     "id",
+     "content"
+    ],
+    "title": "ReasoningMessage",
+    "description": "A span of the agent's reasoning, materialised as a message. Stands alone\nrather than composing BaseMessage, because it carries no name."
+   },
    "RegisterRequest": {
     "properties": {
      "username": {
@@ -26453,6 +30884,51 @@
      "password"
     ],
     "title": "RegisterRequest"
+   },
+   "ResumeEntry": {
+    "properties": {
+     "interruptId": {
+      "type": "string",
+      "title": "Interruptid"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "resolved",
+       "cancelled"
+      ],
+      "title": "Status"
+     },
+     "payload": {
+      "anyOf": [
+       {},
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Payload"
+     },
+     "metadata": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Metadata"
+     }
+    },
+    "additionalProperties": true,
+    "type": "object",
+    "required": [
+     "interruptId",
+     "status"
+    ],
+    "title": "ResumeEntry",
+    "description": "An answer to one interrupt, sent on the run that continues from it."
    },
    "RetractionRequest": {
     "properties": {
@@ -26722,6 +31198,150 @@
     ],
     "title": "RulesResponse"
    },
+   "RunAgentInput": {
+    "properties": {
+     "threadId": {
+      "type": "string",
+      "title": "Threadid"
+     },
+     "runId": {
+      "type": "string",
+      "title": "Runid"
+     },
+     "protocolVersion": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Protocolversion"
+     },
+     "parentRunId": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Parentrunid"
+     },
+     "state": {
+      "anyOf": [
+       {},
+       {
+        "type": "null"
+       }
+      ],
+      "title": "State"
+     },
+     "messages": {
+      "items": {
+       "oneOf": [
+        {
+         "$ref": "#/components/schemas/DeveloperMessage"
+        },
+        {
+         "$ref": "#/components/schemas/SystemMessage"
+        },
+        {
+         "$ref": "#/components/schemas/AssistantMessage"
+        },
+        {
+         "$ref": "#/components/schemas/UserMessage"
+        },
+        {
+         "$ref": "#/components/schemas/ToolMessage"
+        },
+        {
+         "$ref": "#/components/schemas/ActivityMessage"
+        },
+        {
+         "$ref": "#/components/schemas/ReasoningMessage"
+        }
+       ],
+       "discriminator": {
+        "propertyName": "role",
+        "mapping": {
+         "activity": "#/components/schemas/ActivityMessage",
+         "assistant": "#/components/schemas/AssistantMessage",
+         "developer": "#/components/schemas/DeveloperMessage",
+         "reasoning": "#/components/schemas/ReasoningMessage",
+         "system": "#/components/schemas/SystemMessage",
+         "tool": "#/components/schemas/ToolMessage",
+         "user": "#/components/schemas/UserMessage"
+        }
+       }
+      },
+      "type": "array",
+      "title": "Messages"
+     },
+     "tools": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/Tool"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Tools"
+     },
+     "context": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/Context"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Context"
+     },
+     "forwardedProps": {
+      "anyOf": [
+       {},
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Forwardedprops"
+     },
+     "resume": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/ResumeEntry"
+        },
+        "type": "array"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Resume"
+     }
+    },
+    "additionalProperties": true,
+    "type": "object",
+    "required": [
+     "threadId",
+     "runId",
+     "messages"
+    ],
+    "title": "RunAgentInput",
+    "description": "A request to run an agent. Also echoed back as RUN_STARTED.input. Only\nthreadId, runId and messages are required: those are the three the SDKs\nalready agree on, and for tools and context an absent key and an empty\narray mean the same thing, so requiring them would catch nothing a\nproducer could get wrong."
+   },
    "RunRequest": {
     "properties": {
      "command": {
@@ -26753,6 +31373,29 @@
      "command"
     ],
     "title": "RunRequest"
+   },
+   "RunVerdict": {
+    "properties": {
+     "verdict": {
+      "type": "string",
+      "enum": [
+       "sound",
+       "flawed"
+      ],
+      "title": "Verdict"
+     },
+     "note": {
+      "type": "string",
+      "maxLength": 500,
+      "title": "Note",
+      "default": ""
+     }
+    },
+    "type": "object",
+    "required": [
+     "verdict"
+    ],
+    "title": "RunVerdict"
    },
    "RuntimeSettingsUpdate": {
     "properties": {
@@ -27224,6 +31867,21 @@
     "title": "SpendingLimits",
     "description": "USD limits; null removes that limit (the server or admin limit applies)."
    },
+   "SteerRequest": {
+    "properties": {
+     "content": {
+      "type": "string",
+      "maxLength": 8000,
+      "minLength": 1,
+      "title": "Content"
+     }
+    },
+    "type": "object",
+    "required": [
+     "content"
+    ],
+    "title": "SteerRequest"
+   },
    "StopChatRequest": {
     "properties": {
      "request_id": {
@@ -27355,6 +32013,18 @@
         "type": "null"
        }
       ]
+     },
+     "continue_run": {
+      "anyOf": [
+       {
+        "type": "string",
+        "pattern": "^[0-9a-f]{32}$"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Continue Run"
      }
     },
     "type": "object",
@@ -27363,6 +32033,77 @@
      "content"
     ],
     "title": "StreamChatMessage"
+   },
+   "SystemMessage": {
+    "properties": {
+     "subagentRunId": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Subagentrunid"
+     },
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "role": {
+      "type": "string",
+      "const": "system",
+      "title": "Role",
+      "default": "system"
+     },
+     "name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "encryptedValue": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Encryptedvalue"
+     },
+     "metadata": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Metadata"
+     },
+     "content": {
+      "type": "string",
+      "title": "Content"
+     }
+    },
+    "additionalProperties": true,
+    "type": "object",
+    "required": [
+     "id",
+     "content"
+    ],
+    "title": "SystemMessage",
+    "description": "Instructions from the system."
    },
    "TalimBatch": {
     "properties": {
@@ -27581,6 +32322,47 @@
     ],
     "title": "TasrifDemoRequest"
    },
+   "TextPart": {
+    "properties": {
+     "type": {
+      "type": "string",
+      "const": "text",
+      "title": "Type",
+      "default": "text"
+     },
+     "id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Id"
+     },
+     "text": {
+      "type": "string",
+      "title": "Text"
+     },
+     "metadata": {
+      "anyOf": [
+       {},
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Metadata"
+     }
+    },
+    "additionalProperties": true,
+    "type": "object",
+    "required": [
+     "text"
+    ],
+    "title": "TextPart",
+    "description": "A text part."
+   },
    "Timeouts": {
     "properties": {
      "connect_s": {
@@ -27773,6 +32555,207 @@
     ],
     "title": "TokenAnalysis"
    },
+   "Tool": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "description": {
+      "type": "string",
+      "title": "Description"
+     },
+     "parameters": {
+      "anyOf": [
+       {},
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Parameters"
+     },
+     "metadata": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Metadata"
+     }
+    },
+    "additionalProperties": true,
+    "type": "object",
+    "required": [
+     "name",
+     "description"
+    ],
+    "title": "Tool",
+    "description": "A tool the agent may call."
+   },
+   "ToolCall": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "type": {
+      "type": "string",
+      "const": "function",
+      "title": "Type",
+      "default": "function"
+     },
+     "function": {
+      "$ref": "#/components/schemas/FunctionCall"
+     },
+     "encryptedValue": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Encryptedvalue"
+     },
+     "metadata": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Metadata"
+     }
+    },
+    "additionalProperties": true,
+    "type": "object",
+    "required": [
+     "id",
+     "function"
+    ],
+    "title": "ToolCall",
+    "description": "A call an assistant message made. Carries no subagent attribution of its\nown and inherits its containing message's, since several calls can share\none parent."
+   },
+   "ToolMessage": {
+    "properties": {
+     "subagentRunId": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Subagentrunid"
+     },
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "role": {
+      "type": "string",
+      "const": "tool",
+      "title": "Role",
+      "default": "tool"
+     },
+     "content": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "items": {
+         "oneOf": [
+          {
+           "$ref": "#/components/schemas/TextPart"
+          },
+          {
+           "$ref": "#/components/schemas/ImagePart"
+          },
+          {
+           "$ref": "#/components/schemas/AudioPart"
+          },
+          {
+           "$ref": "#/components/schemas/VideoPart"
+          },
+          {
+           "$ref": "#/components/schemas/DocumentPart"
+          }
+         ],
+         "discriminator": {
+          "propertyName": "type",
+          "mapping": {
+           "audio": "#/components/schemas/AudioPart",
+           "document": "#/components/schemas/DocumentPart",
+           "image": "#/components/schemas/ImagePart",
+           "text": "#/components/schemas/TextPart",
+           "video": "#/components/schemas/VideoPart"
+          }
+         }
+        },
+        "type": "array"
+       }
+      ],
+      "title": "Content"
+     },
+     "toolCallId": {
+      "type": "string",
+      "title": "Toolcallid"
+     },
+     "error": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Error"
+     },
+     "encryptedValue": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Encryptedvalue"
+     },
+     "metadata": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Metadata"
+     }
+    },
+    "additionalProperties": true,
+    "type": "object",
+    "required": [
+     "id",
+     "content",
+     "toolCallId"
+    ],
+    "title": "ToolMessage",
+    "description": "What a tool returned, as a message in the conversation. Stands alone\nrather than composing BaseMessage, because it carries no name."
+   },
    "ToolName": {
     "properties": {
      "tool": {
@@ -27872,6 +32855,145 @@
     "type": "object",
     "title": "TrainingStartRequest"
    },
+   "UrlSource": {
+    "properties": {
+     "type": {
+      "type": "string",
+      "const": "url",
+      "title": "Type",
+      "default": "url"
+     },
+     "value": {
+      "type": "string",
+      "title": "Value"
+     },
+     "mimeType": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Mimetype"
+     }
+    },
+    "additionalProperties": true,
+    "type": "object",
+    "required": [
+     "value"
+    ],
+    "title": "UrlSource",
+    "description": "Bytes referenced by URL, fetched by whoever needs them."
+   },
+   "UserMessage": {
+    "properties": {
+     "subagentRunId": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Subagentrunid"
+     },
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "role": {
+      "type": "string",
+      "const": "user",
+      "title": "Role",
+      "default": "user"
+     },
+     "name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "encryptedValue": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Encryptedvalue"
+     },
+     "metadata": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Metadata"
+     },
+     "content": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "items": {
+         "oneOf": [
+          {
+           "$ref": "#/components/schemas/TextPart"
+          },
+          {
+           "$ref": "#/components/schemas/ImagePart"
+          },
+          {
+           "$ref": "#/components/schemas/AudioPart"
+          },
+          {
+           "$ref": "#/components/schemas/VideoPart"
+          },
+          {
+           "$ref": "#/components/schemas/DocumentPart"
+          }
+         ],
+         "discriminator": {
+          "propertyName": "type",
+          "mapping": {
+           "audio": "#/components/schemas/AudioPart",
+           "document": "#/components/schemas/DocumentPart",
+           "image": "#/components/schemas/ImagePart",
+           "text": "#/components/schemas/TextPart",
+           "video": "#/components/schemas/VideoPart"
+          }
+         }
+        },
+        "type": "array"
+       }
+      ],
+      "title": "Content"
+     }
+    },
+    "additionalProperties": true,
+    "type": "object",
+    "required": [
+     "id",
+     "content"
+    ],
+    "title": "UserMessage",
+    "description": "A message from the person using the application."
+   },
    "ValidationError": {
     "properties": {
      "loc": {
@@ -27911,6 +33033,65 @@
      "type"
     ],
     "title": "ValidationError"
+   },
+   "VideoPart": {
+    "properties": {
+     "type": {
+      "type": "string",
+      "const": "video",
+      "title": "Type",
+      "default": "video"
+     },
+     "id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Id"
+     },
+     "source": {
+      "oneOf": [
+       {
+        "$ref": "#/components/schemas/DataSource"
+       },
+       {
+        "$ref": "#/components/schemas/UrlSource"
+       },
+       {
+        "$ref": "#/components/schemas/FileSource"
+       }
+      ],
+      "title": "Source",
+      "discriminator": {
+       "propertyName": "type",
+       "mapping": {
+        "data": "#/components/schemas/DataSource",
+        "file": "#/components/schemas/FileSource",
+        "url": "#/components/schemas/UrlSource"
+       }
+      }
+     },
+     "metadata": {
+      "anyOf": [
+       {},
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Metadata"
+     }
+    },
+    "additionalProperties": true,
+    "type": "object",
+    "required": [
+     "source"
+    ],
+    "title": "VideoPart",
+    "description": "A video part."
    },
    "WatcherRequest": {
     "properties": {
@@ -28222,11 +33403,36 @@
        }
       ],
       "title": "Protected Paths"
+     },
+     "rules": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/ProjectRule"
+        },
+        "type": "array",
+        "maxItems": 100
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Rules"
+     },
+     "github": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/GitHubLink"
+       },
+       {
+        "type": "null"
+       }
+      ]
      }
     },
     "type": "object",
     "title": "WorkspaceUpdate",
-    "description": "A new name, goal and/or the project's protected paths (an empty list protects nothing)."
+    "description": "A new name, goal, the project's protected paths (an empty list protects nothing)\nand/or its rules (an empty list leaves every call to the permission mode)."
    },
    "YaqinTagRequest": {
     "properties": {

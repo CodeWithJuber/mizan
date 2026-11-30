@@ -49,6 +49,20 @@ class Config:
     d_ff: int = 768
     context: int = 192  # bytes read of one message (the language token is extra)
     dropout: float = 0.1
+    # A looped reader (after Inkling 2's recurrent core): the first ``prelude`` blocks
+    # run once, the middle ones run ``loops`` times with shared weights, the last
+    # ``coda`` run once; between passes a low-rank gate (rank ``message_rank``, 0 =
+    # none) carries the previous pass in. The defaults are the plain reader.
+    prelude: int = 0
+    loops: int = 1
+    coda: int = 0
+    message_rank: int = 0
+
+    def __post_init__(self) -> None:
+        if self.loops < 1 or self.prelude < 0 or self.coda < 0 or self.message_rank < 0:
+            raise ValueError("loops >= 1; prelude, coda and message_rank >= 0")
+        if self.prelude + self.coda >= self.layers:
+            raise ValueError("prelude and coda must leave at least one looped block")
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -125,12 +139,44 @@ class Block(nn.Module):
         return x, (k, v)
 
 
+class Message(nn.Module):
+    """The cross-pass message of a looped reader: (1 − f)·x + g·m, where m is the
+    previous pass read through a rank-r bottleneck, f a forget gate and g an input
+    gate per position. It starts as a no-op (m = 0, f ≈ 0), so training begins from a
+    plain loop."""
+
+    def __init__(self, size: int, rank: int):
+        super().__init__()
+        self.read = nn.Linear(size, rank, bias=False)
+        self.write = nn.Linear(rank, size, bias=False)
+        self.forget = nn.Linear(size, 1)
+        self.admit = nn.Linear(size, 1)
+        nn.init.normal_(self.read.weight, std=0.02)
+        nn.init.zeros_(self.write.weight)
+        nn.init.zeros_(self.forget.weight)
+        nn.init.constant_(self.forget.bias, -4.0)
+        nn.init.zeros_(self.admit.weight)
+        nn.init.zeros_(self.admit.bias)
+
+    def forward(self, x: torch.Tensor, previous: torch.Tensor) -> torch.Tensor:
+        forget = torch.sigmoid(self.forget(x))
+        admit = torch.sigmoid(self.admit(x))
+        message = self.write(torch.tanh(self.read(previous)))
+        mixed: torch.Tensor = (1 - forget) * x + admit * message
+        return mixed
+
+
 class Reader(nn.Module):
     def __init__(self, config: Config):
         super().__init__()
         self.config = config
         self.embed = nn.Embedding(VOCAB, config.d_model)
         self.blocks = nn.ModuleList(Block(config) for _ in range(config.layers))
+        self.message = (
+            Message(config.d_model, config.message_rank)
+            if config.loops > 1 and config.message_rank
+            else None
+        )
         self.norm = RMSNorm(config.d_model)
         self.drop = nn.Dropout(config.dropout)
         cos, sin = _rotary(config.d_model // config.heads, config.context + 2)
@@ -141,10 +187,25 @@ class Reader(nn.Module):
             for layer in (block.qkv, block.gate, block.up):
                 nn.init.normal_(layer.weight, std=0.02)
             for layer in (block.out, block.down):  # residual branches scaled by depth
-                nn.init.normal_(layer.weight, std=0.02 / math.sqrt(2 * config.layers))
+                nn.init.normal_(layer.weight, std=0.02 / math.sqrt(2 * self.visits()))
 
     def parameters_count(self) -> int:
         return sum(p.numel() for p in self.parameters())
+
+    def visits(self) -> int:
+        """Block passes per token: stored blocks, the looped ones counted per pass."""
+        core = self.config.layers - self.config.prelude - self.config.coda
+        return self.config.prelude + core * self.config.loops + self.config.coda
+
+    def _schedule(self) -> list[tuple[int, bool]]:
+        """(block index, starts a new pass of the loop) for each visit, in order."""
+        config = self.config
+        core = range(config.prelude, config.layers - config.coda)
+        order = [(index, False) for index in range(config.prelude)]
+        for passes in range(config.loops):
+            order += [(index, passes > 0 and index == core.start) for index in core]
+        order += [(index, False) for index in range(config.layers - config.coda, config.layers)]
+        return order
 
     def forward(
         self,
@@ -161,9 +222,16 @@ class Reader(nn.Module):
         sin = self.sin[start : start + length]
         x = self.drop(self.embed(tokens))
         kept = []
-        for index, block in enumerate(self.blocks):
-            x, kv = block(x, cos, sin, cache[index] if cache else None, padding)
+        previous: torch.Tensor | None = None
+        core_end = self.config.layers - self.config.coda - 1
+        # One KV cache entry per visit, so a looped block keeps one per pass.
+        for visit, (index, new_pass) in enumerate(self._schedule()):
+            if new_pass and self.message is not None and previous is not None:
+                x = self.message(x, previous)
+            x, kv = self.blocks[index](x, cos, sin, cache[visit] if cache else None, padding)
             kept.append(kv)
+            if index == core_end:
+                previous = x
         x = self.norm(x)
         return F.linear(x, self.embed.weight), kept
 

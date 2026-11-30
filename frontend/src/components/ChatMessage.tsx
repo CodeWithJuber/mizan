@@ -773,6 +773,11 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
             {msg.content}
           </div>
           <ChatImages images={msg.images} />
+          {msg.steered && (
+            <p className="mt-1 text-xs text-muted-foreground" aria-live="polite">
+              {msg.steered === "read" ? "Added to the run: it read this" : "Added to the run: waiting for its next step"}
+            </p>
+          )}
           {msg.notStarted && (
             <p className="mt-1 text-xs text-amber-800 dark:text-warning">
               Not started — no model execution was started for this message.

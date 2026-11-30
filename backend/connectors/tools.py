@@ -62,7 +62,8 @@ def read_only_hint(user_id: str, name: str) -> bool:
 def asks_first(user_id: str, name: str) -> bool:
     """The person set this tool to ``ask``: a person approves each call, in any mode."""
     resolved = resolve_tool(user_id, name) if name.startswith(naming.PREFIX) else None
-    if resolved is None or resolved[1].get("synthetic"):
+    # The resource tools MIZAN adds only read; an AG-UI agent's `run` acts, so it asks.
+    if resolved is None or (resolved[1].get("synthetic") and resolved[1].get("read_only")):
         return False
     return bool(store.policy(resolved[0], str(resolved[1].get("name") or "")) == "ask")
 

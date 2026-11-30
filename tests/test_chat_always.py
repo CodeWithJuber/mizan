@@ -39,14 +39,17 @@ async def test_always_carries_to_the_next_message_of_the_same_chat_only(data):
     first = chat_context("alice", "chat-1", "ask")
     assert first.interactive and first.persist_always
     assert await allow_always(first, "workspace_run", {"command": "npm test"}) == "always"
-    assert not first.needs_approval("workspace_run")
+    same_kind = {"command": "npm test -- -t login"}
+    assert not first.needs_approval("workspace_run", params=same_kind)
+    # "Always" allows the kind of command approved, not every command of the tool.
+    assert first.needs_approval("workspace_run", params={"command": "npm publish"})
 
     later = chat_context("alice", "chat-1", "ask")  # the chat's next message
-    assert not later.needs_approval("workspace_run")
-    assert chat_context("alice", "chat-2", "ask").needs_approval("workspace_run")
-    assert chat_context("bob", "chat-1", "ask").needs_approval("workspace_run")
+    assert not later.needs_approval("workspace_run", params=same_kind)
+    assert chat_context("alice", "chat-2", "ask").needs_approval("workspace_run", params=same_kind)
+    assert chat_context("bob", "chat-1", "ask").needs_approval("workspace_run", params=same_kind)
     listed = chat_always_store().list("alice", "chat-1")
-    assert [item["tool"] for item in listed] == ["workspace_run"]
+    assert [item["tool"] for item in listed] == ["workspace_run:^npm test"]
 
 
 async def test_revoking_applies_to_a_run_going_on_now(data):

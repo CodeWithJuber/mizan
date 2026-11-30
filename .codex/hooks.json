@@ -59,6 +59,18 @@
           }
         ]
       }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v forge >/dev/null 2>&1 || exit 0; forge hooks run codex PreCompact",
+            "commandWindows": "if (Get-Command forge -ErrorAction SilentlyContinue) { forge hooks run codex PreCompact }",
+            "timeout": 30
+          }
+        ]
+      }
     ]
   }
 }

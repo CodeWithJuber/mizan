@@ -18,12 +18,14 @@ import sys
 import time
 import unicodedata
 import uuid
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, cast
 
+from ag_ui.core import RunAgentInput as AguiRunInput
 from fastapi import (
     BackgroundTasks,
     Depends,
@@ -40,7 +42,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import HTTPConnection
@@ -282,6 +284,8 @@ async def lifespan(app: FastAPI):
 
     async def handle_queued_task(payload: dict) -> dict:
         """Route queued tasks to agents and broadcast results."""
+        if payload.get("kind") == "document":
+            return await _process_document(payload)
         task_text = payload.get("task", "")
         agent_id = payload.get("agent_id")
         if not agent_id and active_agents:
@@ -424,6 +428,10 @@ async def lifespan(app: FastAPI):
                     )
                 except Exception as exc:
                     logger.warning("Muraqabah pass failed: %s", exc)
+            try:
+                await _remind_held()
+            except Exception as exc:  # noqa: BLE001 - the held actions stay listed in MIZAN
+                logger.warning("Held-action reminders not sent: %s", exc)
             await asyncio.sleep(60)
 
     watch_task = asyncio.create_task(watch_for_users())
@@ -486,6 +494,33 @@ async def lifespan(app: FastAPI):
             functools.partial(_bab_turn, channel="whatsapp"),
         )
 
+    # Bab: Slack, when both tokens are set (Socket Mode: outbound, no public URL).
+    slack_task = None
+    if (
+        os.getenv("SLACK_BOT_TOKEN")
+        and os.getenv("SLACK_APP_TOKEN")
+        and os.getenv("MIZAN_SLACK", "on").lower() not in {"off", "0", "false", "no"}
+    ):
+        global _slack_bot
+        from agents import steering
+        from gateway import store as bab_slack_store
+        from gateway.slack import SlackBot
+        from security.approvals import always_ask_tools, broker
+
+        _slack_bot = SlackBot(
+            os.environ["SLACK_BOT_TOKEN"],
+            os.environ["SLACK_APP_TOKEN"],
+            bab_slack_store.store(),
+            _bab_slack_turn,
+            functools.partial(_bab_decide, via="slack"),
+            broker.resolve,
+            project=_bab_project,
+            steer=steering.offer,
+            unread=steering.unread,
+            always_ask=always_ask_tools,
+        )
+        slack_task = asyncio.create_task(_slack_bot.run(telegram_stop))
+
     from connectors.manager import manager as connector_manager
 
     def _connector_owner_roles(user_id: str) -> list[str] | None:
@@ -496,6 +531,10 @@ async def lifespan(app: FastAPI):
     connector_manager.role_lookup = _connector_owner_roles
     connector_manager.start()
     sakk_task = asyncio.create_task(_sakk_daily())
+    from core import telemetry
+
+    # OpenTelemetry export, only when an OTLP endpoint is set (docs/telemetry.md).
+    telemetry.configure()
 
     logger.info("MIZAN ready - Bismillah!")
 
@@ -503,6 +542,13 @@ async def lifespan(app: FastAPI):
 
     # Shutdown
     await connector_manager.shutdown()
+    from security import katib
+
+    # Run records handed to the writer are written before the process ends.
+    await asyncio.to_thread(katib.flush, 10.0)
+    from core import telemetry
+
+    await asyncio.to_thread(telemetry.shutdown)  # sends the spans still batched
     if model_limits_task is not None:
         model_limits_task.cancel()
     if iqtibas_task is not None:
@@ -521,6 +567,13 @@ async def lifespan(app: FastAPI):
     if telegram_task is not None and _telegram_bot is not None:
         telegram_task.cancel()
         await _telegram_bot.close()
+    if slack_task is not None and _slack_bot is not None:
+        try:
+            # The stop event closes the Socket Mode connection; give it a moment.
+            await asyncio.wait_for(slack_task, timeout=5)
+        except (TimeoutError, asyncio.CancelledError):
+            slack_task.cancel()
+        await _slack_bot.close()
     await learning_service.stop()
     if task_worker:
         await task_worker.stop()
@@ -990,6 +1043,9 @@ class StreamChatMessage(ChatMessage):
     # Either gives the request to the model with the project's tools (Tadbir).
     plan_approved: bool = False
     fix: CodingFix | None = None
+    # A button, never words: continue this person's interrupted run (Katib) without
+    # repeating a tool call it finished (agents/siyaq.py, docs/agentic-coding.md).
+    continue_run: str | None = Field(None, pattern=r"^[0-9a-f]{32}$")
 
     @model_validator(mode="after")
     def _coding_button(self) -> "StreamChatMessage":
@@ -1714,6 +1770,15 @@ async def set_default_agent(
     return DefaultAgent(agent_id=await _default_agent_id(user.user_id))
 
 
+@app.get("/api/agents/starters")
+async def agent_starters(user: TokenPayload = Depends(require_auth)):
+    """Starter agents by kind of work, each a mizan-agent/1 export to make yours with
+    POST /api/agents/import (agents/starters.py)."""
+    from agents.starters import starters
+
+    return {"starters": starters()}
+
+
 class AgentImport(BaseModel):
     format: Literal["mizan-agent/1"]
     agent: AgentExportBody
@@ -2340,6 +2405,33 @@ async def stop_chat(
     return {"stopped": True, "request_id": lease.request_id}
 
 
+class SteerRequest(BaseModel):
+    content: str = Field(..., min_length=1, max_length=8000)
+
+
+@app.post("/api/chat/{session_id}/steer")
+async def steer_chat(
+    session_id: str, req: SteerRequest, user: TokenPayload = Depends(require_auth)
+):
+    """Add words to your run that is working in this chat: it reads them before its next
+    step (priority "next"). 409 when no run of yours works there: send it as a message."""
+    from agents import steering
+
+    if not session_id or len(session_id) > 100:
+        raise HTTPException(400, "Invalid session id")
+    await authorize_session(session_id, user)
+    if not _chat_messages.check(f"user:{user.user_id}"):
+        raise HTTPException(
+            429,
+            "Too many messages; wait a moment",
+            headers=_rate_headers(_chat_messages, f"user:{user.user_id}"),
+        )
+    accepted = steering.offer(user.user_id, session_id, req.content)
+    if accepted is None:
+        raise HTTPException(409, "No run of yours is working in this chat; send it as a message")
+    return {"accepted": accepted}
+
+
 @app.delete("/api/chat/{session_id}")
 async def delete_chat(session_id: str, user: TokenPayload = Depends(require_auth)):
     """Delete a chat and everything MIZAN derived from it (Mahw). The answer is
@@ -2466,6 +2558,9 @@ def chat_failure_payload(result: dict) -> dict:
     code = result.get("error_code")
     if code == "provider_unavailable" and result.get("provider_status") == 429:
         code = "provider_rate_limited"
+    if code == "paused":
+        # Waqf: the pause's own words (an administrator's reason), never internals.
+        public_errors["paused"] = str(result.get("error") or "Paused")[:400]
     budget = result.get("budget") if code == "budget_exhausted" else None
     if isinstance(budget, dict):
         public_errors["budget_exhausted"] = _budget_message(budget)
@@ -2647,6 +2742,16 @@ async def stream_chat(
     automatically retry with a fresh request UUID after an uncertain network
     outcome; read owned chat history instead.
     """
+    return await _chat_turn(req, user)
+
+
+async def _chat_turn(
+    req: StreamChatMessage, user: TokenPayload, agui: Any = None
+) -> ChatStreamingResponse:
+    """The web chat's turn. With ``agui`` (an ``api.agui.Held``, POST /api/agui) a
+    client answers held actions after the run: nothing is asked mid-run, and what the
+    permission mode says needs the person is held and collected for the run's
+    interrupts."""
     request_started = asyncio.get_running_loop().time()
     if not _chat_messages.check(f"user:{user.user_id}"):
         raise HTTPException(
@@ -2681,6 +2786,14 @@ async def stream_chat(
     agent = (
         await chat_agent_for(user, active_agents[agent_id]) if agent_id in active_agents else None
     )
+    resume = None
+    if req.continue_run:
+        # Checked before the request is claimed: a refusal leaves the chat free.
+        from security import katib
+
+        resume = await asyncio.to_thread(katib.resumable, user.user_id, req.continue_run)
+        if resume is None or resume["session"] != req.session_id:
+            raise HTTPException(404, "No interrupted run of yours to continue in this chat")
     # Decoding and re-encoding is CPU work; keep it off the event loop.
     attached = await asyncio.to_thread(_prepare_images, user.user_id, req.images)
     request_id, message_id = str(req.request_id), str(uuid.uuid4())
@@ -2755,6 +2868,7 @@ async def stream_chat(
 
     if req.fix and not workspace_id:
         raise HTTPException(422, "Fix with MIZAN needs the chat's project")
+
     if req.workspace_id and req.workspace_id != stored_workspace:
         # Sending with a project binds the chat to it, so later messages keep it.
         await memory.bind_session_workspace(user.user_id, req.session_id, req.workspace_id)
@@ -3048,21 +3162,34 @@ async def stream_chat(
                         elapsed_ms=lease.public()["elapsed_ms"],
                     )
 
+                from agents import siyaq
                 from agents.events import bind_event_sink
                 from security.approvals import bind_approvals
                 from security.approvals import chat_context as approvals_for_chat
+                from security.approvals import client_context as client_approvals
                 from tadbir.waqt import bind_timezone
 
                 async def activity_sink(kind: str, payload: dict):
                     # Structured tool/todo/approval frames for this run only.
+                    if kind == "steer_applied":
+                        # Words the person sent mid-run join the chat where the run read them.
+                        await memory.save_message(
+                            req.session_id,
+                            "user",
+                            str(payload.get("text") or ""),
+                            metadata={"steer": True, "status": "complete"},
+                        )
                     await deliver(kind, **payload)
 
                 # A person reads this chat: they are asked, and what they allowed
                 # "always" in it earlier still holds.
                 # A chat that sends no mode gets its agent's own, else the server's
                 # default (MIZAN_DEFAULT_PERMISSION_MODE, auto).
-                approval_context = approvals_for_chat(
-                    user.user_id, req.session_id, req.permission_mode or _permission_mode(agent)
+                mode = req.permission_mode or _permission_mode(agent)
+                approval_context = (
+                    client_approvals(user.user_id, req.session_id, mode, "agui")
+                    if agui is not None
+                    else approvals_for_chat(user.user_id, req.session_id, mode)
                 )
                 if approval_context is not None and (req.plan_approved or req.fix):
                     # What the person pressed, for Tadbir to act on (never their words).
@@ -3084,13 +3211,22 @@ async def stream_chat(
                             )
                         # The person's message this run answers ('Azm's decisions name it).
                         context["message_id"] = user_message_id
+                        if resume is not None:
+                            context["resume"] = resume
                         await phase_cb("queued")
+                        from agents import steering
+
                         with (
                             stateless.bind(req.stateless),
                             bind_event_sink(activity_sink),
                             bind_approvals(approval_context),
                             bind_timezone(req.timezone),
                             basar.bind(seen),
+                            # Messages sent while this run works join it (Steer, "next").
+                            steering.bind(user.user_id, req.session_id),
+                            # AG-UI: what this run holds becomes its interrupts.
+                            agui.collect() if agui is not None else nullcontext(),
+                            siyaq.bind_resume(resume),
                         ):
                             result = await agent.execute(
                                 task_content,
@@ -3312,6 +3448,122 @@ async def stream_chat(
             "X-Accel-Buffering": "no",
             "X-Chat-Request-ID": request_id,
             "X-Chat-Message-ID": message_id,
+        },
+    )
+
+
+# ── AG-UI: the chat as the Agent-User Interaction protocol (docs/agui.md) ──
+
+
+@app.post("/api/agui", response_class=StreamingResponse)
+async def agui_run(run: AguiRunInput, user: TokenPayload = Depends(require_auth)):
+    """One AG-UI 1.0 run with the person's default agent (or ``forwardedProps.agent_id``):
+    the web chat's own turn, its stream as AG-UI events. Actions that need the person are
+    held and returned as the run's interrupts; the next run answers them in ``resume``."""
+    return await _agui(run, user, None)
+
+
+@app.post("/api/agui/{agent_id}", response_class=StreamingResponse)
+async def agui_run_agent(
+    agent_id: str, run: AguiRunInput, user: TokenPayload = Depends(require_auth)
+):
+    """One AG-UI 1.0 run with this agent (one the person may use), as ``POST /api/agui``."""
+    return await _agui(run, user, agent_id)
+
+
+async def _agui(run: AguiRunInput, user: TokenPayload, agent_id: str | None):
+    from ag_ui.encoder import EventEncoder
+
+    from api import agui
+
+    try:
+        turn = agui.read_input(run)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if turn.message is None and not turn.resume:
+        raise HTTPException(422, "Send a user message, or answer the run's interrupts in resume")
+    held = agui.Held()
+    inner: ChatStreamingResponse | None = None
+    if turn.message is not None:
+        try:
+            req = StreamChatMessage(
+                session_id=turn.thread_id,
+                content=turn.message.text,
+                agent_id=agent_id or turn.props.get("agent_id"),
+                request_id=agui.request_id(user.user_id, turn.thread_id, turn.message.id),
+                images=turn.message.images,
+                **{key: value for key, value in turn.props.items() if key != "agent_id"},
+            )
+        except ValidationError as exc:
+            errors = exc.errors()
+            where = ".".join(str(part) for part in errors[0]["loc"]) if errors else ""
+            said = errors[0]["msg"] if errors else "not valid"
+            raise HTTPException(422, f"{where or 'input'}: {said}") from exc
+        try:
+            inner = await _chat_turn(req, user, agui=held)
+        except HTTPException as exc:
+            answered = isinstance(exc.detail, dict) and exc.detail.get("code") == (
+                "request_already_submitted"
+            )
+            # A resume run carries the message the last run answered: only decide.
+            if not (answered and turn.resume):
+                raise
+    else:
+        if not _chat_messages.check(f"user:{user.user_id}"):
+            raise HTTPException(
+                429,
+                "Too many messages; wait a moment",
+                headers=_rate_headers(_chat_messages, f"user:{user.user_id}"),
+            )
+        await authorize_session(turn.thread_id, user)
+    encoder = EventEncoder()
+    translator = agui.Translator(turn.thread_id, turn.run_id, run.messages)
+    body = inner.body_iterator if inner is not None else None
+
+    async def frames():
+        try:
+            for event in translator.started():
+                yield encoder.encode(event)
+            for entry in turn.resume:
+                choice, reason, seen = agui.decision(entry)
+                try:
+                    outcome = await _decide_held(
+                        user,
+                        entry.interrupt_id,
+                        choice,
+                        seen=seen,
+                        via="agui",
+                        reason=reason or None,
+                    )
+                except HTTPException as exc:
+                    outcome = {"status": "failed", "error": str(exc.detail)}
+                for event in translator.decided(entry.interrupt_id, choice, outcome):
+                    yield encoder.encode(event)
+            if body is not None:
+                async for frame in body:
+                    if frame.startswith(":"):
+                        yield frame  # heartbeat: an SSE comment every client skips
+                        continue
+                    for event in translator.frame(frame):
+                        yield encoder.encode(event)
+            for event in translator.finish(held.items):
+                yield encoder.encode(event)
+        except Exception:
+            logger.exception("AG-UI run failed for thread %s", turn.thread_id)
+            for event in translator.failed():
+                yield encoder.encode(event)
+        finally:
+            if body is not None:
+                await body.aclose()
+
+    return ChatStreamingResponse(
+        frames(),
+        release_stream=inner.take_release() if inner is not None else None,
+        media_type=encoder.get_content_type(),
+        headers={
+            "Cache-Control": "no-cache, no-store",
+            "X-Accel-Buffering": "no",
+            **({"X-Chat-Request-ID": str(req.request_id)} if inner is not None else {}),
         },
     )
 
@@ -3674,6 +3926,8 @@ async def delete_chat_preference(key: str, user: TokenPayload = Depends(require_
 
 class ApprovalDecision(BaseModel):
     decision: str = Field(..., pattern=r"^(allow|deny|always)$")
+    # With a Deny: why, in the person's words; the agent reads it and changes course.
+    reason: str | None = Field(None, max_length=500)
 
 
 @app.post("/api/chat/approvals/{approval_id}")
@@ -3688,7 +3942,7 @@ async def resolve_chat_approval(
     from security.approvals import broker
 
     if not re.fullmatch(r"[0-9a-f]{32}", approval_id) or not broker.resolve(
-        user.user_id, approval_id, body.decision
+        user.user_id, approval_id, body.decision, body.reason or ""
     ):
         raise HTTPException(404, "No pending approval with that id")
     from security import sakk
@@ -3753,14 +4007,549 @@ class HeldDecision(BaseModel):
     # The SHA-256 (or its first 12+ characters) of the parameters you were
     # shown; given, the decision applies only to exactly those parameters.
     params_sha256: str | None = Field(None, pattern=r"^[0-9a-f]{12,64}$")
+    reason: str | None = Field(None, max_length=500)
 
 
 @app.get("/api/chat/held")
 async def list_held_actions(user: TokenPayload = Depends(require_auth)):
-    """Actions your watchers and other unattended runs held for your approval."""
+    """Actions your watchers and other unattended runs held for your approval, the
+    ones that expired undecided, and how many wait and since when."""
     from security.approvals import held_store
 
-    return {"held": held_store().pending(user.user_id)}
+    store = held_store()
+    return {
+        "held": store.pending(user.user_id),
+        "expired": store.expired(user.user_id),
+        "backlog": store.backlog(user.user_id),
+    }
+
+
+async def _remind_held() -> None:
+    """Once per action, at half its time: tell its owner something waits for them."""
+    from security.approvals import HELD_TTL, held_store
+
+    hours = int(HELD_TTL.total_seconds() // 7200)
+    store = held_store()
+    for owner, ids in (await asyncio.to_thread(store.due_reminders)).items():
+        count = len(ids)
+        await _bab_notify(
+            owner,
+            f"{count} action{'s' if count != 1 else ''} MIZAN held for you "
+            f"{'are' if count != 1 else 'is'} still waiting (Held actions). Undecided, "
+            f"{'they expire' if count != 1 else 'it expires'} in about {hours} hours.",
+            {},
+        )
+        # Marked only once sent: a failed notice is tried again next minute.
+        store.reminded(ids)
+
+
+class RunVerdict(BaseModel):
+    verdict: Literal["sound", "flawed"]
+    note: str = Field("", max_length=500)
+
+
+_RUN_ID = r"[0-9a-f]{32}"
+
+
+@app.get("/api/runs")
+async def list_runs(
+    session: str | None = Query(None, max_length=100),
+    verdict: Literal["sound", "flawed"] | None = None,
+    limit: int = Query(50, ge=1, le=200),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Katib: your recent runs, each with its steps kept to replay and judge."""
+    from security import katib
+
+    found = await asyncio.to_thread(
+        katib.runs, user.user_id, session=session, verdict=verdict, limit=limit
+    )
+    return {"runs": found}
+
+
+def _run_id(run_id: str) -> str:
+    import re
+
+    if not re.fullmatch(_RUN_ID, run_id):
+        raise HTTPException(404, "No run with that id")
+    return run_id
+
+
+@app.get("/api/runs/{run_id}")
+async def replay_run(run_id: str, user: TokenPayload = Depends(require_auth)):
+    """One of your runs step by step, and whether its chain of steps still holds."""
+    from security import katib
+
+    _run_id(run_id)
+    found = await asyncio.to_thread(katib.replay, user.user_id, run_id)
+    if found is None:
+        raise HTTPException(404, "No run of yours with that id")
+    return found
+
+
+@app.post("/api/runs/{run_id}/verdict")
+async def judge_run(run_id: str, body: RunVerdict, user: TokenPayload = Depends(require_auth)):
+    """Mark one of your runs sound or flawed; a flawed one teaches MIZAN (Islah)."""
+    from security import katib
+
+    _run_id(run_id)
+    judged = await asyncio.to_thread(
+        katib.judge, user.user_id, run_id, body.verdict, body.note, user.user_id
+    )
+    if judged is None:
+        raise HTTPException(404, "No run of yours with that id")
+    return judged
+
+
+@app.get("/api/standup")
+async def my_standup(user: TokenPayload = Depends(require_auth)):
+    """Standup: your agents' runs live (needs you, blocked, waiting, working, stalled,
+    done; sub-agents under their callers) and your runs of the last 12 hours."""
+    from agents import standup
+    from security import katib
+
+    live = standup.view(user.user_id)
+    shown = {run["record"] for run in live if run.get("record")}
+    since = time.time() - 12 * 3600
+    recent = [
+        run
+        for run in await asyncio.to_thread(katib.runs, user.user_id, limit=100)
+        if float(run.get("started") or 0) >= since and run["id"] not in shown
+    ]
+    return {
+        "now": time.time(),
+        "live": live,
+        "counts": standup.counts(live),
+        "recent": recent,
+        "external": standup.external(user.user_id),
+    }
+
+
+class ExternalSession(BaseModel):
+    id: str = Field(..., pattern=r"^[0-9a-f]{8,64}$")
+    source: Literal["claude-code", "codex"]
+    project: str = Field("", max_length=120)
+    title: str = Field("", max_length=200)
+    status: Literal["needs_you", "blocked", "waiting", "working", "stalled", "idle"]
+    tool: str = Field("", max_length=80)
+    about: str = Field("", max_length=120)
+    tool_seconds: float = Field(0.0, ge=0, le=1e7)
+    quiet_seconds: float = Field(0.0, ge=0, le=1e8)
+    subagents: int = Field(0, ge=0, le=10_000)
+    subagents_live: int = Field(0, ge=0, le=10_000)
+
+
+class ExternalReport(BaseModel):
+    machine: str = Field(..., min_length=1, max_length=60, pattern=r"^[A-Za-z0-9 ._-]+$")
+    sessions: list[ExternalSession] = Field(default_factory=list, max_length=100)
+
+
+@app.post("/api/standup/external")
+async def report_external_sessions(
+    body: ExternalReport, user: TokenPayload = Depends(require_auth)
+):
+    """Your computer's Claude Code and Codex sessions, sent by scripts/standup_reporter.py:
+    statuses, tool names and timings (no prompts, answers or files), shown on your
+    Standup for two minutes after the last report."""
+    from agents import standup
+
+    standup.report_external(
+        user.user_id, body.machine, [session.model_dump() for session in body.sessions]
+    )
+    return {"machine": body.machine, "sessions": len(body.sessions)}
+
+
+@app.get("/api/admin/standup")
+async def everyone_standup(user: TokenPayload = Depends(require_auth)):
+    """Everyone's live runs: status, agent and tool names only, never their words
+    (administrators)."""
+    from agents import standup
+
+    _require_admin(user)
+    names = {str(person["id"]): str(person.get("username") or "") for person in auth.list_users()}
+    live = [{**run, "owner_name": names.get(run["owner"], "")} for run in standup.view(None)]
+    return {"now": time.time(), "live": live, "counts": standup.counts(live)}
+
+
+async def _reviewable_owners() -> list[str]:
+    """People who let an administrator review a sample of their runs (review: on)."""
+    owners = []
+    for person in auth.list_users():
+        if not person.get("enabled", True):
+            continue
+        preferences = await memory.get_chat_preferences(str(person["id"]))
+        if any(p["key"] == "review" and str(p["value"]).lower() == "on" for p in preferences):
+            owners.append(str(person["id"]))
+    return owners
+
+
+async def _reviewable(owner: str) -> None:
+    if owner not in await _reviewable_owners():
+        raise HTTPException(404, "That person has not chosen to let their runs be reviewed")
+
+
+@app.get("/api/admin/reviews")
+async def review_queue(user: TokenPayload = Depends(require_auth)):
+    """Runs sampled for review (MIZAN_REVIEW_RATE) of people who chose review: on, not
+    judged yet, and the verdicts per agent across them (administrators)."""
+    from security import katib
+
+    _require_admin(user)
+    owners = await _reviewable_owners()
+    runs = [run for owner in owners for run in await asyncio.to_thread(katib.sampled, owner)]
+    runs.sort(key=lambda run: run["started"], reverse=True)
+    return {"runs": runs[:200], "scorecard": await asyncio.to_thread(katib.scorecard, owners)}
+
+
+@app.get("/api/admin/reviews/{owner}/{run_id}")
+async def review_run(owner: str, run_id: str, user: TokenPayload = Depends(require_auth)):
+    from security import katib
+
+    _require_admin(user)
+    _run_id(run_id)
+    await _reviewable(owner)
+    found = await asyncio.to_thread(katib.replay, owner, run_id)
+    if found is None:
+        raise HTTPException(404, "No such run")
+    return found
+
+
+@app.post("/api/admin/reviews/{owner}/{run_id}/verdict")
+async def review_verdict(
+    owner: str, run_id: str, body: RunVerdict, user: TokenPayload = Depends(require_auth)
+):
+    from security import katib
+
+    _require_admin(user)
+    _run_id(run_id)
+    await _reviewable(owner)
+    judged = await asyncio.to_thread(
+        katib.judge, owner, run_id, body.verdict, body.note, user.user_id
+    )
+    if judged is None:
+        raise HTTPException(404, "No such run")
+    return judged
+
+
+class EscalationRequest(BaseModel):
+    kind: Literal["held", "run", "chat"]
+    ref: str = Field(..., min_length=1, max_length=200)
+    note: str = Field("", max_length=1000)
+
+
+class EscalationAnswer(BaseModel):
+    answer: str = Field(..., min_length=1, max_length=2000)
+    # A held action only: deny it for its person (an administrator never allows one).
+    deny: bool = False
+
+
+async def _escalated_chat(owner: str, kind: str, ref: str) -> str:
+    """The chat a case is about, once its subject is the person's own; 404 otherwise."""
+    from security import katib
+    from security.approvals import held_store
+
+    if kind == "held":
+        item = await asyncio.to_thread(held_store().get, owner, ref)
+        if item is None:
+            raise HTTPException(404, "No action MIZAN held for you with that id")
+        return str(item.get("session_id") or "")
+    if kind == "run":
+        _run_id(ref)
+        found = await asyncio.to_thread(katib.replay, owner, ref)
+        if found is None:
+            raise HTTPException(404, "No run of yours with that id")
+        return str(found.get("session") or "")
+    if await memory.session_owner(ref) != owner:
+        raise HTTPException(404, "No chat of yours with that id")
+    return ref
+
+
+async def _notify_admins(text: str) -> None:
+    from tadbir import sijill
+
+    sijill.note("escalation", {"detail": text}, owner=sijill.ADMINS)
+    for person in auth.list_users():
+        if person.get("enabled", True) and "admin" in (person.get("roles") or []):
+            await _bab_notify(str(person["id"]), text, {})
+
+
+@app.post("/api/escalations")
+async def open_escalation(body: EscalationRequest, user: TokenPayload = Depends(require_auth)):
+    """Ask an administrator about one held action, run or chat of yours, with a note.
+    Opening it lets administrators see that one case: the held action's parameters, the
+    run's steps or the chat's latest messages (secrets covered)."""
+    from security import escalation
+
+    chat = await _escalated_chat(user.user_id, body.kind, body.ref)
+    try:
+        case = await asyncio.to_thread(
+            escalation.open_case, user.user_id, body.kind, body.ref, body.note, chat
+        )
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    await _notify_admins(
+        f"A person asked an administrator about a {body.kind} (Settings → Oversight)."
+    )
+    return case
+
+
+@app.get("/api/escalations")
+async def my_escalations(user: TokenPayload = Depends(require_auth)):
+    """The cases you handed to an administrator, and their answers."""
+    from security import escalation
+
+    return {"cases": await asyncio.to_thread(escalation.mine, user.user_id)}
+
+
+def _case_id(case_id: str) -> str:
+    import re
+
+    if not re.fullmatch(_RUN_ID, case_id):
+        raise HTTPException(404, "No case with that id")
+    return case_id
+
+
+@app.post("/api/escalations/{case_id}/close")
+async def close_escalation(case_id: str, user: TokenPayload = Depends(require_auth)):
+    from security import escalation
+
+    if not await asyncio.to_thread(escalation.close, _case_id(case_id), user.user_id):
+        raise HTTPException(404, "No open case of yours with that id")
+    return {"id": case_id, "status": "closed"}
+
+
+@app.get("/api/admin/escalations")
+async def escalation_queue(user: TokenPayload = Depends(require_auth)):
+    """Cases people handed up, oldest first (administrators)."""
+    from security import escalation
+
+    _require_admin(user)
+    names = {str(person["id"]): str(person.get("username") or "") for person in auth.list_users()}
+    cases = await asyncio.to_thread(escalation.waiting)
+    return {"cases": [{**case, "owner_name": names.get(str(case["owner"]), "")} for case in cases]}
+
+
+@app.get("/api/admin/escalations/{case_id}")
+async def escalation_case(case_id: str, user: TokenPayload = Depends(require_auth)):
+    """One case with what its person let administrators see (administrators)."""
+    from security import escalation, katib, satr
+    from security.approvals import held_store
+
+    _require_admin(user)
+    case = await asyncio.to_thread(escalation.get, _case_id(case_id))
+    # The person's consent covers the case while it waits for an answer, no longer.
+    if case is None or case["status"] != "open":
+        raise HTTPException(404, "No open case with that id")
+    owner, ref = str(case["owner"]), str(case["ref"])
+    context: dict[str, Any] = {}
+    if case["kind"] == "held":
+        item = await asyncio.to_thread(held_store().get, owner, ref)
+        if item is not None:
+            shown = ("tool", "reason", "status", "created", "expires", "needs", "params")
+            context["held"] = satr.cover({key: item.get(key) for key in shown})
+    elif case["kind"] == "run":
+        context["run"] = await asyncio.to_thread(katib.replay, owner, ref)
+    else:
+        messages = await memory.get_messages(ref, limit=30)
+        context["messages"] = [
+            {
+                "role": message.get("role"),
+                # Covered whole, then cut: a secret across the cut is still found.
+                "content": satr.cover_text(str(message.get("content") or ""))[:2000],
+                "created_at": message.get("created_at"),
+            }
+            for message in messages
+        ]
+        context["runs"] = await asyncio.to_thread(katib.runs, owner, session=ref, limit=20)
+    return {**case, "context": context}
+
+
+async def _deny_escalated(case: dict, admin: TokenPayload, words: str) -> bool:
+    """Deny the held action a person asked about, for them; True once denied."""
+    from security import sakk
+    from security.approvals import held_store
+
+    store = held_store()
+    owner, held_id = str(case["owner"]), str(case["ref"])
+    reason = f"An administrator: {words}"[:500]
+    item = await asyncio.to_thread(
+        store.claim, owner, held_id, "deny", via="escalation", reason=reason
+    )
+    if item is None:
+        return False
+    await asyncio.to_thread(store.finish, held_id, {"declined": True, "reason": reason})
+    sakk.record(
+        owner,
+        "held_decision",
+        {
+            "held": held_id,
+            "tool": item["tool"],
+            "decision": "deny",
+            "params_sha256": item["params_sha256"],
+            "via": "escalation",
+            "role": "administrator",
+            "by": admin.user_id,
+        },
+        f"{item['tool']} · denied by an administrator you asked",
+    )
+    return True
+
+
+@app.post("/api/admin/escalations/{case_id}/answer")
+async def answer_escalation(
+    case_id: str, body: EscalationAnswer, user: TokenPayload = Depends(require_auth)
+):
+    """Answer a case once, with advice; for a held action, also deny it (never allow)."""
+    from security import escalation
+    from security.approvals import held_store
+    from tadbir import sijill
+
+    _require_admin(user)
+    case = await asyncio.to_thread(escalation.get, _case_id(case_id))
+    if case is None or case["status"] != "open":
+        raise HTTPException(404, "No open case with that id")
+    if body.deny:
+        if case["kind"] != "held":
+            raise HTTPException(422, "Only a held action can be denied")
+        held = await asyncio.to_thread(held_store().get, str(case["owner"]), str(case["ref"]))
+        if held is None or held.get("status") != "pending":
+            raise HTTPException(409, "That action is no longer waiting; answer without denying")
+    # The case is claimed first (once), so a deny never happens without its answer.
+    done = await asyncio.to_thread(
+        escalation.answer, case_id, user.user_id, body.answer, "deny" if body.deny else ""
+    )
+    if done is None:
+        raise HTTPException(409, "This case was answered or closed meanwhile")
+    denied = body.deny and await _deny_escalated(case, user, body.answer)
+    if body.deny and not denied:
+        # Decided or expired between the check and the claim: the answer stands, no deny.
+        await asyncio.to_thread(escalation.clear_action, case_id)
+        done = {**done, "action": None, "note": "The action was no longer waiting: not denied"}
+    owner = str(case["owner"])
+    text = (
+        "An administrator answered your question"
+        + (" and denied the held action" if denied else "")
+        + " (Settings → Oversight)."
+    )
+    sijill.note("escalation", {"detail": text}, owner=owner)
+    await _bab_notify(owner, text, {})
+    return done
+
+
+class PauseRequest(BaseModel):
+    scope: Literal["all", "user", "agent", "user_agent", "unattended"]
+    # A person's user id (scope user) or an agent's id (scope agent).
+    target: str = Field("", max_length=200)
+    reason: str = Field(..., min_length=1, max_length=300)
+
+
+@app.get("/api/admin/pause")
+async def list_pauses(user: TokenPayload = Depends(require_auth)):
+    """Waqf: every pause in force (administrators)."""
+    from security import waqf
+
+    _require_admin(user)
+    return {"pauses": waqf.pauses()}
+
+
+@app.post("/api/admin/pause")
+async def add_pause(body: PauseRequest, user: TokenPayload = Depends(require_auth)):
+    """Waqf: pause everything, one person's runs, one agent or every unattended run.
+    Runs stop before their next step; only a person resumes them."""
+    from security import waqf
+
+    _require_admin(user)
+    try:
+        return waqf.pause(body.scope, body.target, body.reason, user.user_id)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@app.post("/api/admin/pause/repair")
+async def repair_pauses(user: TokenPayload = Depends(require_auth)):
+    """Replace an unreadable pause list with one pause of everything (audited); resume
+    it once checked. Refused while the list reads fine."""
+    from security import waqf
+
+    _require_admin(user)
+    if waqf.readable():
+        raise HTTPException(409, "The pause list reads fine; nothing to repair")
+    return waqf.repair(user.user_id)
+
+
+@app.delete("/api/admin/pause/{pause_id}")
+async def lift_pause(pause_id: str, user: TokenPayload = Depends(require_auth)):
+    from security import waqf
+
+    _require_admin(user)
+    resumed = waqf.resume(pause_id, user.user_id)
+    if resumed is None:
+        raise HTTPException(404, "No pause with that id")
+    return {"resumed": resumed}
+
+
+class OwnPauseRequest(BaseModel):
+    reason: str = Field("Paused by me", max_length=300)
+
+
+@app.get("/api/me/pause")
+async def my_pauses(user: TokenPayload = Depends(require_auth)):
+    """The pauses that stop your runs now: your own, or an administrator's."""
+    from security import waqf
+
+    mine = []
+    for item in waqf.pauses():
+        scope, target = item.get("scope"), item.get("target")
+        if (
+            scope in {"all", "unattended"}
+            or (scope in {"user", "own_unattended"} and target == user.user_id)
+            or (scope == "user_agent" and str(target).startswith(f"{user.user_id}|"))
+        ):
+            mine.append({k: item.get(k) for k in ("id", "scope", "reason", "at", "auto")})
+    return {"pauses": mine}
+
+
+@app.post("/api/me/pause")
+async def pause_my_unattended(body: OwnPauseRequest, user: TokenPayload = Depends(require_auth)):
+    """Pause your own watchers, schedules and other unattended runs until you resume."""
+    from security import waqf
+
+    return waqf.pause("own_unattended", user.user_id, body.reason, user.user_id)
+
+
+@app.delete("/api/me/pause/{pause_id}")
+async def resume_my_unattended(pause_id: str, user: TokenPayload = Depends(require_auth)):
+    from security import waqf
+
+    resumed = waqf.resume(pause_id, user.user_id, owner_only=user.user_id)
+    if resumed is None:
+        raise HTTPException(404, "No pause of yours with that id")
+    return {"resumed": resumed}
+
+
+@app.get("/api/admin/held/checks")
+async def held_checks(user: TokenPayload = Depends(require_auth)):
+    """Dual control: other people's held actions that need an administrator's decision
+    (``MIZAN_DUAL_CONTROL_TOOLS``), with their exact parameters."""
+    from security.approvals import held_store
+
+    _require_admin(user)
+    return {"held": held_store().checks(user.user_id)}
+
+
+@app.post("/api/admin/held/{held_id}")
+async def decide_held_check(
+    held_id: str, body: HeldDecision, user: TokenPayload = Depends(require_auth)
+):
+    """Dual control: an administrator's decision on someone else's held action. It runs
+    once, as its owner, only when the owner has allowed it too."""
+    _require_admin(user)
+    outcome = await _decide_held(
+        user, held_id, body.decision, seen=body.params_sha256, checker=True, reason=body.reason
+    )
+    if outcome is None:
+        raise HTTPException(404, "No action is waiting for a second decision with that id")
+    return outcome
 
 
 @app.post("/api/chat/held/{held_id}")
@@ -3769,7 +4558,9 @@ async def decide_held_action(
 ):
     """Allow or deny one held action. Allowed, it runs exactly once, as it was
     held, through your own agent and its gates; the result is posted to the chat."""
-    outcome = await _decide_held(user, held_id, body.decision, seen=body.params_sha256)
+    outcome = await _decide_held(
+        user, held_id, body.decision, seen=body.params_sha256, reason=body.reason
+    )
     if outcome is None:
         raise HTTPException(404, "No action is waiting for you with that id and those parameters")
     return outcome
@@ -3782,47 +4573,79 @@ async def _decide_held(
     *,
     seen: str | None = None,
     via: str = "web",
+    checker: bool = False,
+    reason: str | None = None,
 ) -> dict | None:
     """Claim one held action for its owner and, if allowed, run it once.
     None when nothing is waiting for this owner under that id (or, with
-    ``seen``, not with the parameters the owner was shown)."""
+    ``seen``, not with the parameters the owner was shown).
+
+    ``checker``: ``user`` is an administrator deciding someone else's dual-control
+    action; it runs, as its owner, only once the owner allowed it too."""
     import re
 
     from security.approvals import ApprovalContext, bind_approvals, held_store, params_digest
 
     store = held_store()
     item = (
-        store.claim(user.user_id, held_id, decision, via=via, seen=seen)
+        store.claim(
+            user.user_id,
+            held_id,
+            decision,
+            via=via,
+            seen=seen,
+            checker=user.user_id if checker else None,
+            reason=reason or "",
+        )
         if re.fullmatch(r"[0-9a-f]{32}", held_id)
         else None
     )
     if item is None:
         return None
+    owner_id = str(item["owner_id"])
     from security import sakk
 
     sakk.record(
-        user.user_id,
+        owner_id,
         "held_decision",
         {
             "held": held_id,
             "tool": item["tool"],
             "decision": decision,
-            # The receipt names exactly what was decided on.
+            # The receipt names exactly what was decided on, and by whom.
             "params_sha256": item["params_sha256"],
             "via": via,
+            "role": "checker" if checker else "owner",
+            **({"by": user.user_id} if checker else {}),
         },
-        f"{item['tool']} · {'allowed' if decision == 'allow' else 'denied'} by you",
+        f"{item['tool']} · {'allowed' if decision == 'allow' else 'denied'} by "
+        f"{'an administrator' if checker else 'you'}",
     )
+    if item["status"] == "waiting":
+        # Dual control: one of the two allowed it; it runs after the other does.
+        return {
+            "held_id": held_id,
+            "status": "waiting",
+            "waiting_for": "an administrator" if not checker else "its owner",
+        }
     session = item["session_id"]
     if session.startswith("unattended:"):
-        session = muraqabah_session(user.user_id)
+        session = muraqabah_session(owner_id)
     if decision == "deny":
-        store.finish(held_id, {"declined": True})
-        # Islah: the person refused what the answer of that chat needed.
-        from tadbir import khatimah
+        store.finish(held_id, {"declined": True, **({"reason": reason} if reason else {})})
+        if not checker:
+            # Islah: the person refused what the answer of that chat needed (an
+            # administrator's refusal is not the person correcting MIZAN).
+            from tadbir import khatimah
 
-        khatimah.signal(user.user_id, "denied", chat=session)
+            khatimah.signal(user.user_id, "denied", chat=session)
         return {"held_id": held_id, "status": "denied"}
+    if checker:
+        owner = _owner_token(owner_id)
+        if owner is None:
+            store.finish(held_id, {"error": "The owner's account is not available"})
+            raise HTTPException(409, "The action's owner is not available")
+        user = owner  # it runs as the person it belongs to, never as the checker
     template = _tadbir_coordinator()
     if template is None:
         store.finish(held_id, {"error": "No agent available"})
@@ -3868,9 +4691,10 @@ async def list_chat_always(session_id: str, user: TokenPayload = Depends(require
     }
 
 
-@app.delete("/api/chat/{session_id}/always/{key}")
+@app.delete("/api/chat/{session_id}/always/{key:path}")
 async def revoke_chat_always(session_id: str, key: str, user: TokenPayload = Depends(require_auth)):
-    """Ask again before this tool (or tool action) in this chat, from now on."""
+    """Ask again before this tool (or tool action, or kind of command) in this chat,
+    from now on. A command's key may hold a slash."""
     from security.approvals import chat_always_store
 
     await authorize_session(session_id, user)
@@ -4620,17 +5444,27 @@ async def _watcher_deliver(owner_id: str, text: str, metadata: dict) -> None:
 _telegram_bot = None  # gateway.telegram.TelegramBot while the poller runs
 _mail_bot = None  # gateway.mail.MailBot while MIZAN's mailbox is read
 _whatsapp_bot = None  # gateway.whatsapp.WhatsAppBot when Meta's credentials are set
+_slack_bot = None  # gateway.slack.SlackBot while the Socket Mode connection runs
 
 
 async def _bab_turn(
-    owner_id: str, session_id: str, text: str, channel: str = "telegram"
+    owner_id: str,
+    session_id: str,
+    text: str,
+    channel: str = "telegram",
+    live: Callable[[str, dict], Awaitable[None]] | None = None,
 ) -> tuple[str, list[dict]]:
     """One message from a linked outside account: the same turn as the web
     chat, as its owner, saved to their chat. Actions that need a person are
-    held and come back as buttons (Telegram) or a pointer to MIZAN (email)."""
+    held and come back as buttons (Telegram) or a pointer to MIZAN (email).
+
+    With ``live`` (Slack, where the person is present), the run is the web chat's:
+    its activity goes to ``live``, approvals are asked there and waited for (the
+    chat's permission mode, as on the web), and it works in the chat's project."""
+    from agents.events import bind_event_sink
     from memory import stateless
     from security import approvals
-    from security.approvals import collecting_held
+    from security.approvals import bind_approvals, collecting_held
     from tadbir import waqt
 
     user = _owner_token(owner_id)
@@ -4638,18 +5472,38 @@ async def _bab_turn(
     template = await _default_agent_for(owner_id)
     if user is None or template is None:
         return "MIZAN cannot answer right now: no agent is running.", []
+    if live is not None and not _chat_messages.check(f"user:{owner_id}"):
+        return "Too many messages; wait a moment and send it again.", []
     await memory.authorize_session(session_id, owner_id, create=True)
     await memory.save_message(session_id, "user", text, metadata={"channel": channel})
     agent = await chat_agent_for(user, template)
     session = active_sessions.setdefault(session_id, {"history": []})
+    workspace_id = await _chat_project(owner_id, session_id) if live is not None else None
     binding = bind_principal(user)
     held: list[dict] = []
+    project = contextlib.ExitStack()
     try:
-        context = await chat_context(user, session_id, session, agent, text)
+        if workspace_id:
+            from workspace import context as workspace_context
+
+            token = workspace_context.bind_workspace(workspace_id)
+            project.callback(workspace_context.reset_workspace, token)
+            project.enter_context(workspace_context.running_in(owner_id, workspace_id))
+        context = await chat_context(user, session_id, session, agent, text, workspace_id)
         zone = _remembered_zone(owner_id)
+        from agents import steering
+
         with (
             waqt.bind_timezone(zone),
-            approvals.unattended(owner_id, session_id, channel),
+            approvals.unattended(owner_id, session_id, channel)
+            if live is None
+            else bind_approvals(
+                approvals.chat_context(owner_id, session_id, _permission_mode(agent))
+            ),
+            bind_event_sink(_saving_steers(session_id, live) if live is not None else None),
+            steering.bind(owner_id, session_id, keep_unread=True)
+            if live is not None
+            else nullcontext(),
             collecting_held() as found,
             # Meta's terms s.4.7: WhatsApp data never trains or improves a model.
             stateless.no_training(channel) if channel == "whatsapp" else nullcontext(),
@@ -4658,6 +5512,7 @@ async def _bab_turn(
             result = await agent.execute(text, context)
             held = list(found)
     finally:
+        project.close()
         reset_principal(binding)
     if result.get("success", True):
         reply = str(result.get("result") or "").strip() or "—"
@@ -4700,27 +5555,105 @@ def _remembered_zone(owner_id: str) -> str | None:
         return None
 
 
-async def _bab_decide(owner_id: str, held_id: str, decision: str, seen: str | None) -> str:
+def _saving_steers(
+    session_id: str, sink: Callable[[str, dict], Awaitable[None]]
+) -> Callable[[str, dict], Awaitable[None]]:
+    """A live sink that also keeps, in the chat, the words a person sent mid-run."""
+
+    async def forward(kind: str, payload: dict) -> None:
+        if kind == "steer_applied":
+            await memory.save_message(
+                session_id,
+                "user",
+                str(payload.get("text") or ""),
+                metadata={"steer": True, "status": "complete"},
+            )
+        await sink(kind, payload)
+
+    return forward
+
+
+async def _bab_slack_turn(
+    owner_id: str, session_id: str, text: str, live: Callable[[str, dict], Awaitable[None]]
+) -> tuple[str, list[dict]]:
+    """A Slack message: the person is in the thread, so the run is live (approvals asked
+    and waited for there, the chat's project bound)."""
+    return await _bab_turn(owner_id, session_id, text, channel="slack", live=live)
+
+
+async def _bab_decide(
+    owner_id: str, held_id: str, decision: str, seen: str | None, via: str = "telegram"
+) -> str:
     user = _owner_token(owner_id)
     if user is None:
         return "Your MIZAN account is not available."
     try:
-        outcome = await _decide_held(user, held_id, decision, seen=seen, via="telegram")
+        outcome = await _decide_held(user, held_id, decision, seen=seen, via=via)
     except HTTPException as exc:
         return str(exc.detail)
     if outcome is None:
         return "Already decided, expired, or changed since you were shown it."
     if outcome["status"] == "denied":
         return "Denied: it will not run."
+    if outcome["status"] == "waiting":
+        return "Allowed by you. It runs once an administrator allows it too (two people decide it)."
     result = outcome.get("result") or {}
     if isinstance(result, dict) and result.get("error"):
         return f"Allowed, but {outcome['tool']} failed: {str(result['error'])[:300]}"
+    link = result.get("url") if isinstance(result, dict) else None
+    if isinstance(link, str) and link.startswith("https://"):
+        return f"Allowed: {outcome['tool']} ran once: {link}"
     return f"Allowed: {outcome['tool']} ran once. The result is in your MIZAN chat."
 
 
+async def _chat_project(owner_id: str, session_id: str) -> str | None:
+    """The project one of the owner's chats is bound to, if it still exists."""
+    workspace_id = await memory.session_workspace(owner_id, session_id)
+    if not workspace_id:
+        return None
+    try:
+        from workspace import context as workspace_context
+
+        workspace_context.authorize_owned_workspace(workspace_id, owner_id)
+    except (ImportError, HTTPException):
+        # The chat's project was deleted: the chat goes on without one.
+        await memory.bind_session_workspace(owner_id, session_id, None)
+        return None
+    return str(workspace_id)
+
+
+async def _bab_project(owner_id: str, session_id: str, name: str) -> str:
+    """Bind one of the owner's channel chats to a project of theirs, by name or id."""
+    try:
+        from workspace.store import WorkspaceStore
+    except ImportError:
+        return "Coding projects are not available on this MIZAN."
+    await memory.authorize_session(session_id, owner_id, create=True)
+    if name.casefold() in {"none", "off", "-"}:
+        await memory.bind_session_workspace(owner_id, session_id, None)
+        return "This conversation is no longer bound to a project."
+    projects = await asyncio.to_thread(WorkspaceStore(owner_id).list)
+    wanted = name.casefold()
+    found = [
+        item
+        for item in projects
+        if str(item.get("id", "")).casefold() == wanted
+        or str(item.get("name", "")).casefold() == wanted
+    ]
+    if len(found) != 1:
+        names = ", ".join(sorted(str(item.get("name", "")) for item in projects)[:20])
+        return (
+            f"No single project of yours is called {name!r}. Your projects: {names}."
+            if names
+            else "You have no projects yet. Ask me to build one, or make one in MIZAN → Code."
+        )
+    await memory.bind_session_workspace(owner_id, session_id, str(found[0]["id"]))
+    return f"This conversation now works in your project {found[0].get('name', '')}."
+
+
 async def _bab_notify(owner_id: str, text: str, metadata: dict) -> None:
-    """Send a notice to the owner's devices (Web Push), linked Telegram (with
-    buttons for held actions there) and linked WhatsApp."""
+    """Send a notice to the owner's devices (Web Push), linked Telegram and Slack
+    (with buttons for held actions there) and linked WhatsApp."""
     from gateway import push
     from gateway import store as bab_store
 
@@ -4746,6 +5679,12 @@ async def _bab_notify(owner_id: str, text: str, metadata: dict) -> None:
             await _whatsapp_bot.notify(owner_id, text)
         except Exception as exc:  # noqa: BLE001 - the notice is still in the MIZAN chat
             logger.warning("WhatsApp notice not sent: %s", exc)
+    slack = _slack_bot
+    if slack is not None and slack.running:
+        try:
+            await slack.notify(owner_id, text, metadata.get("held") or [])
+        except Exception as exc:  # noqa: BLE001 - the notice is still in the MIZAN chat
+            logger.warning("Slack notice not sent: %s", exc)
     bot = _telegram_bot
     if bot is None or not bot.running:
         return
@@ -4966,6 +5905,99 @@ async def telegram_unlink(user: TokenPayload = Depends(require_auth)):
     from gateway import store as bab_store
 
     return {"unlinked": bab_store.store().unlink("telegram", user.user_id)}
+
+
+@app.get("/api/bab/slack")
+async def slack_status(user: TokenPayload = Depends(require_auth)):
+    """Whether MIZAN runs in a Slack workspace, and whether your Slack account is linked."""
+    from gateway import store as bab_store
+
+    bot = _slack_bot
+    link = bab_store.store().link_for_owner("slack", user.user_id)
+    workspace = ""
+    # Which Slack account speaks for you, so a link you did not make is easy to see.
+    linked_user = str(link["external_id"]).partition(":")[2] if link else None
+    if bot is not None and bot.running:
+        try:
+            workspace = str((await bot.me()).get("team", ""))
+        except Exception:  # noqa: BLE001
+            workspace = ""
+    return {
+        "available": bool(bot is not None and bot.running),
+        "workspace": workspace,
+        "linked": link is not None,
+        "linked_user": linked_user,
+        "linked_at": link["linked"] if link else None,
+        "error": getattr(bot, "error", "") if bot is not None else "",
+    }
+
+
+@app.post("/api/bab/slack/link")
+async def slack_link(user: TokenPayload = Depends(require_auth)):
+    """A one-time code (10 minutes): send "link <code>" to the MIZAN app in a Slack DM."""
+    from gateway import store as bab_store
+    from gateway.store import CODE_TTL
+
+    bot = _slack_bot
+    if bot is None or not bot.running:
+        raise HTTPException(503, "MIZAN is not running in Slack")
+    code = bab_store.store().new_code(user.user_id, "slack")
+    return {"code": code, "text": f"link {code}", "expires_in": int(CODE_TTL.total_seconds())}
+
+
+@app.delete("/api/bab/slack/link")
+async def slack_unlink(user: TokenPayload = Depends(require_auth)):
+    from gateway import store as bab_store
+
+    return {"unlinked": bab_store.store().unlink("slack", user.user_id)}
+
+
+class GitHubTokenBody(BaseModel):
+    # Length is checked in the route: a validation error would echo the value back.
+    token: str
+
+
+@app.get("/api/github")
+async def github_status(user: TokenPayload = Depends(require_auth)):
+    """Which GitHub credentials MIZAN can use for you (never their values)."""
+    from workspace import github
+
+    _token, login = github.own_token(user.user_id)
+    app_id, _key = github.app_config()
+    return {
+        "token": bool(login),
+        "login": login or None,
+        "connector": bool(github.connector_token(user.user_id)),
+        "app": bool(app_id),
+        # Which repositories the App serves is for admins to see, not every user.
+        "app_for_you": "any" if user.has_role("admin") else "listed repositories only",
+    }
+
+
+@app.put("/api/github/token")
+async def github_save_token(body: GitHubTokenBody, user: TokenPayload = Depends(require_auth)):
+    """Save your own GitHub token (checked with GitHub first, sealed at rest). MIZAN uses
+    it on the server only, for pull requests you allow."""
+    from workspace import github
+
+    if not 20 <= len(body.token.strip()) <= 400:
+        raise HTTPException(422, "That does not look like a GitHub token (20 to 400 characters)")
+    try:
+        login = await github.whoami(body.token.strip())
+    except github.GitHubError as exc:
+        # Never a 401 here: that would read as your MIZAN session having ended.
+        raise HTTPException(422, f"GitHub did not accept that token ({exc.detail})") from None
+    if not login:
+        raise HTTPException(422, "GitHub did not accept that token")
+    github.save_token(user.user_id, body.token.strip(), login)
+    return {"login": login}
+
+
+@app.delete("/api/github/token")
+async def github_forget_token(user: TokenPayload = Depends(require_auth)):
+    from workspace import github
+
+    return {"removed": github.forget_token(user.user_id)}
 
 
 @app.get("/api/bab/email")
@@ -5452,6 +6484,210 @@ _ALLOWED_UPLOAD_SUFFIXES = {
     ".docx",
 }
 _MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 20 MB
+
+
+# ── Documents: files read into checked fields (docs/documents.md) ──
+
+
+async def _process_document(payload: dict) -> dict:
+    """One queued document, read as its owner by their own agent's model (their budget,
+    their consent); MIZAN checks what the model proposes (documents/process.py)."""
+    from documents import process as documents_process
+    from documents import store as documents
+    from perception import basar
+    from tadbir.lisan import Lisan
+
+    owner = str(payload.get("owner") or "")
+    doc_id = str(payload.get("document") or "")
+    user = _owner_token(owner)
+    template = await _default_agent_for(owner) if user else None
+    if user is None or template is None:
+        error = "No agent can read documents for you now: choose a default agent, then use Read it again"
+        if user is not None and len(doc_id) == 32:
+            await asyncio.to_thread(documents.update, owner, doc_id, status="failed", error=error)
+        return {"error": error}
+    agent = await chat_agent_for(user, template)
+
+    async def ask(system: str, text: str, images: list, task: str) -> str:
+        binding = bind_principal(user)
+        try:
+            with await owner_consent(owner), basar.bind(images):
+                return str(await Lisan(agent).ask(system, text, 3000, task=task))
+        finally:
+            reset_principal(binding)
+
+    outcome: dict = await documents_process.process(owner, doc_id, ask)
+    return outcome
+
+
+_NOT_QUEUED = "MIZAN could not start reading it: use Read it again"
+
+
+async def _queue_document(owner: str, doc: dict, again: str = "") -> None:
+    from task_queue.priorities import TaskPriority as Priority
+
+    # Safe to run twice: each attempt rewrites the same document's row. The key names
+    # this row (not the file), so a file deleted and uploaded again is read again.
+    await task_queue.submit(
+        {"kind": "document", "owner": owner, "document": doc["id"]},
+        Priority.HAJAH,
+        key=f"document:{owner}:{doc['id']}{again}",
+        retry_safe=True,
+        max_attempts=3,
+        timeout_s=600,
+    )
+
+
+class DocumentReview(BaseModel):
+    fields: dict | None = None
+
+
+@app.post("/api/documents")
+async def upload_document(file: UploadFile, user: TokenPayload = Depends(require_auth)):
+    """Keep a PDF, image, CSV or text file and read it into checked invoice fields in the
+    background; the same file again returns its first document (``duplicate``)."""
+    from documents import process as documents_process
+    from documents import store as documents
+
+    if not _chat_messages.check(f"user:{user.user_id}"):
+        raise HTTPException(429, "Too many uploads; wait a moment",
+                            headers=_rate_headers(_chat_messages, f"user:{user.user_id}"))  # fmt: skip
+    data = await file.read(documents.MAX_BYTES + 1)
+    if not data:
+        raise HTTPException(422, "The file is empty")
+    if len(data) > documents.MAX_BYTES:
+        raise HTTPException(413, "A document may be 20 MB at most")
+    name = Path(file.filename or "document").name[:200]
+    try:
+        kind, media_type = documents_process.kind_of(name, data)
+    except documents_process.Unreadable as exc:
+        raise HTTPException(415, str(exc)) from None
+    doc, created = await asyncio.to_thread(
+        documents.add, user.user_id, name, media_type, kind, data, "invoice"
+    )
+    # A row kept but never queued (a crash in between) is queued when the file comes
+    # again; for a queued one the key makes this a no-op.
+    if created or doc["status"] == "received":
+        try:
+            await _queue_document(user.user_id, doc)
+        except Exception:
+            logger.exception("[DOCUMENTS] could not queue %s", doc["id"])
+            doc = await asyncio.to_thread(
+                documents.update, user.user_id, doc["id"], status="failed", error=_NOT_QUEUED
+            ) or doc
+    return {**doc, "duplicate": not created}
+
+
+@app.get("/api/documents")
+async def list_documents(
+    limit: int = 50, offset: int = 0, user: TokenPayload = Depends(require_auth)
+):
+    """Your documents, newest first, with their status and fields."""
+    from documents import store as documents
+
+    found = await asyncio.to_thread(documents.listing, user.user_id, limit, offset)
+    return {"documents": found, "limit": max(1, min(200, limit)), "offset": max(0, offset)}
+
+
+def _own_document(owner: str, doc_id: str, *, text: bool = False) -> dict:
+    from documents import store as documents
+
+    found: dict | None = documents.get(owner, doc_id, text=text) if len(doc_id) == 32 else None
+    if found is None:
+        raise HTTPException(404, "No such document of yours")
+    return found
+
+
+@app.get("/api/documents/{doc_id}")
+async def get_document(doc_id: str, user: TokenPayload = Depends(require_auth)):
+    """One document of yours: its fields, every check with its outcome, and the
+    beginning of the text they were read from."""
+    found = await asyncio.to_thread(_own_document, user.user_id, doc_id, text=True)
+    found["text"] = (found.get("text") or "")[:20_000]
+    return found
+
+
+@app.get("/api/documents/{doc_id}/file")
+async def get_document_file(doc_id: str, user: TokenPayload = Depends(require_auth)):
+    """The original file, as a download (never rendered in MIZAN's own origin)."""
+    from documents import store as documents
+
+    found = await asyncio.to_thread(documents.original, user.user_id, doc_id)
+    if found is None:
+        raise HTTPException(404, "No such document of yours")
+    doc, data = found
+    return Response(
+        data,
+        media_type=doc["media_type"],
+        headers={
+            "Content-Disposition": f'attachment; filename="{doc["id"]}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@app.patch("/api/documents/{doc_id}")
+async def correct_document(
+    doc_id: str, body: DocumentReview, user: TokenPayload = Depends(require_auth)
+):
+    """Correct fields: they are checked again, and stay to review until every check
+    passes."""
+    from documents import process as documents_process
+
+    _own_document(user.user_id, doc_id)
+    try:
+        return await asyncio.to_thread(
+            documents_process.review, user.user_id, doc_id, body.fields, user.user_id, False
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@app.post("/api/documents/{doc_id}/confirm")
+async def confirm_document(
+    doc_id: str, body: DocumentReview, user: TokenPayload = Depends(require_auth)
+):
+    """You confirm the fields (with any corrections): the document is valid, and the
+    checks that failed stay listed beside it."""
+    from documents import process as documents_process
+
+    _own_document(user.user_id, doc_id)
+    try:
+        return await asyncio.to_thread(
+            documents_process.review, user.user_id, doc_id, body.fields, user.user_id, True
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@app.post("/api/documents/{doc_id}/retry")
+async def retry_document(doc_id: str, user: TokenPayload = Depends(require_auth)):
+    """Read a document that failed again."""
+    from documents import store as documents
+
+    doc = _own_document(user.user_id, doc_id)
+    if doc["status"] != "failed":
+        raise HTTPException(409, "Only a document that failed is read again")
+    await asyncio.to_thread(documents.update, user.user_id, doc_id, status="received", error=None)
+    try:
+        await _queue_document(user.user_id, doc, again=f":again:{uuid.uuid4().hex[:8]}")
+    except Exception:
+        logger.exception("[DOCUMENTS] could not queue %s again", doc_id)
+        await asyncio.to_thread(
+            documents.update, user.user_id, doc_id, status="failed", error=_NOT_QUEUED
+        )
+        raise HTTPException(503, "MIZAN could not start reading it; try again in a moment") from None
+    return _own_document(user.user_id, doc_id)
+
+
+@app.delete("/api/documents/{doc_id}")
+async def delete_document(doc_id: str, user: TokenPayload = Depends(require_auth)):
+    """Forget a document and its original file."""
+    from documents import store as documents
+
+    _own_document(user.user_id, doc_id)
+    removed = await asyncio.to_thread(documents.remove, user.user_id, doc_id)
+    return {"id": doc_id, "removed": removed}
 
 
 @app.post("/api/upload")
@@ -6353,6 +7589,20 @@ def _channel_state(name: str) -> dict:
                 "Official Cloud API. Each user links their number under Link WhatsApp; "
                 "it chats only where Meta's terms allow (EEA, Brazil, Türkiye) and sends "
                 "notices elsewhere."
+            ),
+        }
+    if name == "slack" and _slack_bot is not None and _slack_bot.running:
+        return {
+            "id": name,
+            "type": name,
+            "name": _CHANNEL_NAMES[name],
+            "status": "connected",
+            "running": True,
+            "startable": False,
+            "has_token": True,
+            "detail": (
+                "Running (Socket Mode). Each person links their own Slack account under "
+                "Link Slack; a thread runs as whoever writes in it."
             ),
         }
     if name == "email" and _mail_bot is not None and _mail_bot.running:
@@ -7360,13 +8610,28 @@ async def public_sakk(request: Request):
 async def _sakk_daily() -> None:
     """Sign a checkpoint of every chain's head: each day, and within ten
     minutes of any chain moving (nothing is signed when nothing changed)."""
-    from security import sakk
+    from security import katib, sakk
 
+    last_prune = 0.0
     while True:
         try:
             await asyncio.to_thread(sakk.store().sign_day)
         except Exception:  # noqa: BLE001 - signing is retried at the next check
             logger.warning("[SAKK] checkpoint not signed", exc_info=True)
+        if time.time() - last_prune > 86400:
+            # Katib: every person's run records past MIZAN_RUN_RECORD_DAYS, once a day.
+            last_prune = time.time()
+            try:
+                await asyncio.to_thread(katib.prune_all)
+            except Exception:  # noqa: BLE001 - tried again tomorrow
+                logger.warning("[KATIB] run records not pruned", exc_info=True)
+            from security import escalation
+
+            try:
+                # Answered and closed escalations past their 90 days.
+                await asyncio.to_thread(escalation.prune)
+            except Exception:  # noqa: BLE001 - tried again tomorrow
+                logger.warning("[ESCALATION] old cases not pruned", exc_info=True)
         await asyncio.sleep(600)
 
 
@@ -8278,6 +9543,8 @@ def _task_to_dict(task: QueuedTask) -> dict:
         "created_at": task.created_at,
         "result": task.result,
         "error": task.error,
+        "attempts": task.attempts,
+        "max_attempts": task.max_attempts,
     }
 
 
@@ -8286,6 +9553,9 @@ class QueueTaskRequest(BaseModel):
     priority: str = Field(default="tahsiniyyah")
     agent_id: str | None = Field(default=None)
     metadata: dict = Field(default_factory=dict)
+    # The same key submitted again returns the same task: a retried request never
+    # queues the work twice (docs/task-queue.md).
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 @app.post("/api/queue/tasks")
@@ -8295,22 +9565,32 @@ async def enqueue_task(
 ):
     """Add a task to the priority queue."""
     priority = PRIORITY_MAP.get(req.priority.lower(), TaskPriority.TAHSINIYYAH)
+    # These keys name MIZAN's own document tasks, which run as the person they name:
+    # they are set only in code, never from a request.
+    metadata = {k: v for k, v in req.metadata.items() if k not in {"kind", "owner", "document"}}
     payload = {
         "task": req.task,
         "agent_id": req.agent_id,
-        **req.metadata,
+        **metadata,
         "owner_id": user.user_id if user else None,
     }
-    task_id = await task_queue.enqueue(payload, priority, req.agent_id)
-    await manager.broadcast(
-        {
-            "type": "queue_update",
-            "action": "enqueued",
-            "task_id": task_id,
-            "pending": task_queue.pending_count,
-        }
-    )
-    return {"task_id": task_id, "priority": req.priority, "status": "queued"}
+    # An agent's task may act on the world: it runs once and is never retried by itself.
+    key = f"{user.user_id if user else ''}:{req.idempotency_key}" if req.idempotency_key else None
+    task_id, created = await task_queue.submit(payload, priority, req.agent_id, key=key)
+    if created:
+        await manager.broadcast(
+            {
+                "type": "queue_update",
+                "action": "enqueued",
+                "task_id": task_id,
+                "pending": task_queue.pending_count,
+            }
+        )
+    return {
+        "task_id": task_id,
+        "priority": req.priority,
+        "status": "queued" if created else "already_submitted",
+    }
 
 
 @app.get("/api/queue/tasks")
