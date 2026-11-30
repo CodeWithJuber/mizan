@@ -29,6 +29,10 @@ Open **Settings → Connectors** (`/settings/connectors`). You can:
   - no header for OAuth servers (see OAuth below).
 - **Add local** with a command, arguments and environment (stdio). See *Local
   (stdio) servers* below.
+- **Outside agent (AG-UI)**, transport `agui`: an agent that speaks AG-UI 1.0 at an
+  `https://` address, signed in with headers (no OAuth). It gives MIZAN's agents one
+  tool, `mcp__<name>__run`, that asks before each call by default. See
+  `docs/agui.md#mizan-as-a-client-outside-ag-ui-agents`.
 
 Then press **Connect**. The tool list appears; each tool has a policy (below).
 
@@ -283,7 +287,7 @@ Writes need the user role.
 | `GET /` | your servers (secrets masked, live status) and `capabilities` |
 | `GET /presets` | curated servers |
 | `GET /registry?search=&cursor=` | browse the MCP Registry |
-| `POST /` | add `{name, transport: "http" \| "sse", url, headers?, oauth?, timeouts?}` or `{name, transport: "stdio", command, args, env, timeouts?}` |
+| `POST /` | add `{name, transport: "http" \| "sse", url, headers?, oauth?, timeouts?}`, `{name, transport: "agui", url, headers?, timeouts?}` or `{name, transport: "stdio", command, args, env, timeouts?}` |
 | `GET` / `PATCH` / `DELETE /{id}` | read; update (`name`, `url`, `transport`, `command`, `args`, `enabled`, `headers` and `env` merged per key with `null` removing one, `oauth` (`null` removes the client), `timeouts`, `disabled_tools`); remove. OAuth tokens are kept unless the URL or the OAuth client changes |
 | `POST /{id}/connect` | connect; may return `authorization_required` with `authorization_url` |
 | `GET /{id}/oauth/status` | `pending` · `connected` · `error` for the sign-in window |

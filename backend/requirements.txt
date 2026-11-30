@@ -42,6 +42,7 @@ phonenumbers>=9.0.42,<10  # A WhatsApp number's country (Bab WhatsApp policy), A
 slack-sdk>=3.47.0,<4  # Bab Slack: Socket Mode client (no public URL), MIT
 opentelemetry-sdk>=1.45.2,<2  # Traces over OTLP when an endpoint is set, Apache-2.0
 opentelemetry-exporter-otlp-proto-http>=1.45.2,<2
+ag-ui-protocol==1.0.0  # AG-UI 1.0 events for POST /api/agui (docs/agui.md), MIT; pinned
 
 # CLI
 click>=8.5.0,<9

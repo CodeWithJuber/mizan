@@ -14,6 +14,11 @@ Runs no one is watching (watchers, schedules, triggers, the queue) bind a
 for good, but held with its exact parameters in :class:`HeldActions`; the
 owner allows or denies it later, and it then runs exactly once.
 
+A run read through an AG-UI client (``POST /api/agui``) is deferred too, but
+*attended*: the person is there, so the chat's permission mode decides what
+needs them, as on the web; what does is held and handed back as the run's
+interrupts, which the client's next run allows or denies (docs/agui.md).
+
 Pending decisions are in-process futures, so the backend must keep a single
 worker process (``uvicorn --workers 1``).
 """
@@ -255,6 +260,14 @@ class ApprovalContext:
     # A button the person pressed with this message, never read from its words:
     # {"plan_approved": True} or {"fix": {"source", "error"}} (Tadbir's coding handoff).
     button: dict = field(default_factory=dict)
+    # Deferred, but a person reads the run through a client that answers its held
+    # actions after it (AG-UI interrupts): the mode decides what needs them.
+    attended: bool = False
+
+    @property
+    def unattended(self) -> bool:
+        """No one is reading this run: watchers, schedules, triggers, the queue, Bab."""
+        return self.deferred and not self.attended
 
     def was_granted(self, tool_name: str, params: dict) -> bool:
         return self.granted == (tool_name, params_digest(params))
@@ -267,7 +280,7 @@ class ApprovalContext:
             return True
         if category == "read" or allowed_always(tool_name, params, self.always):
             return False
-        if self.deferred:
+        if self.unattended:
             # Unattended: private project edits and sandboxed runs go ahead;
             # anything else that acts on the world waits for the owner.
             return category == "execute" and tool_name not in SANDBOXED_TOOLS
@@ -825,3 +838,18 @@ def unattended(owner_id: str, session_id: str, origin: str) -> Iterator[Approval
     context = ApprovalContext(owner_id, session_id, "ask", deferred=True, origin=origin)
     with bind_approvals(context):
         yield context
+
+
+def client_context(owner_id: str, session_id: str, mode: str, origin: str) -> ApprovalContext:
+    """A chat message sent from a client that answers held actions after the run
+    (AG-UI interrupts): the person's mode decides what needs them, as on the web, and
+    what they allowed "always" in this chat still holds; nothing is asked mid-run."""
+    context = ApprovalContext(
+        owner_id, session_id, mode, deferred=True, attended=True, origin=origin
+    )
+    try:
+        context.always |= chat_always_store().keys(owner_id, session_id)
+    except (OSError, sqlite3.Error) as error:
+        # As in chat_context: unreadable grants mean more held actions, never fewer.
+        logger.warning("Earlier 'always' grants could not be read for this chat: %s", error)
+    return context

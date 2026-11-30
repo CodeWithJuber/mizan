@@ -148,6 +148,8 @@ export const emptyDraft = (transport: Transport = "http"): Draft => ({
 });
 
 export const isRemote = (transport: Transport) => transport !== "stdio";
+/** An AG-UI agent signs in with headers only; MCP servers may use OAuth. */
+export const usesOAuth = (transport: Transport) => transport === "http" || transport === "sse";
 
 const shortName = (server: RegistryServer) => (server.title || server.name).split("/").pop() || server.name;
 
@@ -326,7 +328,7 @@ export function createBody(draft: Draft): Record<string, unknown> {
     body.url = draft.url.trim();
     body.headers = buildSecretMap(draft.headers);
     const clientId = draft.oauth.client_id.trim();
-    if (clientId) {
+    if (clientId && usesOAuth(draft.transport)) {
       body.oauth = {
         client_id: clientId,
         ...(draft.oauth.client_secret ? { client_secret: draft.oauth.client_secret } : {}),
@@ -356,7 +358,7 @@ export function patchBody(draft: Draft, connector: Connector): Record<string, un
     if (url !== connector.url || body.transport) body.url = url;
     const headers = buildSecretPatch(draft.headers);
     if (headers) body.headers = headers;
-    const clientId = draft.oauth.client_id.trim();
+    const clientId = usesOAuth(draft.transport) ? draft.oauth.client_id.trim() : "";
     const scopes = scopeList(draft.oauth.scopes);
     const before = connector.auth;
     if (!clientId && before.client_id) {
@@ -401,6 +403,7 @@ export const TRANSPORT_LABEL: Record<Transport, string> = {
   http: "Remote · HTTP",
   sse: "Remote · SSE",
   stdio: "Local",
+  agui: "Outside agent · AG-UI",
 };
 
 const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [

@@ -199,7 +199,7 @@ def current(agent: str = "") -> dict | None:
     approvals = current_approvals()
     # An unattended run's owner is its approval context's, even where no principal is bound.
     owner = current_user_id() or (approvals.user_id if approvals is not None else "")
-    return check(owner, agent, unattended=bool(approvals is not None and approvals.deferred))
+    return check(owner, agent, unattended=bool(approvals is not None and approvals.unattended))
 
 
 def _pair(owner: str, agent: str) -> str:

@@ -3268,7 +3268,10 @@ class BaseAgent:
 
                     held_id = hold_action(approvals, tool_name, params, reason)
                     return {
-                        "error": "Held for the owner's approval: no one is watching this run",
+                        "error": "Held for the user's approval: they allow or deny it after "
+                        "this answer"
+                        if approvals.attended
+                        else "Held for the owner's approval: no one is watching this run",
                         "held_for_approval": held_id,
                     }
                 decision, said = await request_decision(

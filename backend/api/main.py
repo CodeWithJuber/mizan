@@ -25,6 +25,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, cast
 
+from ag_ui.core import RunAgentInput as AguiRunInput
 from fastapi import (
     BackgroundTasks,
     Depends,
@@ -41,7 +42,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import HTTPConnection
@@ -2710,6 +2711,16 @@ async def stream_chat(
     automatically retry with a fresh request UUID after an uncertain network
     outcome; read owned chat history instead.
     """
+    return await _chat_turn(req, user)
+
+
+async def _chat_turn(
+    req: StreamChatMessage, user: TokenPayload, agui: Any = None
+) -> ChatStreamingResponse:
+    """The web chat's turn. With ``agui`` (an ``api.agui.Held``, POST /api/agui) a
+    client answers held actions after the run: nothing is asked mid-run, and what the
+    permission mode says needs the person is held and collected for the run's
+    interrupts."""
     request_started = asyncio.get_running_loop().time()
     if not _chat_messages.check(f"user:{user.user_id}"):
         raise HTTPException(
@@ -3105,6 +3116,7 @@ async def stream_chat(
                 from agents.events import bind_event_sink
                 from security.approvals import bind_approvals
                 from security.approvals import chat_context as approvals_for_chat
+                from security.approvals import client_context as client_approvals
                 from tadbir.waqt import bind_timezone
 
                 async def activity_sink(kind: str, payload: dict):
@@ -3123,8 +3135,11 @@ async def stream_chat(
                 # "always" in it earlier still holds.
                 # A chat that sends no mode gets its agent's own, else the server's
                 # default (MIZAN_DEFAULT_PERMISSION_MODE, auto).
-                approval_context = approvals_for_chat(
-                    user.user_id, req.session_id, req.permission_mode or _permission_mode(agent)
+                mode = req.permission_mode or _permission_mode(agent)
+                approval_context = (
+                    client_approvals(user.user_id, req.session_id, mode, "agui")
+                    if agui is not None
+                    else approvals_for_chat(user.user_id, req.session_id, mode)
                 )
                 if approval_context is not None and (req.plan_approved or req.fix):
                     # What the person pressed, for Tadbir to act on (never their words).
@@ -3155,6 +3170,8 @@ async def stream_chat(
                             basar.bind(seen),
                             # Messages sent while this run works join it (Steer, "next").
                             steering.bind(user.user_id, req.session_id),
+                            # AG-UI: what this run holds becomes its interrupts.
+                            agui.collect() if agui is not None else nullcontext(),
                         ):
                             result = await agent.execute(
                                 task_content,
@@ -3376,6 +3393,122 @@ async def stream_chat(
             "X-Accel-Buffering": "no",
             "X-Chat-Request-ID": request_id,
             "X-Chat-Message-ID": message_id,
+        },
+    )
+
+
+# ── AG-UI: the chat as the Agent-User Interaction protocol (docs/agui.md) ──
+
+
+@app.post("/api/agui", response_class=StreamingResponse)
+async def agui_run(run: AguiRunInput, user: TokenPayload = Depends(require_auth)):
+    """One AG-UI 1.0 run with the person's default agent (or ``forwardedProps.agent_id``):
+    the web chat's own turn, its stream as AG-UI events. Actions that need the person are
+    held and returned as the run's interrupts; the next run answers them in ``resume``."""
+    return await _agui(run, user, None)
+
+
+@app.post("/api/agui/{agent_id}", response_class=StreamingResponse)
+async def agui_run_agent(
+    agent_id: str, run: AguiRunInput, user: TokenPayload = Depends(require_auth)
+):
+    """One AG-UI 1.0 run with this agent (one the person may use), as ``POST /api/agui``."""
+    return await _agui(run, user, agent_id)
+
+
+async def _agui(run: AguiRunInput, user: TokenPayload, agent_id: str | None):
+    from ag_ui.encoder import EventEncoder
+
+    from api import agui
+
+    try:
+        turn = agui.read_input(run)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    if turn.message is None and not turn.resume:
+        raise HTTPException(422, "Send a user message, or answer the run's interrupts in resume")
+    held = agui.Held()
+    inner: ChatStreamingResponse | None = None
+    if turn.message is not None:
+        try:
+            req = StreamChatMessage(
+                session_id=turn.thread_id,
+                content=turn.message.text,
+                agent_id=agent_id or turn.props.get("agent_id"),
+                request_id=agui.request_id(user.user_id, turn.thread_id, turn.message.id),
+                images=turn.message.images,
+                **{key: value for key, value in turn.props.items() if key != "agent_id"},
+            )
+        except ValidationError as exc:
+            errors = exc.errors()
+            where = ".".join(str(part) for part in errors[0]["loc"]) if errors else ""
+            said = errors[0]["msg"] if errors else "not valid"
+            raise HTTPException(422, f"{where or 'input'}: {said}") from exc
+        try:
+            inner = await _chat_turn(req, user, agui=held)
+        except HTTPException as exc:
+            answered = isinstance(exc.detail, dict) and exc.detail.get("code") == (
+                "request_already_submitted"
+            )
+            # A resume run carries the message the last run answered: only decide.
+            if not (answered and turn.resume):
+                raise
+    else:
+        if not _chat_messages.check(f"user:{user.user_id}"):
+            raise HTTPException(
+                429,
+                "Too many messages; wait a moment",
+                headers=_rate_headers(_chat_messages, f"user:{user.user_id}"),
+            )
+        await authorize_session(turn.thread_id, user)
+    encoder = EventEncoder()
+    translator = agui.Translator(turn.thread_id, turn.run_id, run.messages)
+    body = inner.body_iterator if inner is not None else None
+
+    async def frames():
+        try:
+            for event in translator.started():
+                yield encoder.encode(event)
+            for entry in turn.resume:
+                choice, reason, seen = agui.decision(entry)
+                try:
+                    outcome = await _decide_held(
+                        user,
+                        entry.interrupt_id,
+                        choice,
+                        seen=seen,
+                        via="agui",
+                        reason=reason or None,
+                    )
+                except HTTPException as exc:
+                    outcome = {"status": "failed", "error": str(exc.detail)}
+                for event in translator.decided(entry.interrupt_id, choice, outcome):
+                    yield encoder.encode(event)
+            if body is not None:
+                async for frame in body:
+                    if frame.startswith(":"):
+                        yield frame  # heartbeat: an SSE comment every client skips
+                        continue
+                    for event in translator.frame(frame):
+                        yield encoder.encode(event)
+            for event in translator.finish(held.items):
+                yield encoder.encode(event)
+        except Exception:
+            logger.exception("AG-UI run failed for thread %s", turn.thread_id)
+            for event in translator.failed():
+                yield encoder.encode(event)
+        finally:
+            if body is not None:
+                await body.aclose()
+
+    return ChatStreamingResponse(
+        frames(),
+        release_stream=inner.take_release() if inner is not None else None,
+        media_type=encoder.get_content_type(),
+        headers={
+            "Cache-Control": "no-cache, no-store",
+            "X-Accel-Buffering": "no",
+            **({"X-Chat-Request-ID": str(req.request_id)} if inner is not None else {}),
         },
     )
 

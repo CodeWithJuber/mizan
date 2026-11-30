@@ -5,7 +5,8 @@
  */
 
 export type ConnectorStatus = "connected" | "connecting" | "disconnected" | "error" | "auth_required" | "disabled";
-export type Transport = "http" | "sse" | "stdio";
+// agui: an outside agent speaking AG-UI 1.0, one tool `run` (docs/agui.md).
+export type Transport = "http" | "sse" | "stdio" | "agui";
 export type ToolPolicy = "allow" | "ask" | "never";
 export type HeldReason = "new" | "changed" | "poisoned";
 export type AuthType = "none" | "oauth" | "headers";
@@ -181,7 +182,7 @@ const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filt
 const list = (value: unknown): Raw[] => (Array.isArray(value) ? value.map(record) : []);
 
 const STATUSES: ConnectorStatus[] = ["connected", "connecting", "disconnected", "error", "auth_required", "disabled"];
-const TRANSPORTS: Transport[] = ["http", "sse", "stdio"];
+const TRANSPORTS: Transport[] = ["http", "sse", "stdio", "agui"];
 const POLICIES: ToolPolicy[] = ["allow", "ask", "never"];
 const REASONS: HeldReason[] = ["new", "changed", "poisoned"];
 
