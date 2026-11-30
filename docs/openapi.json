@@ -29615,6 +29615,19 @@
       "additionalProperties": true,
       "type": "object",
       "title": "Metadata"
+     },
+     "idempotency_key": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 200,
+        "minLength": 1
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Idempotency Key"
      }
     },
     "type": "object",

@@ -9087,6 +9087,8 @@ def _task_to_dict(task: QueuedTask) -> dict:
         "created_at": task.created_at,
         "result": task.result,
         "error": task.error,
+        "attempts": task.attempts,
+        "max_attempts": task.max_attempts,
     }
 
 
@@ -9095,6 +9097,9 @@ class QueueTaskRequest(BaseModel):
     priority: str = Field(default="tahsiniyyah")
     agent_id: str | None = Field(default=None)
     metadata: dict = Field(default_factory=dict)
+    # The same key submitted again returns the same task: a retried request never
+    # queues the work twice (docs/task-queue.md).
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 @app.post("/api/queue/tasks")
@@ -9110,16 +9115,23 @@ async def enqueue_task(
         **req.metadata,
         "owner_id": user.user_id if user else None,
     }
-    task_id = await task_queue.enqueue(payload, priority, req.agent_id)
-    await manager.broadcast(
-        {
-            "type": "queue_update",
-            "action": "enqueued",
-            "task_id": task_id,
-            "pending": task_queue.pending_count,
-        }
-    )
-    return {"task_id": task_id, "priority": req.priority, "status": "queued"}
+    # An agent's task may act on the world: it runs once and is never retried by itself.
+    key = f"{user.user_id if user else ''}:{req.idempotency_key}" if req.idempotency_key else None
+    task_id, created = await task_queue.submit(payload, priority, req.agent_id, key=key)
+    if created:
+        await manager.broadcast(
+            {
+                "type": "queue_update",
+                "action": "enqueued",
+                "task_id": task_id,
+                "pending": task_queue.pending_count,
+            }
+        )
+    return {
+        "task_id": task_id,
+        "priority": req.priority,
+        "status": "queued" if created else "already_submitted",
+    }
 
 
 @app.get("/api/queue/tasks")
