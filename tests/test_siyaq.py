@@ -191,6 +191,13 @@ async def test_a_run_reads_a_long_result_back_by_ref(monkeypatch):
         "<<untrusted" in read and '"ref": "r1"' in read and f'"start": {siyaq.HEAD_CHARS}' in read
     )
     assert '"length": 50' in read
+    # No gap: the window showed the stored text's first HEAD_CHARS characters, and reading
+    # on from HEAD_CHARS continues exactly where it stopped.
+    stored = agent._result_store.read("r1", 0, siyaq.HEAD_CHARS + 50)["content"]
+    stub = second[-1]["content"][0]["content"]
+    assert stored[: siyaq.HEAD_CHARS] in stub and stored[siyaq.HEAD_CHARS :] not in stub
+    slice_ = json.loads(read.split("\n", 1)[1].rsplit("\n", 1)[0])["content"]
+    assert slice_ == stored[siyaq.HEAD_CHARS :]
 
 
 # ── resume ────────────────────────────────────────────────────────────────

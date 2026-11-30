@@ -2340,8 +2340,11 @@ class BaseAgent:
                         # Siyaq: the whole result stays with the run, by ref; the window
                         # holds its beginning (read_result reads on).
                         rid = self._result_store.keep(content, block.id)
+                        # The head is the start of the very text read_result reads, so
+                        # reading on from HEAD_CHARS leaves no gap.
+                        head = self._result_store.read(rid, 0, siyaq.HEAD_CHARS)
                         content = siyaq.stub(
-                            rid, block.name, bounded_tool_result(shown, siyaq.HEAD_CHARS), untrusted
+                            rid, block.name, str(head.get("content") or ""), untrusted
                         )
                         kept_refs.append(rid)
                     ledger.append(
