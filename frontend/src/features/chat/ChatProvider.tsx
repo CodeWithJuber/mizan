@@ -68,6 +68,29 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
+const UNCONFIRMED_RESEARCH = "Deep research needs its cost confirmed. Confirm the cost in the Deep research option, then send again.";
+
+/**
+ * Unconfirmed Deep research is refused before the stream starts: HTTP 409 whose `detail`
+ * is `{code: "research_unconfirmed", message}`. The stream reader takes any other 409 for a
+ * run that may still be active, so this one is handed on as the error envelope it reads as
+ * a definite refusal, the server's words kept.
+ */
+async function researchRefusal(response: Response): Promise<Response> {
+  if (response.status !== 409) return response;
+  const body: unknown = await response.clone().json().catch(() => null);
+  const detail = body && typeof body === "object" ? (body as Record<string, unknown>).detail : null;
+  if (!detail || typeof detail !== "object" || (detail as Record<string, unknown>).code !== "research_unconfirmed") return response;
+  const words = (detail as Record<string, unknown>).message;
+  const message = typeof words === "string" && words.trim() ? words.slice(0, 600) : UNCONFIRMED_RESEARCH;
+  return new Response(JSON.stringify({ detail: { type: "error", code: "research_unconfirmed", message } }), {
+    status: 409, headers: { "Content-Type": "application/json" },
+  });
+}
+
+/** A research run's final event may carry its failure as error_code and error (wire contract). */
+const RESEARCH_FAILURES = new Set(["research_failed", "budget_exhausted"]);
+
 // The backend chat session survives a page refresh via localStorage.
 // Key renamed from "mizan_session_id" (legacy, still read as fallback).
 const CHAT_SESSION_STORAGE_KEY = "mizan_chat_session_id";
@@ -101,13 +124,14 @@ const CONTINUE_PROMPT = "Continue from exactly where you stopped. Do not repeat 
 
 export const CHAT_SESSIONS_KEY = ["chat-sessions"] as const;
 
-/** "single" = the default path; "deep_research" = planner → workers → aggregator → verifier (gated + budgeted). */
+/** "single" = the default path; "deep_research" = the Deep research option: the normal chat
+ *  stream with `research: true` and `research_confirmed` (docs/research.md). */
 export type AgentMode = "single" | "deep_research";
 
 export interface RunProgress {
   startedAt: number;
   phase?: string;
-  /** Deep research stage and spend, or "waiting for the model's full answer". */
+  /** "Waiting for the model's complete response…" when the answer is not streamed. */
   note?: string;
 }
 
@@ -238,7 +262,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   // Steering: what was sent while a run worked, in the order it goes out.
   const steerQueueRef = useRef<{ content: string; localId: number; session: string; steerId?: string }[]>([]);
   const [steerWaiting, setSteerWaiting] = useState(0);
-  // "single" = the default path; "deep_research" = planner→workers→aggregator→verifier (gated + budgeted).
+  // "single" = the default path; "deep_research" = the chat turn with research: true (see AgentMode).
   const [agentMode, setAgentMode] = useState<AgentMode>("single");
   const [deepResearchConfirmed, setDeepResearchConfirmed] = useState(false);
   const [awaitingText, setAwaitingText] = useState(false);
@@ -710,6 +734,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           const completeContent = (data.response as string) || (data.content as string) || buffered;
           // The backend's observed usage block; absent fields mean "not reported" — never filled in.
           const usageMeta = messageUsage(data);
+          // Research that ended short (every angle failed, the budget ran out) says why and what next.
+          const researchFailure = typeof data.error_code === "string" && RESEARCH_FAILURES.has(data.error_code)
+            && typeof data.error === "string" && data.error.trim()
+            ? { code: data.error_code, message: data.error } : undefined;
           const newAssistantMsg: ChatMessage = {
             id: Date.now(),
             role: "assistant" as const,
@@ -725,6 +753,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             images: keptImages(data.images),
             artifacts: keptArtifacts(data.artifacts),
             meta: usageMeta,
+            ...(researchFailure ? { error: researchFailure } : {}),
           };
           if (appendToLastRef.current) {
             // Continuation — extend the SAME bubble, never a new one.
@@ -850,17 +879,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             setLivePreview({ workspaceId: data.workspace_id, port: Number(data.port) || 0, url: data.preview_url });
           }
           break;
-        case "mode_progress": {
-          // Live deep-research progress and cost meter.
-          const stage = (data.stage as string) || "working";
-          const cost = Number(data.cost_so_far || 0);
-          setRunProgress((current) => ({
-            startedAt: current?.startedAt ?? Date.now(),
-            phase: current?.phase,
-            note: `Deep research: ${stage}… (~$${cost.toFixed(4)} spent)`,
-          }));
-          break;
-        }
         case "command_result": {
           setStreaming(false);
           setLiveText("");
@@ -893,7 +911,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           setActiveThinkingId(null);
           setTruncatedContinue(null);
           setRunProgress(null);
-          const failure = chatFailureFields(data, partial);
+          // A refusal may name its code and words error_code and error (the research wire
+          // contract); the chat's own envelope calls them code and message.
+          const failed: Record<string, unknown> = { ...data, code: data.code ?? data.error_code, message: data.message ?? data.error };
+          const failure = chatFailureFields(failed, partial);
           addTerminalLine(`Error: ${failure.error?.message}`, "error");
           const errMsg: ChatMessage = {
             id: Date.now(),
@@ -910,7 +931,15 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             draft.live = false;
             persistActiveDraft();
           }
-          if (["chat_stream_active", "chat_capacity", "chat_capacity_reached"].includes(String(data.code))) {
+          if (failed.code === "research_unconfirmed") {
+            // The server's words are in the chat; this points at where the cost is confirmed.
+            addToast({
+              type: "warning",
+              title: "Confirmation required",
+              description: "Deep research costs more. Confirm the cost in the Deep research option before sending.",
+            });
+          }
+          if (["chat_stream_active", "chat_capacity", "chat_capacity_reached", "research_unconfirmed"].includes(String(failed.code))) {
             // This submitted request was rejected before model work; any active
             // run has its own identity and draft lifecycle.
             if (draft?.message.requestId) {
@@ -925,7 +954,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
               setInput((current) => current || unsent);
             }
           }
-          if (chatFailureNeedsRecovery(data)) {
+          if (chatFailureNeedsRecovery(failed)) {
             const active = parseChatRun(data.active_request, sessionIdRef.current);
             const submitted = typeof data.request_id === "string" ? data.request_id : draft?.message.requestId;
             recovery.begin(active?.request_id ?? submitted, submitted);
@@ -1367,75 +1396,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [messages, sessionId],
   );
 
-  /**
-   * Deep research: routes the query to the planner→workers→aggregator→verifier
-   * pipeline. The backend requires per-request confirmation (409 otherwise)
-   * and enforces a server-side cost/token budget.
-   */
-  const runDeepResearch = async (query: string) => {
-    const userMsg: ChatMessage = { id: Date.now(), role: "user", content: query, ts: new Date().toLocaleTimeString() };
-    setMessages((prev) => [...prev, userMsg]);
-    setInput("");
-    setStreaming(true);
-    setAwaitingText(true);
-    setRunProgress({ startedAt: Date.now(), note: "Starting deep research…" });
-    // A refused or failed request leaves no unanswered message: the text goes back to the box.
-    const undoSend = () => {
-      setMessages((prev) => prev.filter((message) => message.id !== userMsg.id));
-      setInput(query);
-    };
-    try {
-      const res = await authFetch(`${config.API_URL}/modes/deep-research`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query, session_id: sessionId, confirmed: deepResearchConfirmed }),
-      });
-      if (res.status === 409) {
-        undoSend();
-        addToast({
-          type: "warning",
-          title: "Confirmation required",
-          description: "Deep research costs more. Confirm the cost in the Deep research option before sending.",
-        });
-        return;
-      }
-      if (res.status === 402) {
-        const err = (await res.json().catch(() => ({}))) as { detail?: string };
-        undoSend();
-        addToast({ type: "error", title: "Budget reached", description: err.detail || "The deep-research budget is spent." });
-        return;
-      }
-      if (!res.ok) {
-        const err = (await res.json().catch(() => ({}))) as { detail?: unknown };
-        throw new Error(typeof err.detail === "string" ? err.detail : `The server answered ${res.status}. Try again.`);
-      }
-      const data = (await res.json()) as {
-        answer?: string; unsupported_claims?: string[]; tokens_used?: number; cost_usd?: number;
-      };
-      const unsupported = (data.unsupported_claims || []).length
-        ? `\n\n⚠️ Unverified claims: ${(data.unsupported_claims || []).join("; ")}`
-        : "";
-      const assistantMsg: ChatMessage = {
-        id: Date.now(),
-        role: "assistant",
-        content: (data.answer || "") + unsupported,
-        agent: selectedAgent?.id,
-        model: "deep_research",
-        ts: new Date().toLocaleTimeString(),
-        meta: { model: "deep_research", output_tokens: data.tokens_used, cost_usd: data.cost_usd, cost_estimated: true },
-      };
-      setMessages((prev) => [...prev, assistantMsg]);
-      addTerminalLine(`Deep research done — ${data.tokens_used ?? "?"} tokens, ~$${(data.cost_usd ?? 0).toFixed(4)}`, "info");
-    } catch (e) {
-      undoSend();
-      addToast({ type: "error", title: "Deep research failed", description: e instanceof Error ? e.message : String(e) });
-    } finally {
-      setStreaming(false);
-      setAwaitingText(false);
-      setRunProgress(null);
-    }
-  };
-
   const sendMessage = async (contentOverride?: string, options: SendOptions = {}) => {
     const text = contentOverride ?? input;
     if ((!text.trim() && attachedFiles.length === 0) || streamingRef.current) return;
@@ -1465,10 +1425,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       return;
     }
     const content = text;
-    if (agentMode === "deep_research") {
-      await runDeepResearch(content);
-      return;
-    }
     const files = [...attachedFiles];
     // Images go with the chat message itself (Basar); audio still uses the older media connection.
     const images = files.filter((f) => f.type.startsWith("image/")).slice(0, 4);
@@ -1563,6 +1519,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     setRunProgress({ startedAt: Date.now() });
     resetActivity();
     const override = chatModelOverride;
+    // Deep research asks the person's own question; a button's message (plan, fix, continue) keeps its own meaning.
+    const research = agentMode === "deep_research" && !options.planApproved && !options.fix && !options.continueRun;
     try {
       await runChatRequest({
         request: () => authFetch(`${config.API_URL}/chat/stream`, {
@@ -1583,8 +1541,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             ...(options.continueRun ? { continue_run: options.continueRun } : {}),
             ...(override ? { model_override: override } : {}),
             ...(imagePayload.length ? { images: imagePayload } : {}),
+            // The server refuses research whose cost was not confirmed, before any model call.
+            ...(research ? { research: true, research_confirmed: deepResearchConfirmed } : {}),
           }),
-        }),
+        }).then((response) => (research ? researchRefusal(response) : response)),
         sessionId,
         requestId,
         signal: controller.signal,

@@ -374,8 +374,9 @@ export function Composer() {
                         className="mt-0.5 accent-(--primary)"
                       />
                       <span>
-                        Runs a multi-step pipeline (planner → workers → aggregator → verifier) that uses extra model
-                        budget. I confirm this request.
+                        Splits your question into angles. A read-only helper researches each one, and your agent
+                        answers from their reports, with the sources listed under the answer. Costs more than a normal
+                        reply. I confirm this request.
                       </span>
                     </label>
                   )}

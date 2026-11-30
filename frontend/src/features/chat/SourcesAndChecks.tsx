@@ -3,11 +3,12 @@
  * under it: the Isnad grades of its claims, what the Truth Gate (Sidq)
  * corrected, which sources were asked (Ahl al-Dhikr), what was recalled from
  * other chats, any injected instruction Amanah ignored, whether the work
- * drifted from its project's or watcher's goal (Niyyah, a note only), and the
- * model's usage. One click opens the details; nothing is hidden, only folded.
+ * drifted from its project's or watcher's goal (Niyyah, a note only), what a
+ * Deep research run's angles cited and which of them failed or did not run, and
+ * the model's usage. One click opens the details; nothing is hidden, only folded.
  */
 import { useState } from "react";
-import { BookOpen, ChevronRight, Compass, History, Scale, ShieldAlert } from "lucide-react";
+import { BookOpen, ChevronRight, Compass, History, Scale, ShieldAlert, Telescope } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { CognitiveMetadata, MessageUsageMeta } from "../../types";
 import { amanahHeadline, isAmanah, kindLabels } from "../../utils/amanah.ts";
@@ -24,6 +25,47 @@ interface Props {
   cognitive?: CognitiveMetadata;
   /** Debug mode shows the raw metadata and the heuristic diagnostics too. */
   debug?: boolean;
+}
+
+/** A Deep research run's report on the answer's usage (intent/2026-11-30-deep-research-team, wire contract). */
+interface ResearchAngle {
+  id: string;
+  objective: string;
+  status: "done" | "failed" | "not_run";
+  error?: string;
+}
+
+interface ResearchReport {
+  angles: ResearchAngle[];
+  sources: { url: string; title: string | null; angle: string }[];
+  /** Links the reports cited that their researcher never opened: dropped. */
+  unopened: number;
+  tokens: number;
+  cost_usd: number;
+  stopped: null | "run_cap" | "budget";
+}
+
+function isResearch(value: unknown): value is ResearchReport {
+  if (!value || typeof value !== "object") return false;
+  const report = value as Partial<ResearchReport>;
+  return Array.isArray(report.angles) && Array.isArray(report.sources);
+}
+
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value > 0;
+
+/** What the row shows of a report, each item checked: a source is kept only as an http(s) link. */
+function researchView(report: ResearchReport) {
+  const angles = report.angles.filter((angle): angle is ResearchAngle =>
+    Boolean(angle) && typeof angle.objective === "string" && angle.objective.trim() !== "");
+  const sources = report.sources.filter((source) =>
+    Boolean(source) && typeof source.url === "string" && /^https?:\/\//i.test(source.url));
+  const failed = angles.filter((angle) => angle.status === "failed");
+  const notRun = angles.filter((angle) => angle.status === "not_run");
+  const missing = [failed.length ? `${failed.length} failed` : "", notRun.length ? `${notRun.length} not run` : ""]
+    .filter(Boolean).join(", ");
+  const summary = `${plural(angles.length, "angle")}${missing ? ` (${missing})` : ""}, ${plural(sources.length, "source")}`;
+  return { angles, sources, failed, notRun, summary, unopened: finite(report.unopened) ? Math.round(report.unopened) : 0 };
 }
 
 function Chip({ children, tone }: { children: React.ReactNode; tone?: "warning" }) {
@@ -57,6 +99,8 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
   const amanah = isAmanah(meta?.amanah) ? meta.amanah : null;
   // Niyyah speaks only when the drift alarm is on: steady work needs no note.
   const niyyah = isNiyyah(meta?.niyyah) && meta.niyyah.alarm ? meta.niyyah : null;
+  const reported = meta && "research" in meta ? meta.research : undefined;
+  const research = isResearch(reported) ? { report: reported, ...researchView(reported) } : null;
   const usage = usageMetrics(meta);
   const diagnostics = debug && cognitive ? cognitiveMetrics(cognitive) : null;
   const tokens = [
@@ -66,7 +110,7 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
   const cost = meta?.cost_usd != null && Number.isFinite(meta.cost_usd) && meta.cost_usd >= 0
     ? fmtCost(meta.cost_usd, meta.cost_estimated) : "";
 
-  if (!isnad && !sidq && !ahl && !amanah && !niyyah && !recalled.length && !usage.parts.length && !diagnostics) return null;
+  if (!isnad && !sidq && !ahl && !amanah && !niyyah && !research && !recalled.length && !usage.parts.length && !diagnostics) return null;
 
   return (
     <div className="mt-2 text-xs">
@@ -102,6 +146,12 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
             {ahlHeadline(ahl).replace(/^Sources asked: /, "sources: ").replace(/ — .*$/, "")}
           </Chip>
         )}
+        {research && (
+          <Chip>
+            <Telescope className="size-3" />
+            research: {research.summary}
+          </Chip>
+        )}
         {recalled.length > 0 && (
           <Chip>
             <History className="size-3" />
@@ -125,7 +175,7 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
             <span className="font-mono">{[meta?.model, tokens, cost].filter(Boolean).join(" · ")}</span>
           </Chip>
         )}
-        {!isnad && !sidq && !ahl && !amanah && !niyyah && !recalled.length && !meta?.model && !tokens && !cost && (
+        {!isnad && !sidq && !ahl && !amanah && !niyyah && !research && !recalled.length && !meta?.model && !tokens && !cost && (
           <Chip>Details</Chip>
         )}
         <ChevronRight className={cn("size-3 text-muted-foreground transition-transform", open && "rotate-90")} />
@@ -164,6 +214,66 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
                   </li>
                 ))}
               </ul>
+            </Section>
+          )}
+          {research && (
+            <Section title={`Deep research: ${research.summary}`}>
+              <p>
+                Each angle of the question was looked into by a read-only researcher, and the answer was written from
+                their reports. A page counts as a source only if the researcher who cites it opened it.
+              </p>
+              {research.sources.length > 0 && (
+                <ul className="space-y-0.5 font-mono text-[11px]">
+                  {research.sources.map((source, index) => (
+                    <li key={`${index}:${source.url}`} className="break-words">
+                      <a href={source.url} target="_blank" rel="noreferrer noopener" className="underline">
+                        {typeof source.title === "string" && source.title.trim() ? source.title : source.url}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {(research.failed.length > 0 || research.notRun.length > 0) && (
+                <ul className="space-y-0.5 text-[11px]">
+                  {research.failed.map((angle, index) => (
+                    <li key={`failed-${index}`} className="break-words">
+                      Did not finish: {angle.objective}
+                      {typeof angle.error === "string" && angle.error ? ` — ${angle.error}` : ""}
+                    </li>
+                  ))}
+                  {research.notRun.map((angle, index) => (
+                    <li key={`not-run-${index}`} className="break-words">Did not run: {angle.objective}</li>
+                  ))}
+                </ul>
+              )}
+              {research.report.stopped === "run_cap" && (
+                <p>
+                  The run reached its cost cap
+                  {research.notRun.length ? `, so ${plural(research.notRun.length, "angle")} did not run` : ""}. An
+                  administrator can raise the cap, <code className="font-mono">DEEP_RESEARCH_MAX_COST_USD</code>, in
+                  Settings → Developer → System settings.
+                </p>
+              )}
+              {research.report.stopped === "budget" && (
+                <p>
+                  Your spending limit was reached
+                  {research.notRun.length ? `, so ${plural(research.notRun.length, "angle")} did not run` : ""}. Settings →
+                  Spending shows your limits and when they renew.
+                </p>
+              )}
+              {research.unopened > 0 && (
+                <p>
+                  {research.unopened === 1
+                    ? "1 link a report cited was dropped: its researcher never opened it."
+                    : `${research.unopened} links the reports cited were dropped: their researchers never opened them.`}
+                </p>
+              )}
+              {finite(research.report.tokens) && (
+                <p className="font-mono text-[11px]">
+                  Research used {fmtTokens(research.report.tokens)} tokens
+                  {finite(research.report.cost_usd) ? ` · ${fmtCost(research.report.cost_usd)}` : ""}
+                </p>
+              )}
             </Section>
           )}
           {recalled.length > 0 && (
