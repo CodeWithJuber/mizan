@@ -34,6 +34,7 @@
   - spending limit reached: Settings → Spending.
 
   Measured by API tests on the messages and Playwright on desktop and phone.
+- **FR-016**: Every step a sub-agent takes is recorded in the lead's run record (Katib) with its sub-agent's label, the angle id, and the replay groups steps under their sub-agent. Today a sub-agent's tool calls do land in the lead's record (they share its context), but unlabelled: three running in parallel interleave. Measured by a run test with three parallel sub-agents (every step carries its angle id) and a replay test (steps grouped per sub-agent).
 
 ## Design
 
@@ -73,3 +74,4 @@ chat request {content, research: true, confirmed: true}         (or POST /api/mo
 - 2026-11-30: Q: search language for Hindi and Urdu questions? → A: English, plus one angle in the question's language (owner).
 - 2026-11-30: Q: approve one live measurement run? → A: yes, stopped at $5 (owner).
 - 2026-11-30: FR-014 and FR-015 added from the build method (step 4, ground sub-agents' claims; step 2, ease for the user). They await the owner's approval with the plan.
+- 2026-11-30: Q (agent-controls audit, gap G3): label sub-agent steps in the run record? → A: yes, as FR-016 (owner; decision D-0012).

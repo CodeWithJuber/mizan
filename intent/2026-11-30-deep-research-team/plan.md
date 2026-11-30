@@ -24,8 +24,9 @@
 7. An ordinary chat is unchanged (FR-010) — `tests/test_research.py`
 8. Documents: `docs/research.md`, `CLAUDE.md`, the regenerated API reference (FR-001…FR-012) — `docs/research.md`, `CLAUDE.md`, `docs/api-reference.md`, `docs/openapi.json`
 9. Grounded sources and visible progress: sub-agents return the links they opened, unopened citations are dropped and counted, one timeline step per angle, refusals that name the next step (FR-014, FR-015) — `backend/agents/base.py`, `backend/agents/research.py`, `frontend/src/features/chat/ChatProvider.tsx`
-10. The live measurement after review, stopped at $5, and its result in the document (FR-013) — `scripts/research_eval.py`, `docs/research.md`
-11. Independent review of the diff, the full suite and Playwright, then commit and push (all) — the files above
+10. Labelled sub-agent steps: `_tool_subtask` binds its angle id for the sub-agent's run, `katib.tool` writes it on each step (`by`), and the replay groups steps under it (FR-016) — `backend/agents/base.py`, `backend/security/katib.py`, `frontend/src/utils/replay.ts`, `frontend/src/pages/RunRecords.tsx`
+11. The live measurement after review, stopped at $5, and its result in the document (FR-013) — `scripts/research_eval.py`, `docs/research.md`
+12. Independent review of the diff, the full suite and Playwright, then commit and push (all) — the files above
 
 ## Tests that prove it
 
@@ -44,6 +45,7 @@
 - `scripts/research_eval.py`, run once live (≤ $5), with its result recorded in `docs/research.md` (FR-013)
 - `test_a_cited_link_the_sub_agent_never_opened_is_dropped`: one opened and one unopened link; only the first is a source, `unopened` is 1 (FR-014)
 - `test_refusals_name_their_next_step` plus Playwright: one timeline step per angle with its status, on desktop and phone (FR-015)
+- `test_parallel_sub_agent_steps_carry_their_angle` (Katib) and a `replay.ts` unit test grouping steps per sub-agent (FR-016)
 - Under pressure, in `tests/test_research.py`: a plan with 50 angles is cut to the class limit; a blank question is refused before any model call; a 2,001-character brief is refused; an injected page (FR-006); a run that keeps asking for sub-agents is stopped by the cap (FR-007) (FR-002, FR-006, FR-007)
 
 ## Constitution check
