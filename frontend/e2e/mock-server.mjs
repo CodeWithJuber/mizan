@@ -647,6 +647,82 @@ function standup(own) {
   return { now, live, counts, ...(recent ? { recent } : {}), ...(external ? { external } : {}) };
 }
 
+// Documents (docs/documents.md): one invoice that waits for review, and uploads that are
+// read on the next request. A correction is "checked" by the one rule the spec exercises.
+const docId = (n) => String(n).padStart(32, "d");
+const invoiceText = "Acme Trading LLC\nInvoice INV-7\nSubtotal 500.00\nVAT 25.00\nTotal AED 520.00";
+function invoiceChecks(fields) {
+  const total = Number(fields.total?.value);
+  const ok = total === 525;
+  return [
+    { check: "vendor is given", field: "vendor", ok: true },
+    { check: "total is in the document", field: "total", ok: fields.total?.quote ? String(fields.total.quote).includes(String(fields.total.value).replace(/\.0+$/, "")) : false },
+    { check: "subtotal + tax = total", field: "total", ok, ...(ok ? {} : { detail: `500 + 25 = 525, total says ${fields.total?.value}` }) },
+  ];
+}
+function makeDoc(n, name, extra = {}) {
+  const fields = {
+    vendor: { value: "Acme Trading LLC", quote: "Acme Trading LLC" },
+    subtotal: { value: 500, quote: "Subtotal 500.00" },
+    tax: { value: 25, quote: "VAT 25.00" },
+    total: { value: 520, quote: "Total AED 520.00" },
+    lines: [{ description: { value: "Hosting", quote: "Hosting" }, amount: { value: 500, quote: "500.00" } }],
+  };
+  return {
+    id: docId(n), name, kind: "pdf", media_type: "application/pdf", size: 2048, status: "needs_review", error: null,
+    text_source: "document", fields, checks: invoiceChecks(fields), reviewed_by: null, created: 1764460800, updated: 1, text: invoiceText,
+    ...extra,
+  };
+}
+const documents = [makeDoc(1, "invoice-acme.pdf")];
+let documentCount = 1;
+
+async function documentsApi(req, res, path, method) {
+  const strip = (doc) => {
+    const { text: _text, ...rest } = doc;
+    return rest;
+  };
+  if (path === "/api/documents" && method === "GET") return json(res, 200, { documents: documents.map(strip), limit: 50, offset: 0 });
+  if (path === "/api/documents" && method === "POST") {
+    let size = 0;
+    for await (const chunk of req) size += chunk.length;
+    documentCount += 1;
+    const doc = makeDoc(documentCount, "uploaded.pdf", { status: "received", fields: null, checks: [], size, created: 1764547200 });
+    documents.unshift(doc);
+    return json(res, 200, { ...strip(doc), duplicate: false });
+  }
+  const match = path.match(/^\/api\/documents\/([^/]+)(?:\/(confirm|retry|file))?$/);
+  const doc = match && documents.find((d) => d.id === match[1]);
+  if (!doc) return json(res, 404, { detail: "No such document of yours" });
+  if (!match[2] && method === "GET") {
+    if (doc.status === "received") {
+      // Read on the next request, as the queue would.
+      Object.assign(doc, makeDoc(Number(doc.id.replace(/d/g, "") || 0), doc.name, { created: doc.created, size: doc.size, updated: doc.updated + 1 }));
+    }
+    return json(res, 200, doc);
+  }
+  if (!match[2] && method === "PATCH") {
+    const body = await readBody(req);
+    if (body.fields) doc.fields = body.fields;
+    doc.checks = invoiceChecks(doc.fields);
+    doc.status = doc.checks.every((c) => c.ok) ? "validated" : "needs_review";
+    doc.updated += 1;
+    return json(res, 200, doc);
+  }
+  if (match[2] === "confirm" && method === "POST") {
+    const body = await readBody(req);
+    if (body.fields) doc.fields = body.fields;
+    doc.checks = invoiceChecks(doc.fields);
+    Object.assign(doc, { status: "validated", reviewed_by: "u1", updated: doc.updated + 1 });
+    return json(res, 200, doc);
+  }
+  if (!match[2] && method === "DELETE") {
+    documents.splice(documents.indexOf(doc), 1);
+    return json(res, 200, { id: doc.id, removed: true });
+  }
+  return json(res, 405, { detail: "Not here" });
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
   const path = url.pathname;
@@ -677,6 +753,12 @@ const server = http.createServer(async (req, res) => {
     resetConnectors();
     return json(res, 200, { ok: true });
   }
+  if (path === "/api/e2e/documents/reset" && method === "POST") {
+    documents.splice(0, documents.length, makeDoc(1, "invoice-acme.pdf"));
+    documentCount = 1;
+    return json(res, 200, { ok: true });
+  }
+  if (path === "/api/documents" || path.startsWith("/api/documents/")) return documentsApi(req, res, path, method);
   if (path === "/api/standup" || path === "/api/admin/standup") return json(res, 200, standup(path === "/api/standup"));
   if (path === `/api/runs/${"a".repeat(32)}`) return json(res, 200, replay());
   if (path === `/api/runs/${"b".repeat(32)}`) return json(res, 200, interrupted());

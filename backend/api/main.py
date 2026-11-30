@@ -291,6 +291,8 @@ async def lifespan(app: FastAPI):
 
     async def handle_queued_task(payload: dict) -> dict:
         """Route queued tasks to agents and broadcast results."""
+        if payload.get("kind") == "document":
+            return await _process_document(payload)
         task_text = payload.get("task", "")
         agent_id = payload.get("agent_id")
         if not agent_id and active_agents:
@@ -6400,6 +6402,210 @@ _ALLOWED_UPLOAD_SUFFIXES = {
 _MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 20 MB
 
 
+# ── Documents: files read into checked fields (docs/documents.md) ──
+
+
+async def _process_document(payload: dict) -> dict:
+    """One queued document, read as its owner by their own agent's model (their budget,
+    their consent); MIZAN checks what the model proposes (documents/process.py)."""
+    from documents import process as documents_process
+    from documents import store as documents
+    from perception import basar
+    from tadbir.lisan import Lisan
+
+    owner = str(payload.get("owner") or "")
+    doc_id = str(payload.get("document") or "")
+    user = _owner_token(owner)
+    template = await _default_agent_for(owner) if user else None
+    if user is None or template is None:
+        error = "No agent can read documents for you now: choose a default agent, then use Read it again"
+        if user is not None and len(doc_id) == 32:
+            await asyncio.to_thread(documents.update, owner, doc_id, status="failed", error=error)
+        return {"error": error}
+    agent = await chat_agent_for(user, template)
+
+    async def ask(system: str, text: str, images: list, task: str) -> str:
+        binding = bind_principal(user)
+        try:
+            with await owner_consent(owner), basar.bind(images):
+                return str(await Lisan(agent).ask(system, text, 3000, task=task))
+        finally:
+            reset_principal(binding)
+
+    outcome: dict = await documents_process.process(owner, doc_id, ask)
+    return outcome
+
+
+_NOT_QUEUED = "MIZAN could not start reading it: use Read it again"
+
+
+async def _queue_document(owner: str, doc: dict, again: str = "") -> None:
+    from task_queue.priorities import TaskPriority as Priority
+
+    # Safe to run twice: each attempt rewrites the same document's row. The key names
+    # this row (not the file), so a file deleted and uploaded again is read again.
+    await task_queue.submit(
+        {"kind": "document", "owner": owner, "document": doc["id"]},
+        Priority.HAJAH,
+        key=f"document:{owner}:{doc['id']}{again}",
+        retry_safe=True,
+        max_attempts=3,
+        timeout_s=600,
+    )
+
+
+class DocumentReview(BaseModel):
+    fields: dict | None = None
+
+
+@app.post("/api/documents")
+async def upload_document(file: UploadFile, user: TokenPayload = Depends(require_auth)):
+    """Keep a PDF, image, CSV or text file and read it into checked invoice fields in the
+    background; the same file again returns its first document (``duplicate``)."""
+    from documents import process as documents_process
+    from documents import store as documents
+
+    if not _chat_messages.check(f"user:{user.user_id}"):
+        raise HTTPException(429, "Too many uploads; wait a moment",
+                            headers=_rate_headers(_chat_messages, f"user:{user.user_id}"))  # fmt: skip
+    data = await file.read(documents.MAX_BYTES + 1)
+    if not data:
+        raise HTTPException(422, "The file is empty")
+    if len(data) > documents.MAX_BYTES:
+        raise HTTPException(413, "A document may be 20 MB at most")
+    name = Path(file.filename or "document").name[:200]
+    try:
+        kind, media_type = documents_process.kind_of(name, data)
+    except documents_process.Unreadable as exc:
+        raise HTTPException(415, str(exc)) from None
+    doc, created = await asyncio.to_thread(
+        documents.add, user.user_id, name, media_type, kind, data, "invoice"
+    )
+    # A row kept but never queued (a crash in between) is queued when the file comes
+    # again; for a queued one the key makes this a no-op.
+    if created or doc["status"] == "received":
+        try:
+            await _queue_document(user.user_id, doc)
+        except Exception:
+            logger.exception("[DOCUMENTS] could not queue %s", doc["id"])
+            doc = await asyncio.to_thread(
+                documents.update, user.user_id, doc["id"], status="failed", error=_NOT_QUEUED
+            ) or doc
+    return {**doc, "duplicate": not created}
+
+
+@app.get("/api/documents")
+async def list_documents(
+    limit: int = 50, offset: int = 0, user: TokenPayload = Depends(require_auth)
+):
+    """Your documents, newest first, with their status and fields."""
+    from documents import store as documents
+
+    found = await asyncio.to_thread(documents.listing, user.user_id, limit, offset)
+    return {"documents": found, "limit": max(1, min(200, limit)), "offset": max(0, offset)}
+
+
+def _own_document(owner: str, doc_id: str, *, text: bool = False) -> dict:
+    from documents import store as documents
+
+    found: dict | None = documents.get(owner, doc_id, text=text) if len(doc_id) == 32 else None
+    if found is None:
+        raise HTTPException(404, "No such document of yours")
+    return found
+
+
+@app.get("/api/documents/{doc_id}")
+async def get_document(doc_id: str, user: TokenPayload = Depends(require_auth)):
+    """One document of yours: its fields, every check with its outcome, and the
+    beginning of the text they were read from."""
+    found = await asyncio.to_thread(_own_document, user.user_id, doc_id, text=True)
+    found["text"] = (found.get("text") or "")[:20_000]
+    return found
+
+
+@app.get("/api/documents/{doc_id}/file")
+async def get_document_file(doc_id: str, user: TokenPayload = Depends(require_auth)):
+    """The original file, as a download (never rendered in MIZAN's own origin)."""
+    from documents import store as documents
+
+    found = await asyncio.to_thread(documents.original, user.user_id, doc_id)
+    if found is None:
+        raise HTTPException(404, "No such document of yours")
+    doc, data = found
+    return Response(
+        data,
+        media_type=doc["media_type"],
+        headers={
+            "Content-Disposition": f'attachment; filename="{doc["id"]}"',
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@app.patch("/api/documents/{doc_id}")
+async def correct_document(
+    doc_id: str, body: DocumentReview, user: TokenPayload = Depends(require_auth)
+):
+    """Correct fields: they are checked again, and stay to review until every check
+    passes."""
+    from documents import process as documents_process
+
+    _own_document(user.user_id, doc_id)
+    try:
+        return await asyncio.to_thread(
+            documents_process.review, user.user_id, doc_id, body.fields, user.user_id, False
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@app.post("/api/documents/{doc_id}/confirm")
+async def confirm_document(
+    doc_id: str, body: DocumentReview, user: TokenPayload = Depends(require_auth)
+):
+    """You confirm the fields (with any corrections): the document is valid, and the
+    checks that failed stay listed beside it."""
+    from documents import process as documents_process
+
+    _own_document(user.user_id, doc_id)
+    try:
+        return await asyncio.to_thread(
+            documents_process.review, user.user_id, doc_id, body.fields, user.user_id, True
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@app.post("/api/documents/{doc_id}/retry")
+async def retry_document(doc_id: str, user: TokenPayload = Depends(require_auth)):
+    """Read a document that failed again."""
+    from documents import store as documents
+
+    doc = _own_document(user.user_id, doc_id)
+    if doc["status"] != "failed":
+        raise HTTPException(409, "Only a document that failed is read again")
+    await asyncio.to_thread(documents.update, user.user_id, doc_id, status="received", error=None)
+    try:
+        await _queue_document(user.user_id, doc, again=f":again:{uuid.uuid4().hex[:8]}")
+    except Exception:
+        logger.exception("[DOCUMENTS] could not queue %s again", doc_id)
+        await asyncio.to_thread(
+            documents.update, user.user_id, doc_id, status="failed", error=_NOT_QUEUED
+        )
+        raise HTTPException(503, "MIZAN could not start reading it; try again in a moment") from None
+    return _own_document(user.user_id, doc_id)
+
+
+@app.delete("/api/documents/{doc_id}")
+async def delete_document(doc_id: str, user: TokenPayload = Depends(require_auth)):
+    """Forget a document and its original file."""
+    from documents import store as documents
+
+    _own_document(user.user_id, doc_id)
+    removed = await asyncio.to_thread(documents.remove, user.user_id, doc_id)
+    return {"id": doc_id, "removed": removed}
+
+
 @app.post("/api/upload")
 async def upload_file(
     file: UploadFile,
@@ -9125,10 +9331,13 @@ async def enqueue_task(
 ):
     """Add a task to the priority queue."""
     priority = PRIORITY_MAP.get(req.priority.lower(), TaskPriority.TAHSINIYYAH)
+    # These keys name MIZAN's own document tasks, which run as the person they name:
+    # they are set only in code, never from a request.
+    metadata = {k: v for k, v in req.metadata.items() if k not in {"kind", "owner", "document"}}
     payload = {
         "task": req.task,
         "agent_id": req.agent_id,
-        **req.metadata,
+        **metadata,
         "owner_id": user.user_id if user else None,
     }
     # An agent's task may act on the world: it runs once and is never retried by itself.

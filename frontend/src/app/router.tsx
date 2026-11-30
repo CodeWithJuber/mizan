@@ -29,6 +29,7 @@ const MajlisPage = lazy(() => import("../pages/MajlisPage"));
 const StandupPage = lazy(() => import("../pages/StandupPage"));
 const MemoryPage = lazy(() => import("../pages/MemoryPage"));
 const KnowledgePage = lazy(() => import("../pages/KnowledgePage"));
+const DocumentsPage = lazy(() => import("../pages/DocumentsPage"));
 const NotebookPage = lazy(() => import("../pages/NotebookPage"));
 const WatchersPage = lazy(() => import("../pages/WatchersPage"));
 const AutomationPage = lazy(() => import("../pages/AutomationPage"));
@@ -156,6 +157,7 @@ export const router = createBrowserRouter([
             tabs={[
               { to: "/library/memory", label: "Memory" },
               { to: "/library/knowledge", label: "Knowledge" },
+              { to: "/library/documents", label: "Documents" },
               { to: "/library/notebooks", label: "Notebooks" },
             ]}
           />
@@ -164,6 +166,7 @@ export const router = createBrowserRouter([
           { index: true, element: <Navigate to="memory" replace /> },
           { path: "memory", element: <MemoryPage /> },
           { path: "knowledge", element: <KnowledgePage /> },
+          { path: "documents", element: <DocumentsPage /> },
           { path: "notebooks", ...page(<WithApi page={NotebookPage} />) },
         ],
       },

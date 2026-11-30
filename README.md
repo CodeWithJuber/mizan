@@ -401,6 +401,7 @@ mizan/
 │   ├── gateway/         # Bab: Telegram, email, WhatsApp, Web Push
 │   ├── workspace/       # sandbox runner client, sessions, browser (Shahid)
 │   ├── perception/      # Sama' (voice), Basar (images)
+│   ├── documents/       # invoices read into fields MIZAN checks (docs/documents.md)
 │   ├── automation/      # Muraqabah watchers, Qadr scheduler, triggers
 │   ├── connectors/      # MCP connectors
 │   ├── agent_skills/    # SKILL.md loader and bundled skills
