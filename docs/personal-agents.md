@@ -147,23 +147,45 @@ step budget changes, whatever the stage (`tests/test_martaba.py` holds this).
 With none chosen, or when the chosen agent was deleted or is no longer theirs, Khalifah
 answers.
 
-## Providers: xAI (Grok) and Meta (Muse Spark)
+## Providers: xAI (Grok), Meta (Muse Spark) and Google (Gemini)
 
-Both are OpenAI-compatible endpoints (`providers.COMPATIBLE_ENDPOINTS`):
+All three are OpenAI-compatible endpoints (`providers.COMPATIBLE_ENDPOINTS`):
 
 | Provider | Id | Base URL | Key |
 |---|---|---|---|
 | xAI (Grok) | `xai` | `https://api.x.ai/v1` | `XAI_API_KEY` |
 | Meta (Muse Spark) | `meta` | `https://api.meta.ai/v1` (Meta's Model API docs) | `META_API_KEY` (Meta's docs call it `MODEL_API_KEY`, also read) |
+| Google (Gemini) | `gemini` | `https://generativelanguage.googleapis.com/v1beta/openai` ([Google's OpenAI compatibility docs](https://aistudio.google.com/docs/openai)) | `GEMINI_API_KEY` (from Google AI Studio) |
 
-- Set the keys in Settings → Developer → System settings (sealed like every key).
-- `LLM_PROVIDER=auto` picks them after Anthropic, OpenRouter and OpenAI; a model id
-  starting `grok` or `muse` goes to them when their key is set.
+- Set the keys in Settings → Developer → System settings (sealed like every key), or
+  in Settings → Providers. No settings response or log line carries a key.
+- `LLM_PROVIDER=auto` picks them after Anthropic, OpenRouter and OpenAI, in the
+  table's order. A model id starting `grok`, `muse` or `gemini` goes to them when
+  their key is set.
 - Their models are listed live from the provider's own `GET /models`, cached an hour
-  (`GET /api/providers/{xai|meta}/models`). Until the first read the default is a marked
-  fallback id (`grok-4`, `muse-spark-1.1`).
+  (`GET /api/providers/{xai|meta|gemini}/models`). Google's `models/` prefix is
+  dropped: chat takes the bare id, and a `/` would send the id to OpenRouter.
+- The default model, when neither `DEFAULT_MODEL` nor a choice names one:
+  - xAI and Meta: the first listed model, or a marked fallback id until the first
+    read (`grok-4`, `muse-spark-1.1`).
+  - Gemini: no id is written in MIZAN. Google's list also holds embedding, image and
+    speech models, so the default is the newest listed model that OpenRouter's live
+    catalog shows as a chat model taking tools. Until both lists are read there is
+    no default, and a call names what to do (choose a model, or set
+    `DEFAULT_MODEL`).
 - Iqtisad prices their calls by OpenRouter's live ids for them (`x-ai/<model>`,
-  `meta/<model>`); a model with no price follows `MIZAN_BUDGET_UNPRICED`.
+  `meta/<model>`, `google/<model>`); a model with no price follows
+  `MIZAN_BUDGET_UNPRICED`.
+- Images are sent unless OpenRouter's catalog lists that id as text-only; the
+  model then gets the "not seen" note ([basar.md](basar.md)).
+- Temperature follows the agent's or `MIZAN_CHAT_TEMPERATURE`, as for other
+  non-Claude providers. Google's newest models ignore an in-range value.
+- Gemini also takes OpenAI's `reasoning_effort`. MIZAN sends it only to lower a
+  model's thinking after its reasoning used the whole output limit, and then always
+  `low`, a level every Gemini family accepts.
+- Gemini's key is MIZAN's own. It never reaches the code sandbox; the bundled
+  Gemini skills' scripts need a key the person brings
+  ([agent-skills.md](agent-skills.md#googles-gemini-skills-vendored-pinned)).
 
 ## What became a setting
 

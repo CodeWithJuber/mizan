@@ -24,6 +24,18 @@ path = "frontend/src/components/ui/**"
 SPDX-FileCopyrightText = ["2023 shadcn", "2026 Juber Shaikh (Hostlelo)"]
 SPDX-License-Identifier = "MIT"
 
+# Google's Gemini Agent Skills, vendored unmodified at a pinned commit
+# (backend/agent_skills/library/GEMINI_SKILLS.lock.json); the note beside one is MIZAN's own.
+[[annotations]]
+path = ["backend/agent_skills/library/gemini-*/**", "backend/agent_skills/library/GEMINI_SKILLS.LICENSE"]
+SPDX-FileCopyrightText = "Google LLC"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "backend/agent_skills/library/gemini-api-cli/MIZAN_NOTE.md"
+SPDX-FileCopyrightText = "2026 Juber Shaikh (Hostlelo)"
+SPDX-License-Identifier = "AGPL-3.0-only"
+
 # The sense-model artifacts declare Apache-2.0 in their manifests (nlp/artifact.py).
 [[annotations]]
 path = "nlp/artifacts/*/**"

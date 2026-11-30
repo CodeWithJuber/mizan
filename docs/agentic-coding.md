@@ -432,7 +432,7 @@ Runner settings (environment of the `workspace-runner` service):
 | `MIZAN_SESSION_MEMORY` / `_CPUS` / `_PIDS` | 768m / 1 / 256 | per-session limits |
 | `MIZAN_SESSION_IDLE_SECONDS` | 1800 | idle stop |
 | `MIZAN_SANDBOX_EGRESS` | `allowlist` | `off` keeps sessions fully offline |
-| `MIZAN_SANDBOX_EGRESS_ALLOW` | built-in list | comma list; `.example.com` allows subdomains |
+| `MIZAN_SANDBOX_EGRESS_ALLOW` | built-in list | comma list; `.example.com` allows subdomains; a value replaces the built-in list (the bundled Gemini skills' scripts need `generativelanguage.googleapis.com`, [agent-skills.md](agent-skills.md#googles-gemini-skills-vendored-pinned)) |
 | `MIZAN_MCP_SESSION_MAX` / `_MEMORY` / `_CPUS` / `_PIDS` | 4 / 384m / 0.5 / 128 | containers for users' stdio MCP servers |
 
 **Rollout.** Deploys move the managed runner and runtime to the deployed

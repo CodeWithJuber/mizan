@@ -1,0 +1,67 @@
+{
+  "repo": "https://github.com/google-gemini/gemini-skills",
+  "sha": "c4d0c62c1240e08a90546186bf320600ab6a039a",
+  "committed": "2026-11-18T22:07:00+01:00",
+  "licence": "Apache-2.0",
+  "licence_file": "GEMINI_SKILLS.LICENSE",
+  "licence_sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+  "source": "skills/",
+  "skills": [
+    "gemini-api-cli",
+    "gemini-api-dev",
+    "gemini-live-api-dev",
+    "gemini-omni-flash-api"
+  ],
+  "files": {
+    "gemini-api-cli/SKILL.md": {
+      "sha256": "6175d12e592cda0faf86f697e429ef775b624b9c26699e650d8c4c5ea7d09489",
+      "bytes": 12710,
+      "executable": false
+    },
+    "gemini-api-dev/SKILL.md": {
+      "sha256": "416699785d9af489b17349aac1a2d6044dc09ff72d23429b9401e24a8a802cd0",
+      "bytes": 24696,
+      "executable": false
+    },
+    "gemini-api-dev/references/migration.md": {
+      "sha256": "638fef6117e22b16e8adb4546eaa64bcfec251b28c5a2b815e1ca2436dbb9c6b",
+      "bytes": 22400,
+      "executable": false
+    },
+    "gemini-live-api-dev/SKILL.md": {
+      "sha256": "00f63eafd2ca15b07421a0e744d37bd602463c08d1acafa7930f3a4d583b590f",
+      "bytes": 18616,
+      "executable": false
+    },
+    "gemini-live-api-dev/references/migration.md": {
+      "sha256": "407705de5aef62e3298929c7255cc42e733bd2b0d493b3df8f242a5011051bc4",
+      "bytes": 8946,
+      "executable": false
+    },
+    "gemini-omni-flash-api/SKILL.md": {
+      "sha256": "731dc8622cbeb730d8f6f6739a919d62b2a035e90fccec5bdc921672dc1bf8c2",
+      "bytes": 25455,
+      "executable": false
+    },
+    "gemini-omni-flash-api/scripts/upload_file.py": {
+      "sha256": "9cf738db76e3849c813b2968655d41e6b245f4cdba9e9c8de8444f36135e0a72",
+      "bytes": 14682,
+      "executable": true
+    },
+    "gemini-omni-flash-api/scripts/video/generate_video.py": {
+      "sha256": "820c6f5e59758a331b54387d034645663cbe882fce537a6e59fa75266325414a",
+      "bytes": 32217,
+      "executable": true
+    },
+    "gemini-omni-flash-api/scripts/video/inspect_video.py": {
+      "sha256": "bc5352b51cd051c24965b3bca1e74d833cb6f28731323d525baf0fec600939e3",
+      "bytes": 6359,
+      "executable": true
+    },
+    "gemini-omni-flash-api/scripts/video/prep_video.py": {
+      "sha256": "80e77de075fc997b51d2b1a17dcb329d7e36253ead8e265ad5262c61905085a5",
+      "bytes": 10756,
+      "executable": true
+    }
+  }
+}

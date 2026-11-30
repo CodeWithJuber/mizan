@@ -1,6 +1,7 @@
 """Administrator-managed runtime settings: validation, persistence, secrets, apply."""
 
 import json
+import secrets
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -82,6 +83,22 @@ def test_update_persists_seals_secrets_and_reset_restores_environment(store, mon
     rs.update({"MIZAN_CHAT_EFFORT": None, "OPENROUTER_API_KEY": None}, "root")
     assert rs.os.environ["MIZAN_CHAT_EFFORT"] == "high"
     assert "OPENROUTER_API_KEY" not in rs.os.environ
+
+
+def test_the_gemini_key_is_a_sealed_provider_setting(store):
+    setting = rs.BY_KEY["GEMINI_API_KEY"]
+    assert (setting.kind, setting.group, setting.apply) == ("secret", "API keys", "provider")
+    assert "gemini" in rs.BY_KEY["LLM_PROVIDER"].choices
+    key = "gemini-fixture-" + secrets.token_hex(12)  # made at run time, never committed
+    change = rs.update({"GEMINI_API_KEY": key}, "root")
+    assert change.provider_changed and rs.os.environ["GEMINI_API_KEY"] == key
+    raw = (store / "runtime_settings.json").read_text()
+    assert key not in raw and json.loads(raw)["values"]["GEMINI_API_KEY"]["sealed"]
+    view = {row["key"]: row for row in rs.public_view()["settings"]}
+    assert view["GEMINI_API_KEY"]["value"] is None and view["GEMINI_API_KEY"]["is_set"]
+    assert key not in json.dumps(rs.public_view())
+    rs.update({"GEMINI_API_KEY": None}, "root")
+    assert "GEMINI_API_KEY" not in rs.os.environ
 
 
 def test_owned_only_change_rebuilds_from_configured_provider(store):

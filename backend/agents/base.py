@@ -2853,7 +2853,8 @@ class BaseAgent:
             if unclear is not None:
                 return unclear
         # Doubt asks a person in every mode and is held when no one is watching: a
-        # package Wara' doubts, a change to one of the project's protected paths.
+        # package Wara' doubts, a change to one of the project's protected paths, a
+        # script downloaded and run unread (``curl … | bash``).
         # First-hand evidence of harm (an invented or malicious package) refuses.
         read_only = self._read_only_hint(tool_name) if approvals is not None else False
         doubt, wara_note = "", None
@@ -2928,6 +2929,14 @@ class BaseAgent:
         note = None
         from security import wara
 
+        # A script downloaded and run unread: always a person's decision. It reads the
+        # command line only (no registry is asked), so MIZAN_WARA does not turn it off.
+        fetched = wara.tool_fetched_script(tool_name, params)
+        if fetched:
+            reasons.append(
+                f"This command runs a script it downloads ({fetched}) without anyone "
+                "reading it first, so MIZAN asks you before running it, in every mode."
+            )
         install = wara.tool_install(tool_name, params) if wara.enabled() else wara.Install()
         if install.checked or install.elsewhere:
             verdict = await wara.vet(install.checked, elsewhere=install.elsewhere)

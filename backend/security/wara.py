@@ -397,6 +397,391 @@ def tool_targets(tool_name: str, params: dict) -> list[tuple[str, str]]:
     return tool_install(tool_name, params).checked
 
 
+# ── A downloaded script run unread ─────────────────────────────────────────
+# ``curl … | bash`` runs whatever the server sends at that moment: no one reads it, no
+# version pins it. Unlike a package name there is nothing to ask a registry about, so
+# such a command always asks a person (the ``_doubt`` step), whatever the mode.
+
+_DOWNLOADERS = frozenset({"curl", "wget", "fetch", "http", "https", "xh"})
+_SHELL_NAMES = _SHELLS | {"ksh", "mksh", "fish", "csh", "tcsh", "rbash"}
+_PYTHON = re.compile(r"python(?:\d+(?:\.\d+)?)?|pypy3?")
+_LUA = re.compile(r"lua(?:jit|\d(?:\.\d+)?)?")
+_SOURCES = frozenset({"eval", "source", "."})  # run the words or file they are given
+_STDIN = frozenset({"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"})
+# Per runner: flags whose next word is code (stdin is then data), flags that take a
+# value, and flags whose value is the script.
+_RUNNERS: dict[str, tuple[frozenset[str], frozenset[str], frozenset[str]]] = {
+    "shell": (
+        frozenset({"-c"}),
+        frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}),
+        frozenset(),
+    ),
+    "python": (frozenset({"-c", "-m"}), frozenset({"-W", "-X"}), frozenset()),
+    "perl": (frozenset({"-e", "-E"}), frozenset(), frozenset()),
+    "ruby": (frozenset({"-e"}), frozenset({"-r", "-I"}), frozenset()),
+    "node": (
+        frozenset({"-e", "--eval", "-p", "--print"}),
+        frozenset({"-r", "--require", "--import"}),
+        frozenset(),
+    ),
+    "php": (frozenset({"-r"}), frozenset({"-c", "-d"}), frozenset()),
+    "lua": (frozenset({"-e"}), frozenset({"-l"}), frozenset()),
+    # PowerShell's flags are words, in any letter case, never combined.
+    "pwsh": (
+        frozenset({"-c", "-command", "-e", "-ec", "-encodedcommand"}),
+        frozenset({"-executionpolicy", "-ex", "-workingdirectory", "-wd", "-outputformat"}),
+        frozenset({"-f", "-file"}),
+    ),
+}
+# Wrappers read through before the program: their flags, and the values some take.
+_RUN_WRAPPERS = _WRAPPERS | {"timeout", "stdbuf", "busybox", "setsid"}
+_WRAPPER_VALUES: dict[str, frozenset[str]] = {
+    "sudo": frozenset({"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T", "-R"}),
+    "doas": frozenset({"-u", "-C"}),
+    "env": frozenset({"-u"}),
+    "nice": frozenset({"-n"}),
+    "timeout": frozenset({"-s", "--signal", "-k", "--kill-after"}),
+    "stdbuf": frozenset({"-i", "-o", "-e", "--input", "--output", "--error"}),
+}
+_DURATION = re.compile(r"\d+(?:\.\d+)?[smhd]?")
+# Programs that run another program with what they read (``xargs bash -c``).
+_FEEDERS = frozenset({"xargs", "parallel"})
+_FEEDER_VALUES = frozenset(
+    "-I -i -n -N -P -L -l -d -E -e -s -a -j -S --jobs --sshlogin --arg-file "
+    "--delimiter --max-args --max-procs --max-lines --replace".split()
+)
+_SSH_VALUES = frozenset("-p -i -l -o -F -J -L -R -D -E -b -c -e -m -O -Q -S -W -w -B".split())
+_OPERATORS = (
+    "<<<", ">>", "<<", "&&", "||", "|&", ";;", "<(", ">(", "<&", ">&", "&>", ">|",
+    "|", "&", ";", "(", ")", "<", ">",
+)  # fmt: skip
+_REDIRECTS = frozenset({"<", ">", ">>", "<<", "<<<", "<&", ">&", "&>", ">|"})
+_SEPARATORS = frozenset({";", "&", "&&", "||", ";;"})
+_MAX_DEPTH = 3
+
+
+def _tokens(command: str) -> list[str]:
+    """The words and operators of a shell line (shlex: no shell is run)."""
+    text = command.replace("\\\n", " ").replace("\r", "")
+    text = re.sub(r"`([^`]*)`", r"$(\1)", text)  # a backtick body is a $( … ) body
+    lines = text.split("\n")
+    joined = lines[0]
+    for line in lines[1:]:
+        # A line ending in a pipe, && or || goes on; any other new line ends a command.
+        ends = joined.rstrip().endswith(("|", "&&", "||", "|&"))
+        joined += (" " if ends else " ; ") + line
+    # ``2>&1``: the file descriptor is part of the redirection, never an argument.
+    joined = re.sub(r"(?<![\w.-])\d+(?=[<>])", "", joined)
+    lexer = shlex.shlex(joined, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    tokens: list[str] = []
+    for token in lexer:
+        if not token or not set(token) <= _PUNCT:
+            tokens.append(token)
+            continue
+        while token:  # shlex joins adjacent operators (``)|``, ``|(``): split them
+            operator = next(op for op in _OPERATORS if token.startswith(op))
+            tokens.append(operator)
+            token = token[len(operator) :]
+    return tokens
+
+
+def _bodies(text: str) -> list[str]:
+    """The ``$( … )`` bodies inside one word (a quoted word or a here-string)."""
+    bodies: list[str] = []
+    start = text.find("$(")
+    while start != -1:
+        depth, end = 0, start + 1
+        while end < len(text):
+            depth += {"(": 1, ")": -1}.get(text[end], 0)
+            if depth == 0:
+                break
+            end += 1
+        bodies.append(text[start + 2 : end])
+        start = text.find("$(", end)
+    return bodies
+
+
+def _program(words: list[str]) -> list[str]:
+    """The words from the program on: ``VAR=x``, ``sudo -u root``, ``timeout 5``,
+    ``stdbuf -o0``, ``busybox`` and the like dropped (``sudo -s`` alone is a shell)."""
+    index, shell = 0, False
+    while index < len(words):
+        if _ASSIGNMENT.match(words[index]):
+            index += 1
+            continue
+        wrapper = _tool_name(words[index])
+        if wrapper not in _RUN_WRAPPERS:
+            break
+        index += 1
+        values = _WRAPPER_VALUES.get(wrapper, frozenset())
+        while index < len(words) and words[index].startswith("-") and words[index] != "-":
+            flag = words[index]
+            shell = shell or (wrapper in {"sudo", "doas"} and flag in {"-s", "-i"})
+            index += 2 if flag in values else 1
+        if wrapper == "timeout" and index < len(words) and _DURATION.fullmatch(words[index]):
+            index += 1
+    return words[index:] or (["sh"] if shell else [])
+
+
+def _kind(tool: str) -> str:
+    """Which runner a program is ("" for one that never runs its input as code)."""
+    if tool in _SHELL_NAMES:
+        return "shell"
+    if _PYTHON.fullmatch(tool):
+        return "python"
+    if _LUA.fullmatch(tool):
+        return "lua"
+    if tool in {"node", "nodejs"}:
+        return "node"
+    if tool in {"pwsh", "powershell"}:
+        return "pwsh"
+    return tool if tool in {"perl", "ruby", "php", "deno", "bun"} else ""
+
+
+def _runs_stdin(kind: str, args: list[str]) -> bool:
+    """Whether a runner with these arguments runs what it reads on stdin: no script
+    operand, ``-`` or ``/dev/stdin`` as the script, or a shell's ``-s``."""
+    if kind in {"deno", "bun"}:
+        rest = args[1:] if args[:1] == ["run"] else list(args)
+        while rest and rest[0].startswith("-") and rest[0] not in _STDIN:
+            if rest[0] in {"-e", "--eval"}:
+                return False
+            rest = rest[1:]
+        # A bare ``deno`` is its REPL, which reads stdin; a bare ``bun`` prints help.
+        return rest[0] in _STDIN if rest else kind == "deno" and not args
+    code, values, scripts = _RUNNERS[kind]
+    fold = kind == "pwsh"
+    index = 0
+    while index < len(args):
+        word = args[index]
+        key = word.lower() if fold else word
+        if word in _STDIN:
+            return True
+        if word == "--":  # the next word, if any, is the script
+            return index + 1 >= len(args) or args[index + 1] in _STDIN
+        if not word.startswith(("-", "+")):
+            return False  # a script file: stdin is its data
+        if key in code:
+            return False  # code given on the line: stdin is its data
+        if key in scripts:
+            return index + 1 < len(args) and args[index + 1] in _STDIN
+        if key in values:
+            index += 2
+            continue
+        if not fold and not word.startswith("--") and len(word) > 2 and word[1:].isalnum():
+            # A group of short flags, read as getopt reads it (``-euo pipefail``,
+            # ``-ec``, ``-xs``, ``-Wignore``).
+            sign = word[0]
+            for at, letter in enumerate(word[1:], 1):
+                if f"-{letter}" in code:
+                    return False
+                if kind == "shell" and letter == "s":
+                    return True
+                if f"{sign}{letter}" in values:
+                    index += 1 if at == len(word) - 1 else 0  # else: the rest is its value
+                    break
+        elif kind == "shell" and word == "-s":
+            return True  # ``bash -s -- args``
+        index += 1
+    return True
+
+
+def _shell_code(args: list[str]) -> str | None:
+    """The code a shell is given with ``-c`` (also ``-ec`` and the like), if any."""
+    code, values, _scripts = _RUNNERS["shell"]
+    index = 0
+    while index < len(args):
+        word = args[index]
+        if not word.startswith(("-", "+")) or word in _STDIN or word == "--":
+            return None
+        letters = word[1:] if not word.startswith("--") and word[1:].isalpha() else ""
+        if word in code or "c" in letters:
+            return args[index + 1] if index + 1 < len(args) else None
+        index += 2 if word in values else 1
+    return None
+
+
+def _after_options(args: list[str], values: frozenset[str]) -> list[str]:
+    index = 0
+    while index < len(args) and args[index].startswith("-") and args[index] != "-":
+        index += 2 if args[index] in values else 1
+    return args[index:]
+
+
+@dataclass
+class _Command:
+    fed: str  # the download its stdin carries ("" for none)
+    words: list[str] = field(default_factory=list)
+    targets: list[str] = field(default_factory=list)  # redirections, here-strings
+    substituted: str = ""  # a download inside one of its <( … ) or $( … )
+    form: str = ""
+
+
+@dataclass
+class _Frame:
+    kind: str  # "top", "group" (``( … )``, ``{ … }``) or "substitution"
+    fed: str = ""  # the download this frame's stdin carries
+    owner: _Command | None = None  # the command a substitution belongs to
+    form: str = ""
+    stage: int = 0
+    source: str = ""  # a download earlier in the current pipeline
+    found: str = ""  # a download anywhere inside
+    command: _Command | None = None
+
+    def position(self) -> str:
+        """The download the stdin of a command starting now would carry."""
+        return self.source if self.stage else self.fed
+
+    def current(self) -> _Command:
+        if self.command is None:
+            self.command = _Command(self.position())
+        return self.command
+
+
+def _judge(frame: _Frame, depth: int) -> str:
+    """Read the command that just ended in ``frame``; how it runs a download, or ""."""
+    command, frame.command = frame.command, None
+    if command is None:
+        return ""
+    held = command.substituted
+    form = command.form
+    for text in [*command.words, *command.targets]:
+        for body in _bodies(text):  # $( … ) in a quoted word or a here-string
+            asked, inner = _analyse(body, depth + 1)
+            if asked:
+                return asked
+            if inner and not held:
+                held, form = inner, f'"$({inner} …)"'
+    program = _program(command.words)
+    tool = _tool_name(program[0]) if program else ""
+    args = program[1:]
+    kind = _kind(tool)
+    runs = bool(kind) or tool in _SOURCES or bool(program and program[0].startswith("$"))
+    if held and runs:
+        return f"{tool} {form}"  # it runs, or is run with, what it downloads
+    output = held or (tool if tool in _DOWNLOADERS else "")
+    fed = command.fed
+    nested: str | None = None  # a command line this one runs, reading the same stdin
+    if fed and kind and _runs_stdin(kind, args):
+        return f"{fed} … | {tool}"
+    if fed and tool in {"source", "."} and args[:1] and args[0] in _STDIN:
+        return f"{fed} … | {tool} {args[0]}"
+    if kind == "shell":
+        nested = _shell_code(args)
+    elif tool == "eval":
+        nested = " ".join(args)
+    elif tool in _FEEDERS:
+        runs_next = _program(_after_options(args, _FEEDER_VALUES))
+        name = _tool_name(runs_next[0]) if runs_next else ""
+        if fed and (_kind(name) or name in _SOURCES):
+            return f"{fed} … | {tool} {name}"
+    elif tool == "su":
+        flags = [a for a in args if a in {"-c", "--command"} or a.startswith("--command=")]
+        if not flags and fed:
+            return f"{fed} … | su"  # a login shell reads its commands from stdin
+        if flags:
+            at = args.index(flags[0])
+            value = args[at + 1] if at + 1 < len(args) else ""
+            nested = flags[0].split("=", 1)[1] if "=" in flags[0] else value
+    elif tool == "ssh":
+        remote = _after_options(args, _SSH_VALUES)[1:]
+        if not remote and fed:
+            return f"{fed} … | ssh"  # the remote shell reads its commands from stdin
+        nested = " ".join(remote) if remote else None
+    if nested:
+        asked, inner = _analyse(nested, depth + 1, fed)
+        if asked:
+            return asked
+        output = output or inner
+    if output:
+        frame.found = frame.found or output
+        frame.source = frame.source or output  # its output may carry the download
+    return ""
+
+
+def _analyse(command: str, depth: int = 0, fed: str = "") -> tuple[str, str]:
+    """(How a shell line runs a script it downloads, or ""; a download it holds, or "").
+    ``fed`` names a download the line's stdin already carries."""
+    if depth > _MAX_DEPTH or not isinstance(command, str) or not command.strip():
+        return "", ""
+    try:
+        tokens = _tokens(command)
+    except ValueError:  # unbalanced quotes: nothing can be read
+        return "", ""
+    stack = [_Frame("top", fed=fed, source=fed)]
+    target = False
+    for token in tokens:
+        frame = stack[-1]
+        if target and token not in {"<(", ">("}:
+            target = False
+            if token not in _OPERATORS:
+                frame.current().targets.append(token)
+                continue
+        if token in {"|", "|&"} or token in _SEPARATORS:
+            asked = _judge(frame, depth)
+            if asked:
+                return asked, ""
+            if token in _SEPARATORS:
+                frame.stage, frame.source = 0, frame.fed
+            else:
+                frame.stage += 1
+        elif token in _REDIRECTS:
+            target = True
+            frame.current()
+        elif token in {"<(", ">("} or (token == "(" and frame.command and frame.command.words):
+            # A substitution: its output is a file or words of the command it is in.
+            form = "<(… download …)" if token != "(" else '"$(… download …)"'
+            stack.append(_Frame("substitution", owner=frame.current(), form=form))
+            target = False
+        elif token in {"(", "{"} and not (frame.command and frame.command.words):
+            stack.append(_Frame("group", fed=frame.position(), source=frame.position()))
+        elif token in {")", "}"} and len(stack) > 1 and (token == ")" or not frame.command):
+            asked = _judge(frame, depth)
+            if asked:
+                return asked, ""
+            stack.pop()
+            parent = stack[-1]
+            if frame.found and frame.kind == "substitution" and frame.owner is not None:
+                if not frame.owner.substituted:
+                    frame.owner.substituted = frame.found
+                    frame.owner.form = frame.form.replace("… download …", f"{frame.found} …")
+            elif frame.found:
+                parent.source = parent.source or frame.found  # the group's output
+            parent.found = parent.found or frame.found
+        else:
+            frame.current().words.append(token)
+    for frame in reversed(stack):  # whatever an unclosed group left
+        asked = _judge(frame, depth)
+        if asked:
+            return asked, ""
+    return "", stack[0].found or next((f.found for f in stack if f.found), "")
+
+
+def fetched_script(command: str) -> str:
+    """How a shell command line runs a script it downloads without anyone reading it,
+    or "" when it does not. Asked about:
+
+    - a download (``curl``, ``wget`` …) piped, through any stages, groups and
+      subshells, into a shell or interpreter that runs its stdin (no script, ``-``,
+      ``/dev/stdin``, a shell's ``-s``), also through ``sudo``, ``timeout``,
+      ``stdbuf``, ``busybox``, ``xargs``/``parallel``, ``su`` and ``ssh``;
+    - a runner, ``eval``, ``source`` or ``.`` given a download in a ``<( … )``,
+      ``$( … )``, backtick or here-string (``bash <(curl …)``,
+      ``sh -c "$(curl …)"``, ``bash <<< "$(curl …)"``);
+    - any of these inside ``bash -c '…'``, ``eval``, ``su -c`` or ``ssh host …``.
+
+    A download saved to a file and run by a later command is an ordinary command."""
+    return _analyse(command)[0]
+
+
+def tool_fetched_script(tool_name: str, params: dict) -> str:
+    """:func:`fetched_script` of the command line a tool would run."""
+    compose = _COMMAND_LINES.get(tool_name)
+    command = compose(params if isinstance(params, dict) else {}) if compose else ""
+    return fetched_script(command) if isinstance(command, str) else ""
+
+
 # ── Typosquats ─────────────────────────────────────────────────────────────
 
 
