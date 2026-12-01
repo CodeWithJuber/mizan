@@ -57,3 +57,37 @@ describe("SourcesAndChecks", () => {
     expect(screen.getByText("Raw metadata (debug)")).toBeTruthy();
   });
 });
+
+describe("SourcesAndChecks: model calls and the run record (FR-004)", () => {
+  afterEach(cleanup);
+
+  it("lists each model call and links to the run's record", async () => {
+    const { MemoryRouter } = await import("react-router-dom");
+    const meta = {
+      model: "claude-opus-5-5", input_tokens: 1300, output_tokens: 80, cost_usd: 0.02,
+      calls: [
+        { model: "claude-haiku-5-5", input_tokens: 300, output_tokens: 20, cost_usd: 0.0004, cost_estimated: true },
+        { model: "claude-opus-5-5", input_tokens: 1000, output_tokens: 60 },
+      ],
+      run_record: "a".repeat(32),
+    } as unknown as MessageUsageMeta;
+    render(<MemoryRouter><SourcesAndChecks meta={meta} /></MemoryRouter>);
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    const items = screen.getByRole("list", { name: "Model calls" }).querySelectorAll("li");
+    expect([...items].map((item) => item.textContent)).toEqual([
+      "claude-haiku-5-5 · 300 in / 20 out · ~$0.0004",
+      "claude-opus-5-5 · 1.0k in / 60 out",
+    ]);
+    const link = screen.getByRole("link", { name: "Open this run's record" });
+    expect(link.getAttribute("href")).toBe(`/settings/oversight?run=${"a".repeat(32)}`);
+  });
+
+  it("shows no list for one call and no link without a record", async () => {
+    const { MemoryRouter } = await import("react-router-dom");
+    const meta = { model: "m-1", input_tokens: 10, output_tokens: 2, calls: [{ model: "m-1" }] } as unknown as MessageUsageMeta;
+    render(<MemoryRouter><SourcesAndChecks meta={meta} /></MemoryRouter>);
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    expect(screen.queryByRole("list", { name: "Model calls" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Open this run's record" })).toBeNull();
+  });
+});

@@ -1,20 +1,29 @@
 /**
  * /code/:projectId — the project beside its chat. The chat on the left is the
- * project's chat (?chat=<id>, else its newest, else a new one bound to it); the right
- * shows Preview, Code, Changes and Terminal. On a phone a switch shows one at a time.
+ * project's chat (?chat=<id>, else its newest, else a new one bound to it; ?new=1 starts
+ * a new one, sending the coding home's task once); the right shows Preview, Code,
+ * Changes and Terminal. The header's Sessions menu lists the project's chats (FR-002)
+ * and the status bar sits over the composer (FR-003). On a phone a switch shows one at a time.
  */
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { Link, useBlocker, useSearchParams } from "react-router-dom";
-import { ArrowLeft, FolderCode, MessageSquare } from "lucide-react";
+import { Link, useBlocker, useLocation, useSearchParams } from "react-router-dom";
+import { ArrowLeft, Check, ChevronDown, FolderCode, MessageSquare, Plus } from "lucide-react";
 import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { confirmDialog } from "@/components/ui/confirm";
+import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { useIsMobile } from "../../hooks/use-mobile";
 import { useChatActions, useChatState } from "../../features/chat/ChatProvider";
 import { ChatThread } from "../../features/chat/ChatThread";
 import { Composer } from "../../features/chat/Composer";
 import { projectChats, useProjects } from "../../features/code/projects";
 import { type FixRequest, ProjectWorkspace } from "../../features/code/ProjectWorkspace";
+import { sessionTitle, statusWord, useLiveRuns, useProjectSessions } from "../../features/code/sessions";
+import { StatusBar } from "../../features/code/StatusBar";
 import type { Artifact } from "../../types";
 
 const ArtifactsPanel = lazy(() =>
@@ -31,9 +40,66 @@ const layoutStorage = {
   },
 };
 
+/** The project's chats with their live status; New session starts another one. */
+function SessionsMenu({ projectId, current, onPick, onNew, disabled }: {
+  projectId: string;
+  current: string;
+  onPick: (sessionId: string) => void;
+  onNew: () => void;
+  disabled: boolean;
+}) {
+  const sessions = useProjectSessions(projectId);
+  const live = useLiveRuns();
+  const list = sessions.data ?? [];
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        disabled={disabled}
+        render={<Button variant="ghost" size="sm" className="gap-1" aria-label="Sessions of this project" />}
+      >
+        {/* Icon only on a phone, so the project's name keeps its room in the header. */}
+        <MessageSquare className="size-3.5" />
+        <span className="hidden sm:inline">Sessions</span>
+        <ChevronDown className="hidden size-3 text-muted-foreground sm:block" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-72">
+        <DropdownMenuGroup>
+          <DropdownMenuItem onClick={onNew}>
+            <Plus /> New session
+          </DropdownMenuItem>
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
+            {sessions.isLoading ? "Loading…" : list.length ? "This project's sessions" : "No other sessions yet"}
+          </DropdownMenuLabel>
+          {list.map((session) => (
+            <DropdownMenuItem key={session.session_id} onClick={() => onPick(session.session_id)}>
+              <span className="flex size-4 shrink-0 items-center justify-center">
+                {session.session_id === current && <Check aria-label="Current session" />}
+              </span>
+              <span className="min-w-0 flex-1 truncate">{sessionTitle(session)}</span>
+              <span className="shrink-0 text-xs text-muted-foreground">{statusWord(live.get(session.session_id))}</span>
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 export default function ProjectView({ projectId }: { projectId: string }) {
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
   const chatParam = params.get("chat");
+  const newParam = params.get("new") === "1";
+  // The coding home's task travels in router state, never the URL: it is sent once,
+  // as the new chat's first message.
+  const location = useLocation();
+  const pendingTask = useRef<string | null>(
+    typeof (location.state as { task?: unknown } | null)?.task === "string"
+      ? (location.state as { task: string }).task.trim() || null
+      : null,
+  );
   const isMobile = useIsMobile();
   const state = useChatState();
   const actions = useChatActions();
@@ -66,13 +132,22 @@ export default function ProjectView({ projectId }: { projectId: string }) {
 
   // The chat on the left is this project's chat. Sending waits until it is settled:
   // a message sent while it was still being looked up would be dropped by the switch.
-  const chatKey = `${projectId}:${chatParam ?? ""}`;
+  const chatKey = `${projectId}:${chatParam ?? ""}:${newParam ? "new" : ""}`;
   const [readyChat, setReadyChat] = useState("");
   useEffect(() => {
     let cancelled = false;
     const settled = () => {
       if (!cancelled) setReadyChat(chatKey);
     };
+    if (newParam) {
+      // The person asked for a new session (Start, or New session): it starts even while
+      // another run streams, as New chat does; that run goes on, and the task is never
+      // sent into it.
+      actions.startNewSession();
+      actions.selectWorkspace(projectId);
+      settled();
+      return;
+    }
     if (state.streaming) {
       settled();
       return;
@@ -100,7 +175,22 @@ export default function ProjectView({ projectId }: { projectId: string }) {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, chatParam]);
+  }, [projectId, chatParam, newParam]);
+
+  // A new session takes "new" out of the URL once it is set up, so a reload does not
+  // start yet another; the home's task is sent first, once.
+  useEffect(() => {
+    if (!newParam || readyChat !== chatKey) return;
+    const task = pendingTask.current;
+    pendingTask.current = null;
+    if (task) void actions.sendMessage(task);
+    setParams((current) => {
+      const next = new URLSearchParams(current);
+      next.delete("new");
+      return next;
+    }, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newParam, readyChat, chatKey]);
 
   // A reply that finished may have changed files: the project reloads them.
   const [filesRevision, setFilesRevision] = useState(0);
@@ -153,6 +243,7 @@ export default function ProjectView({ projectId }: { projectId: string }) {
   const chat = (
     <div className="flex h-full min-h-0 flex-col">
       <ChatThread />
+      <StatusBar projectId={projectId} />
       {readyChat === chatKey ? (
         <Composer />
       ) : (
@@ -183,6 +274,13 @@ export default function ProjectView({ projectId }: { projectId: string }) {
         </Link>
         <FolderCode className="size-4 shrink-0 text-brand" />
         <h1 className="min-w-0 flex-1 truncate text-sm font-medium" title={project?.name}>{project?.name ?? "Project"}</h1>
+        <SessionsMenu
+          projectId={projectId}
+          current={state.sessionId}
+          disabled={state.streaming}
+          onPick={(sessionId) => setParams({ chat: sessionId })}
+          onNew={() => setParams({ new: "1" })}
+        />
         {isMobile && (
           <fieldset className="flex overflow-hidden rounded-lg border text-sm">
             <legend className="sr-only">Show</legend>

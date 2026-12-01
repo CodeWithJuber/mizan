@@ -5,7 +5,7 @@
  * (only of people who chose review: on) and a scorecard per agent.
  */
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { AskAdmin } from "../components/AskAdmin";
@@ -220,6 +220,10 @@ export function RunList({ rows, owner, onJudged }: { rows: RunRow[]; owner?: boo
 }
 
 export function RunRecords({ admin }: { admin: boolean }) {
+  // ?run=<id>: an answer's "Open this run's record" link (a Katib record id, 32 hex).
+  const [params] = useSearchParams();
+  const asked = params.get("run") ?? "";
+  const linked = /^[0-9a-f]{32}$/.test(asked) ? asked : "";
   const queryClient = useQueryClient();
   const reload = () => void queryClient.invalidateQueries({ queryKey: ["oversight"] });
   const mine = useQuery({ queryKey: ["oversight", "runs"], queryFn: () => call<{ runs: RunRow[] }>("/runs") });
@@ -230,6 +234,13 @@ export function RunRecords({ admin }: { admin: boolean }) {
   });
   return (
     <>
+      {linked && (
+        <section className="card space-y-2 p-4" aria-labelledby="linked-run-title">
+          <h2 id="linked-run-title" className="font-medium">This run</h2>
+          <p className="text-sm text-muted-foreground">The run an answer links to, step by step.</p>
+          <RunReplay id={linked} onJudged={reload} />
+        </section>
+      )}
       <section className="card space-y-2 p-4" aria-labelledby="runs-title">
         <h2 id="runs-title" className="font-medium">Your recent runs</h2>
         <p className="text-sm text-muted-foreground">
@@ -244,12 +255,12 @@ export function RunRecords({ admin }: { admin: boolean }) {
             A share of runs (MIZAN_REVIEW_RATE) of people who chose review: on.
           </p>
           <RunList rows={reviews.data?.runs ?? []} owner onJudged={reload} />
-          {reviews.data && Object.keys(reviews.data.scorecard).length > 0 && (
+          {Object.keys(reviews.data?.scorecard ?? {}).length > 0 && (
             <table className="w-full text-sm">
               <caption className="sr-only">Verdicts per agent</caption>
               <thead><tr className="text-left text-muted-foreground"><th>Agent</th><th>Sound</th><th>Flawed</th></tr></thead>
               <tbody>
-                {Object.entries(reviews.data.scorecard).map(([agent, counts]) => (
+                {Object.entries(reviews.data?.scorecard ?? {}).map(([agent, counts]) => (
                   <tr key={agent}><td>{agent}</td><td>{counts.sound}</td><td>{counts.flawed}</td></tr>
                 ))}
               </tbody>

@@ -303,7 +303,8 @@ async function workspaces(req, res, url) {
     return json(res, 200, { files: changes(project, base), truncated: false });
   }
   if (what === "checkpoints") {
-    if (!id) return json(res, 200, { checkpoints: project.checkpoints.map(publicCheckpoint) });
+    // ForgeKit's verdict of the project's current files once a coding turn ran (the status bar).
+    if (!id) return json(res, 200, { checkpoints: project.checkpoints.map(publicCheckpoint), verification: project.verification ?? null });
     const item = project.checkpoints.find((cp) => cp.id === id);
     if (!item) return json(res, 404, { detail: "No such checkpoint" });
     if (action === "file") {
@@ -338,9 +339,10 @@ async function codingTurn(body, chat, send, run) {
   let project = projects.get(body.workspace_id || chat.workspace_id || "");
   if (!project) {
     project = makeProject("todo-app");
-    chat.workspace_id = project.id;
     send("workspace", { workspace_id: project.id, name: project.name, created: true });
   }
+  chat.workspace_id = project.id; // the server binds the chat to the project it works on
+  project.verification = { verdict: "PASS", passed: true, stale: false, counts: { total: 12, pass: 12, fail: 0, skipped: 0 } };
   const turn = checkpoint(project, "turn", "Before a chat message");
   send("checkpoint", { workspace_id: project.id, checkpoint_id: turn.id, checkpoint_kind: "turn", reused: false, created_at: turn.created_at });
   const user = chat.messages[chat.messages.length - 1];
@@ -418,7 +420,15 @@ async function stream(req, res) {
     send("chat_complete", {
       response: text, agent: "Khalifah", message_id: "m-" + rid, workspace_id: project.id,
       checkpoint: { workspace_id: project.id, id: turn.id },
-      usage: { model: "claude-haiku-5-5", input_tokens: 400, output_tokens: 60, cost_usd: 0.0006, cost_estimated: true },
+      usage: {
+        model: "claude-haiku-5-5", input_tokens: 400, output_tokens: 60, cost_usd: 0.0006, cost_estimated: true,
+        context: { used: 68000, window: 200000 },
+        calls: [
+          { model: "claude-haiku-5-5", input_tokens: 150, output_tokens: 20, cost_usd: 0.0002, cost_estimated: true },
+          { model: "claude-haiku-5-5", input_tokens: 250, output_tokens: 40, cost_usd: 0.0004, cost_estimated: true },
+        ],
+        run_record: "a".repeat(32),
+      },
     });
     return res.end();
   }
@@ -815,6 +825,22 @@ const server = http.createServer(async (req, res) => {
   }
   if (path === "/api/documents" || path.startsWith("/api/documents/")) return documentsApi(req, res, path, method);
   if (path === "/api/standup" || path === "/api/admin/standup") return json(res, 200, standup(path === "/api/standup"));
+  // Settings → Oversight: the shapes its sections read (an answer's record link opens it).
+  if (path === "/api/runs") {
+    const now = Date.now() / 1000;
+    return json(res, 200, { runs: [{ id: "a".repeat(32), session: "chat-old", agent: "coder", request: "Fix the login test", started: now - 7200, status: "complete", steps: 7, verdict: null, note: null }] });
+  }
+  if (path === "/api/admin/reviews") return json(res, 200, { runs: [], scorecard: {} });
+  if (path === "/api/chat/held") return json(res, 200, { held: [], expired: [], backlog: { pending: 0, oldest: null } });
+  if (path === "/api/me/pause" || path === "/api/admin/pause") return json(res, 200, { pauses: [] });
+  if (path === "/api/admin/held/checks") return json(res, 200, { held: [] });
+  if (path === "/api/escalations" || path === "/api/admin/escalations") return json(res, 200, { cases: [] });
+  if (path === "/api/iqtisad") {
+    return json(res, 200, {
+      spent_usd: { day: 0.8, month: 3.1 }, limits_usd: { day: 5, month: 50 }, remaining_usd: { day: 4.2, month: 46.9 },
+      history: [], by_model: [], checked_at: Date.now() / 1000,
+    });
+  }
   if (path === `/api/runs/${"a".repeat(32)}`) return json(res, 200, replay());
   if (path === `/api/runs/${"b".repeat(32)}`) return json(res, 200, interrupted());
   if (path === "/api/memory/list") return json(res, 200, { results: [] });
@@ -850,10 +876,12 @@ const server = http.createServer(async (req, res) => {
   if (path === "/api/chat/sessions/list") {
     const q = (url.searchParams.get("q") || "").toLowerCase();
     const project = url.searchParams.get("workspace_id");
+    const projectsOnly = url.searchParams.get("projects_only") === "true";
     // A slow lookup of a project's chat: a message typed meanwhile must not be lost.
     if (project) await sleep(1500);
     const rows = [...sessions.entries()]
       .filter(([, chat]) => chat.messages.length && (!project || chat.workspace_id === project))
+      .filter(([, chat]) => !projectsOnly || chat.workspace_id)
       .map(([id, chat]) => ({
         session_id: id,
         started_at: chat.started,
@@ -861,6 +889,7 @@ const server = http.createServer(async (req, res) => {
         message_count: chat.messages.length,
         first_message: chat.messages.find((m) => m.role === "user")?.content.slice(0, 80),
         title: chat.title,
+        workspace_id: chat.workspace_id ?? null,
       }))
       .filter((row) => !q || (row.title || "").toLowerCase().includes(q) || (row.first_message || "").toLowerCase().includes(q))
       .reverse();
