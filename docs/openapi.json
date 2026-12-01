@@ -2461,6 +2461,18 @@
       "description": "Only the chats bound to this project."
      },
      {
+      "name": "projects_only",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "description": "Only the chats bound to a project (the coding home's sessions).",
+       "default": false,
+       "title": "Projects Only"
+      },
+      "description": "Only the chats bound to a project (the coding home's sessions)."
+     },
+     {
       "name": "authorization",
       "in": "header",
       "required": false,
@@ -32096,6 +32108,18 @@
        }
       ],
       "title": "Research Max Angles"
+     },
+     "effort": {
+      "anyOf": [
+       {
+        "type": "string",
+        "pattern": "^(low|medium|high|xhigh|max)$"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Effort"
      }
     },
     "type": "object",

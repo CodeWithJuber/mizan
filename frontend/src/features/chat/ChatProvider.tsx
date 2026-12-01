@@ -14,7 +14,7 @@ import {
 import type { ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
-  ChatMessage, CognitiveMetadata, PerceptionResult, ProviderStatus, MessageUsageMeta,
+  AgentEffort, ChatMessage, CognitiveMetadata, PerceptionResult, ProviderStatus, MessageUsageMeta,
   Artifact, ArtifactKind, ArtifactWsPayload,
 } from "../../types";
 import type { ThinkingTrace, ThinkingStep } from "../../types/ruh";
@@ -154,6 +154,8 @@ export interface ChatState {
   /** Where `permissionMode` came from: picked in this chat, the agent's settings, this browser, the server. */
   permissionSource: PermissionSource;
   chatModelOverride: string;
+  /** The effort the next message's run uses instead of the agent's own ("" keeps the agent's). */
+  chatEffort: AgentEffort | "";
   attachedFiles: File[];
   /** The project this chat works on ("" for none); the server's binding wins. */
   workspaceId: string;
@@ -219,6 +221,7 @@ export interface ChatActions {
   /** Back to the default mode in this chat, and forget the browser's saved choice. */
   resetPermissionMode: () => void;
   setChatModelOverride: (model: string) => void;
+  setChatEffort: (effort: AgentEffort | "") => void;
   setAttachedFiles: (files: File[] | ((previous: File[]) => File[])) => void;
   selectWorkspace: (id: string) => void;
   setShowArtifacts: (show: boolean) => void;
@@ -304,6 +307,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [thinkingTraces, setThinkingTraces] = useState<Record<string, ThinkingTrace>>({});
   const [activeThinkingId, setActiveThinkingId] = useState<string | null>(null);
   const [chatModelOverride, setChatModelOverride] = useState("");
+  const [chatEffort, setChatEffort] = useState<AgentEffort | "">("");
   const [showArtifacts, setShowArtifacts] = useState(false);
   const [artifacts, setArtifacts] = useState<Artifact[]>([]);
   const [attachedFiles, setAttachedFiles] = useState<File[]>([]);
@@ -1519,6 +1523,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     setRunProgress({ startedAt: Date.now() });
     resetActivity();
     const override = chatModelOverride;
+    const effort = chatEffort;
     // Deep research asks the person's own question; a button's message (plan, fix, continue) keeps its own meaning.
     const research = agentMode === "deep_research" && !options.planApproved && !options.fix && !options.continueRun;
     try {
@@ -1540,6 +1545,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             ...(options.fix ? { fix: options.fix } : {}),
             ...(options.continueRun ? { continue_run: options.continueRun } : {}),
             ...(override ? { model_override: override } : {}),
+            ...(effort ? { effort } : {}),
             ...(imagePayload.length ? { images: imagePayload } : {}),
             // The server refuses research whose cost was not confirmed, before any model call.
             ...(research ? { research: true, research_confirmed: deepResearchConfirmed } : {}),
@@ -1551,6 +1557,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         isCurrent: () => activeRequestIdRef.current === requestId && sessionIdRef.current === sessionId,
         onStart: () => {
           if (override) setChatModelOverride((current) => current === override ? "" : current);
+          // Like the model, a chosen effort is for the next message only.
+          if (effort) setChatEffort((current) => current === effort ? "" : current);
         },
         onEvent: (event) => {
           activeMessageIdRef.current = (event.message_id as string) || activeMessageIdRef.current;
@@ -1663,6 +1671,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     setPermissionMode: (mode, options) => latest.current.setPermissionMode(mode, options),
     resetPermissionMode: () => latest.current.resetPermissionMode(),
     setChatModelOverride,
+    setChatEffort,
     setAttachedFiles,
     selectWorkspace,
     setShowArtifacts,
@@ -1682,7 +1691,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
 
   const state: ChatState = {
     sessionId, messages, input, streaming, awaitingText, activity, thinkingTraces, activeThinkingId, runProgress,
-    agentMode, deepResearchConfirmed, permissionMode, defaultPermissionMode, permissionSource, chatModelOverride, attachedFiles, workspaceId, livePreview, artifacts,
+    agentMode, deepResearchConfirmed, permissionMode, defaultPermissionMode, permissionSource, chatModelOverride, chatEffort, attachedFiles, workspaceId, livePreview, artifacts,
     showArtifacts, debugAllowed, debugOn, debugPrompt, historyLoadError, historyLoading, hasOlderHistory,
     olderHistoryLoading, draftStorageFailed, truncatedContinue, recovery, steerWaiting,
   };

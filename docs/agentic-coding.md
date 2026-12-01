@@ -449,15 +449,48 @@ conversation). They need a `permission_mode` other than `plan`:
 
 ## The coding workspace (IDE)
 
-**Code** in the sidebar (`/code`) lists your projects: create one, open it,
-rename it, export it as a zip, or delete it (a project a chat is working in
-answers "busy"). Opening a project (`/code/<id>`) shows it beside its chat:
+**Code** in the sidebar (`/code`) is the coding home (the intent, spec and plan are
+in `intent/2026-11-30-coding-agent-workspace/`):
 
-- **The chat** on the left is the project's chat: `?chat=<id>` when given, else
-  its newest chat, else a new chat bound to it. The browser remembers each
+- **What should MIZAN build?** A task box with a project picker. **Start** opens the
+  project (or first creates a new one, named as typed or after the task's first
+  words) in a new chat and sends the task as its first message. The task travels in
+  the router's state, never the URL, and is sent once: the project view takes
+  `?new=1` out of the address after it starts the chat, so a reload starts nothing.
+- **Your coding sessions:** your chats bound to a project
+  (`GET /api/chat/sessions/list?projects_only=true`, your own only), grouped **Needs
+  you** (a live run waits on an approval or a question), **Working** and **Recent**,
+  from Standup's own view (`GET /api/standup`, polled every 5 s while the page is
+  visible). Each opens `/code/<project>?chat=<id>`.
+- **Projects:** create one, open it, rename it, export it as a zip, or delete it (a
+  project a chat is working in answers "busy").
+
+Opening a project (`/code/<id>`) shows it beside its chat:
+
+- **The chat** on the left is the project's chat: `?chat=<id>` when given, `?new=1`
+  for a new one, else its newest chat, else a new chat bound to it. The header's
+  **Sessions** menu lists the project's chats with their live status and starts a
+  **New session**. The browser remembers each
   chat's project (`mizan_chat_workspaces`, at most 200 chats); the server's
   binding wins whenever a chat loads or a reply names its project. A new chat
   starts with no project.
+- **The status bar** over the message box shows what the next message runs with
+  and what the session has cost:
+  - the agent; the model, the effort and the permission mode, each changed for the
+    next message from its menu (a chosen model or effort applies to one message,
+    then the agent's own comes back);
+  - **Context**: how full the model's window got in the last answer's run (its fullest call)
+    (`usage.context = {used, window}`: input tokens plus cache reads and writes,
+    against `providers.model_limits`);
+  - **This chat** (the answers' summed `usage.cost_usd`, "~" when estimated) and
+    **Today … left** (`GET /api/iqtisad`);
+  - the project's ForgeKit verification: **Verified · N passed** only for a passing
+    check of the files as they are now, else **Changed since verified**, **Verify
+    failed** or **Not verified yet** (read-only; the agent runs `workspace_verify`).
+
+  A message sends the chosen effort as `effort` (`low` to `max`); the run uses it
+  instead of the agent's own (`providers.requested_effort`, read first by
+  `BaseAgent.execute`). A provider that has no effort setting ignores it.
 - **The project** on the right has four tabs:
   - **Preview**: web projects (an `index.html`, or a React/Vite
     `package.json`) run in Sandpack in the browser, and Python files run with
@@ -498,6 +531,10 @@ The chat has the coding controls:
   that message).
 - **Open project** in the chat's header opens the chat's project beside it; a
   dot shows that its server is running.
+- **Sources and checks** under an answer lists each model call of the run (model,
+  tokens, cost) when there was more than one, and **Open this run's record** opens
+  the run's Katib record on Settings → Oversight (`?run=<id>`; the answer's
+  `usage.run_record`, absent for stateless runs and sub-agents).
 
 The preview loads the whole project in one request:
 `GET /api/workspaces/{id}/files`. It returns text files only, up to 3 MB, and

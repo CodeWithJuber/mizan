@@ -100,6 +100,7 @@ from providers import (
     get_default_model,
     get_provider_status,
     normalize_model_for_provider,
+    requested_effort,
     set_active_state,
 )
 from qca.cognitive_methods import select_method
@@ -1051,6 +1052,9 @@ class StreamChatMessage(ChatMessage):
     research: bool = False
     research_confirmed: bool = False
     research_max_angles: int | None = Field(None, ge=1, le=5)
+    # The effort this message's run uses in place of the agent's own (the coding status
+    # bar, docs/coding-workspaces.md); omitted keeps the agent's.
+    effort: str | None = Field(None, pattern=r"^(low|medium|high|xhigh|max)$")
 
     @model_validator(mode="after")
     def _coding_button(self) -> "StreamChatMessage":
@@ -3260,6 +3264,7 @@ async def _chat_turn(
                             research.requested(req.research_max_angles)
                             if req.research
                             else nullcontext(),
+                            requested_effort(req.effort),
                         ):
                             result = await agent.execute(
                                 task_content,
@@ -3895,6 +3900,9 @@ async def list_sessions(
     workspace_id: str | None = Query(
         None, min_length=1, max_length=100, description="Only the chats bound to this project."
     ),
+    projects_only: bool = Query(
+        False, description="Only the chats bound to a project (the coding home's sessions)."
+    ),
     user: TokenPayload = Depends(require_auth),
 ):
     """The user's chats, newest first; ``limit``/``offset`` page through them
@@ -3903,7 +3911,12 @@ async def list_sessions(
     ``%`` and ``_`` are plain characters); a blank ``q`` lists every chat."""
     search = (q or "").strip() or None
     db_sessions = await memory.list_sessions(
-        limit=limit + 1, owner_id=user.user_id, offset=offset, q=search, workspace_id=workspace_id
+        limit=limit + 1,
+        owner_id=user.user_id,
+        offset=offset,
+        q=search,
+        workspace_id=workspace_id,
+        projects_only=projects_only,
     )
     more = len(db_sessions) > limit
     return {

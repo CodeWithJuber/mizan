@@ -8,6 +8,7 @@
  * the model's usage. One click opens the details; nothing is hidden, only folded.
  */
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { BookOpen, ChevronRight, Compass, History, Scale, ShieldAlert, Telescope } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { CognitiveMetadata, MessageUsageMeta } from "../../types";
@@ -68,6 +69,17 @@ function researchView(report: ResearchReport) {
   return { angles, sources, failed, notRun, summary, unopened: finite(report.unopened) ? Math.round(report.unopened) : 0 };
 }
 
+/** One model call of the answer: its model, tokens and cost, as reported (FR-004). */
+function callLine(call: MessageUsageMeta): string {
+  const tokens = [
+    typeof call.input_tokens === "number" ? `${fmtTokens(call.input_tokens)} in` : "",
+    typeof call.output_tokens === "number" ? `${fmtTokens(call.output_tokens)} out` : "",
+  ].filter(Boolean).join(" / ");
+  const cost = typeof call.cost_usd === "number" && Number.isFinite(call.cost_usd)
+    ? fmtCost(call.cost_usd, call.cost_estimated) : "";
+  return [call.model || "model not reported", tokens, cost].filter(Boolean).join(" · ");
+}
+
 function Chip({ children, tone }: { children: React.ReactNode; tone?: "warning" }) {
   return (
     <span
@@ -102,6 +114,7 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
   const reported = meta && "research" in meta ? meta.research : undefined;
   const research = isResearch(reported) ? { report: reported, ...researchView(reported) } : null;
   const usage = usageMetrics(meta);
+  const calls = Array.isArray(meta?.calls) ? meta.calls : [];
   const diagnostics = debug && cognitive ? cognitiveMetrics(cognitive) : null;
   const tokens = [
     meta?.input_tokens ? `${fmtTokens(meta.input_tokens)} in` : "",
@@ -318,10 +331,23 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
               )}
             </Section>
           )}
-          {usage.parts.length > 0 && (
+          {(usage.parts.length > 0 || meta?.run_record) && (
             <Section title="Model and usage">
-              <p className="font-mono text-[11px]">{usage.parts.join(" · ")}</p>
+              {usage.parts.length > 0 && <p className="font-mono text-[11px]">{usage.parts.join(" · ")}</p>}
               {usage.explanations.map((text) => <p key={text}>{text}</p>)}
+              {calls.length > 1 && (
+                <ol aria-label="Model calls" className="list-decimal space-y-0.5 pl-5 font-mono text-[11px]">
+                  {calls.map((call, index) => <li key={index}>{callLine(call)}</li>)}
+                </ol>
+              )}
+              {meta?.run_record && (
+                <Link
+                  to={`/settings/oversight?run=${encodeURIComponent(meta.run_record)}`}
+                  className="inline-block rounded text-brand underline focus-ring"
+                >
+                  Open this run's record
+                </Link>
+              )}
             </Section>
           )}
           {diagnostics && (diagnostics.pills.length > 0 || diagnostics.details.length > 0) && (

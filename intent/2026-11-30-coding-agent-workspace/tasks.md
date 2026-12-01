@@ -1,0 +1,43 @@
+# Tasks: Coding agent workspace
+
+<!-- From plan.md by forge sdlc tasks. Tick a task when it is done; [P] tasks share no file. -->
+
+- [ ] T001 Write the failing backend tests for `projects_only`, `usage.context`, `effort` and `run_record` (FR-001, FR-003, FR-004) — `tests/test_chat_sessions_api.py`, `tests/test_chat_usage.py`, `tests/test_coding_home.py`.
+- [ ] T002 Add `projects_only` to `list_sessions` and the route (FR-001) — `backend/memory/dhikr.py`, `backend/api/main.py`.
+- [ ] T003 Add `context_of` and `usage.context` (FR-003) — `backend/api/usage.py`.
+- [ ] T004 Add `effort` to the request and bind it for the run (FR-003) — `backend/api/main.py`, `backend/providers.py`, `backend/agents/base.py`.
+- [ ] T005 Return the Katib record id as `usage.run_record` (FR-004) — `backend/agents/base.py`, `backend/api/main.py`.
+- [ ] T006 [P] Write the failing Vitest tests for `groupSessions` and the labels (FR-001, FR-003) — `frontend/src/features/code/sessions.spec.ts`, `frontend/src/features/code/statusLabels.spec.ts`.
+- [ ] T007 [P] Implement `sessions.ts` and `statusLabels.ts` (FR-001, FR-003) — `frontend/src/features/code/sessions.ts`, `frontend/src/features/code/statusLabels.ts`.
+- [ ] T008 [P] Build the coding home (FR-001) — `frontend/src/pages/code/CodeHome.tsx`, `frontend/src/pages/code/CodePage.tsx`.
+- [ ] T009 [P] Add the Sessions menu and starting from the home's task (FR-002, FR-001) — `frontend/src/pages/code/ProjectView.tsx`.
+- [ ] T010 Build the status bar, with effort on the next message (FR-003) — `frontend/src/features/code/StatusBar.tsx`, `frontend/src/features/chat/ChatProvider.tsx`.
+- [ ] T011 [P] Add the call list and the record link, and open `?run=` (FR-004) — `frontend/src/features/chat/ChatThread.tsx`, `frontend/src/pages/RunRecords.tsx`.
+- [ ] T012 [P] Extend the mock and write the Playwright tests (FR-001–FR-004) — `frontend/e2e/mock-server.mjs`, `frontend/e2e/coding-home.spec.ts`.
+- [ ] T013 [P] Update the documents and regenerate the API reference (FR-001–FR-004) — `docs/coding-workspaces.md`, `docs/agentic-coding.md`, `CLAUDE.md`, `docs/api-reference.md`, `docs/openapi.json`.
+- [ ] T014 [P] Phase 2: settings page, defaults applied to runs, run cap, settings receipts (FR-005, FR-006, FR-007) — `backend/api/coding_workspace.py`, `frontend/src/pages/code/ProjectSettings.tsx`.
+- [ ] T015 Phase 3: verified badge and Verify button, Sidq finding, context card, instruction size, approval effect (FR-008, FR-009, FR-010, FR-011) — `backend/tadbir/sidq.py`, `frontend/src/features/code/StatusBar.tsx`.
+- [ ] T016 Phase 4: line comments, rewind modes, Review button (FR-012, FR-013, FR-014) — `frontend/src/features/code/ChangesTab.tsx`, `backend/workspace/store.py`.
+- [ ] T017 Phase 5: forked missions, merge with conflicts, caps, board (FR-015, FR-016) — `backend/workspace/store.py`, `frontend/src/pages/code/Missions.tsx`.
+- [ ] T018 Test: `test_projects_only_lists_bound_chats_of_the_caller`: another person's bound chat and the caller's unbound chat are both absent (FR-001)
+- [ ] T019 Test: `groupSessions` cases: needs you, working, recent, empty (FR-001)
+- [ ] T020 Test: `coding-home.spec.ts`: the groups render, and Start sends into a new chat on the chosen project, on desktop and phone, with axe (FR-001)
+- [ ] T021 Test: `coding-home.spec.ts`: the Sessions menu lists the project's chats and switches, and New session clears the thread (FR-002)
+- [ ] T022 Test: `test_usage_context_counts_cache_reads_and_writes` and `test_usage_context_window_from_model_limits` (FR-003)
+- [ ] T023 Test: `test_chat_effort_binds_the_run` and `test_no_effort_keeps_the_agents` (FR-003)
+- [ ] T024 Test: `statusLabels` cases for every context, cost and verified state (FR-003)
+- [ ] T025 Test: `coding-home.spec.ts`: the status bar values, and the chosen effort sent with the next message (FR-003)
+- [ ] T026 Test: `test_top_level_run_returns_its_record` and `test_nested_run_has_no_record` (FR-004)
+- [ ] T027 Test: `coding-home.spec.ts`: the record link opens the run on the Oversight page (FR-004)
+- [ ] T028 Test: API tests for each settings field, owner only and 404 (FR-005)
+- [ ] T029 Test: run tests: defaults reach the provider call, and the cap stops before the next model call (FR-006)
+- [ ] T030 Test: `test_settings_change_writes_a_receipt` (FR-007)
+- [ ] T031 Test: Sidq tests: no result, a stale result, a fresh passing result (FR-008)
+- [ ] T032 Test: context breakdown test and Playwright of the card (FR-009)
+- [ ] T033 Test: 9 KB instruction file test and Playwright of the warning (FR-010)
+- [ ] T034 Test: effect-summary unit tests per tool category (FR-011)
+- [ ] T035 Test: Playwright line comments sent as one message (FR-012)
+- [ ] T036 Test: restore-mode API tests and undo (FR-013)
+- [ ] T037 Test: reviewer run test: plan mode, only its inputs, no write tool (FR-014)
+- [ ] T038 Test: fork and merge store tests, with and without conflict (FR-015)
+- [ ] T039 Test: concurrency cap API test and Playwright of the board (FR-016)

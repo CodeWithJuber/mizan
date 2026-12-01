@@ -142,6 +142,9 @@ def build_usage_summary(calls: list[dict]) -> dict:
         if reported:
             summary[field] = sum(reported)
     summary["calls"] = blocks
+    context = context_of(blocks)
+    if context:
+        summary["context"] = context
     if any(block.get("reasoning_observed") for block in blocks):
         summary["reasoning_observed"] = True
     if any(block.get("cost_estimated") for block in blocks):
@@ -150,6 +153,33 @@ def build_usage_summary(calls: list[dict]) -> dict:
         summary.pop("cost_usd", None)
         summary.pop("cost_estimated", None)
     return summary
+
+
+def context_of(blocks: list[dict]) -> dict:
+    """How full a model's window got in the run: its fullest call that reported its input
+    (input tokens plus the cache reads and writes, which Anthropic counts apart), with that
+    call's model window when the model is known. The fullest, not the last: a run's last
+    calls are often a small helper model's checks, which say nothing about the agent's
+    window. Empty when no call reported its input."""
+    fullest: dict | None = None
+    used = -1
+    for block in blocks:
+        if block.get("input_tokens") is None:
+            continue
+        filled = sum(
+            int(block.get(key) or 0) for key in ("input_tokens", "cache_read", "cache_creation")
+        )
+        if filled >= used:
+            fullest, used = block, filled
+    if fullest is None:
+        return {}
+    context: dict[str, int] = {"used": used}
+    model = fullest.get("model")
+    if model:
+        from providers import model_limits
+
+        context["window"] = int(model_limits(str(model))[0])
+    return context
 
 
 def teacher_calls(

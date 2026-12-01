@@ -195,6 +195,36 @@ def test_search_finds_chats_by_title_or_first_message_in_any_case(sidebar):
     assert len(found("")) == 4
 
 
+def test_projects_only_lists_the_callers_chats_bound_to_a_project(sidebar):
+    """The coding home (/code) lists coding sessions: the caller's chats bound to any
+    project, never an unbound chat and never another person's."""
+    client, chat, users, tokens = sidebar
+    seed(chat, users["amina"], "todo-app", "Build a todo app", "Built it.")
+    seed(chat, users["amina"], "invoices", "Add an invoice page")
+    seed(chat, users["amina"], "plain", "What is the time in Dubai?")
+    seed(chat, users["other"], "their-code", "Fix my build")
+    for owner, session, project in (
+        ("amina", "todo-app", "p-todo"),
+        ("amina", "invoices", "p-shop"),
+        ("other", "their-code", "p-theirs"),
+    ):
+        assert asyncio.run(chat.bind_session_workspace(users[owner].id, session, project))
+
+    body = listing(client, tokens["amina"], projects_only="true")
+    assert sorted(ids(body)) == ["invoices", "todo-app"]
+    assert {item["session_id"]: item["workspace_id"] for item in body["sessions"]} == {
+        "todo-app": "p-todo",
+        "invoices": "p-shop",
+    }
+    # Without the filter every chat of the caller is listed, as before.
+    assert sorted(ids(listing(client, tokens["amina"]))) == ["invoices", "plain", "todo-app"]
+    # It combines with a search, and with one project.
+    assert ids(listing(client, tokens["amina"], projects_only="true", q="invoice")) == ["invoices"]
+    assert ids(listing(client, tokens["amina"], projects_only="true", workspace_id="p-todo")) == [
+        "todo-app"
+    ]
+
+
 def test_like_wildcards_in_q_are_plain_characters(sidebar):
     client, chat, users, tokens = sidebar
     seed(chat, users["amina"], "percent", "We are 100% ready")

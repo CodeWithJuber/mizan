@@ -1590,12 +1590,14 @@ class DhikrMemorySystem:
         offset: int = 0,
         q: str | None = None,
         workspace_id: str | None = None,
+        projects_only: bool = False,
     ) -> list[dict]:
         """List recent chat sessions with metadata, newest first (``offset`` pages).
 
         Each row carries the chat's ``title`` (None until the owner names it) and
         the project it is bound to (``workspace_id``); ``workspace_id`` given keeps
-        only that project's chats.
+        only that project's chats, ``projects_only`` only chats bound to any project
+        (the coding home's sessions).
         ``q`` (trimmed, at most 200 characters) keeps only chats whose title or
         first user message contains it, in any letter case; ``%`` and ``_`` in
         it are plain characters, not wildcards.
@@ -1634,6 +1636,7 @@ class DhikrMemorySystem:
                        OR mizan_fold(title) LIKE ? ESCAPE '\\'
                        OR mizan_fold(first_message) LIKE ? ESCAPE '\\')
                   AND (? IS NULL OR workspace_id = ?)
+                  AND (? = 0 OR workspace_id IS NOT NULL)
                 ORDER BY last_message_at DESC, session_id DESC
                 LIMIT ? OFFSET ?
             """,
@@ -1645,6 +1648,7 @@ class DhikrMemorySystem:
                     pattern,
                     workspace_id,
                     workspace_id,
+                    1 if projects_only else 0,
                     limit,
                     max(0, offset),
                 ),

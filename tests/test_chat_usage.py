@@ -167,6 +167,42 @@ def test_multi_call_summary_sums_reported_reasoning_without_inventing_missing_us
     assert "cost_usd" not in summary
 
 
+def test_summary_context_is_the_fullest_calls_input_with_its_cache():
+    """The status bar's context meter (FR-003): how full the window got in the run.
+    Anthropic reports input tokens without the cache reads and writes, so all three count;
+    a helper model's small check after the answer does not stand for the agent's window."""
+    from providers import model_limits
+
+    calls = [
+        {"response": LLMResponse(content=[], model=model, usage=usage)}
+        for model, usage in [
+            ("claude-opus-5-5", {"input": 5000, "output": 10}),
+            (
+                "claude-opus-5-5",
+                {"input": 1200, "output": 30, "cache_read": 60000, "cache_creation": 800},
+            ),
+            ("claude-haiku-5-5", {"input": 900, "output": 20}),  # a check after the answer
+        ]
+    ]
+    summary = build_usage_summary(calls)
+    assert summary["context"] == {"used": 62000, "window": model_limits("claude-opus-5-5")[0]}
+
+
+def test_summary_context_without_cache_or_model():
+    from providers import model_limits
+
+    plain = build_usage_summary(
+        [{"response": LLMResponse(content=[], model="gpt-6.2", usage={"input": 900, "output": 5})}]
+    )
+    assert plain["context"] == {"used": 900, "window": model_limits("gpt-6.2")[0]}
+    # No model observed: the fill is known, the window is not; nothing is invented.
+    unnamed = build_usage_summary([{"response": LLMResponse(content=[], usage={"input": 900})}])
+    assert unnamed["context"] == {"used": 900}
+    # No input reported: no context at all.
+    silent = build_usage_summary([{"response": LLMResponse(content=[], usage={"output": 5})}])
+    assert "context" not in silent
+
+
 class TestBuildUsageBlock:
     def _llm_call(self, model, usage, latency=123.4):
         return {

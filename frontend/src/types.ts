@@ -344,6 +344,10 @@ export interface MessageUsageMeta {
   cost_estimated?: boolean;
   /** Individual reported calls, used to disclose partial aggregate usage. */
   calls?: MessageUsageMeta[];
+  /** How full the model's window was on the run's last call (the coding status bar). */
+  context?: { used: number; window?: number };
+  /** The run's Katib record: Settings → Oversight opens it at ?run=<id>. */
+  run_record?: string;
   /** Application wall-clock intervals; agent time excludes API preparation/persistence. */
   timings?: {
     queue_wait_ms?: number;

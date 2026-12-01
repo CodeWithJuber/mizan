@@ -22,7 +22,8 @@ import random
 import re
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -43,6 +44,9 @@ REASONING_EFFORT: ContextVar[str | None] = ContextVar("mizan_reasoning_effort", 
 # An agent's own Claude effort (its settings.effort), bound for one run; it stands in
 # for MIZAN_CHAT_EFFORT.
 AGENT_EFFORT: ContextVar[str | None] = ContextVar("mizan_agent_effort", default=None)
+# The effort a chat message chose for its run (the coding status bar); it replaces the
+# agent's own for that run only (BaseAgent.execute reads it first).
+REQUESTED_EFFORT: ContextVar[str | None] = ContextVar("mizan_requested_effort", default=None)
 
 
 def _answer_reasoning_options(provider_name: str, model: str, max_tokens: int) -> dict:
@@ -352,6 +356,19 @@ def claude_version(model: str) -> tuple[str, float] | None:
     # A dated snapshot ID (claude-sonnet-4-20250514) carries a date, not a minor.
     minor_value = int(minor) if minor and len(minor) <= 2 else 0
     return family, int(major) + minor_value / 10
+
+
+@contextmanager
+def requested_effort(level: str | None) -> Iterator[None]:
+    """Bind the effort a chat message chose for the run started in this block (None:
+    the agent's own). An unknown level is refused, never passed to a provider."""
+    if level is not None and level not in _EFFORT_LEVELS:
+        raise ValueError(f"Unknown effort {level!r}")
+    token = REQUESTED_EFFORT.set(level)
+    try:
+        yield
+    finally:
+        REQUESTED_EFFORT.reset(token)
 
 
 def configured_effort() -> str:

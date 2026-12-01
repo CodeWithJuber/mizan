@@ -1,8 +1,7 @@
-/** /code: the person's projects. Open one beside its chat, or rename, export or delete it. */
+/** The coding home's projects section: open one beside its chat, or rename, export or delete it. */
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Download, FolderCode, GitPullRequest, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
-import { PageHeader } from "../../app/PageHeader";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -58,9 +57,9 @@ export default function ProjectList() {
   };
 
   return (
-    <div className="page-wrapper">
-      <PageHeader title="Code" description="Your projects. Open one to work on it beside its chat." />
-      <div className="mx-auto w-full max-w-3xl flex-1 space-y-6 overflow-y-auto px-4 py-6 sm:px-6">
+    <section aria-labelledby="projects-heading" className="space-y-3">
+      <h2 id="projects-heading" className="text-sm font-semibold">Projects</h2>
+      <div className="space-y-4">
         <form
           className="flex gap-2"
           onSubmit={(event) => {
@@ -83,7 +82,7 @@ export default function ProjectList() {
             maxLength={100}
             onChange={(event) => setName(event.target.value)}
           />
-          <Button type="submit" disabled={!name.trim() || create.isPending}>
+          <Button type="submit" variant="outline" disabled={!name.trim() || create.isPending}>
             <Plus /> Create
           </Button>
         </form>
@@ -179,6 +178,6 @@ export default function ProjectList() {
           </form>
         </DialogContent>
       </Dialog>
-    </div>
+    </section>
   );
 }
