@@ -13,6 +13,30 @@ GitHub repository (`{"github": {...}}`, [below](#github); `null` unlinks),
 downloads its files without `.git`.
 Delete and restore answer 409 while a chat is working in the project.
 
+<a id="settings"></a>**Settings.** The same PATCH also takes the project's settings, which the
+page `/code/<id>/settings` edits section by section:
+
+- **Defaults:** `{"defaults": {"model", "effort", "permission_mode"}}` is what a chat turn on
+  the project uses when its message names none. A message's own choice always wins, and a part
+  left out is the agent's own again. There is no default agent, because the web app always sends
+  the chat's own.
+- **Cost cap per run:** `{"run_usd": 0.01–100}`, or `null` to clear it. It joins the agent's own
+  per-run cost limit (`max_run_usd`), and the tighter one applies. Once a run's spend reaches it,
+  the run gets one short wrap-up turn that reports what it did, then stops, and the answer says
+  the project's cap stopped it.
+- **Connectors switched off:** kept as deny rules on `mcp__<name>__*`, in the project's rules.
+
+`POST /api/workspaces/{id}/rules/test` (`{tool, command | path, rules?}`) answers what the
+server's `rule_effect` would decide: `allow`, `ask`, `deny`, or `null` when the permission mode
+decides. It tries the rules sent with the question, saved or not; without them, the project's
+saved rules answer.
+
+Each PATCH is a Sakk receipt (`project_settings`) naming the fields it changed, never their
+values. `GET /api/workspaces/{id}/settings/history` lists them, newest first.
+
+The sandbox's allowed hosts are global (`MIZAN_SANDBOX_EGRESS_ALLOW` on the runner), not per
+project, so the page only says so.
+
 <a id="rules"></a>**Rules.** A project can allow, ask or refuse a tool by rule:
 `{"rules": [{"effect": "allow" | "ask" | "deny", "tool": "<pattern>", "match": "<pattern>"}]}`
 on the PATCH, at most 100, returned as `rules` (none by default). `tool` is matched
