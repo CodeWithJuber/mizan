@@ -273,7 +273,8 @@ requests never send it), `effort` (instead of `MIZAN_CHAT_EFFORT`), `max_steps`
 (instead of `MIZAN_CHAT_MAX_STEPS`), `max_output_tokens` (instead of
 `MIZAN_CHAT_MAX_OUTPUT_TOKENS`), `orchestration` (instead of `MIZAN_ORCHESTRATION`)
 and `permission_mode` (instead of `MIZAN_DEFAULT_PERMISSION_MODE`). `null` means the
-server's value. Qalb oscillation no longer
+server's value. A chat message's own `effort` (`low` to `max`, the coding status bar)
+wins over the agent's for that one run ([agentic-coding.md](agentic-coding.md)). Qalb oscillation no longer
 changes it. Deterministic self-checks report diagnostics without appending
 canned English caveats or rewriting text after it has streamed.
 

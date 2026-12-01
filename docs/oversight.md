@@ -122,6 +122,11 @@ is marked **sound** or **flawed** with a note (`GET /api/runs`, `GET /api/runs/{
 listed (`GET /api/runs?verdict=flawed`) as a candidate for an Ibrah regression task;
 turning one into a task needs a scoring rule a person writes, so none is made by itself.
 
+**From an answer to its run.** A top-level run returns its record's id as
+`usage.run_record` (none for a stateless run or a sub-agent). **Sources and checks**
+under the answer links to Settings → Oversight `?run=<id>`, which opens that run first,
+under **This run**, whether or not it is among the recent ones.
+
 **Continuing an interrupted run.** An interrupted run of yours shows **Continue in its
 chat**; the chat then offers **Continue the run**, which sends the run's request again
 with `continue_run` (a button, never words). The new run is told which tool calls
