@@ -83,15 +83,18 @@ export function agentPermissionMode(agent: { settings?: unknown } | null | undef
   return isPermissionMode(mode) ? mode : null;
 }
 
-export type PermissionSource = "chat" | "agent" | "saved" | "server" | "default";
+export type PermissionSource = "chat" | "project" | "agent" | "saved" | "server" | "default";
 
+/** The server's order for a run: the message's own mode, the project's default, the agent's. */
 export function chatPermissionMode(options: {
   chosen?: PermissionMode | null;
+  project?: PermissionMode | null;
   agent?: PermissionMode | null;
   saved?: PermissionMode | null;
   serverDefault?: PermissionMode | null;
 }): { mode: PermissionMode; source: PermissionSource } {
   if (isPermissionMode(options.chosen)) return { mode: options.chosen, source: "chat" };
+  if (isPermissionMode(options.project)) return { mode: options.project, source: "project" };
   if (isPermissionMode(options.agent)) return { mode: options.agent, source: "agent" };
   if (isPermissionMode(options.saved)) return { mode: options.saved, source: "saved" };
   if (isPermissionMode(options.serverDefault)) return { mode: options.serverDefault, source: "server" };

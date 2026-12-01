@@ -181,7 +181,7 @@ export function Composer() {
     ),
     state.permissionMode !== state.defaultPermissionMode && (
       <Chip key="mode" icon={ShieldCheck}
-        label={`${PERMISSION_LABELS[state.permissionMode].title}${state.permissionSource === "agent" ? " · set by the agent" : ""}`}
+        label={`${PERMISSION_LABELS[state.permissionMode].title}${state.permissionSource === "agent" ? " · set by the agent" : state.permissionSource === "project" ? " · the project's default" : ""}`}
         onRemove={actions.resetPermissionMode} />
     ),
     state.debugAllowed && state.debugOn && (

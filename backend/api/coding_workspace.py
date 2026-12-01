@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 import os
 import shutil
 from pathlib import Path
 from typing import Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from api.artifacts import create_artifact, get_artifact, require_auth, validate_image
 from security.auth import TokenPayload
@@ -18,6 +19,8 @@ from workspace import session_client
 from workspace.context import refuse_if_busy
 from workspace.execution import capabilities, run_project
 from workspace.store import MAX_FILES, MAX_PROTECTED, MAX_RULES, WorkspaceStore
+
+logger = logging.getLogger("mizan.workspaces")
 
 router = APIRouter(prefix="/api/workspaces", tags=["coding workspaces"])
 
@@ -79,9 +82,21 @@ class GitHubLink(BaseModel):
     via: Literal["token", "connector", "app"] | None = None
 
 
+class ProjectDefaults(BaseModel):
+    """What a chat turn on the project uses when its message names none (no agent: the
+    web app always sends the chat's own). A part left out is the agent's own again."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    model: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$")
+    effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
+    permission_mode: Literal["auto", "auto_edits", "ask", "plan"] | None = None
+
+
 class WorkspaceUpdate(BaseModel):
-    """A new name, goal, the project's protected paths (an empty list protects nothing)
-    and/or its rules (an empty list leaves every call to the permission mode)."""
+    """A new name, goal, the project's protected paths (an empty list protects nothing),
+    its rules (an empty list leaves every call to the permission mode), its defaults for a
+    chat turn and/or its cap per run in US dollars (null clears it)."""
 
     name: str | None = Field(default=None, min_length=1, max_length=100)
     # Niyyah: what the project is for; "" clears it (the chat's first request is the goal).
@@ -90,18 +105,39 @@ class WorkspaceUpdate(BaseModel):
     rules: list[ProjectRule] | None = Field(default=None, max_length=MAX_RULES)
     # The project's repository; null unlinks it (leaving it out changes nothing).
     github: GitHubLink | None = None
+    defaults: ProjectDefaults | None = None
+    run_usd: float | None = Field(default=None, ge=0.01, le=100)
+
+    def changed(self) -> list[str]:
+        """The fields this update changes: a null name, goal, list or rule set changes
+        nothing; github, defaults and run_usd change when sent, even as null."""
+        kept: list[str] = [
+            key
+            for key in ("name", "goal", "protected_paths", "rules")
+            if getattr(self, key) is not None
+        ]
+        sent: list[str] = [
+            key for key in ("github", "defaults", "run_usd") if key in self.model_fields_set
+        ]
+        return sorted(kept + sent)
 
     @model_validator(mode="after")
     def one_change(self) -> WorkspaceUpdate:
-        if (
-            self.name is None
-            and self.protected_paths is None
-            and self.goal is None
-            and self.rules is None
-            and "github" not in self.model_fields_set
-        ):
-            raise ValueError("Send a name, a goal, protected_paths, rules or github")
+        if not self.changed():
+            raise ValueError(
+                "Send a name, a goal, protected_paths, rules, github, defaults or run_usd"
+            )
         return self
+
+
+class RuleTest(BaseModel):
+    """Would this call be allowed, asked or denied by rule? ``rules`` tries rules before
+    they are saved; without them the project's saved rules answer."""
+
+    tool: str = Field(min_length=1, max_length=100)
+    command: str | None = Field(default=None, max_length=4000)
+    path: str | None = Field(default=None, max_length=500)
+    rules: list[ProjectRule] | None = Field(default=None, max_length=MAX_RULES)
 
 
 class ArtifactPublish(FilePath):
@@ -199,7 +235,80 @@ def update_workspace(
 
         linked = github.link(body.github.model_dump() if body.github else None)
         metadata = store.set_github(workspace_id, linked)
-    return {"goal": "", **metadata}
+    if "defaults" in body.model_fields_set or "run_usd" in body.model_fields_set:
+        settings: dict = {}
+        if "defaults" in body.model_fields_set:
+            settings["defaults"] = (
+                body.defaults.model_dump(exclude_none=True) if body.defaults else {}
+            )
+        if "run_usd" in body.model_fields_set:
+            settings["run_usd"] = body.run_usd
+        metadata = store.set_settings(workspace_id, **settings)
+    # Each change is a receipt in the person's Sakk chain: which fields, never their values.
+    from security import sakk
+
+    fields = body.changed()
+    sakk.record(
+        user.user_id,
+        "project_settings",
+        {"project": workspace_id, "fields": fields},
+        f"Changed {', '.join(fields)} of a project",
+    )
+    return {"goal": "", **WorkspaceStore._public(metadata)} if metadata else {"goal": ""}
+
+
+@router.post("/{workspace_id}/rules/test")
+def test_rule(
+    workspace_id: str, body: RuleTest, user: TokenPayload = Depends(require_auth)
+) -> dict:
+    """Would this call be allowed, asked or denied by rule (deny > ask > allow), or is it
+    left to the permission mode? The server's own ``rule_effect``, so the answer is the
+    one a run would get."""
+    from security.approvals import rule_effect
+
+    store = WorkspaceStore(user.user_id)
+    saved = store.rules(workspace_id)  # 404 when the project is not the caller's
+    rules = [rule.model_dump() for rule in body.rules] if body.rules is not None else saved
+    params: dict = {}
+    if body.command is not None:
+        params["command"] = body.command
+    if body.path is not None:
+        params["path"] = body.path
+    effect = rule_effect(rules, body.tool, params)
+    return {"effect": effect, "decides": "rule" if effect else "mode"}
+
+
+@router.get("/{workspace_id}/settings/history")
+def settings_history(workspace_id: str, user: TokenPayload = Depends(require_auth)) -> dict:
+    """The project's settings changes, newest first, from the person's own receipts:
+    which fields changed and when, never their values."""
+    from security import sakk
+
+    WorkspaceStore(user.user_id).project(workspace_id)  # 404 when not the caller's
+    changes: list[dict] = []
+    before: int | None = None
+    try:
+        chain = sakk.store()
+        # Only settings receipts, a page at a time: the person's other projects share them.
+        while len(changes) < 50:
+            page = chain.receipts(user.user_id, limit=500, before=before, kind="project_settings")
+            for receipt in page:
+                # A receipt carries its fields at the top level (sakk.append).
+                if receipt.get("project") != workspace_id:
+                    continue
+                named = receipt.get("fields")
+                changes.append(
+                    {
+                        "fields": list(named) if isinstance(named, list) else [],
+                        "at": receipt.get("at"),
+                    }
+                )
+            if len(page) < 500:
+                break
+            before = page[-1]["seq"]
+    except Exception:  # noqa: BLE001 - an unreadable chain shows no history, never an error
+        logger.warning("Project settings history unreadable for %s", workspace_id)
+    return {"changes": changes[:50]}
 
 
 @router.post("/{workspace_id}/github/import")

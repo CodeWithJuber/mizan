@@ -111,6 +111,28 @@ def run_spend() -> dict | None:
     return _RUN.get()
 
 
+# A coding project's cap per run (its settings), bound for one chat turn; the agent's
+# own per-run limit (``BaseAgent._run_limit_reached``) applies the tighter of the two.
+_PROJECT_CAP: ContextVar[float | None] = ContextVar("iqtisad_project_cap", default=None)
+
+
+@contextmanager
+def project_cap(usd: float | None) -> Iterator[None]:
+    """Bind a project's cap per run for the block (None: the project has none)."""
+    if usd is not None and not 0 < float(usd) <= 100:
+        raise ValueError("A project's cap per run is above $0 and at most $100")
+    token = _PROJECT_CAP.set(None if usd is None else float(usd))
+    try:
+        yield
+    finally:
+        _PROJECT_CAP.reset(token)
+
+
+def project_cap_usd() -> float | None:
+    """The bound project's cap per run, or None."""
+    return _PROJECT_CAP.get()
+
+
 def _count_run(usage: dict, cost: float) -> None:
     spend = _RUN.get()
     if spend is None:

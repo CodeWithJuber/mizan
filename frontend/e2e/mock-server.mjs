@@ -224,7 +224,7 @@ function checkpoint(project, kind, message) {
 }
 
 const publicCheckpoint = ({ files: _files, ...item }) => item;
-const publicProject = ({ files: _files, checkpoints: _checkpoints, ...item }) => item;
+const publicProject = ({ files: _files, checkpoints: _checkpoints, history: _history, ...item }) => item;
 
 function unified(path, before, after) {
   const lines = (text) => (text ? text.replace(/\n$/, "").split("\n") : []);
@@ -267,7 +267,24 @@ async function workspaces(req, res, url) {
   const path = url.searchParams.get("path") || "";
   if (!what) {
     if (method === "PATCH") {
-      project.name = String((await readBody(req)).name || project.name);
+      const body = await readBody(req);
+      const fields = [];
+      for (const key of ["name", "goal", "protected_paths", "rules"]) {
+        if (body[key] !== undefined && body[key] !== null) {
+          project[key] = body[key];
+          fields.push(key);
+        }
+      }
+      if ("defaults" in body) {
+        project.defaults = body.defaults || {};
+        fields.push("defaults");
+      }
+      if ("run_usd" in body) {
+        project.run_usd = body.run_usd ?? null;
+        fields.push("run_usd");
+      }
+      // One receipt a change: which fields, never their values (the server's Sakk chain).
+      (project.history ??= []).unshift({ fields: fields.sort(), at: new Date().toISOString() });
       return json(res, 200, publicProject(project));
     }
     if (method === "DELETE") {
@@ -275,6 +292,19 @@ async function workspaces(req, res, url) {
       return json(res, 200, { deleted: project.id });
     }
     return json(res, 200, publicProject(project));
+  }
+  if (what === "rules" && id === "test" && method === "POST") {
+    // The server's rule_effect, simplified: deny > ask > allow over matching rules.
+    const body = await readBody(req);
+    const subject = String(body.command ?? body.path ?? "");
+    const glob = (pattern) => new RegExp(`^${String(pattern).replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`);
+    const matching = (body.rules ?? project.rules ?? []).filter((rule) =>
+      glob(rule.tool).test(body.tool) && glob(rule.match ?? "*").test(subject));
+    const effect = ["deny", "ask", "allow"].find((kind) => matching.some((rule) => rule.effect === kind)) ?? null;
+    return json(res, 200, { effect, decides: effect ? "rule" : "mode" });
+  }
+  if (what === "settings" && id === "history") {
+    return json(res, 200, { changes: project.history ?? [] });
   }
   if (what === "tree") {
     return json(res, 200, { files: [...project.files.entries()].map(([p, text]) => ({ path: p, kind: "file", size: text.length })), truncated: false });
@@ -505,10 +535,15 @@ function counted(server) {
     },
   };
 }
+/** The server's slug (backend/connectors/naming.py): tools and rules are named from it. */
+function connectorSlug(name) {
+  const value = String(name || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  return (value || "server").slice(0, 16).replace(/^_+|_+$/g, "") || "server";
+}
 function addConnector(config) {
   const id = randomUUID().replaceAll("-", "");
   const server = {
-    id, slug: String(config.name || "server").toLowerCase().replace(/[^a-z0-9]+/g, "-"), transport: "http", url: "",
+    id, slug: connectorSlug(config.name), transport: "http", url: "",
     command: "", args: [], runtime: "", enabled: true, status: "disconnected", last_error: null, source: "",
     header_names: [], env_names: [], auth: { type: "none", signed_in: false, expires_at: null, client_id: null, scopes: [] },
     timeouts: { connect_s: null, call_s: null }, instructions: null, tools: [], ...config,

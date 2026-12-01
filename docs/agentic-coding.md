@@ -487,6 +487,21 @@ Opening a project (`/code/<id>`) shows it beside its chat:
   - the project's ForgeKit verification: **Verified · N passed** only for a passing
     check of the files as they are now, else **Changed since verified**, **Verify
     failed** or **Not verified yet** (read-only; the agent runs `workspace_verify`).
+  - The project's defaults stand in for the agent's own, and its cost cap per run is shown
+    as **Cap $… a run**.
+- **Project settings** (the gear in the header, `/code/<id>/settings`) set:
+  - the name and goal;
+  - the defaults a message on the project runs with (model, effort, permission mode). The
+    project's mode applies unless the chat chose one;
+  - the cost cap per run;
+  - the rules, with a box that tries a command or path against them before they are saved;
+  - the protected paths;
+  - which connectors runs on the project may use;
+  - the project's instructions file (AGENTS.md, CLAUDE.md or GEMINI.md), with a meter
+    against the 8 KB that reaches the agent.
+
+  The page also lists each change from your receipts. See
+  [coding-workspaces.md#settings](coding-workspaces.md#settings) for the API.
 
   A message sends the chosen effort as `effort` (`low` to `max`); the run uses it
   instead of the agent's own (`providers.requested_effort`, read first by

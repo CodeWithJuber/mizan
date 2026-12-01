@@ -234,9 +234,14 @@ class Sakk:
 
     # ── reading ──────────────────────────────────────────────────────────
 
-    def receipts(self, owner: str, limit: int = 50, before: int | None = None) -> list[dict]:
+    def receipts(
+        self, owner: str, limit: int = 50, before: int | None = None, kind: str | None = None
+    ) -> list[dict]:
         query = "SELECT * FROM receipts WHERE owner = ?"
         params: list[Any] = [owner]
+        if kind:
+            query += " AND kind = ?"
+            params.append(kind)
         if before:
             query += " AND seq < ?"
             params.append(before)

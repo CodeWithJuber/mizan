@@ -22,7 +22,7 @@ import { AGENT_EFFORTS } from "../../utils/agentSettings";
 import type { AgentEffort, MessageUsageMeta } from "../../types";
 import { config } from "../../config";
 import { authFetch } from "../../utils/authFetch";
-import { workspaceApi } from "./projects";
+import { type Project, workspaceApi } from "./projects";
 import { budgetLabel, chatCost, contextLabel, costLabel, verifiedLabel, type Tone, type Verification } from "./statusLabels";
 
 const TONES: Record<Tone, string> = {
@@ -44,7 +44,7 @@ async function spending(): Promise<{ remaining_usd?: { day?: number | null } }> 
   return response.json();
 }
 
-export function StatusBar({ projectId }: { projectId: string }) {
+export function StatusBar({ projectId, project }: { projectId: string; project?: Project }) {
   const state = useChatState();
   const actions = useChatActions();
   const agent = useSelectedAgent();
@@ -62,8 +62,10 @@ export function StatusBar({ projectId }: { projectId: string }) {
   });
   const verified = verifiedLabel(verification.data?.verification ?? null);
   const left = budgetLabel(budget.data);
-  const model = state.chatModelOverride || agent?.model || "Agent's model";
-  const agentEffort = agent?.settings?.effort ?? null;
+  // The next message's values: the chat's choice, else the project's default, else the agent's.
+  const defaults = project?.defaults ?? {};
+  const model = state.chatModelOverride || defaults.model || agent?.model || "Agent's model";
+  const agentEffort = defaults.effort ?? agent?.settings?.effort ?? null;
   const effort = state.chatEffort || agentEffort;
   const mode = state.permissionMode;
 
@@ -158,7 +160,10 @@ export function StatusBar({ projectId }: { projectId: string }) {
 
       <span className="inline-flex h-7 items-center gap-1 px-2 text-xs text-muted-foreground" title="What this chat's answers cost, and today's money left">
         <Wallet className="size-3.5 shrink-0" aria-hidden />
-        <span>{cost}{left ? ` · ${left}` : ""}</span>
+        <span>
+          {cost}{left ? ` · ${left}` : ""}
+          {project?.run_usd ? ` · Cap $${project.run_usd.toFixed(2)} a run` : ""}
+        </span>
       </span>
 
       <span className={cn("inline-flex h-7 items-center gap-1 px-2 text-xs", TONES[verified.tone])} title="ForgeKit verify of the project's current files">

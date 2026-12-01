@@ -186,6 +186,15 @@ def protected_match(path: str, patterns: Iterable[str]) -> str | None:
 
 MAX_RULES = 100
 
+# A project's defaults for a chat turn on it (docs/coding-workspaces.md, Settings): what
+# each may hold. No default agent: the web app always sends the chat's own.
+DEFAULT_KEYS = {
+    "model": re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}"),
+    "effort": re.compile(r"low|medium|high|xhigh|max"),
+    "permission_mode": re.compile(r"auto|auto_edits|ask|plan"),
+}
+_KEEP = object()  # set_settings: leave this part as it is
+
 
 def project_rules(rules: Any) -> builtins.list[dict]:
     """A project's rules as given, checked: allow / ask / deny, a tool name pattern
@@ -492,11 +501,63 @@ class WorkspaceStore:
         kept = metadata.get("protected_paths")
         patterns = kept if isinstance(kept, builtins.list) else builtins.list(DEFAULT_PROTECTED)
         rules = metadata.get("rules")
+        defaults = metadata.get("defaults")
+        run_usd = metadata.get("run_usd")
         return {
             **metadata,
             "protected_paths": patterns,
             "rules": rules if isinstance(rules, builtins.list) else [],
+            "defaults": dict(defaults) if isinstance(defaults, dict) else {},
+            "run_usd": float(run_usd)
+            if isinstance(run_usd, (int, float)) and run_usd > 0
+            else None,
         }
+
+    def settings(self, workspace_id: str) -> dict:
+        """What a chat turn on the project uses: its defaults (model, effort, permission
+        mode) and its cap per run in US dollars (None: no cap)."""
+        with _LOCK:
+            public = self._public(self._metadata(self.project(workspace_id)))
+        return {"defaults": public["defaults"], "run_usd": public["run_usd"]}
+
+    def set_settings(
+        self, workspace_id: str, *, defaults: Any = _KEEP, run_usd: Any = _KEEP
+    ) -> dict:
+        """Set the project's defaults (a part left out is the agent's own again) and/or
+        its cap per run (None clears it), checked here as the route does."""
+        clean: dict | None = None
+        if defaults is not _KEEP:
+            if not isinstance(defaults, dict) or set(defaults) - set(DEFAULT_KEYS):
+                raise HTTPException(
+                    422, "A project's defaults are model, effort and permission_mode"
+                )
+            clean = {}
+            for key, value in defaults.items():
+                if value is None:
+                    continue
+                if not isinstance(value, str) or not DEFAULT_KEYS[key].fullmatch(value):
+                    raise HTTPException(422, f"A project's default {key} is not valid")
+                clean[key] = value
+        if run_usd is not _KEEP and run_usd is not None:
+            if (
+                isinstance(run_usd, bool)
+                or not isinstance(run_usd, (int, float))
+                or not 0.01 <= run_usd <= 100
+            ):
+                raise HTTPException(422, "A project's cap per run is $0.01 to $100")
+        with _LOCK:
+            project = self.project(workspace_id)
+            metadata = self._metadata(project)
+            if clean is not None:
+                metadata["defaults"] = clean
+            if run_usd is not _KEEP:
+                if run_usd is None:
+                    metadata.pop("run_usd", None)
+                else:
+                    metadata["run_usd"] = round(float(run_usd), 4)
+            metadata["updated_at"] = now()
+            self._atomic_json(project / "metadata.json", metadata)
+            return self._public(metadata)
 
     def set_goal(self, workspace_id: str, goal: str) -> dict:
         """The project's stated goal (Niyyah); "" clears it, and the project chat's

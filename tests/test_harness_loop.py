@@ -227,7 +227,7 @@ async def test_a_run_at_its_token_cap_reports_and_stops(monkeypatch):
     answer = "".join(chunks)
     assert "Listed a.txt; the cap stopped me." in answer
     assert "per-run token or cost limit" in answer
-    assert agent._run_budget == {"limit": "tokens", "max": 5_000, "used": 6_000}
+    assert agent._run_budget == {"limit": "tokens", "max": 5_000, "used": 6_000, "source": "agent"}
     assert agent.ai_client.tools[-1] == []  # the report turn calls no tool
     assert "cost limit" in str(agent.ai_client.seen[-1][-1]["content"])
 
@@ -238,9 +238,38 @@ def test_the_usd_cap_and_no_cap(monkeypatch):
     monkeypatch.setattr(iqtisad, "run_spend", lambda: spend)
     assert agent._run_limit_reached() is None  # no cap set
     agent.config["max_run_usd"] = 0.25
-    assert agent._run_limit_reached() == {"limit": "usd", "max": 0.25, "used": 0.5}
+    assert agent._run_limit_reached() == {
+        "limit": "usd",
+        "max": 0.25,
+        "used": 0.5,
+        "source": "agent",
+    }
     agent.config["max_run_usd"] = 1.0
     assert agent._run_limit_reached() is None
+
+
+async def test_a_projects_cap_stops_a_run_with_its_own_notice(monkeypatch):
+    """Coding workspace FR-006: the chat's project caps the run; the run reports and stops,
+    and says the project's cap stopped it (where to raise it), not the agent's."""
+    agent = agent_with([call(1), text("Wrote the page; the project's cap stopped me.")])
+    spend = {"tokens": 0, "usd": 0.0, "calls": 0}
+    monkeypatch.setattr(iqtisad, "run_spend", lambda: spend)
+
+    async def costly(name, params):
+        spend["usd"] += 0.30  # the first step cost more than the project allows
+        return {"stdout": "ok\n", "exit_code": 0}
+
+    agent._execute_tool_safe = costly
+    schemas = [{"name": "bash", "description": "d", "input_schema": {"type": "object"}}]
+    with iqtisad.project_cap(0.25):
+        chunks = [
+            c async for c in agent._agentic_loop("sys", [{"role": "user", "content": "x"}], schemas)
+        ]
+    answer = "".join(chunks)
+    assert "Wrote the page; the project's cap stopped me." in answer
+    assert "this project's cost cap per run" in answer and "project's settings" in answer
+    assert agent._run_budget == {"limit": "usd", "max": 0.25, "used": 0.3, "source": "project"}
+    assert agent.ai_client.tools[-1] == []  # the report turn calls no tool
 
 
 def test_the_caps_are_agent_settings_off_by_default():

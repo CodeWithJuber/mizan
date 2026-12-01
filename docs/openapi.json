@@ -21375,6 +21375,188 @@
     ]
    }
   },
+  "/api/workspaces/{workspace_id}/rules/test": {
+   "post": {
+    "tags": [
+     "coding workspaces"
+    ],
+    "summary": "Test Rule",
+    "description": "Would this call be allowed, asked or denied by rule (deny > ask > allow), or is it\nleft to the permission mode? The server's own ``rule_effect``, so the answer is the\none a run would get.",
+    "operationId": "test_rule_api_workspaces__workspace_id__rules_test_post",
+    "parameters": [
+     {
+      "name": "workspace_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Workspace Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RuleTest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Test Rule Api Workspaces  Workspace Id  Rules Test Post"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/workspaces/{workspace_id}/settings/history": {
+   "get": {
+    "tags": [
+     "coding workspaces"
+    ],
+    "summary": "Settings History",
+    "description": "The project's settings changes, newest first, from the person's own receipts:\nwhich fields changed and when, never their values.",
+    "operationId": "settings_history_api_workspaces__workspace_id__settings_history_get",
+    "parameters": [
+     {
+      "name": "workspace_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Workspace Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "additionalProperties": true,
+         "title": "Response Settings History Api Workspaces  Workspace Id  Settings History Get"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/workspaces/{workspace_id}/github/import": {
    "post": {
     "tags": [
@@ -30589,6 +30771,61 @@
     ],
     "title": "PlanRequest"
    },
+   "ProjectDefaults": {
+    "properties": {
+     "model": {
+      "anyOf": [
+       {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Model"
+     },
+     "effort": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "low",
+         "medium",
+         "high",
+         "xhigh",
+         "max"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Effort"
+     },
+     "permission_mode": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "auto",
+         "auto_edits",
+         "ask",
+         "plan"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Permission Mode"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "title": "ProjectDefaults",
+    "description": "What a chat turn on the project uses when its message names none (no agent: the\nweb app always sends the chat's own). A part left out is the agent's own again."
+   },
    "ProjectRule": {
     "properties": {
      "effect": {
@@ -31226,6 +31463,61 @@
      "sources"
     ],
     "title": "RuleInfo"
+   },
+   "RuleTest": {
+    "properties": {
+     "tool": {
+      "type": "string",
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Tool"
+     },
+     "command": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 4000
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Command"
+     },
+     "path": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 500
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Path"
+     },
+     "rules": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/ProjectRule"
+        },
+        "type": "array",
+        "maxItems": 100
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Rules"
+     }
+    },
+    "type": "object",
+    "required": [
+     "tool"
+    ],
+    "title": "RuleTest",
+    "description": "Would this call be allowed, asked or denied by rule? ``rules`` tries rules before\nthey are saved; without them the project's saved rules answer."
    },
    "RulesResponse": {
     "properties": {
@@ -33523,11 +33815,34 @@
         "type": "null"
        }
       ]
+     },
+     "defaults": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ProjectDefaults"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "run_usd": {
+      "anyOf": [
+       {
+        "type": "number",
+        "maximum": 100.0,
+        "minimum": 0.01
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Run Usd"
      }
     },
     "type": "object",
     "title": "WorkspaceUpdate",
-    "description": "A new name, goal, the project's protected paths (an empty list protects nothing)\nand/or its rules (an empty list leaves every call to the permission mode)."
+    "description": "A new name, goal, the project's protected paths (an empty list protects nothing),\nits rules (an empty list leaves every call to the permission mode), its defaults for a\nchat turn and/or its cap per run in US dollars (null clears it)."
    },
    "YaqinTagRequest": {
     "properties": {

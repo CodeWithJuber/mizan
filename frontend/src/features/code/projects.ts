@@ -14,6 +14,39 @@ export interface Project {
   goal?: string;
   /** The GitHub repository its pull requests go to (GitHubDialog). */
   github?: { repo: string; base: string; via?: "token" | "connector" | "app" };
+  /** Allow / ask / deny a tool for matching commands or paths (deny holds in every mode). */
+  rules?: ProjectRule[];
+  /** Files a change to asks the person in every mode. */
+  protected_paths?: string[];
+  /** What a chat turn on the project uses when its message names none. */
+  defaults?: ProjectDefaults;
+  /** The project's cap per run, in US dollars (null: none). */
+  run_usd?: number | null;
+}
+
+export interface ProjectRule {
+  effect: "allow" | "ask" | "deny";
+  tool: string;
+  match?: string;
+}
+
+export interface ProjectDefaults {
+  model?: string;
+  effort?: "low" | "medium" | "high" | "xhigh" | "max";
+  permission_mode?: "auto" | "auto_edits" | "ask" | "plan";
+}
+
+/** Save part of a project's settings (each section on its own); the list refreshes. */
+export function useUpdateProject(projectId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: Record<string, unknown>) =>
+      workspaceApi<Project>(`/${encodeURIComponent(projectId)}`, jsonBody("PATCH", body)),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: PROJECTS_KEY });
+      void queryClient.invalidateQueries({ queryKey: ["code", "settings-history", projectId] });
+    },
+  });
 }
 
 export interface Capabilities {
