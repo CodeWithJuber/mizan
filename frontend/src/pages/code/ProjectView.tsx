@@ -192,14 +192,13 @@ export default function ProjectView({ projectId }: { projectId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [newParam, readyChat, chatKey]);
 
-  // The project's default permission mode applies unless this chat chose one.
-  const projectMode = project?.defaults?.permission_mode;
+  // The project's default permission mode applies to its chats until one picks its own;
+  // it is never saved as the browser's choice, and leaving the project drops it.
+  const projectMode = project?.defaults?.permission_mode ?? null;
   useEffect(() => {
-    if (projectMode && state.permissionSource !== "chat" && state.permissionMode !== projectMode) {
-      actions.setPermissionMode(projectMode);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectMode, state.sessionId]);
+    actions.setProjectPermissionMode(projectMode);
+    return () => actions.setProjectPermissionMode(null);
+  }, [actions, projectMode]);
 
   // A reply that finished may have changed files: the project reloads them.
   const [filesRevision, setFilesRevision] = useState(0);

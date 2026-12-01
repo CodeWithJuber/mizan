@@ -151,7 +151,7 @@ export interface ChatState {
   permissionMode: PermissionMode;
   /** The mode a chat starts in when no one chose: the server's default for the person, else "auto". */
   defaultPermissionMode: PermissionMode;
-  /** Where `permissionMode` came from: picked in this chat, the agent's settings, this browser, the server. */
+  /** Where `permissionMode` came from: picked in this chat, the project's default, the agent's settings, this browser, the server. */
   permissionSource: PermissionSource;
   chatModelOverride: string;
   /** The effort the next message's run uses instead of the agent's own ("" keeps the agent's). */
@@ -220,6 +220,8 @@ export interface ChatActions {
   setPermissionMode: (mode: PermissionMode, options?: { remember?: boolean }) => void;
   /** Back to the default mode in this chat, and forget the browser's saved choice. */
   resetPermissionMode: () => void;
+  /** The open project's default mode (null when none): it applies until this chat picks one, and is never saved. */
+  setProjectPermissionMode: (mode: PermissionMode | null) => void;
   setChatModelOverride: (model: string) => void;
   setChatEffort: (effort: AgentEffort | "") => void;
   setAttachedFiles: (files: File[] | ((previous: File[]) => File[])) => void;
@@ -276,6 +278,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   // The mode picked in each chat this visit; the browser's last pick (a per-viewer convenience).
   const [chosenModes, setChosenModes] = useState<Record<string, PermissionMode>>({});
   const [savedMode, setSavedMode] = useState<PermissionMode | null>(() => savedPermissionMode());
+  const [projectMode, setProjectPermissionMode] = useState<PermissionMode | null>(null);
   const applyActivity = useCallback((event: Record<string, unknown>) => {
     const next = reduceActivity(activityRef.current, event);
     if (next !== activityRef.current) {
@@ -352,7 +355,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const serverMode = serverPermissionDefault(me, providerStatus);
   const defaultPermissionMode = baselinePermissionMode(serverMode);
   const { mode: permissionMode, source: permissionSource } = chatPermissionMode({
-    chosen: chosenModes[sessionId], agent: agentPermissionMode(selectedAgent), saved: savedMode, serverDefault: serverMode,
+    chosen: chosenModes[sessionId], project: projectMode, agent: agentPermissionMode(selectedAgent), saved: savedMode,
+    serverDefault: serverMode,
   });
   const setPermissionMode = (mode: PermissionMode, options?: { remember?: boolean }) => {
     if (options?.remember !== false) {
@@ -1670,6 +1674,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     setDeepResearchConfirmed,
     setPermissionMode: (mode, options) => latest.current.setPermissionMode(mode, options),
     resetPermissionMode: () => latest.current.resetPermissionMode(),
+    setProjectPermissionMode,
     setChatModelOverride,
     setChatEffort,
     setAttachedFiles,

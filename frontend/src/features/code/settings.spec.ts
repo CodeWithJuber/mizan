@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectorsOff, instructionsMeter, pathLines, withConnectorsOff } from "./settings";
+import { connectorsOff, instructionsMeter, ownRules, pathLines, withConnectorsOff, withOwnRules } from "./settings";
 
 describe("instructionsMeter", () => {
   it("counts bytes, not characters, against the 8 KB that reaches the agent", () => {
@@ -31,6 +31,29 @@ describe("connectors off as project rules", () => {
     ]);
     expect(connectorsOff(off)).toEqual(["gmail"]);
     expect(withConnectorsOff(rules, [])).toHaveLength(2);
+  });
+});
+
+describe("rules and connector switches saved apart", () => {
+  const saved = [
+    { effect: "deny" as const, tool: "workspace_run", match: "git push*" },
+    { effect: "deny" as const, tool: "mcp__github__*", match: "*" },
+  ];
+  it("shows the Rules section every rule but the connector switches", () => {
+    expect(ownRules(saved)).toEqual([{ effect: "deny", tool: "workspace_run", match: "git push*" }]);
+  });
+  it("keeps a connector switched off when the rules are saved after it", () => {
+    // The Rules section loaded before Connectors switched "my_server" off and saved.
+    const own = [...ownRules(saved), { effect: "ask" as const, tool: "workspace_write", match: "*.lock" }];
+    const afterConnectors = withConnectorsOff(saved, ["github", "my_server"]);
+    const afterRules = withOwnRules(afterConnectors, own);
+    expect(connectorsOff(afterRules)).toEqual(["github", "my_server"]);
+    expect(ownRules(afterRules)).toEqual(own);
+  });
+  it("keeps the edited rules when connectors are saved after them", () => {
+    const afterRules = withOwnRules(saved, []);
+    expect(withConnectorsOff(afterRules, [])).toEqual([]);
+    expect(connectorsOff(withConnectorsOff(afterRules, ["linear"]))).toEqual(["linear"]);
   });
 });
 

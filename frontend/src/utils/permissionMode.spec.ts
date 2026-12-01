@@ -79,4 +79,11 @@ describe("permission mode defaulting", () => {
     expect(chatPermissionMode({ saved: "plan", serverDefault: "ask" })).toEqual({ mode: "plan", source: "saved" });
     expect(chatPermissionMode({ serverDefault: "ask" })).toEqual({ mode: "ask", source: "server" });
   });
+
+  it("takes a project's default before the agent's and the browser's, never over the chat's own pick", () => {
+    // The server's order for a run on a project: the message's mode, the project's, the agent's.
+    expect(chatPermissionMode({ project: "ask", agent: "auto", saved: "plan" })).toEqual({ mode: "ask", source: "project" });
+    expect(chatPermissionMode({ chosen: "auto", project: "ask" })).toEqual({ mode: "auto", source: "chat" });
+    expect(chatPermissionMode({ project: null, saved: "plan" })).toEqual({ mode: "plan", source: "saved" });
+  });
 });

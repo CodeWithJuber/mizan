@@ -535,10 +535,15 @@ function counted(server) {
     },
   };
 }
+/** The server's slug (backend/connectors/naming.py): tools and rules are named from it. */
+function connectorSlug(name) {
+  const value = String(name || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  return (value || "server").slice(0, 16).replace(/^_+|_+$/g, "") || "server";
+}
 function addConnector(config) {
   const id = randomUUID().replaceAll("-", "");
   const server = {
-    id, slug: String(config.name || "server").toLowerCase().replace(/[^a-z0-9]+/g, "-"), transport: "http", url: "",
+    id, slug: connectorSlug(config.name), transport: "http", url: "",
     command: "", args: [], runtime: "", enabled: true, status: "disconnected", last_error: null, source: "",
     header_names: [], env_names: [], auth: { type: "none", signed_in: false, expires_at: null, client_id: null, scopes: [] },
     timeouts: { connect_s: null, call_s: null }, instructions: null, tools: [], ...config,

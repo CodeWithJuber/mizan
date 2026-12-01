@@ -66,12 +66,12 @@ for each requirement is in `research.md`; the pain it answers is named after it.
   - **Protected paths.**
   - **Instructions:** edit the project's AGENTS.md, with a size meter against the 8 KB that reaches the agent.
   - **Budget:** a cap per run, in US dollars.
-  - **Connectors:** on or off for this project, kept as project deny rules on `mcp__<name>__*`. Skills per project are deferred.
+  - **Connectors:** on or off for this project, kept as project deny rules on `mcp__<slug>__*` (the slug its tools are named from). Skills per project are deferred.
   - **Network:** a note that the sandbox's allowed hosts are set by the server's administrator (global; no per-project list exists).
   - **History:** each change's receipt (FR-007).
 
   Measured by API tests for each new field (validation, owner only, 404 for another person's project) and Playwright for each section on desktop and phone.
-- **FR-006**: A project's defaults apply to every run on it unless the message names its own: the server fills in the model, effort and mode a request leaves out, and the web app sends the project's mode when none was picked in the chat. The per-run cap joins the agent's own per-run cost limit (`max_run_usd`, `_run_limit_reached`), the tighter one applying: once the run's spend reaches it, the run gets one short wrap-up turn that reports what was done, then stops, and the answer says the project's cap stopped it. There is no cap unless one is set. Measured by run tests: the defaults reach the provider call, and the cap stops a run before its next model call.
+- **FR-006**: A project's defaults apply to every run on it unless the message names its own: the server fills in the model, effort and mode a request leaves out, and the web app sends the project's mode when none was picked in the chat (never kept as the browser's choice for other chats). The per-run cap joins the agent's own per-run cost limit (`max_run_usd`, `_run_limit_reached`), the tighter one applying: once the run's spend reaches it, the run gets one short wrap-up turn that reports what was done, then stops, and the answer says the project's cap stopped it. There is no cap unless one is set. Measured by run tests: the defaults reach the provider call, and the cap stops a run before its next model call.
 - **FR-007**: Every change to a project's settings is a Sakk receipt (`project_settings`, with the changed field names and no values), listed on the settings page with its time. Pain: changed defaults. Measured by an API test that a PATCH writes one receipt per change and the list shows it.
 
 ### Phase 3. "Done" you can trust, and context you can see
@@ -141,7 +141,7 @@ for each requirement is in `research.md`; the pain it answers is named after it.
 
 - 2026-12-01: Q: Which defaults can a project hold? → A: Model, effort and permission mode. A default agent is left out: the web app always sends the chat's chosen agent, so a project agent would never apply (a later phase can add it with a per-chat agent picker). A request's own value always wins.
 - 2026-12-01: Q: How is the per-run cap enforced? → A: By the agent's existing per-run cost limit (`_run_limit_reached`), with the tighter of the agent's and the project's cap applying: one short wrap-up turn reports progress, then the run stops. No second mechanism.
-- 2026-12-01: Q: Connectors and skills per project? → A: Connectors as project deny rules on `mcp__<name>__*` (the existing rule engine). Skills are deferred: no per-project skill hook exists.
+- 2026-12-01: Q: Connectors and skills per project? → A: Connectors as project deny rules on `mcp__<slug>__*` (the existing rule engine). Skills are deferred: no per-project skill hook exists.
 - 2026-12-01: Q: The network allowlist? → A: Deferred. It is global (`MIZAN_SANDBOX_EGRESS_ALLOW` on the runner), not per project, and no API exposes it; the page says so.
 
 - 2026-12-01: Q: Phases and order? → A: All five, in order, each its own PR (the owner).

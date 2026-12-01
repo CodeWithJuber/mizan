@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 import os
 import shutil
 from pathlib import Path
@@ -18,6 +19,8 @@ from workspace import session_client
 from workspace.context import refuse_if_busy
 from workspace.execution import capabilities, run_project
 from workspace.store import MAX_FILES, MAX_PROTECTED, MAX_RULES, WorkspaceStore
+
+logger = logging.getLogger("mizan.workspaces")
 
 router = APIRouter(prefix="/api/workspaces", tags=["coding workspaces"])
 
@@ -282,22 +285,30 @@ def settings_history(workspace_id: str, user: TokenPayload = Depends(require_aut
     from security import sakk
 
     WorkspaceStore(user.user_id).project(workspace_id)  # 404 when not the caller's
+    changes: list[dict] = []
+    before: int | None = None
     try:
-        receipts = sakk.store().receipts(user.user_id, limit=500)
+        chain = sakk.store()
+        # Only settings receipts, a page at a time: the person's other projects share them.
+        while len(changes) < 50:
+            page = chain.receipts(user.user_id, limit=500, before=before, kind="project_settings")
+            for receipt in page:
+                # A receipt carries its fields at the top level (sakk.append).
+                if receipt.get("project") != workspace_id:
+                    continue
+                named = receipt.get("fields")
+                changes.append(
+                    {
+                        "fields": list(named) if isinstance(named, list) else [],
+                        "at": receipt.get("at"),
+                    }
+                )
+            if len(page) < 500:
+                break
+            before = page[-1]["seq"]
     except Exception:  # noqa: BLE001 - an unreadable chain shows no history, never an error
-        receipts = []
-    changes = []
-    for receipt in receipts:
-        # A receipt carries its fields at the top level (sakk.append).
-        if receipt.get("kind") != "project_settings" or receipt.get("project") != workspace_id:
-            continue
-        named = receipt.get("fields")
-        changes.append(
-            {"fields": list(named) if isinstance(named, list) else [], "at": receipt.get("at")}
-        )
-        if len(changes) >= 50:
-            break
-    return {"changes": changes}
+        logger.warning("Project settings history unreadable for %s", workspace_id)
+    return {"changes": changes[:50]}
 
 
 @router.post("/{workspace_id}/github/import")

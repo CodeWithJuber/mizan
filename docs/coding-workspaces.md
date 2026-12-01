@@ -24,7 +24,7 @@ page `/code/<id>/settings` edits section by section:
   per-run cost limit (`max_run_usd`), and the tighter one applies. Once a run's spend reaches it,
   the run gets one short wrap-up turn that reports what it did, then stops, and the answer says
   the project's cap stopped it.
-- **Connectors switched off:** kept as deny rules on `mcp__<name>__*`, in the project's rules.
+- **Connectors switched off:** kept as deny rules on `mcp__<slug>__*` (the connector's slug, which its tools are named from), in the project's rules. The Rules section edits every other rule and the Connectors section only these, so saving one never undoes the other.
 
 `POST /api/workspaces/{id}/rules/test` (`{tool, command | path, rules?}`) answers what the
 server's `rule_effect` would decide: `allow`, `ask`, `deny`, or `null` when the permission mode

@@ -48,6 +48,9 @@ test("defaults and a cap per run are saved and shown where the next message runs
   await expect(bar.getByRole("button", { name: /^Effort: Low/ })).toBeVisible();
   await expect(bar.getByRole("button", { name: /^Permission mode: Ask first/ })).toBeVisible();
   await expect(bar).toContainText("Cap $0.50 a run");
+
+  // The project's mode is not kept as the browser's choice for other chats.
+  expect(await page.evaluate(() => localStorage.getItem("mizan_permission_mode"))).toBeNull();
 });
 
 test("a rule is tried before it is saved, and each change is in the history", async ({ page }) => {
@@ -69,6 +72,33 @@ test("a rule is tried before it is saved, and each change is in the history", as
 
   const history = page.getByRole("list", { name: "Settings changes" });
   await expect(history.getByRole("listitem").first()).toContainText("rules");
+});
+
+test("a connector switched off stays off when the rules are saved after it", async ({ page }) => {
+  await signIn(page);
+  await page.request.post("/api/e2e/connectors/reset", { headers: { Authorization: "Bearer e2e-token" } });
+  await openSettings(page);
+  // "GitHub" is named "github" in its tools: the switch's deny rule must use that.
+  const connectors = page.getByRole("region", { name: "Connectors" });
+  await connectors.getByRole("switch", { name: "GitHub" }).click();
+  await connectors.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Connectors saved")).toBeVisible();
+
+  const rules = page.getByRole("region", { name: "Rules" });
+  await expect(rules.getByText("No rules: the permission mode decides every call.")).toBeVisible();
+  await rules.getByLabel("Tool to try").fill("mcp__github__create_issue");
+  await rules.getByRole("button", { name: "Try" }).click();
+  await expect(rules.getByText("Denied by a rule")).toBeVisible();
+
+  await rules.getByRole("button", { name: "Add a rule" }).click();
+  await rules.getByLabel("Rule 1 match").fill("npm publish*");
+  await rules.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Rules saved")).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByRole("region", { name: "Connectors" }).getByRole("switch", { name: "GitHub" })).not.toBeChecked();
+  await expect(page.getByRole("region", { name: "Rules" }).getByLabel("Rule 1 match")).toHaveValue("npm publish*");
+  await expect(page.getByRole("region", { name: "Rules" }).getByLabel("Rule 2 match")).toHaveCount(0);
 });
 
 test("the instructions file is written with its size against what reaches the agent", async ({ page }) => {

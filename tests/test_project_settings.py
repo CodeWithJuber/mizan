@@ -140,6 +140,44 @@ def test_each_change_is_a_receipt_naming_its_fields_not_their_values(client):
     assert "secret-model-name" not in text and "2.5" not in text and "prayer" not in text
 
 
+def test_history_is_found_under_many_newer_receipts_of_other_kinds(client):
+    """A person's chain holds every tool call too: the history reads past them."""
+    from security import sakk
+
+    http, workspace, _ = client
+    base = f"/api/workspaces/{workspace}"
+    http.patch(base, json={"run_usd": 1})
+    chain = sakk.store()
+    for number in range(600):
+        chain.append(USER.user_id, "tool", {"tool": "workspace_read", "n": number})
+    changes = http.get(f"{base}/settings/history").json()["changes"]
+    assert [change["fields"] for change in changes] == [["run_usd"]]
+
+
+def test_an_unreadable_chain_shows_no_history_not_an_error(client, monkeypatch):
+    from security import sakk
+
+    http, workspace, _ = client
+
+    def broken():
+        raise OSError("read-only data directory")
+
+    monkeypatch.setattr(sakk, "store", broken)
+    history = http.get(f"/api/workspaces/{workspace}/settings/history")
+    assert history.status_code == 200, history.text
+    assert history.json() == {"changes": []}
+
+
+def test_a_null_name_changes_nothing_and_is_not_named_in_the_receipt(client):
+    http, workspace, _ = client
+    base = f"/api/workspaces/{workspace}"
+    assert http.patch(base, json={"name": None}).status_code == 422
+    assert http.patch(base, json={"name": None, "run_usd": 1}).status_code == 200
+    assert http.get(base.rsplit("/", 1)[0]).json()["workspaces"][0]["name"] == "App"
+    changes = http.get(f"{base}/settings/history").json()["changes"]
+    assert [change["fields"] for change in changes] == [["run_usd"]]
+
+
 def test_the_store_reads_a_projects_settings_for_a_chat_turn(client):
     _, workspace, _ = client
     store = WorkspaceStore(USER.user_id)

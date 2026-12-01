@@ -21,7 +21,7 @@ import {
   jsonBody, type Project, type ProjectDefaults, type ProjectRule, useProjects, useUpdateProject, workspaceApi,
   WorkspaceError,
 } from "../../features/code/projects";
-import { connectorsOff, instructionsMeter, pathLines, withConnectorsOff } from "../../features/code/settings";
+import { connectorsOff, instructionsMeter, ownRules, pathLines, withConnectorsOff, withOwnRules } from "../../features/code/settings";
 import { PERMISSION_MODES } from "../../utils/agentActivity";
 import { AGENT_EFFORTS } from "../../utils/agentSettings";
 
@@ -145,7 +145,8 @@ const WORDS: Record<string, string> = {
 
 function Rules({ project }: { project: Project }) {
   const { save, saving } = useSave(project.id);
-  const [rules, setRules] = useState<ProjectRule[]>(project.rules ?? []);
+  // The connector switches are the Connectors section's; these are the rest.
+  const [rules, setRules] = useState<ProjectRule[]>(() => ownRules(project.rules ?? []));
   const [tool, setTool] = useState("workspace_run");
   const [subject, setSubject] = useState("");
   const [answer, setAnswer] = useState("");
@@ -156,7 +157,7 @@ function Rules({ project }: { project: Project }) {
     try {
       const result = await workspaceApi<{ effect: string | null }>(
         `/${encodeURIComponent(project.id)}/rules/test`,
-        jsonBody("POST", { tool, rules, ...(file ? { path: subject } : { command: subject }) }),
+        jsonBody("POST", { tool, rules: withOwnRules(project.rules ?? [], rules), ...(file ? { path: subject } : { command: subject }) }),
       );
       setAnswer(result.effect ? WORDS[result.effect] : "No rule matches: the permission mode decides");
     } catch (problem) {
@@ -190,12 +191,12 @@ function Rules({ project }: { project: Project }) {
           <Plus /> Add a rule
         </Button>
         <Button variant="outline" size="sm" disabled={saving || rules.some((rule) => !rule.tool.trim())}
-          onClick={() => save({ rules: rules.map((rule) => ({ ...rule, match: rule.match?.trim() || "*" })) }, "Rules")}>
+          onClick={() => save({ rules: withOwnRules(project.rules ?? [], rules.map((rule) => ({ ...rule, match: rule.match?.trim() || "*" }))) }, "Rules")}>
           Save
         </Button>
       </div>
       <fieldset className="space-y-2 rounded-lg border p-3">
-        <legend className="px-1 text-xs font-medium text-muted-foreground">Try the rules above, saved or not</legend>
+        <legend className="px-1 text-xs font-medium text-muted-foreground">Try the rules above, saved or not, with the connectors switched off below</legend>
         <div className="flex flex-wrap items-end gap-2">
           <Input aria-label="Tool to try" className="w-44" value={tool} onChange={(event) => setTool(event.target.value)} />
           <Input aria-label="Command or path to try" className="min-w-40 flex-1" value={subject} placeholder="git push origin main"
@@ -235,12 +236,13 @@ function Connectors({ project }: { project: Project }) {
       ) : (
         <ul className="divide-y rounded-lg border" aria-label="Connectors for this project">
           {connectors.map((connector) => {
-            const on = !off.includes(connector.name);
+            // Tools are named from the slug, so the switch's rule is too.
+            const on = !off.includes(connector.slug);
             return (
               <li key={connector.id} className="flex items-center justify-between gap-3 px-3 py-2">
                 <Label htmlFor={`connector-${connector.id}`} className="font-normal">{connector.name}</Label>
                 <Switch id={`connector-${connector.id}`} checked={on}
-                  onCheckedChange={(checked) => setOff((current) => checked ? current.filter((name) => name !== connector.name) : [...current, connector.name])} />
+                  onCheckedChange={(checked) => setOff((current) => checked ? current.filter((slug) => slug !== connector.slug) : [...current, connector.slug])} />
               </li>
             );
           })}
@@ -259,8 +261,11 @@ function Instructions({ project }: { project: Project }) {
   const [file, setFile] = useState<{ path: string; sha: string; exists: boolean } | null>(null);
   const [text, setText] = useState("");
   const [saving, setSaving] = useState(false);
+  const [problem, setProblem] = useState("");
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let cancelled = false;
+    setProblem("");
     void (async () => {
       for (const path of INSTRUCTION_FILES) {
         try {
@@ -269,8 +274,12 @@ function Instructions({ project }: { project: Project }) {
           setFile({ path, sha: found.sha256, exists: true });
           setText(found.content);
           return;
-        } catch {
-          // Not this one: the next name is tried.
+        } catch (error) {
+          // Only "no such file" moves on to the next name; anything else would offer to
+          // create a file that may well exist.
+          if (error instanceof WorkspaceError && error.status === 404) continue;
+          if (!cancelled) setProblem(error instanceof Error ? error.message : "The request failed");
+          return;
         }
       }
       if (!cancelled) setFile({ path: "AGENTS.md", sha: "", exists: false });
@@ -278,7 +287,7 @@ function Instructions({ project }: { project: Project }) {
     return () => {
       cancelled = true;
     };
-  }, [base]);
+  }, [base, attempt]);
   const meter = instructionsMeter(text);
   const write = async () => {
     if (!file) return;
@@ -296,7 +305,12 @@ function Instructions({ project }: { project: Project }) {
   return (
     <Section id="settings-instructions" title="Instructions"
       hint="The project's own rules for the agent, read before each run. The first 8 KB reach the agent; the rest is cut.">
-      {!file ? (
+      {problem ? (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <p>Could not read the project's instructions file: {problem}</p>
+          <Button variant="outline" size="sm" onClick={() => setAttempt((value) => value + 1)}>Try again</Button>
+        </div>
+      ) : !file ? (
         <p className="text-sm text-muted-foreground">Looking for the project's instructions file…</p>
       ) : (
         <>
@@ -370,9 +384,11 @@ export default function ProjectSettings() {
             <General project={project} />
             <Defaults project={project} />
             <Budget project={project} />
-            <Rules project={project} />
+            {/* Each keyed on its own saved part: it reloads when that part changes on the server,
+                and saving the other section leaves its unsaved edits alone. */}
+            <Rules key={JSON.stringify(ownRules(project.rules ?? []))} project={project} />
             <ProtectedPaths project={project} />
-            <Connectors project={project} />
+            <Connectors key={connectorsOff(project.rules ?? []).join(",")} project={project} />
             <Instructions project={project} />
             <Section id="settings-network" title="Network" hint="Where commands in the project's sandbox may connect.">
               <p className="text-sm text-muted-foreground">
