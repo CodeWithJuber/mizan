@@ -4,7 +4,7 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-379 routes in 70 areas.
+381 routes in 70 areas.
 
 Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [yaqin](#yaqin)
 
@@ -719,6 +719,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | GET | `/api/workspaces/{workspace_id}/github/changes` | user | The files a pull request from this project would add, change or delete. |
 | POST | `/api/workspaces/{workspace_id}/github/import` | user (more for admin) | Replace the project's files with its repository's base branch (a checkpoint is taken first, so it can be restored) and remember the base for pull requests. |
 | POST | `/api/workspaces/{workspace_id}/rename` | user | Rename file |
+| POST | `/api/workspaces/{workspace_id}/rules/test` | user | Would this call be allowed, asked or denied by rule (deny > ask > allow), or is it left to the permission mode? The server's own ``rule_effect``, so the answer is the one a run would get. |
 | POST | `/api/workspaces/{workspace_id}/run` | user | Execute project |
 | DELETE | `/api/workspaces/{workspace_id}/session` | user | Session stop |
 | GET | `/api/workspaces/{workspace_id}/session` | user | Session status |
@@ -728,6 +729,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | DELETE | `/api/workspaces/{workspace_id}/session/services/{port}` | user | Service stop |
 | GET | `/api/workspaces/{workspace_id}/session/services/{port}/logs` | user | Service logs |
 | POST | `/api/workspaces/{workspace_id}/session/sync` | user | Session sync |
+| GET | `/api/workspaces/{workspace_id}/settings/history` | user | The project's settings changes, newest first, from the person's own receipts: which fields changed and when, never their values. |
 | GET | `/api/workspaces/{workspace_id}/tree` | user | Tree |
 
 ## yaqin

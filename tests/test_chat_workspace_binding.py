@@ -257,3 +257,48 @@ def test_a_button_reaches_tadbir_on_the_chats_approval_context(api, monkeypatch)
     send(client, tokens["amina"], "chat-f", workspace_id=mine, fix=error, permission_mode="ask")
     send(client, tokens["amina"], "chat-f", plan_approved=True, permission_mode="auto_edits")
     assert seen == [{"fix": error}, {"plan_approved": True}]
+
+
+def test_a_projects_defaults_fill_what_a_message_leaves_out(api, monkeypatch):
+    """Coding workspace FR-006: the project's model, effort and mode apply to a message
+    that names none; a message's own choice wins; the project's cap is bound for the run."""
+    from api import iqtisad
+    from providers import REQUESTED_EFFORT
+    from security.approvals import current_approvals
+
+    main, client, tokens, users, memory, agent = api
+    store, workspace = project(users["amina"])
+    store.set_settings(
+        workspace,
+        defaults={"model": "claude-haiku-5-5", "effort": "low", "permission_mode": "plan"},
+        run_usd=0.4,
+    )
+    seen: list[dict] = []
+    original = agent.execute
+
+    async def execute(content, context, **callbacks):
+        bound = current_approvals()
+        seen.append(
+            {
+                "model": callbacks.get("model_override"),
+                "effort": REQUESTED_EFFORT.get(),
+                "mode": bound.mode if bound else None,
+                "cap": iqtisad.project_cap_usd(),
+            }
+        )
+        return await original(content, context, **callbacks)
+
+    monkeypatch.setattr(agent, "execute", execute)
+    send(client, tokens["amina"], workspace_id=workspace)
+    send(
+        client,
+        tokens["amina"],
+        workspace_id=workspace,
+        model_override="claude-opus-5-5",
+        effort="max",
+        permission_mode="ask",
+    )
+    assert seen[0] == {"model": "claude-haiku-5-5", "effort": "low", "mode": "plan", "cap": 0.4}
+    assert seen[1] == {"model": "claude-opus-5-5", "effort": "max", "mode": "ask", "cap": 0.4}
+    # Outside the run nothing stays bound.
+    assert iqtisad.project_cap_usd() is None

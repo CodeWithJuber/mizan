@@ -178,6 +178,8 @@ _STOP_NOTICES = {
     "is partial. Ask me to continue another way.]_",
     "budget": "\n\n_[Stopped at this agent's per-run token or cost limit — the work above "
     "is partial. Ask me to continue.]_",
+    "project_budget": "\n\n_[Stopped at this project's cost cap per run — the work above is "
+    "partial. Raise the cap in the project's settings, or ask me to continue.]_",
 }
 # The output allowed for the report turn of a run that reached its own cost limit.
 _BUDGET_REPORT_TOKENS = 1024
@@ -1743,13 +1745,25 @@ class BaseAgent:
             return None
         tokens = self._config_int("max_run_tokens", 0, 0, 100_000_000)
         if tokens and spend["tokens"] >= tokens:
-            return {"limit": "tokens", "max": tokens, "used": spend["tokens"]}
+            return {"limit": "tokens", "max": tokens, "used": spend["tokens"], "source": "agent"}
         try:
             usd = float((getattr(self, "config", None) or {}).get("max_run_usd") or 0)
         except (TypeError, ValueError):
             usd = 0.0
-        if usd > 0 and spend["usd"] >= usd:
-            return {"limit": "usd", "max": usd, "used": round(spend["usd"], 6)}
+        # The chat's project may hold its own cap per run; the tighter one applies.
+        caps = [(usd, "agent")] if usd > 0 else []
+        project = iqtisad.project_cap_usd()
+        if project:
+            caps.append((project, "project"))
+        if caps:
+            cap, source = min(caps)
+            if spend["usd"] >= cap:
+                return {
+                    "limit": "usd",
+                    "max": cap,
+                    "used": round(spend["usd"], 6),
+                    "source": source,
+                }
         return None
 
     def _bounded_generation_config(self, key: str, default: int, minimum: int, maximum: int) -> int:
@@ -2014,7 +2028,10 @@ class BaseAgent:
                 # The agent's own per-run token or cost cap: one short tool-less turn
                 # reports progress, and nothing more is spent after it.
                 self._run_budget: dict | None = over_budget
-                wrapping_up, stopped_by = True, "budget"
+                wrapping_up = True
+                stopped_by = (
+                    "project_budget" if over_budget.get("source") == "project" else "budget"
+                )
                 messages.append({"role": "user", "content": _BUDGET_WRAP_UP_PROMPT})
             # Tone can vary; the configured economic/output limit does not.
             qalb_params = getattr(self, "_qalb_params", {})

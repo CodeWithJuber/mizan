@@ -2811,6 +2811,19 @@ async def _chat_turn(
             # The chat's project was deleted: the chat goes on without one.
             await memory.bind_session_workspace(user.user_id, req.session_id, None)
             workspace_id, workspace_context = None, None
+    # The project's settings fill what the message leaves out (its model, effort and
+    # mode) and bind its cap per run (docs/coding-workspaces.md, Settings).
+    project_settings: dict = {"defaults": {}, "run_usd": None}
+    if workspace_id:
+        try:
+            from workspace.store import WorkspaceStore
+
+            project_settings = WorkspaceStore(user.user_id).settings(workspace_id)
+        except HTTPException:
+            pass
+    project_defaults = project_settings["defaults"]
+    chosen_model = req.model_override or project_defaults.get("model")
+    chosen_effort = req.effort or project_defaults.get("effort")
     agent_id = (
         req.agent_id or await _default_agent_id(user.user_id) or next(iter(active_agents), None)
     )
@@ -3100,7 +3113,7 @@ async def _chat_turn(
             persisted = True
 
         try:
-            selected_model = req.model_override or (agent.ai_model if agent else None)
+            selected_model = chosen_model or (agent.ai_model if agent else None)
             await channel.emit(
                 "status",
                 status="accepted",
@@ -3218,7 +3231,11 @@ async def _chat_turn(
                 # "always" in it earlier still holds.
                 # A chat that sends no mode gets its agent's own, else the server's
                 # default (MIZAN_DEFAULT_PERMISSION_MODE, auto).
-                mode = req.permission_mode or _permission_mode(agent)
+                mode = (
+                    req.permission_mode
+                    or project_defaults.get("permission_mode")
+                    or _permission_mode(agent)
+                )
                 approval_context = (
                     client_approvals(user.user_id, req.session_id, mode, "agui")
                     if agui is not None
@@ -3264,14 +3281,15 @@ async def _chat_turn(
                             research.requested(req.research_max_angles)
                             if req.research
                             else nullcontext(),
-                            requested_effort(req.effort),
+                            requested_effort(chosen_effort),
+                            iqtisad.project_cap(project_settings["run_usd"]),
                         ):
                             result = await agent.execute(
                                 task_content,
                                 context,
                                 stream_callback=stream_cb,
                                 thinking_callback=thinking_cb,
-                                model_override=req.model_override,
+                                model_override=chosen_model,
                                 phase_callback=phase_cb,
                             )
                 except TimeoutError:
