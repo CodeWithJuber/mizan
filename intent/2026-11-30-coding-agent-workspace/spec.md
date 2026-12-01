@@ -61,16 +61,17 @@ for each requirement is in `research.md`; the pain it answers is named after it.
 
 - **FR-005**: `/code/<id>/settings` holds the project's whole configuration, each section saved on its own. Pains: changed defaults, permission fatigue, instructions that do not reach the agent.
   - **General:** name, goal, GitHub link.
-  - **Defaults:** agent, model, effort and permission mode, pinned for the project.
+  - **Defaults:** model, effort and permission mode, pinned for the project (no default agent: see Clarifications).
   - **Rules:** allow, ask or deny, by tool and glob. A test box answers "would this command ask?" using the server's own `rule_effect`.
   - **Protected paths.**
   - **Instructions:** edit the project's AGENTS.md, with a size meter against the 8 KB that reaches the agent.
   - **Budget:** a cap per run, in US dollars.
-  - **Connectors and skills:** on or off for this project.
-  - **Network:** the allowed hosts, read only.
+  - **Connectors:** on or off for this project, kept as project deny rules on `mcp__<name>__*`. Skills per project are deferred.
+  - **Network:** a note that the sandbox's allowed hosts are set by the server's administrator (global; no per-project list exists).
+  - **History:** each change's receipt (FR-007).
 
   Measured by API tests for each new field (validation, owner only, 404 for another person's project) and Playwright for each section on desktop and phone.
-- **FR-006**: A project's defaults apply to every run on it unless the message names its own. The per-run cap is enforced by Iqtisad's run spend before each model call. When the next call would pass the cap, the run stops, answers from what it has, and the answer says `stopped: run_cap`. There is no cap unless one is set. Measured by run tests: the defaults reach the provider call, and the cap stops a run before its next model call.
+- **FR-006**: A project's defaults apply to every run on it unless the message names its own: the server fills in the model, effort and mode a request leaves out, and the web app sends the project's mode when none was picked in the chat. The per-run cap joins the agent's own per-run cost limit (`max_run_usd`, `_run_limit_reached`), the tighter one applying: once the run's spend reaches it, the run gets one short wrap-up turn that reports what was done, then stops, and the answer says the project's cap stopped it. There is no cap unless one is set. Measured by run tests: the defaults reach the provider call, and the cap stops a run before its next model call.
 - **FR-007**: Every change to a project's settings is a Sakk receipt (`project_settings`, with the changed field names and no values), listed on the settings page with its time. Pain: changed defaults. Measured by an API test that a PATCH writes one receipt per change and the list shows it.
 
 ### Phase 3. "Done" you can trust, and context you can see
@@ -137,6 +138,11 @@ for each requirement is in `research.md`; the pain it answers is named after it.
 - **Effort on non-Claude models.** `AGENT_EFFORT` already maps to each provider's own field or is ignored. The bar shows the choice, and does not claim the provider honoured it.
 
 ## Clarifications
+
+- 2026-12-01: Q: Which defaults can a project hold? → A: Model, effort and permission mode. A default agent is left out: the web app always sends the chat's chosen agent, so a project agent would never apply (a later phase can add it with a per-chat agent picker). A request's own value always wins.
+- 2026-12-01: Q: How is the per-run cap enforced? → A: By the agent's existing per-run cost limit (`_run_limit_reached`), with the tighter of the agent's and the project's cap applying: one short wrap-up turn reports progress, then the run stops. No second mechanism.
+- 2026-12-01: Q: Connectors and skills per project? → A: Connectors as project deny rules on `mcp__<name>__*` (the existing rule engine). Skills are deferred: no per-project skill hook exists.
+- 2026-12-01: Q: The network allowlist? → A: Deferred. It is global (`MIZAN_SANDBOX_EGRESS_ALLOW` on the runner), not per project, and no API exposes it; the page says so.
 
 - 2026-12-01: Q: Phases and order? → A: All five, in order, each its own PR (the owner).
 - 2026-12-01: Q: How do parallel sessions avoid overwriting each other? → A: A copy per session from a checkpoint, merged back through Changes (the owner).
