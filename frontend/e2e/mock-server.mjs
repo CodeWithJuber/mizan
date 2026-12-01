@@ -224,7 +224,7 @@ function checkpoint(project, kind, message) {
 }
 
 const publicCheckpoint = ({ files: _files, ...item }) => item;
-const publicProject = ({ files: _files, checkpoints: _checkpoints, ...item }) => item;
+const publicProject = ({ files: _files, checkpoints: _checkpoints, history: _history, ...item }) => item;
 
 function unified(path, before, after) {
   const lines = (text) => (text ? text.replace(/\n$/, "").split("\n") : []);
@@ -267,7 +267,24 @@ async function workspaces(req, res, url) {
   const path = url.searchParams.get("path") || "";
   if (!what) {
     if (method === "PATCH") {
-      project.name = String((await readBody(req)).name || project.name);
+      const body = await readBody(req);
+      const fields = [];
+      for (const key of ["name", "goal", "protected_paths", "rules"]) {
+        if (body[key] !== undefined && body[key] !== null) {
+          project[key] = body[key];
+          fields.push(key);
+        }
+      }
+      if ("defaults" in body) {
+        project.defaults = body.defaults || {};
+        fields.push("defaults");
+      }
+      if ("run_usd" in body) {
+        project.run_usd = body.run_usd ?? null;
+        fields.push("run_usd");
+      }
+      // One receipt a change: which fields, never their values (the server's Sakk chain).
+      (project.history ??= []).unshift({ fields: fields.sort(), at: new Date().toISOString() });
       return json(res, 200, publicProject(project));
     }
     if (method === "DELETE") {
@@ -275,6 +292,19 @@ async function workspaces(req, res, url) {
       return json(res, 200, { deleted: project.id });
     }
     return json(res, 200, publicProject(project));
+  }
+  if (what === "rules" && id === "test" && method === "POST") {
+    // The server's rule_effect, simplified: deny > ask > allow over matching rules.
+    const body = await readBody(req);
+    const subject = String(body.command ?? body.path ?? "");
+    const glob = (pattern) => new RegExp(`^${String(pattern).replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`);
+    const matching = (body.rules ?? project.rules ?? []).filter((rule) =>
+      glob(rule.tool).test(body.tool) && glob(rule.match ?? "*").test(subject));
+    const effect = ["deny", "ask", "allow"].find((kind) => matching.some((rule) => rule.effect === kind)) ?? null;
+    return json(res, 200, { effect, decides: effect ? "rule" : "mode" });
+  }
+  if (what === "settings" && id === "history") {
+    return json(res, 200, { changes: project.history ?? [] });
   }
   if (what === "tree") {
     return json(res, 200, { files: [...project.files.entries()].map(([p, text]) => ({ path: p, kind: "file", size: text.length })), truncated: false });

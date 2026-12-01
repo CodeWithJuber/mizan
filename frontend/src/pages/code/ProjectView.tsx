@@ -7,7 +7,7 @@
  */
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useBlocker, useLocation, useSearchParams } from "react-router-dom";
-import { ArrowLeft, Check, ChevronDown, FolderCode, MessageSquare, Plus } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, FolderCode, MessageSquare, Plus, Settings2 } from "lucide-react";
 import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { confirmDialog } from "@/components/ui/confirm";
@@ -192,6 +192,15 @@ export default function ProjectView({ projectId }: { projectId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [newParam, readyChat, chatKey]);
 
+  // The project's default permission mode applies unless this chat chose one.
+  const projectMode = project?.defaults?.permission_mode;
+  useEffect(() => {
+    if (projectMode && state.permissionSource !== "chat" && state.permissionMode !== projectMode) {
+      actions.setPermissionMode(projectMode);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectMode, state.sessionId]);
+
   // A reply that finished may have changed files: the project reloads them.
   const [filesRevision, setFilesRevision] = useState(0);
   const wasStreaming = useRef(state.streaming);
@@ -243,7 +252,7 @@ export default function ProjectView({ projectId }: { projectId: string }) {
   const chat = (
     <div className="flex h-full min-h-0 flex-col">
       <ChatThread />
-      <StatusBar projectId={projectId} />
+      <StatusBar projectId={projectId} project={project} />
       {readyChat === chatKey ? (
         <Composer />
       ) : (
@@ -281,6 +290,14 @@ export default function ProjectView({ projectId }: { projectId: string }) {
           onPick={(sessionId) => setParams({ chat: sessionId })}
           onNew={() => setParams({ new: "1" })}
         />
+        <Link
+          to={`/code/${encodeURIComponent(projectId)}/settings`}
+          className="rounded p-1.5 text-muted-foreground hover:text-foreground focus-ring"
+          aria-label="Project settings"
+          title="Project settings"
+        >
+          <Settings2 className="size-4" />
+        </Link>
         {isMobile && (
           <fieldset className="flex overflow-hidden rounded-lg border text-sm">
             <legend className="sr-only">Show</legend>
