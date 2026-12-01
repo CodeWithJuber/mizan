@@ -598,7 +598,10 @@ def test_the_command_runs_the_real_forgekit_and_changes_no_file(tmp_path, monkey
     assert tree() == before  # .forge as it was, no .cache left behind
     (tmp_path / "sum.js").write_text("export function sum(a, b) { return a - b; }\n")
     failed = forgekit.verification(run(["verify"], "snapshot")[0])
-    assert failed["verdict"] == "FAIL" and "AssertionError" in failed["detail"]
+    # The failing assertion reaches the detail; Node 24's test runner names it
+    # "[ERR_ASSERTION]" where older ones printed "AssertionError".
+    assert failed["verdict"] == "FAIL" and "-1 !== 5" in failed["detail"], failed["detail"]
+    assert "AssertionError" in failed["detail"] or "ERR_ASSERTION" in failed["detail"]
     impact = forgekit.impact(run(["impact", "sum"], "any")[0])
     assert impact["found"] and "test/sum.test.js" in impact["files"]
     with pytest.raises(forgekit.ForgeKitError) as no_git:
