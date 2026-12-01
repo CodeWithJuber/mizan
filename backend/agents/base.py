@@ -86,6 +86,7 @@ from providers import (
     AGENT_EFFORT,
     DEFAULT_CLAUDE_MODEL,
     REASONING_EFFORT,
+    REQUESTED_EFFORT,
     BaseLLMProvider,
     IncompleteToolCall,
     ProviderRefusal,
@@ -4398,6 +4399,11 @@ Match the requested depth and self-correct errors."""
                 stack=stack,
             )
             broke = waqf.failed(result)
+            if recorded and isinstance(result, dict):
+                # The answer links to its record (Settings → Oversight ?run=<id>).
+                result["run_record"] = recorded["id"]
+                if isinstance(result.get("usage"), dict):
+                    result["usage"]["run_record"] = recorded["id"]
             if result.get("success", True):
                 answer = str(result.get("result") or "")
             status = "complete" if result.get("success", True) else "failed"
@@ -4559,7 +4565,9 @@ Match the requested depth and self-correct errors."""
             # model-chosen searches, in every orchestration mode; plan mode keeps it
             # read-only (_tool_subtask's explore profile).
             _agent_mode.set("llm")
-        effort_binding = AGENT_EFFORT.set(own.get("effort"))
+        # The effort the person chose for this message (the coding status bar) stands in
+        # for the agent's own, for this run only.
+        effort_binding = AGENT_EFFORT.set(REQUESTED_EFFORT.get() or own.get("effort"))
         harness_binding = harness.bind_run()  # PreCompletion once in this execution
         self._fitrah_advisories: list[dict] = []
         self._tawbah_loops: list[dict] = []
