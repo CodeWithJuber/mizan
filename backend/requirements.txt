@@ -11,7 +11,7 @@ python-multipart>=0.0.34,<0.1
 
 # AI Providers
 anthropic>=2.3.0,<3
-openai>=3.38.0,<4
+openai>=3.60.0,<4
 httpx>=0.28.1,<0.29
 mcp>=2.3.0,<3  # Model Context Protocol connectors (official SDK)
 
