@@ -7,7 +7,7 @@ contourpy==1.4.0
 cycler==0.12.1
 fonttools==4.68.0
 kiwisolver==1.5.1
-packaging==26.3
+packaging==26.4
 pyparsing==3.3.3
 python-dateutil==4.0.0
 six==1.17.0
