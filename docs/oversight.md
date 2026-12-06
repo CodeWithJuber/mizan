@@ -194,7 +194,12 @@ cut at 4,000 characters (`{"cut": true, "text": …}`). A long result the record
 secret Satr covered, can change what the harness does next, so a difference there may be
 the record's, not the harness's. Plugin hooks still run before the gate (the recorded
 parameters are the ones after the hooks), and project files the harness reads directly
-(not through a tool) are read as they are now.
+(not through a tool) are read as they are now. Ahl al-Dhikr asks no source about the
+rerun's answer (Wikipedia and the web are asked outside the tool gate): `ahl` says
+`not_asked: "rerun"`, and a ruling question still ends with its referral to a scholar.
+With `history`, the rerun is given the chat as it stood: the messages saved before the
+run started, less the request itself when it was saved first (compared as the record
+keeps it), so an earlier message left unanswered stays.
 
 **Who may rerun.** Your own runs only: anyone else's, an administrator's request
 included, answers 404, as every `/api/runs*` route does. A run whose record changed after
@@ -203,7 +208,8 @@ request (`no_request`) is refused with 409 and that code. A rerun is open as deb
 is (`MIZAN_DEBUG_MODE` = admins | users | off, 403 otherwise; the panel shows only where
 `GET /api/debug/status` says so), because like a debug comparison it spends model calls
 on a request already answered and shows the harness's working, and each counts against
-your chat message limit (`MIZAN_CHAT_PER_MINUTE`, 429 with `Retry-After`).
+your chat message limit (`MIZAN_CHAT_PER_MINUTE`, 429 with `Retry-After`), checked before
+the record is read.
 
 ## Failure cohorts: what keeps going wrong
 
@@ -223,7 +229,8 @@ failed, and groups them by:
 Each group says how many failures and runs it holds, up to five example run ids, and
 when it was first and last seen, the largest first. A person's note on a flawed run is
 never part of a key. A run whose record changed is counted apart (`changed`) and never
-grouped. For administrators, `GET /api/imtihan/runs/{id}/cohorts` groups an AGI-test
+grouped. The groups are read from the window's newest 500 failed runs; `truncated: true`
+says the window held more. For administrators, `GET /api/imtihan/runs/{id}/cohorts` groups an AGI-test
 run's failed rows of MIZAN's arm the same way ([imtihan](imtihan.md)).
 
 **The trace analyzer** (*Tashkhis*, تشخيص, diagnosis; `tadbir/tashkhis.py`), for

@@ -152,6 +152,11 @@ def _words(text: Any) -> str:
     return str(cover_text(str(text or "")[:FIELD_CHARS]))
 
 
+def as_recorded(text: Any) -> str:
+    """Words as a record keeps them (``_words``), to tell a chat message is a run's request."""
+    return _words(text)
+
+
 def _hash(prev: str, kind: str, at: float, data: str) -> str:
     return hashlib.sha256(f"{prev}\n{kind}\n{at:.6f}\n{data}".encode()).hexdigest()
 
@@ -403,11 +408,13 @@ def failures(owner: str, since: float, limit: int = 500) -> list[dict]:
     flush()
     with _connect(owner) as conn:
         found = conn.execute(
+            # The steps read are the window's too (a run's steps come after it started),
+            # so an old person's whole history is never scanned for one month's cohorts.
             "SELECT * FROM runs WHERE started >= ? AND (status IN ('failed', 'raised', "
             "'running') OR verdict = 'flawed' OR id IN (SELECT run FROM steps WHERE "
-            "kind = 'tool' AND json_valid(data) AND json_extract(data, '$.ok') = 0)) "
-            "ORDER BY started DESC LIMIT ?",
-            (since, max(1, min(2000, limit))),
+            "at >= ? AND kind = 'tool' AND json_valid(data) AND "
+            "json_extract(data, '$.ok') = 0)) ORDER BY started DESC LIMIT ?",
+            (since, since, max(1, min(2001, limit))),
         ).fetchall()
         read = []
         for row in found:

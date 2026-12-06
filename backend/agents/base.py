@@ -2722,6 +2722,18 @@ class BaseAgent:
             if not ruling and not ahl_dhikr.factual(task):
                 return
             language = fahm.detect_language(task)
+            from agents import siyaq
+
+            if siyaq.rerunning():
+                # A rerun reaches out to nothing: Wikipedia and the web are asked
+                # outside the tool gate, so the sources are not asked again.
+                result["ahl"] = {
+                    **ahl_dhikr.report([], [], ruling_question=ruling),
+                    "not_asked": "rerun",
+                }
+                if ruling:
+                    result["ahl"]["referral"] = phrase("ahl_ruling", language)
+                return
             ledger = (result.get("isnad") or {}).get("ledger") or []
 
             async def web(query: str) -> Any:

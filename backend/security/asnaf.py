@@ -23,6 +23,7 @@ from typing import Any
 
 from core import tawbah
 
+RUNS = 500  # the newest failed runs of the window a person's cohorts are read from
 EXAMPLES = 5
 MESSAGE_CHARS = 200
 EVIDENCE_STEPS = 12
@@ -144,7 +145,10 @@ def of_person(owner: str, days: int, *, evidence: bool = False) -> dict:
     """The cohorts of this person's failed runs of the last ``days`` days."""
     from security import katib
 
-    records = katib.failures(owner, time.time() - max(1, int(days)) * 86400)
+    # One more than are read, to say when the window held more failed runs than that.
+    records = katib.failures(owner, time.time() - max(1, int(days)) * 86400, RUNS + 1)
+    truncated = len(records) > RUNS
+    records = records[:RUNS]
     intact = [record for record in records if record.get("intact")]
     items = [item for record in intact for item in _from_run(record)]
     proofs = {str(r["id"]): _run_evidence(r) for r in intact} if evidence else None
@@ -153,6 +157,7 @@ def of_person(owner: str, days: int, *, evidence: bool = False) -> dict:
         "days": int(days),
         "runs": len(intact),
         "changed": len(records) - len(intact),
+        "truncated": truncated,
         "cohorts": _group(items, proofs),
     }
 

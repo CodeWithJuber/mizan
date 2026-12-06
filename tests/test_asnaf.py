@@ -112,6 +112,19 @@ def test_at_most_five_examples_and_a_changed_record_is_counted_apart(data):
     assert made[0] not in cohort["examples"] and found["changed"] == 1
 
 
+def test_a_window_with_more_failed_runs_than_are_read_says_so(data, monkeypatch):
+    monkeypatch.setattr(asnaf(), "RUNS", 3)
+    for n in range(2):
+        run([timed_out(n)])
+    found = asnaf().of_person(OWNER, days=7)
+    assert found["runs"] == 2 and found["truncated"] is False
+    for n in range(3):
+        run([timed_out(n)])
+    found = asnaf().of_person(OWNER, days=7)
+    assert found["runs"] == 3 and found["truncated"] is True
+    assert sum(c["count"] for c in found["cohorts"]) == 3
+
+
 def test_evidence_carries_each_examples_covered_steps():
     secret = "ghp_" + "Ab1" * 12
     run([("http_get", {"url": "https://x", "headers": {"Authorization": f"token {secret}"}},

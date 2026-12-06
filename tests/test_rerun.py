@@ -443,11 +443,87 @@ def test_the_history_is_the_chat_before_the_run_without_its_request():
     from datetime import datetime
 
     started = datetime.fromisoformat("2026-12-01T10:05:01+00:00").timestamp()
-    assert iada().history(messages, started) == [
+    assert iada().history(messages, started, "Search the nisab") == [
         {"role": "user", "content": "hello"},
         {"role": "assistant", "content": "hi"},
     ]
-    assert iada().history([], started) == []
+    assert iada().history([], started, "Search the nisab") == []
+
+
+def test_an_unanswered_message_before_the_request_stays_in_the_history():
+    # The chat's last earlier message is the person's own, unanswered, and not this
+    # run's request: it is the chat as it stood, so it is kept.
+    messages = [
+        {"role": "user", "content": "hello", "created_at": "2026-12-01T10:00:00+00:00"},
+        {"role": "user", "content": "are you there?", "created_at": "2026-12-01T10:01:00+00:00"},
+        {"role": "user", "content": "Search the nisab", "created_at": "2026-12-01T10:05:00+00:00"},
+    ]
+    from datetime import datetime
+
+    started = datetime.fromisoformat("2026-12-01T10:05:01+00:00").timestamp()
+    assert iada().history(messages, started, "Search the nisab") == [
+        {"role": "user", "content": "hello"},
+        {"role": "user", "content": "are you there?"},
+    ]
+    # The record covers a secret in the request: the message is still the request.
+    key = "gh" + "p_" + "x7Y" * 12  # a token's shape, built here: no literal is committed
+    secret = [*messages[:2], {**messages[2], "content": f"Search the nisab with {key}"}]
+    covered = katib.as_recorded(f"Search the nisab with {key}")
+    assert key not in covered
+    assert iada().history(secret, started, covered) == [
+        {"role": "user", "content": "hello"},
+        {"role": "user", "content": "are you there?"},
+    ]
+    # Saved after the run started (a slow clock): nothing to drop.
+    early = datetime.fromisoformat("2026-12-01T10:04:00+00:00").timestamp()
+    assert iada().history(messages, early, "Search the nisab") == [
+        {"role": "user", "content": "hello"},
+        {"role": "user", "content": "are you there?"},
+    ]
+
+
+async def test_a_rerun_asks_no_source_about_the_answer(principal, monkeypatch):
+    from tadbir import ahl_dhikr
+
+    asked: list[str] = []
+
+    async def consult(question, *_args, **_kwargs):
+        asked.append(question)
+        return [], []
+
+    monkeypatch.setattr(ahl_dhikr, "enabled", lambda: True)
+    monkeypatch.setattr(ahl_dhikr, "factual", lambda _question: True)
+    monkeypatch.setattr(ahl_dhikr, "ruling", lambda _question: False)
+    monkeypatch.setattr(ahl_dhikr, "consult", consult)
+    agent = an_agent(monkeypatch)
+    question = "What is the capital of Bahrain?"
+
+    result = {"result": "Manama is the capital."}
+    with siyaq.bind_rerun([]):
+        await agent._ahl_dhikr(result, question)
+    assert asked == []
+    assert result["ahl"]["checked"] == 0 and result["ahl"]["not_asked"] == "rerun"
+
+    # Outside a rerun the sources are asked as before.
+    plain = {"result": "Manama is the capital."}
+    await agent._ahl_dhikr(plain, question)
+    assert asked == [question] and "not_asked" not in plain["ahl"]
+
+
+async def test_a_rerun_of_a_ruling_question_still_ends_with_the_referral(principal, monkeypatch):
+    from tadbir import ahl_dhikr
+
+    async def consult(*_args, **_kwargs):
+        raise AssertionError("a rerun asks no source")
+
+    monkeypatch.setattr(ahl_dhikr, "enabled", lambda: True)
+    monkeypatch.setattr(ahl_dhikr, "ruling", lambda _question: True)
+    monkeypatch.setattr(ahl_dhikr, "consult", consult)
+    agent = an_agent(monkeypatch)
+    result = {"result": "Ask a scholar near you."}
+    with siyaq.bind_rerun([]):
+        await agent._ahl_dhikr(result, "Is this trade allowed?")
+    assert result["ahl"]["ruling"] is True and result["ahl"]["referral"]
 
 
 # ── what the record keeps for a rerun ────────────────────────────────────
@@ -602,3 +678,16 @@ def test_a_changed_record_is_refused_by_the_route(api, monkeypatch):
     refused = client.post(f"/api/runs/{handle['id']}/rerun", json={}, headers=as_member)
     assert refused.status_code == 409
     assert refused.json()["detail"]["code"] == "record_changed"
+
+
+def test_the_message_limit_is_checked_before_the_record_is_read(api, monkeypatch):
+    # A person past their limit costs no read and no chain check of a record.
+    main, client = api
+    monkeypatch.setenv("MIZAN_DEBUG_MODE", "users")
+    member, as_member = person(main, "rerun-limited")
+    read: list[str] = []
+    monkeypatch.setattr(katib, "rerunnable", lambda owner, run: read.append(run))
+    monkeypatch.setattr(main._chat_messages, "check", lambda key: False)
+    limited = client.post(f"/api/runs/{'a' * 32}/rerun", json={}, headers=as_member)
+    assert limited.status_code == 429
+    assert read == []

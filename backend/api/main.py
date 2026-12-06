@@ -4330,17 +4330,18 @@ async def rerun_run(run_id: str, body: RunRerun, user: TokenPayload = Depends(re
 
     _debug_access(user)
     _run_id(run_id)
+    # The limit first: a person past it costs no read and no chain check of a record.
+    key = f"user:{user.user_id}"
+    if not _chat_messages.check(key):
+        raise HTTPException(
+            429, "Too many messages; wait a moment", headers=_rate_headers(_chat_messages, key)
+        )
     try:
         record = await asyncio.to_thread(katib.rerunnable, user.user_id, run_id)
     except katib.Refused as refused:
         raise HTTPException(409, {"code": refused.code, "message": refused.message}) from None
     if record is None:
         raise HTTPException(404, "No run of yours with that id")
-    key = f"user:{user.user_id}"
-    if not _chat_messages.check(key):
-        raise HTTPException(
-            429, "Too many messages; wait a moment", headers=_rate_headers(_chat_messages, key)
-        )
     # The agent that ran it, while it exists and is still this person's to use; else
     # their default agent.
     template = active_agents.get(record["agent"])
@@ -4356,7 +4357,7 @@ async def rerun_run(run_id: str, body: RunRerun, user: TokenPayload = Depends(re
     session = record["session"]
     if body.history and session and await memory.authorize_session(session, user.user_id):
         stored = await memory.get_messages(session, limit=None)
-        context["history"] = iada.history(stored, record["started"])
+        context["history"] = iada.history(stored, record["started"], record.get("request") or "")
     # The chat's project, while it is still theirs (never unbound here: a rerun changes
     # nothing), so Tadbir chooses as it would for that chat.
     workspace_context: Any = None

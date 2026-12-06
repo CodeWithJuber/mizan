@@ -60,9 +60,11 @@ def _when(value: Any) -> float | None:
         return None
 
 
-def history(messages: list[dict], started: float) -> list[dict]:
+def history(messages: list[dict], started: float, request: str = "") -> list[dict]:
     """The chat as it stood when the run started: the messages before it, without the
-    run's own request (saved just before the run began), the latest ``HISTORY``."""
+    run's own request (saved just before the run began), the latest ``HISTORY``. Only
+    a last message that is the request is dropped: an earlier unanswered one is part
+    of the chat."""
     earlier = [
         message
         for message in messages
@@ -70,7 +72,15 @@ def history(messages: list[dict], started: float) -> list[dict]:
         and str(message.get("content") or "").strip()
         and (_when(message.get("created_at")) or float("inf")) < started
     ]
-    if earlier and earlier[-1].get("role") == "user":
+    # The record keeps the request Satr-covered and cut, so the message is compared as
+    # the record would keep it.
+    from security import katib
+
+    if (
+        earlier
+        and earlier[-1].get("role") == "user"
+        and katib.as_recorded(earlier[-1].get("content")).strip() == (request or "").strip()
+    ):
         earlier = earlier[:-1]
     return [{"role": m["role"], "content": m["content"]} for m in earlier[-HISTORY:]]
 
