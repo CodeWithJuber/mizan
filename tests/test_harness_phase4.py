@@ -16,7 +16,7 @@ import pytest
 
 from agent_skills import tools as skill_tools
 from agent_skills.loader import AgentSkill, parse_skill_md, skills_for_path
-from agents.base import _SUBTASK_DEPTH, SUBTASK_STEPS, _model_directed
+from agents.base import _SUBTASK_DEPTH, SUBTASK_PREFIX, SUBTASK_STEPS, BaseAgent, _model_directed
 from agents.specialized import create_agent
 from core.hooks import hook_registry
 from providers import ContentBlock, LLMResponse
@@ -99,6 +99,51 @@ async def test_at_most_three_subtasks_run_at_once(monkeypatch):
     reports = await asyncio.gather(*(agent._tool_subtask(f"part {i}") for i in range(6)))
     assert peak == 3
     assert [r["report"] for r in reports] == ["0", "1", "2", "3", "4", "5"]
+
+
+async def test_a_run_starts_a_subtask_of_its_own(monkeypatch):
+    """Through the real execute: the run's base agent is already on the run stack, and
+    its own sub-agent (Deep research's angles) is not a delegation cycle."""
+    agent = plain_agent()
+    seen = {}
+
+    async def impl(self, task, context=None, *_args, **_kwargs):
+        if str(task).startswith(SUBTASK_PREFIX):
+            return {"success": True, "result": "REPORT: found in src/a.py"}
+        seen["subtask"] = await self._execute_tool_safe("subtask", {"prompt": "Where?"})
+        return {"success": True, "result": "done"}
+
+    monkeypatch.setattr(BaseAgent, "_execute_impl", impl)
+    await agent.execute("Find the marker")
+    assert seen["subtask"]["status"] == "done", seen["subtask"]
+    assert seen["subtask"]["report"] == "REPORT: found in src/a.py"
+
+
+async def test_a_real_delegation_cycle_is_still_refused(monkeypatch):
+    """Only the sub-agent's own entry is let through, once: the run calling its own
+    agent again, or the sub-agent calling it, is still a cycle."""
+    agent = plain_agent()
+    seen: dict = {}
+
+    async def impl(self, task, context=None, *_args, **_kwargs):
+        if str(task).startswith(SUBTASK_PREFIX):
+            try:
+                await self._run_base.execute("from the sub-agent")
+            except ValueError as exc:
+                seen["child"] = str(exc)
+            return {"success": True, "result": "REPORT"}
+        try:
+            await self._run_base.execute("again")
+        except ValueError as exc:
+            seen["parent"] = str(exc)
+        seen["subtask"] = await self._execute_tool_safe("subtask", {"prompt": "look"})
+        return {"success": True, "result": "done"}
+
+    monkeypatch.setattr(BaseAgent, "_execute_impl", impl)
+    await agent.execute("Find the marker")
+    assert "Cyclic agent delegation" in seen["parent"]
+    assert "Cyclic agent delegation" in seen["child"]
+    assert seen["subtask"]["status"] == "done"
 
 
 def test_an_explore_subtask_is_a_read_and_a_worker_is_not():

@@ -463,6 +463,10 @@ _arguments_proposed: ContextVar[bool] = ContextVar("mizan_arguments_proposed", d
 # own step cap.
 _SUBTASK_DEPTH: ContextVar[int] = ContextVar("mizan_subtask_depth", default=0)
 _SUBTASK_STEPS: ContextVar[int] = ContextVar("mizan_subtask_steps", default=0)
+# The one call the subtask tool is about to make: (the run's base agent, the child's
+# task). That agent is already on the run stack, so execute() would read its own
+# sub-agent as a delegation cycle; it lets exactly this entry through, once.
+_SUBTASK_ENTRY: ContextVar[tuple[int, str] | None] = ContextVar("mizan_subtask_entry", default=None)
 SUBTASK_STEPS = 25
 SUBTASK_PARALLEL = 3
 SUBTASK_PREFIX = (
@@ -4343,7 +4347,14 @@ Match the requested depth and self-correct errors."""
         context = _research.strip(context)
         base: Any = getattr(self, "_run_base", self)
         stack = _execution_stack.get()
-        if id(base) in stack:
+        entry = _SUBTASK_ENTRY.get()
+        # The subtask tool's own child: the run directly above is this same agent and
+        # the task is the one it started. The entry is spent here, so anything the child
+        # runs (or delegates back to this agent) is checked as a cycle again.
+        own_subtask = entry == (id(base), task) and bool(stack) and stack[-1] == id(base)
+        if entry is not None:
+            _SUBTASK_ENTRY.set(None)
+        if id(base) in stack and not own_subtask:
             raise ValueError("Cyclic agent delegation is not permitted")
         if not hasattr(base, "_execution_lock"):
             base._execution_lock = asyncio.Lock()
@@ -6650,13 +6661,16 @@ Match the requested depth and self-correct errors."""
             slots = self._subtask_slots = asyncio.Semaphore(SUBTASK_PARALLEL)
         async with slots:
             depth, steps = _SUBTASK_DEPTH.set(1), _SUBTASK_STEPS.set(SUBTASK_STEPS)
+            task = SUBTASK_PREFIX + prompt.strip()
+            entry = _SUBTASK_ENTRY.set((id(base), task))
             try:
                 with bind_approvals(child_approvals):
-                    result = await base.execute(SUBTASK_PREFIX + prompt.strip(), {"history": []})
+                    result = await base.execute(task, {"history": []})
             except Exception as exc:  # noqa: BLE001 - a failed sub-agent is a result
                 logger.warning("[SUBTASK] %s sub-agent failed: %s", profile, exc)
                 return {"status": "error", "profile": profile, "error": str(exc)[:500]}
             finally:
+                _SUBTASK_ENTRY.reset(entry)
                 _SUBTASK_STEPS.reset(steps)
                 _SUBTASK_DEPTH.reset(depth)
         report = str(result.get("result") or result.get("error") or "")
