@@ -139,6 +139,16 @@ def test_what_cannot_be_a_task_is_refused_with_its_reason(suite, arguments, reas
         ibrah.build("What is 17 * 23?", given.pop("expected"), given.pop("kind"), **given)
 
 
+def test_a_request_longer_than_a_comparison_takes_is_refused(suite):
+    """A task's request is sent to both arms as a debug comparison's prompt is, so it is
+    held to that prompt's bound rather than stored whole and re-run every pass."""
+    longest = "x " * (ibrah.MAX_REQUEST_CHARS // 2)
+    kept = ibrah.build(longest.strip(), "It should say 391.", "check", say_any=["391"])
+    assert len(kept["prompt"]) <= ibrah.MAX_REQUEST_CHARS
+    with pytest.raises(ibrah.Refused, match=f"{ibrah.MAX_REQUEST_CHARS:,}"):
+        ibrah.build(longest + "xx", "It should say 391.", "check", say_any=["391"])
+
+
 # ── where tasks are kept ─────────────────────────────────────────────────
 
 HAND_WRITTEN = {"block": "ibrah", "id": "ibrah-hand-1", "faculty": "learning",

@@ -45,6 +45,10 @@ KINDS = ("complaint", "sidq", "check")
 SOURCES = ("quran", "hadith")
 MAX_WORDS = 10
 MAX_WORD_CHARS = 80
+# A task's request is sent to both arms as a debug comparison's prompt is
+# (``DebugCompareRequest.prompt``), so it is held to that bound: refused, never cut,
+# because a task must test the words that failed.
+MAX_REQUEST_CHARS = 20000
 # Four or more Arabic-script words in a row: long enough to be a quoted passage.
 _ARABIC = r"\u0600-\u06ff\u0750-\u077f\ufb50-\ufdff\ufe70-\ufefe"
 _ARABIC_RUN = re.compile(rf"[{_ARABIC}]+(?:\s+[{_ARABIC}]+){{3,}}")
@@ -156,6 +160,11 @@ def build(
     expected = satr.cover_text(" ".join((expected or "").split()))
     if not request:
         raise Refused("The answer has no request before it to test")
+    if len(request) > MAX_REQUEST_CHARS:
+        raise Refused(
+            f"The request is longer than the {MAX_REQUEST_CHARS:,} characters a comparison "
+            "takes; ask it again in a shorter message and add that answer"
+        )
     if not expected:
         raise Refused("Write what the answer should have done")
     faculty = faculty or "learning"
