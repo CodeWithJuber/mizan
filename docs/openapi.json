@@ -14688,6 +14688,86 @@
     ]
    }
   },
+  "/api/imtihan/ibrah": {
+   "post": {
+    "summary": "Imtihan Ibrah",
+    "description": "Turn a failed answer in one of your chats into a regression task of the AGI test\n(Ibrah): the request before it, your expectation and the failure's kind are appended\nto the local ``tasks/ibrah.jsonl``.",
+    "operationId": "imtihan_ibrah_api_imtihan_ibrah_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/IbrahTaskRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/imtihan/runs": {
    "get": {
     "summary": "Imtihan Runs",
@@ -29722,6 +29802,101 @@
      "decision"
     ],
     "title": "HeldDecision"
+   },
+   "IbrahTaskRequest": {
+    "properties": {
+     "session_id": {
+      "type": "string",
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Session Id"
+     },
+     "message_id": {
+      "type": "string",
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Message Id"
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "complaint",
+       "sidq",
+       "check"
+      ],
+      "title": "Kind"
+     },
+     "expected": {
+      "type": "string",
+      "maxLength": 1000,
+      "minLength": 1,
+      "title": "Expected"
+     },
+     "say_any": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 10,
+      "title": "Say Any"
+     },
+     "say_none": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 10,
+      "title": "Say None"
+     },
+     "source": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "quran",
+         "hadith"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Source"
+     },
+     "reference": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 60
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Reference"
+     },
+     "faculty": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 40
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Faculty"
+     }
+    },
+    "type": "object",
+    "required": [
+     "session_id",
+     "message_id",
+     "kind",
+     "expected"
+    ],
+    "title": "IbrahTaskRequest",
+    "description": "A failed answer of yours, and what it should have done (imtihan/ibrah.py)."
    },
    "ImageIn": {
     "properties": {
