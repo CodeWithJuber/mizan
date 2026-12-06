@@ -4364,9 +4364,10 @@ async def rerun_run(run_id: str, body: RunRerun, user: TokenPayload = Depends(re
     workspace_id = await memory.session_workspace(user.user_id, session) if session else None
     if workspace_id:
         try:
-            from workspace import context as workspace_context
+            from workspace import context as selected_workspace_context
 
-            workspace_context.authorize_owned_workspace(workspace_id, user.user_id)
+            selected_workspace_context.authorize_owned_workspace(workspace_id, user.user_id)
+            workspace_context = selected_workspace_context
             context["workspace_id"] = workspace_id
         except (ImportError, HTTPException):
             workspace_context = None

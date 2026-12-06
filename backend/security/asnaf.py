@@ -34,7 +34,7 @@ def _said(result: Any) -> str:
     """What a recorded failed result says went wrong (Katib keeps a long one cut)."""
     if isinstance(result, dict) and result.get("cut"):
         return str(result.get("text") or "")[:2000]
-    return tawbah.error_text(result)
+    return str(tawbah.error_text(result))
 
 
 def _key(kind: str, tool: str, text: str, family: str) -> tuple[str, str, str, str, str]:
