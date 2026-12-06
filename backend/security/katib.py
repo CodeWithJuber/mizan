@@ -152,6 +152,11 @@ def _words(text: Any) -> str:
     return str(cover_text(str(text or "")[:FIELD_CHARS]))
 
 
+def as_recorded(text: Any) -> str:
+    """Words as a record keeps them (``_words``), to tell a chat message is a run's request."""
+    return _words(text)
+
+
 def _hash(prev: str, kind: str, at: float, data: str) -> str:
     return hashlib.sha256(f"{prev}\n{kind}\n{at:.6f}\n{data}".encode()).hexdigest()
 
@@ -274,8 +279,11 @@ def recording(owner: str, session: str, agent: str, request: str) -> Iterator[di
         _live.discard(handle["id"])
 
 
-def tool(name: str, params: Any, result: Any, receipt: dict | None) -> None:
-    """One tool call of the bound run (after Satr covered its result)."""
+def tool(
+    name: str, params: Any, result: Any, receipt: dict | None, *, nested: bool = False
+) -> None:
+    """One tool call of the bound run (after Satr covered its result); ``nested`` when
+    a sub-agent or delegated agent of the run made it."""
     handle = _run.get()
     if handle is None:
         return
@@ -295,6 +303,8 @@ def tool(name: str, params: Any, result: Any, receipt: dict | None) -> None:
         if angle is not None:
             # A research sub-agent's step: which angle, so parallel ones read apart.
             data["by"], data["by_label"] = angle.id, angle.objective[:200]
+        if nested:
+            data["nested"] = True  # not the run's own call: a rerun compares the run's own
         _step(handle, "tool", data)
         _hand_over(handle)  # kept on disk now, should the process stop mid-run
     except Exception:  # noqa: BLE001 - never masks the tool's own result
@@ -318,12 +328,17 @@ def model(name: str, usage: dict | None) -> None:
         logger.warning("[KATIB] model step not recorded", exc_info=True)
 
 
-def finish(handle: dict | None, answer: str, status: str) -> None:
-    """The run's answer and how it ended; the record goes to the writer."""
+def finish(handle: dict | None, answer: str, status: str, family: str = "") -> None:
+    """The run's answer and how it ended (and the Fahm family MIZAN read its request
+    as, when it read one); the record goes to the writer."""
     if handle is None:
         return
     try:
-        _step(handle, "answer", {"text": _words(answer)})
+        _step(
+            handle,
+            "answer",
+            {"text": _words(answer), **({"family": family[:60]} if family else {})},
+        )
         handle["ended"], handle["status"] = time.time(), status[:40]
         _hand_over(handle)
     except Exception:  # noqa: BLE001 - never masks the run's own outcome
@@ -360,6 +375,11 @@ def replay(owner: str, run: str) -> dict | None:
         steps = conn.execute(
             "SELECT seq, at, kind, data, prev, hash FROM steps WHERE run = ? ORDER BY seq", (run,)
         ).fetchall()
+    return _read(found, steps)
+
+
+def _read(found: Any, steps: list) -> dict:
+    """A run's row and its stored steps as a person reads them, the chain checked."""
     prev, intact = GENESIS, True
     shown = []
     for step in steps:
@@ -379,6 +399,71 @@ def replay(owner: str, run: str) -> dict | None:
         shown.append({**data, "seq": step["seq"], "at": step["at"], "kind": step["kind"]})
     intact = intact and prev == found["head"] and len(steps) == found["steps"]
     return {**dict(found), "status": _status(found), "steps": shown, "intact": intact}
+
+
+def failures(owner: str, since: float, limit: int = 500) -> list[dict]:
+    """This person's runs started since ``since`` that a failure cohort reads (failed,
+    raised, interrupted, judged flawed, or with a failed tool call), newest first, each
+    as ``replay`` gives it (security/asnaf.py)."""
+    flush()
+    with _connect(owner) as conn:
+        found = conn.execute(
+            # The steps read are the window's too (a run's steps come after it started),
+            # so an old person's whole history is never scanned for one month's cohorts.
+            "SELECT * FROM runs WHERE started >= ? AND (status IN ('failed', 'raised', "
+            "'running') OR verdict = 'flawed' OR id IN (SELECT run FROM steps WHERE "
+            "at >= ? AND kind = 'tool' AND json_valid(data) AND "
+            "json_extract(data, '$.ok') = 0)) ORDER BY started DESC LIMIT ?",
+            (since, since, max(1, min(2001, limit))),
+        ).fetchall()
+        read = []
+        for row in found:
+            steps = conn.execute(
+                "SELECT seq, at, kind, data, prev, hash FROM steps WHERE run = ? ORDER BY seq",
+                (row["id"],),
+            ).fetchall()
+            shown = _read(row, steps)
+            if shown["status"] != "running":  # a run still going has not failed
+                read.append(shown)
+    return read
+
+
+class Refused(Exception):
+    """Why a run cannot be sent again (``code`` for the caller, ``message`` for people)."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
+def rerunnable(owner: str, run: str) -> dict | None:
+    """A finished run of this person to send again (agents/iada.py): its request, chat,
+    agent, status, answer and Fahm family, and its tool steps, each with its recorded
+    result. None when the run is not theirs; ``Refused`` when its record was changed
+    (a changed record never stands in for a call), it is still running, or it holds no
+    request."""
+    found = replay(owner, run)
+    if found is None:
+        return None
+    if not found["intact"]:
+        raise Refused("record_changed", "This run's record was changed after it was written.")
+    if found["status"] == "running":
+        raise Refused("still_running", "This run is still running; rerun it once it ends.")
+    request = next((s.get("text") for s in found["steps"] if s.get("kind") == "request"), "")
+    if not str(request or "").strip():
+        raise Refused("no_request", "This run's record holds no request to send again.")
+    answer: dict = next((s for s in reversed(found["steps"]) if s.get("kind") == "answer"), {})
+    return {
+        "run": run,
+        "session": found["session"],
+        "agent": found["agent"],
+        "started": found["started"],
+        "status": found["status"],
+        "request": request,
+        "answer": str(answer.get("text") or ""),
+        "family": str(answer.get("family") or ""),
+        "steps": [step for step in found["steps"] if step.get("kind") == "tool"],
+    }
 
 
 def resumable(owner: str, run: str) -> dict | None:

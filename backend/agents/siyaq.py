@@ -17,10 +17,15 @@ every model call. Siyaq keeps it flat, for every provider:
 3. **Resume.** A run continued from an interrupted run's record (Katib) is told what
    already ran, and an identical tool call (same tool, same parameters) returns the
    recorded result instead of running again (``bind_resume``, ``recorded``).
+4. **Rerun.** A recorded run sent again through the current harness (I'ada,
+   ``agents/iada.py``) runs no tool at all: every call is answered from the record by
+   (tool, SHA-256 of the parameters), each recorded result once, and a call the record
+   does not hold is refused (``bind_rerun``, ``answer``).
 """
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -230,3 +235,58 @@ def resume_block(record: dict) -> str:
         + fenced
         + "\n[END RESUMING]"
     )
+
+
+# ── rerun (I'ada) ────────────────────────────────────────────────────────
+
+UNRECORDED = "not recorded: a rerun never runs a tool"
+_rerun: ContextVar[dict | None] = ContextVar("mizan_siyaq_rerun", default=None)
+
+
+@contextmanager
+def bind_rerun(steps: list[dict]) -> Iterator[list[dict]]:
+    """While a recorded run is sent again: its tool steps by (tool, SHA-256 of the
+    parameters), each result to be served once, reads and failures included (the rerun
+    sees what the run saw). ``read_result`` steps are left out: that tool reads the
+    rerun's own kept results. Yields the log of the rerun's calls as they come."""
+    pool: dict[tuple[str, str], list] = {}
+    for step in steps or []:
+        if step.get("kind", "tool") != "tool" or step.get("tool") == TOOL:
+            continue
+        key = (str(step.get("tool")), str(step.get("params_sha256")))
+        pool.setdefault(key, []).append(step.get("result"))
+    log: list[dict] = []
+    token = _rerun.set({"pool": pool, "log": log})
+    try:
+        yield log
+    finally:
+        _rerun.reset(token)
+
+
+def rerunning() -> bool:
+    return _rerun.get() is not None
+
+
+def answer(tool: str, params: Any, *, nested: bool = False) -> Any:
+    """In a rerun, the recorded result of this exact call (once), else the refusal; the
+    call is logged either way. Nothing is ever run here."""
+    from agents.execution_contract import tool_result_failed
+    from security.approvals import params_digest
+
+    state = _rerun.get()
+    digest = params_digest(params if isinstance(params, dict) else {"value": params})
+    waiting = state["pool"].get((tool, digest)) if state else None
+    served = bool(waiting)
+    # A copy: the record's own result stays as it was for the before/after view.
+    result = copy.deepcopy(waiting.pop(0)) if waiting else {"error": UNRECORDED, "unrecorded": True}
+    if state is not None:
+        state["log"].append(
+            {
+                "tool": tool,
+                "params_sha256": digest,
+                "served": served,
+                "ok": not tool_result_failed(result),
+                "nested": nested,
+            }
+        )
+    return result

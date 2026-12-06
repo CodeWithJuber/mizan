@@ -4131,6 +4131,109 @@ async def list_runs(
     return {"runs": found}
 
 
+class RunCohort(BaseModel):
+    """Failures of one kind, counted (``security/asnaf.py``)."""
+
+    id: str
+    kind: str
+    tool: str
+    error_class: str
+    message: str
+    family: str
+    count: int
+    runs: int
+    examples: list[str]
+    first_seen: float | None
+    last_seen: float | None
+
+
+class RunCohorts(BaseModel):
+    source: Literal["runs", "imtihan"]
+    days: int | None = None
+    runs: int | None = None
+    changed: int | None = None
+    imtihan_run: str | None = None
+    rows: int | None = None
+    cohorts: list[RunCohort]
+
+
+# Declared before /api/runs/{run_id}, which would read "cohorts" as a run id.
+@app.get("/api/runs/cohorts", response_model=RunCohorts)
+async def run_cohorts(
+    days: int = Query(7, ge=1, le=90), user: TokenPayload = Depends(require_auth)
+):
+    """Your failed runs of the last ``days`` days grouped by what went wrong, the largest
+    group first, with up to five example runs each. Deterministic, no model."""
+    from security import asnaf
+
+    return await asyncio.to_thread(asnaf.of_person, user.user_id, days)
+
+
+class CohortProposal(BaseModel):
+    cause: str
+    change: str
+    where: str
+    runs: list[str]
+
+
+class AnalysedCohort(RunCohort):
+    status: Literal["proposed", "unreadable", "unavailable"]
+    proposals: list[CohortProposal]
+
+
+class CohortAnalysis(BaseModel):
+    days: int = Field(7, ge=1, le=90)
+    imtihan_run: str | None = Field(None, pattern=r"^[0-9a-f]{32}$")
+
+
+class CohortAnalysisResult(BaseModel):
+    source: Literal["runs", "imtihan"]
+    cohorts: list[AnalysedCohort]
+    analysed: int
+    proposed: int
+
+
+@app.post("/api/runs/cohorts/analyze", response_model=CohortAnalysisResult)
+async def analyse_run_cohorts(body: CohortAnalysis, user: TokenPayload = Depends(require_auth)):
+    """Administrators: the top failure cohorts (of your own runs, or of an AGI-test run)
+    read by one model call each, answered as proposals. A report only: nothing is
+    applied or written, and the audit log keeps one event with counts, no text."""
+    from security import asnaf
+    from tadbir import tashkhis
+
+    _require_admin(user)
+    key = f"user:{user.user_id}"
+    if not _chat_messages.check(key):
+        raise HTTPException(
+            429, "Too many messages; wait a moment", headers=_rate_headers(_chat_messages, key)
+        )
+    if body.imtihan_run:
+        from imtihan import runner
+
+        run = await runner.get(body.imtihan_run)
+        if run is None:
+            raise HTTPException(404, "Run not found")
+        found = await asyncio.to_thread(asnaf.of_imtihan, run, evidence=True)
+    else:
+        found = await asyncio.to_thread(asnaf.of_person, user.user_id, body.days, evidence=True)
+    agent = _tadbir_coordinator()
+    if agent is None:
+        raise HTTPException(503, "No agents available")
+    report = await tashkhis.analyse(agent, found["cohorts"])
+    wali.audit.log(
+        "failure_cohorts_analysed",
+        {
+            "user_id": user.user_id,
+            "source": found["source"],
+            "imtihan_run": body.imtihan_run,
+            "analysed": report["analysed"],
+            "proposed": report["proposed"],
+            "statuses": [cohort["status"] for cohort in report["cohorts"]],
+        },
+    )
+    return {"source": found["source"], **report}
+
+
 def _run_id(run_id: str) -> str:
     import re
 
@@ -4163,6 +4266,119 @@ async def judge_run(run_id: str, body: RunVerdict, user: TokenPayload = Depends(
     if judged is None:
         raise HTTPException(404, "No run of yours with that id")
     return judged
+
+
+class RunRerun(BaseModel):
+    history: bool = Field(True, description="Give the rerun the chat as it stood before the run")
+    timezone: str | None = Field(None, max_length=64, pattern=r"^[A-Za-z0-9_+\-/]+$")
+
+
+class RecordedCall(BaseModel):
+    tool: str
+    params_sha256: str
+    ok: bool
+
+
+class RerunCall(RecordedCall):
+    served: bool  # answered from the record; False: refused, the tool never ran
+
+
+class RerunUsage(BaseModel):
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cost_usd: float | None = None
+    model_calls: int = 0
+    family: str | None = None
+
+
+class RecordedSide(BaseModel):
+    status: str
+    answer: str
+    tools: list[RecordedCall]
+
+
+class RerunSide(BaseModel):
+    status: Literal["complete", "failed", "timed_out", "raised"]
+    answer: str
+    error: str = ""
+    tools: list[RerunCall]
+    usage: RerunUsage
+
+
+class RunRerunResult(BaseModel):
+    run: str
+    request: str
+    before: RecordedSide
+    after: RerunSide
+    diverged_at: int | None
+    served: int
+    unrecorded: int
+
+
+@app.post("/api/runs/{run_id}/rerun", response_model=RunRerunResult)
+async def rerun_run(run_id: str, body: RunRerun, user: TokenPayload = Depends(require_auth)):
+    """Send one of your runs again through the harness as it is now, with no side
+    effects: each tool call is answered from the run's record (each result once), a call
+    the record does not hold never runs, and nothing is saved, learned or received.
+    Model calls are real and charged to you. Open as debug mode is (MIZAN_DEBUG_MODE),
+    within your chat message limit, and bounded by the chat's run clock."""
+    from agents import iada
+    from agents.provider_limits import chat_run_seconds
+    from security import katib
+    from security.approvals import ApprovalContext, bind_approvals
+    from tadbir.waqt import bind_timezone
+
+    _debug_access(user)
+    _run_id(run_id)
+    # The limit first: a person past it costs no read and no chain check of a record.
+    key = f"user:{user.user_id}"
+    if not _chat_messages.check(key):
+        raise HTTPException(
+            429, "Too many messages; wait a moment", headers=_rate_headers(_chat_messages, key)
+        )
+    try:
+        record = await asyncio.to_thread(katib.rerunnable, user.user_id, run_id)
+    except katib.Refused as refused:
+        raise HTTPException(409, {"code": refused.code, "message": refused.message}) from None
+    if record is None:
+        raise HTTPException(404, "No run of yours with that id")
+    # The agent that ran it, while it exists and is still this person's to use; else
+    # their default agent.
+    template = active_agents.get(record["agent"])
+    if template is None or not _agent_visible(user, template):
+        template = await _default_agent_for(user.user_id)
+    if template is None:
+        raise HTTPException(503, "No agents available")
+    agent = await chat_agent_for(user, template)
+    context: dict = {
+        "history": [],
+        "user_preferences": await memory.get_chat_preferences(user.user_id),
+    }
+    session = record["session"]
+    if body.history and session and await memory.authorize_session(session, user.user_id):
+        stored = await memory.get_messages(session, limit=None)
+        context["history"] = iada.history(stored, record["started"], record.get("request") or "")
+    # The chat's project, while it is still theirs (never unbound here: a rerun changes
+    # nothing), so Tadbir chooses as it would for that chat.
+    workspace_context: Any = None
+    workspace_id = await memory.session_workspace(user.user_id, session) if session else None
+    if workspace_id:
+        try:
+            from workspace import context as selected_workspace_context
+
+            selected_workspace_context.authorize_owned_workspace(workspace_id, user.user_id)
+            workspace_context = selected_workspace_context
+            context["workspace_id"] = workspace_id
+        except (ImportError, HTTPException):
+            workspace_context = None
+    binding = workspace_context.bind_workspace(workspace_id) if workspace_context else None
+    approvals = ApprovalContext(user.user_id, f"rerun-{uuid.uuid4().hex}", "auto")
+    try:
+        with bind_approvals(approvals), bind_timezone(body.timezone):
+            return await iada.rerun(agent, record, context, chat_run_seconds())
+    finally:
+        if workspace_context and binding is not None:
+            workspace_context.reset_workspace(binding)
 
 
 @app.get("/api/standup")
@@ -8492,6 +8708,19 @@ async def imtihan_run_detail(run_id: str, user: TokenPayload = Depends(require_a
 
     # The faculty profile is read against the human panel as it is now.
     return await asyncio.to_thread(quwa.with_panel, run)
+
+
+@app.get("/api/imtihan/runs/{run_id}/cohorts", response_model=RunCohorts)
+async def imtihan_run_cohorts(run_id: str, user: TokenPayload = Depends(require_auth)):
+    """An AGI-test run's failed rows of MIZAN's arm grouped by what went wrong."""
+    from imtihan import runner
+    from security import asnaf
+
+    _require_admin(user)
+    run = await runner.get(_run_id(run_id))
+    if run is None:
+        raise HTTPException(404, "Run not found")
+    return await asyncio.to_thread(asnaf.of_imtihan, run)
 
 
 @app.post("/api/imtihan/runs/{run_id}/cancel")

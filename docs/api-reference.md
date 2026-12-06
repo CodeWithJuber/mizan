@@ -4,7 +4,7 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-382 routes in 70 areas.
+386 routes in 70 areas.
 
 Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [yaqin](#yaqin)
 
@@ -324,6 +324,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | GET | `/api/imtihan/runs` | admin | Imtihan runs |
 | GET | `/api/imtihan/runs/{run_id}` | admin | Imtihan run detail |
 | POST | `/api/imtihan/runs/{run_id}/cancel` | admin | Imtihan cancel |
+| GET | `/api/imtihan/runs/{run_id}/cohorts` | admin | An AGI-test run's failed rows of MIZAN's arm grouped by what went wrong. |
 | DELETE | `/api/imtihan/runs/{run_id}/publish` | admin | Imtihan unpublish |
 | POST | `/api/imtihan/runs/{run_id}/publish` | admin | Publish a finished run's aggregate report on the public reliability page. |
 | GET | `/api/imtihan/tasks` | admin | Imtihan tasks |
@@ -530,7 +531,10 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | Method | Path | Who | What it does |
 |---|---|---|---|
 | GET | `/api/runs` | user | Katib: your recent runs, each with its steps kept to replay and judge. |
+| GET | `/api/runs/cohorts` | user | Your failed runs of the last ``days`` days grouped by what went wrong, the largest group first, with up to five example runs each. Deterministic, no model. |
+| POST | `/api/runs/cohorts/analyze` | admin | Administrators: the top failure cohorts (of your own runs, or of an AGI-test run) read by one model call each, answered as proposals. A report only: nothing is applied or written, and the audit log keeps one event with counts, no text. |
 | GET | `/api/runs/{run_id}` | user | One of your runs step by step, and whether its chain of steps still holds. |
+| POST | `/api/runs/{run_id}/rerun` | debug mode (admins by default, `MIZAN_DEBUG_MODE`) | Send one of your runs again through the harness as it is now, with no side effects: each tool call is answered from the run's record (each result once), a call the record does not hold never runs, and nothing is saved, learned or received. Model calls are real and charged to you. Open as debug mode is (MIZAN_DEBUG_MODE), within your chat message limit, and bounded by the chat's run clock. |
 | POST | `/api/runs/{run_id}/verdict` | user | Mark one of your runs sound or flawed; a flawed one teaches MIZAN (Islah). |
 
 ## sakk
