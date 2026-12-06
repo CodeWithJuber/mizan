@@ -154,3 +154,31 @@ async def test_arc3_adapter_follows_the_official_api(monkeypatch):
 def test_arc3_needs_a_key(monkeypatch):
     monkeypatch.delenv("ARC_API_KEY", raising=False)
     assert not arc3.configured()
+
+
+async def test_an_evaluation_neither_reads_nor_keeps_won_levels(monkeypatch):
+    from memory import stateless
+    from tadbir import sijill
+
+    notes, given = [], []
+    monkeypatch.setattr(sijill, "note", lambda *args, **kwargs: notes.append(args))
+    real = play.Mustakshif
+
+    def spy(memory=None, **kwargs):
+        given.append(memory)
+        return real(memory, **kwargs)
+
+    monkeypatch.setattr(play, "Mustakshif", spy)
+    monkeypatch.setattr(play, "_MEMORY", {})
+    kept = {"sentinel-level": []}
+    play._MEMORY["u1"] = kept
+    game = arena.make(play.TASKS[0]["game"])
+    with stateless.bind():
+        data = await play.mizan_arm(game, "u1")
+    assert data["frame"]["levels_completed"] == data["frame"]["win_levels"]
+    assert given[0] is not kept  # the person's remembered levels were not read
+    assert play._MEMORY == {"u1": {"sentinel-level": []}}  # nor added to
+    assert notes == []  # nor reported as remembered
+
+    await play.mizan_arm(arena.make(play.TASKS[0]["game"]), "u1")  # an ordinary run
+    assert given[1] is kept and len(kept) > 1 and len(notes) == 1

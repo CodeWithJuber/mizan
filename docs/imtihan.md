@@ -132,7 +132,7 @@ Four dimensions are reported per arm:
 | lights | 2 | A click toggles a cell and its neighbours; the goal is an empty board |
 
 - **Base arm:** the model sees each frame as rows of hex digits and replies with up to 8 actions per turn (10 turns per level), with the same feedback MIZAN gets.
-- **MIZAN arm:** **Mustakshif** (مستكشف, the explorer, `games/mustakshif.py`) uses no model. It learns the motion model from grid differences (and relearns it when a prediction fails), plans shortest routes to the colours it has not yet understood, learns which colours block, states a click's effect as a stencil and checks it on a second click before solving the board over GF(2), and falls back to systematic exploration of every state and action. A level it has won is remembered and replayed next time.
+- **MIZAN arm:** **Mustakshif** (مستكشف, the explorer, `games/mustakshif.py`) uses no model. It learns the motion model from grid differences (and relearns it when a prediction fails), plans shortest routes to the colours it has not yet understood, learns which colours block, states a click's effect as a stencil and checks it on a second click before solving the board over GF(2), and falls back to systematic exploration of every state and action. It can remember a level it has won and replay it next time, but only outside a stateless run; the AGI test is always stateless, so every game starts from nothing and no level it wins is kept or reported to Sijill (`games/play.py`).
 - **Scored by:** levels won, and **action efficiency** (the optimal number of actions, found by breadth-first search, over the number used), as ARC-AGI-3 scores agents against human players.
 
 **Official ARC-AGI-3:** with `ARC_API_KEY` set, `POST /api/imtihan/arc3 {game_id?, max_actions?}` (admin) lets Mustakshif play a real game through the official API: a scorecard is opened, every RESET carries its `card_id`, and the scorecard is closed at the end and returned for checking on arcprize.org.
@@ -190,7 +190,9 @@ Click a task to open both answers and MIZAN's step-by-step trace.
 | CLI | `cd backend && python -m imtihan --blocks exactness,scripture --repeats 1 --out report.json` (`--list` shows the blocks) |
 
 - **Cost:** a full run is at least 380 model calls per attempt. MIZAN's Lisan calls come on top.
-- **Stateless:** a run recalls none of the owner's chats, learns nothing from its tasks (no Ta'allum, Qasd, Hifz, Tajriba or Majlis update; no memory strengthened by being read; no task record, pathway or knowledge-graph entry), and is never kept as training data (`memory/stateless.py`). Otherwise a test would teach MIZAN its own answers.
+- **Stateless:** a run recalls none of the owner's chats, learns nothing from its tasks (no Ta'allum, Qasd, Hifz, Tajriba or Majlis update; no memory strengthened by being read; no task record, pathway or knowledge-graph entry; no game level remembered or replayed), and is never kept as training data (`memory/stateless.py`). Otherwise a test would teach MIZAN its own answers.
+- **No receipts:** a run is an evaluation (`stateless.evaluation`), so its tool calls write no Sakk receipt into the chain of the administrator who started it (`docs/sakk.md`).
+- **Traced loop calls:** the model-driven loop's own tool calls are `execute_tool` spans like Tadbir's (`trace.tool_started` in `_execute_tool_safe`), so a task's `tool_calls` counts them too.
 - **Speed:** tasks run several at a time (`MIZAN_IMTIHAN_CONCURRENCY`, default 4, 1-8; Settings → Developer → System settings), each with both arms at once. Chats are never queued behind a run: every run of an agent works on its own copy (`docs/chat-limits-and-metrics.md`). Results keep the task order.
 - **Tool faults:** these are injected for one task only (`tadbir/trace.py` `bind_faults`). They never affect another chat.
 - **History:** runs are kept in `$MIZAN_DATA_DIR/imtihan/runs.db` (the last 20).

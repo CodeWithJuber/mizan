@@ -212,9 +212,10 @@ async def run_suite(
     approvals = ApprovalContext(owner, f"imtihan-{uuid.uuid4().hex}", "auto")
     from memory import stateless
 
-    # A test must not teach MIZAN its own answers, recall the owner's chats, or
-    # become training data (memory/stateless.py).
-    with bind_approvals(approvals), bind_timezone("UTC"), stateless.bind():
+    # A test must not teach MIZAN its own answers, recall the owner's chats,
+    # become training data, or write Sakk receipts into the owner's chain: its
+    # actions are no one's (memory/stateless.py ``evaluation``).
+    with bind_approvals(approvals), bind_timezone("UTC"), stateless.evaluation():
         await asyncio.gather(
             *(one(number, attempt, task) for number, (attempt, task) in enumerate(jobs))
         )

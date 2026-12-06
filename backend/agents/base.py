@@ -3330,6 +3330,10 @@ class BaseAgent:
         from agents import standup
 
         doing = standup.tool_started(tool_name, params)
+        from tadbir import trace
+
+        # A comparison's trace sees the loop's own calls as it sees Tadbir's.
+        traced = trace.tool_started(tool_name, params, agent=self.name)
         try:
             from agents import research
 
@@ -3362,6 +3366,7 @@ class BaseAgent:
         finally:
             from core import telemetry
 
+            trace.tool_finished(traced, result, not tool_result_failed(result))
             # OpenTelemetry: every call, with its real duration (no input or result).
             telemetry.tool_call(tool_name, _outcome(result), (time.perf_counter() - started) * 1000)
             standup.tool_finished(

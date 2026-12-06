@@ -8,7 +8,7 @@ Code: `backend/security/sakk.py`, the `/api/sakk*` and `/api/public/*` routes in
 
 | Receipt | When |
 |---|---|
-| `tool` | every tool call through `_execute_tool_safe`, whatever happened: done, held, declined, error or raised (not in a turn where no tool may run at all, a words-only answer or a Shura council evaluation, since nothing ran) |
+| `tool` | every tool call through `_execute_tool_safe`, whatever happened: done, held, declined, error or raised (not in a turn where no tool may run at all, a words-only answer or a Shura council evaluation, since nothing ran, and not in an evaluation: see below) |
 | `held_decision` | you allowed or denied a held action: the SHA-256 of its exact parameters and where you decided (`web`, `telegram`) |
 | `setting` | an administrator changed system settings (in the `system` chain): which keys, by whom, and an HMAC of the new values, never the values. Channel tokens and allowlists change only this way; no agent tool can reach it |
 | `approval` | you answered a live approval prompt |
@@ -16,6 +16,8 @@ Code: `backend/security/sakk.py`, the `/api/sakk*` and `/api/public/*` routes in
 | `scorecard` | an administrator published an AGI-test result (owner `system`) |
 | `talim` | an administrator kept or undid a Ta'lim batch (owner `system`): the batch, the model taught, how many examples, by whom, and its P(worse) |
 | `browse` | each step of a Shahid browser run: the step, its URL, the SHA-256 of the page snapshot, text and screenshot, the requests held and those the person allowed |
+
+**Evaluations write no receipt.** An AGI-test run and a debug comparison are bound as evaluations (`memory/stateless.py` `evaluation`), and Sakk's `record_tool` and `record` write nothing inside one. What an evaluation's tools do in their sandbox is not an action of the administrator who started it, so it is kept out of their chain. The check is `stateless.evaluating()`, not `stateless.active()`: a person's own chat sent with `stateless: true` is not an evaluation, it acts for them, and every one of its tool calls keeps its receipt.
 
 **What a receipt holds:**
 - **Every receipt:** version, owner, sequence number, time, kind, and `prev` (the previous receipt's hash).

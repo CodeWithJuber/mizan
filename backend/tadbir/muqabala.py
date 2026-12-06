@@ -600,11 +600,12 @@ def checks(prompt: str, base: dict, mizan: dict) -> dict:
 
 async def compare(agent: Any, prompt: str, context: dict, history: list[dict]) -> dict:
     """Both arms at once; the base arm never shares MIZAN's trace or usage.
-    A comparison is an evaluation: MIZAN learns nothing from it and recalls no
-    other chat (memory/stateless.py)."""
+    A comparison is an evaluation: MIZAN learns nothing from it, recalls no
+    other chat, and writes no Sakk receipt under the person who asked for it
+    (memory/stateless.py ``evaluation``)."""
     from memory import stateless
 
-    with stateless.bind():
+    with stateless.evaluation():
         # Created before MIZAN's trace is bound, so the base arm records nothing there.
         base_task = asyncio.create_task(base_arm(agent, prompt, history))
         mizan = await mizan_arm(agent, prompt, context)

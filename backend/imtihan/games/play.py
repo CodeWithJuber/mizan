@@ -152,9 +152,17 @@ async def base_arm(agent: Any, game: arena.Game) -> dict:
 
 
 async def mizan_arm(game: arena.Game, owner: str) -> dict:
+    from memory import stateless
+
     started = time.perf_counter()
-    explorer = Mustakshif(_MEMORY.setdefault(owner, {}), game=game.name)
+    # An evaluation starts from nothing and keeps nothing: a level won in an
+    # earlier run is not replayed, and this run's wins are not remembered.
+    remembers = not stateless.active()
+    memory = _MEMORY.setdefault(owner, {}) if remembers else {}
+    explorer = Mustakshif(memory, game=game.name)
     played = await explorer.play(await local(game), max_actions=game.budget * game.levels() * 3)
+    if not remembers:
+        return _played(game, played, started)
     from tadbir import sijill
 
     sijill.note(
@@ -163,6 +171,10 @@ async def mizan_arm(game: arena.Game, owner: str) -> dict:
                    f"in {played['actions']} actions; the winning paths are remembered"},
         owner=owner,
     )  # fmt: skip
+    return _played(game, played, started)
+
+
+def _played(game: arena.Game, played: dict, started: float) -> dict:
     return {
         "frame": game.frame(),
         "error": None,

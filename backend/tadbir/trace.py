@@ -20,9 +20,11 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from agents.events import bounded
+from agents.events import bounded, summarize
 
 MAX_SPANS = 400
+# How much of one tool call's result a span keeps (Tadbir's spans keep the same).
+RESULT_CHARS = 4000
 
 
 class Trace:
@@ -39,6 +41,8 @@ class Trace:
 
 _trace: ContextVar[Trace | None] = ContextVar("mizan_trace", default=None)
 _parent: ContextVar[str | None] = ContextVar("mizan_trace_parent", default=None)
+# The span this step runs inside, so a tool call Tadbir already wraps is not counted twice.
+_open: ContextVar[dict | None] = ContextVar("mizan_trace_open", default=None)
 
 
 @contextmanager
@@ -84,6 +88,7 @@ def span(op: str, name: str, **attributes: Any) -> Iterator[dict]:
         yield {"attributes": {}}
         return
     token = _parent.set(record["id"])
+    opened = _open.set(record)
     try:
         yield record
     except BaseException as exc:
@@ -91,9 +96,42 @@ def span(op: str, name: str, **attributes: Any) -> Iterator[dict]:
         record["attributes"]["error"] = type(exc).__name__
         raise
     finally:
+        _open.reset(opened)
         _parent.reset(token)
         record["duration_ms"] = round(trace._now_ms() - record["start_ms"], 1)  # type: ignore[union-attr]
         record["attributes"] = bounded(record["attributes"])
+
+
+def tool_started(name: str, params: Any, **attributes: Any) -> tuple | None:
+    """Open an ``execute_tool`` span for one tool call of the agent's own loop
+    (``BaseAgent._execute_tool_safe``), so a comparison counts and shows the
+    model's calls as it does Tadbir's. None, recording nothing, when no trace is
+    bound or the call already runs inside its own span (Tadbir's ``_tool`` wraps
+    the same call). Close it with :func:`tool_finished` in the same task."""
+    trace = _trace.get()
+    if trace is None:
+        return None
+    current = _open.get()
+    if current is not None and current["op"] == "execute_tool" and current["name"] == name:
+        return None
+    record = _add(trace, "execute_tool", name, {"input": params, **attributes})
+    if record is None:
+        return None
+    return trace, record, _parent.set(record["id"]), _open.set(record)
+
+
+def tool_finished(handle: tuple | None, result: Any, ok: bool) -> None:
+    """Close a span :func:`tool_started` opened: its outcome and a bounded,
+    Satr-covered summary of the result."""
+    if handle is None:
+        return
+    trace, record, parent, opened = handle
+    _open.reset(opened)
+    _parent.reset(parent)
+    record["attributes"]["ok"] = ok
+    record["attributes"]["result"] = summarize(result, RESULT_CHARS)
+    record["duration_ms"] = round(trace._now_ms() - record["start_ms"], 1)
+    record["attributes"] = bounded(record["attributes"])
 
 
 def event(op: str, name: str, **attributes: Any) -> None:
