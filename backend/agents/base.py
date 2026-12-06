@@ -3361,7 +3361,11 @@ class BaseAgent:
             if replayed is not None:
                 result = replayed
                 return result
-            result = satr.cover(await self._execute_tool_checked(tool_name, params))
+            # The AGI test's slow, partial and corrupt faults (trace.bind_faults): a
+            # no-op outside a test that declares one.
+            await trace.slowed(tool_name)
+            checked = await self._execute_tool_checked(tool_name, params)
+            result = satr.cover(trace.degraded(tool_name, checked))
             return result
         finally:
             from core import telemetry

@@ -8336,17 +8336,24 @@ async def clear_debug_runs(user: TokenPayload = Depends(require_auth)):
 
 class ImtihanRunRequest(BaseModel):
     blocks: list[str] | None = Field(None, max_length=20)
-    repeats: int = Field(1, ge=1, le=3)
+    repeats: int = Field(1, ge=1, le=5)
     agent_id: str | None = Field(None, max_length=100)
+    # Only the frozen lite set (imtihan/lite.py); refused while one of its tasks changed.
+    lite: bool = False
 
 
 @app.get("/api/imtihan/tasks")
 async def imtihan_tasks(user: TokenPayload = Depends(require_auth)):
-    from imtihan import runner
+    from imtihan import lite, runner
 
     _require_admin(user)
+    try:
+        lite_ids = [entry["id"] for entry in lite.frozen()["tasks"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        lite_ids = []  # no frozen lite set: the lite option is not offered
     return {
         "blocks": runner.catalog(),
+        "lite": lite_ids,
         "tasks": [
             {
                 "id": task["id"],
@@ -8373,8 +8380,10 @@ async def imtihan_run(req: ImtihanRunRequest, user: TokenPayload = Depends(requi
     if agent is None:
         raise HTTPException(503, "No agents available")
     try:
-        return runner.start(agent, owner=user.user_id, blocks=req.blocks, repeats=req.repeats)
-    except RuntimeError as exc:
+        return runner.start(
+            agent, owner=user.user_id, blocks=req.blocks, repeats=req.repeats, lite_set=req.lite
+        )
+    except RuntimeError as exc:  # a run in progress, or a lite task that changed (LiteChanged)
         raise HTTPException(409, str(exc)) from exc
 
 

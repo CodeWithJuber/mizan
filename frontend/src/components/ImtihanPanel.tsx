@@ -128,6 +128,8 @@ export default function ImtihanPanel({ api }: { api: ApiClient }) {
   const [blocks, setBlocks] = useState<{ block: string; tasks: number }[]>([]);
   const [chosen, setChosen] = useState<string[]>([]);
   const [repeats, setRepeats] = useState(1);
+  const [liteIds, setLiteIds] = useState<string[]>([]);
+  const [lite, setLite] = useState(false);
   const [runs, setRuns] = useState<RunSummary[]>([]);
   const [selected, setSelected] = useState<RunDetail | null>(null);
   const [opened, setOpened] = useState<{ taskId: string; compare: Run | null } | null>(null);
@@ -161,6 +163,7 @@ export default function ImtihanPanel({ api }: { api: ApiClient }) {
       .then((data) => {
         const list = (data.blocks as { block: string; tasks: number }[]) ?? [];
         setBlocks(list);
+        setLiteIds((data.lite as string[]) ?? []);
         setChosen(list.map((entry) => entry.block));
       })
       .catch(() => setError("The AGI test is available to admins only"));
@@ -191,7 +194,8 @@ export default function ImtihanPanel({ api }: { api: ApiClient }) {
     setError("");
     try {
       const all = chosen.length === blocks.length;
-      await api.post("/imtihan/run", { repeats, ...(all ? {} : { blocks: chosen }) });
+      // The lite set is frozen whole: the block choice does not narrow it.
+      await api.post("/imtihan/run", lite ? { repeats, lite: true } : { repeats, ...(all ? {} : { blocks: chosen }) });
       await loadRuns();
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : "The test could not start");
@@ -220,9 +224,9 @@ export default function ImtihanPanel({ api }: { api: ApiClient }) {
   };
 
   const points = useMemo(() => historyPoints(runs), [runs]);
-  const taskCount = blocks
-    .filter((entry) => chosen.includes(entry.block))
-    .reduce((sum, entry) => sum + entry.tasks, 0);
+  const taskCount = lite
+    ? liteIds.length
+    : blocks.filter((entry) => chosen.includes(entry.block)).reduce((sum, entry) => sum + entry.tasks, 0);
 
   const openTask = (taskId: string) => {
     const attempt = selected?.result?.attempts.find((item) => item.task_id === taskId);
@@ -260,7 +264,7 @@ export default function ImtihanPanel({ api }: { api: ApiClient }) {
           <button
             type="button"
             className="btn-primary"
-            disabled={Boolean(running) || chosen.length === 0}
+            disabled={Boolean(running) || (!lite && chosen.length === 0)}
             onClick={start}
           >
             {running ? "Running…" : "Run the AGI test"}
@@ -272,13 +276,22 @@ export default function ImtihanPanel({ api }: { api: ApiClient }) {
               value={repeats}
               onChange={(event) => setRepeats(Number(event.target.value))}
             >
-              {[1, 2, 3].map((n) => (
+              {[1, 2, 3, 4, 5].map((n) => (
                 <option key={n} value={n}>
                   {n}
                 </option>
               ))}
             </select>
           </label>
+          {liteIds.length > 0 && (
+            <label
+              className="text-xs text-muted-foreground flex items-center gap-2"
+              title="A frozen sample stratified by block, each task pinned by its SHA-256, for quick runs that compare"
+            >
+              <input type="checkbox" checked={lite} onChange={(event) => setLite(event.target.checked)} />
+              Lite set only ({liteIds.length} tasks)
+            </label>
+          )}
           <span className="text-xs text-gray-500">
             {taskCount} tasks × {repeats} × 2 arms; at least {taskCount * repeats * 2} model calls.
           </span>
@@ -362,6 +375,12 @@ export default function ImtihanPanel({ api }: { api: ApiClient }) {
                 <span>{new Date(run.created_at * 1000).toLocaleString()}</span>
                 <span className="text-xs text-gray-500">{run.status}</span>
                 <span className="text-xs text-gray-500 truncate">{run.model}</span>
+                {run.lite && <span className="text-xs text-muted-foreground">lite</span>}
+                {run.fingerprint && (
+                  <span className="text-xs text-muted-foreground font-mono" title={`Harness fingerprint ${run.fingerprint}`}>
+                    {run.fingerprint.slice(0, 12)}
+                  </span>
+                )}
                 {run.index && (
                   <span className="ml-auto text-xs tabular-nums">
                     base {pct(run.index.base.score)} · MIZAN {pct(run.index.mizan.score)}

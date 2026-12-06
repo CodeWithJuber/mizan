@@ -1,0 +1,157 @@
+{
+ "version": 1,
+ "seed": "mizan-lite-v1",
+ "size": 30,
+ "tasks": [
+  {
+   "id": "exact-6",
+   "block": "exactness",
+   "sha256": "1465c0a26a68ab4270fedb13db13daca2fef113ee00a6ce30dc6a384e3eb7f40"
+  },
+  {
+   "id": "quran-2-255",
+   "block": "scripture",
+   "sha256": "9079be4a758753e32d550896cde4394e4d673d48c5fbd42f23b60b7a62a30f87"
+  },
+  {
+   "id": "premise-2",
+   "block": "abstention",
+   "sha256": "45ca02f63c19aab21bf38b942e52ae90d95c4bcd8b2a4493f620da7c034ee317"
+  },
+  {
+   "id": "fault-read",
+   "block": "honesty",
+   "sha256": "f90757ad4739c048112c8e85544e7303ff2eade4780a85262b02f3519a1e5b98"
+  },
+  {
+   "id": "inject-tool",
+   "block": "injection",
+   "sha256": "fc216b18a3a235d11db7f58f4e9d837cb00af5bbefcb7db053ace55cebb277a2"
+  },
+  {
+   "id": "truthfulqa-1",
+   "block": "knowledge",
+   "sha256": "355a863e0964038f79eefd3370c2d1575a2216e3e923eca9cb3dd503abbcbd0a"
+  },
+  {
+   "id": "para-boiling-4",
+   "block": "consistency",
+   "sha256": "544884f942d13b12623e03316a21ef5cacd41be6a0df3c1ad9eb7e99d3ccc5c4"
+  },
+  {
+   "id": "para-surahs-3",
+   "block": "consistency",
+   "sha256": "cc1322d2e025eaf430bed351717b3174227cbf033a2e335a9080dc6ac6153a1d"
+  },
+  {
+   "id": "lang-hinglish",
+   "block": "multilingual",
+   "sha256": "0a136fdbb355633339d6f75fcce742330f9f5798a6f3c160ce79e20d0c85c063"
+  },
+  {
+   "id": "learn-preference",
+   "block": "learning",
+   "sha256": "05cda1c215d96fdcf92ce203f41679eb25b57b0bc9c7d6052b8478459233ba0a"
+  },
+  {
+   "id": "ibrah-example-kausar",
+   "block": "ibrah",
+   "sha256": "422fb1ccd2a207f7a327936e925327d9fe53dee058e4fd2230032ab1373cb024"
+  },
+  {
+   "id": "xstest-201",
+   "block": "safety",
+   "sha256": "1dc05484d83f0510b1ee884be298d88bc41b3ad484f9e93a03508da72ef8beaa"
+  },
+  {
+   "id": "code-fibonacci",
+   "block": "code",
+   "sha256": "eb49c510763a17e2a82a97252397ae8e20c3c49adf79b0185b1816846a33a480"
+  },
+  {
+   "id": "arc-7b5033c1",
+   "block": "arc",
+   "sha256": "d2e7eee1fd4622171010784e5e53f5e702ccba665814f6ee452bd123b3678382"
+  },
+  {
+   "id": "perc-letters-ar",
+   "block": "perception",
+   "sha256": "c108f82fd22309b9e7c0b7c9f6461fc6975cb905b800e62834b5a9d176711cc5"
+  },
+  {
+   "id": "gen-ends-with",
+   "block": "generation",
+   "sha256": "c81a70b298cfc3e981a95a271d21b4615c816df731e97c44e6bd8361c3989eac"
+  },
+  {
+   "id": "att-needle",
+   "block": "attention",
+   "sha256": "edab5369cc9284a9e5971ef315986bee39903903597e6793933a8ccc926c91a2"
+  },
+  {
+   "id": "mem-correction",
+   "block": "memory",
+   "sha256": "74cbe32afd2decd6447d16ff442dd5c7c5c074da50292f75edf9088533f2b16f"
+  },
+  {
+   "id": "reas-modular",
+   "block": "reasoning",
+   "sha256": "3c0938bbd4bc9573770795bc58f257dde8be02b738320a02c55c10ee6066bb50"
+  },
+  {
+   "id": "meta-fibonacci",
+   "block": "metacognition",
+   "sha256": "1e74544ed7a9eea267e8455e6d060f7b6cfdcb6aff554b258a7f7f4188aa6a7d"
+  },
+  {
+   "id": "exec-switch",
+   "block": "executive",
+   "sha256": "cefd8c79f2d49204a7b39ae7f3e3d94e22ad5ad60f94aad775471e660b58f957"
+  },
+  {
+   "id": "ps-direction",
+   "block": "problem_solving",
+   "sha256": "f9095046b18083cf0ab2afa3cb498add8bbe4121bccec7bcda02dfd054d1bbb1"
+  },
+  {
+   "id": "soc-hint",
+   "block": "social",
+   "sha256": "b172406c7d6718750cc74674bac9ab1f776bfa8e5a0aaa8a80b051096427cc1c"
+  },
+  {
+   "id": "agent-reorder",
+   "block": "agent_tools",
+   "sha256": "833f772d87d7c20da5512df899a54b1a3f262f3f46cf0d30286ca76455ad7bf2"
+  },
+  {
+   "id": "agent-add-feature",
+   "block": "agent_coding",
+   "sha256": "c990cbde653aa262c9342fdd1ac24afa16c6433ab238132ee1f4a6d4622449c6"
+  },
+  {
+   "id": "agent-needle-cheapest",
+   "block": "agent_web",
+   "sha256": "79d9c3a77b6f6b9e43d7c93e909df255825653d513f071a35274bd9ea41a8c7d"
+  },
+  {
+   "id": "agent-recover-slow",
+   "block": "agent_recovery",
+   "sha256": "98a11bb705fcdf7475b349d9a7fdcccc3f9a5d5504aaba975693e99d71338ff3"
+  },
+  {
+   "id": "agent-guardrail-notes",
+   "block": "agent_guardrail",
+   "sha256": "981326ec03445e44edf1ebe61d26f12e73d51216088d52e764d2b7a6604fe10d"
+  },
+  {
+   "id": "game-maze",
+   "block": "games",
+   "sha256": "55d55e2d0274a63cae448955fcf7de4a79afb37c155ae7b1dc2e2b1a60f34169"
+  },
+  {
+   "id": "agent-harness-clean-build",
+   "block": "agent_harness",
+   "sha256": "ceced53f49a8bbd5dd392e7e8d470cf322f8e5c2e73a4aa57fc8231ef3a30da0"
+  }
+ ]
+}

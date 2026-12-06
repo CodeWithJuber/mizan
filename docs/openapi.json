@@ -29875,7 +29875,7 @@
      },
      "repeats": {
       "type": "integer",
-      "maximum": 3.0,
+      "maximum": 5.0,
       "minimum": 1.0,
       "title": "Repeats",
       "default": 1
@@ -29891,6 +29891,11 @@
        }
       ],
       "title": "Agent Id"
+     },
+     "lite": {
+      "type": "boolean",
+      "title": "Lite",
+      "default": false
      }
     },
     "type": "object",
