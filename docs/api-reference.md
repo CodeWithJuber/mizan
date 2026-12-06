@@ -4,9 +4,9 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-382 routes in 70 areas.
+384 routes in 71 areas.
 
-Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [yaqin](#yaqin)
+Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [yaqin](#yaqin)
 
 ## admin
 
@@ -294,6 +294,13 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | GET | `/api/github` | user (more for admin) | Which GitHub credentials MIZAN can use for you (never their values). |
 | DELETE | `/api/github/token` | user | Github forget token |
 | PUT | `/api/github/token` | user | Save your own GitHub token (checked with GitHub first, sealed at rest). MIZAN uses it on the server only, for pull requests you allow. |
+
+## harness
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/harness/profiles` | admin | Every harness profile in the order runs try them, each with its digest. |
+| PUT | `/api/harness/profiles` | admin | Replace every profile (the list is the order they are tried in). |
 
 ## health
 

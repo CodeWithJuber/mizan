@@ -237,8 +237,12 @@ def flush(timeout: float = 30.0) -> bool:
 
 
 @contextmanager
-def recording(owner: str, session: str, agent: str, request: str) -> Iterator[dict | None]:
-    """Record the run in this block; yields its handle (None when nothing is kept)."""
+def recording(
+    owner: str, session: str, agent: str, request: str, *, harness_profile: dict | None = None
+) -> Iterator[dict | None]:
+    """Record the run in this block; yields its handle (None when nothing is kept).
+    ``harness_profile`` (name and digest of the model's harness profile in force) is
+    kept with the request, inside the hash chain."""
     from memory import stateless
 
     if not owner or not enabled() or stateless.active():
@@ -259,7 +263,13 @@ def recording(owner: str, session: str, agent: str, request: str) -> Iterator[di
             "head": GENESIS,
             "steps": [],
         }
-        _step(handle, "request", {"text": words})
+        first: dict = {"text": words}
+        if harness_profile:
+            first["harness_profile"] = {
+                "name": str(harness_profile.get("name") or ""),
+                "digest": str(harness_profile.get("digest") or ""),
+            }
+        _step(handle, "request", first)
         _live.add(handle["id"])
         _hand_over(handle)  # the run exists on disk from its first step
     except Exception:  # noqa: BLE001 - a record that cannot be kept never stops a run

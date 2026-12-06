@@ -38,6 +38,8 @@ import shlex
 import time
 import tomllib
 from contextvars import ContextVar, Token
+from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from typing import Any
 
 logger = logging.getLogger("mizan.harness")
@@ -63,8 +65,106 @@ SETTINGS = (
 
 
 def enabled(key: str) -> bool:
-    """A harness setting: on unless set to off."""
+    """A harness setting: the profile in force decides when it names the setting;
+    otherwise on unless set to off."""
+    profile = active_profile()
+    if profile is not None and key in profile.harness:
+        return bool(profile.harness[key])
     return os.getenv(key, "on").strip().lower() not in {"off", "false", "0", "no"}
+
+
+# ── Profiles per model (agents/harness_profiles.py) ───────────────────────
+
+
+@dataclass(frozen=True)
+class _Binding:
+    profile: Any  # harness_profiles.Profile | None
+    explicit: bool
+
+
+_PROFILE: ContextVar[_Binding | None] = ContextVar("mizan_harness_profile", default=None)
+
+
+def bind_profile(profile: Any) -> Token[_Binding | None]:
+    """Run this block under ``profile`` whatever model its runs use (None: today's
+    global settings, no profile): how an A/B test runs two profiles in one process
+    without touching the server's settings."""
+    return _PROFILE.set(_Binding(profile, True))
+
+
+def bind_model(model: str) -> Token[_Binding | None]:
+    """A run's own binding: the first saved profile matching its model, unless the
+    block it runs in bound one explicitly (that one holds for every run inside)."""
+    current = _PROFILE.get()
+    if current is not None and current.explicit:
+        return _PROFILE.set(current)
+    from agents import harness_profiles
+
+    return _PROFILE.set(_Binding(harness_profiles.match(model), False))
+
+
+def reset_profile(token: Token[_Binding | None]) -> None:
+    _PROFILE.reset(token)
+
+
+def profile_for(model: str) -> Any:
+    """The profile a run of this model would use here."""
+    current = _PROFILE.get()
+    if current is not None and current.explicit:
+        return current.profile
+    from agents import harness_profiles
+
+    return harness_profiles.match(model)
+
+
+def active_profile() -> Any:
+    current = _PROFILE.get()
+    return current.profile if current is not None else None
+
+
+def describe(profile: Any) -> dict | None:
+    """What a record keeps of a profile: its name and version."""
+    if profile is None:
+        return None
+    from agents import harness_profiles
+
+    return {"name": profile.name, "digest": harness_profiles.digest(profile)}
+
+
+def profile_effort() -> str | None:
+    """The base effort the profile in force sets (the agent's own still wins)."""
+    profile = active_profile()
+    return profile.effort if profile is not None else None
+
+
+def sandwich_level(phase: str, base: str) -> str:
+    """The level of a planning (``plan``) or verification (``verify``) call: the
+    profile's for that phase, else one step above the run's own."""
+    from providers import raise_effort
+
+    profile = active_profile()
+    sandwich = profile.sandwich if profile is not None else None
+    chosen = getattr(sandwich, phase, None) if sandwich is not None else None
+    return str(chosen) if chosen else raise_effort(base)
+
+
+def addendum() -> str:
+    """The profile's note for the system prompt, below MIZAN's own rules."""
+    profile = active_profile()
+    return str(profile.addendum) if profile is not None else ""
+
+
+def tool_allowed(own: dict, name: str) -> bool:
+    """The profile's tool restrictions. The agent's own allow list replaces the
+    profile's; a tool either denies stays denied (restrictions add up)."""
+    profile = active_profile()
+    if profile is None:
+        return True
+    if any(fnmatchcase(name, pattern) for pattern in profile.tools_deny):
+        return False
+    if own.get("tools_allow") or not profile.tools_allow:
+        return True
+    return any(fnmatchcase(name, pattern) for pattern in profile.tools_allow)
 
 
 def now() -> float:

@@ -113,7 +113,8 @@ def _file_digests() -> dict[str, str]:
 
 async def fingerprint(agent: Any, tasks: list[dict], lite_set: bool) -> dict:
     """What decided this run besides the model: the orchestration mode and Claude effort
-    the agent runs with, every harness toggle, the commit, and the hashes of the task
+    the agent runs with, the harness profile of its model (name and digest) and every
+    harness toggle as that profile leaves it, the commit, and the hashes of the task
     files and of the tasks run. ``digest`` is the SHA-256 of the rest's canonical
     JSON, so two runs with the same digest ran the same harness on the same tasks."""
     from agents import agent_settings
@@ -124,16 +125,21 @@ async def fingerprint(agent: Any, tasks: list[dict], lite_set: bool) -> dict:
     own = agent_settings.of(getattr(agent, "config", None))
     with engine.bind_mode(own.get("orchestration")):
         mode = engine.orchestration_mode()
+    profile = harness.profile_for(str(getattr(agent, "ai_model", "") or ""))
+    bound = harness.bind_profile(profile)
     token = AGENT_EFFORT.set(own.get("effort"))
     try:
         effort = configured_effort()
+        toggles = {key: harness.enabled(key) for key in harness.SETTINGS}
     finally:
         AGENT_EFFORT.reset(token)
+        harness.reset_profile(bound)
     ran = [[task["id"], lite.digest(task)] for task in tasks]
     found = {
         "orchestration": mode,
         "effort": effort,
-        "harness": {key: harness.enabled(key) for key in harness.SETTINGS},
+        "profile": harness.describe(profile),
+        "harness": toggles,
         "commit": await asyncio.to_thread(_commit),
         "task_files": await asyncio.to_thread(_file_digests),
         "tasks": hashlib.sha256(canonical(ran)).hexdigest(),

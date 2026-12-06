@@ -10647,6 +10647,158 @@
     ]
    }
   },
+  "/api/harness/profiles": {
+   "get": {
+    "summary": "Harness Profiles List",
+    "description": "Every harness profile in the order runs try them, each with its digest.",
+    "operationId": "harness_profiles_list_api_harness_profiles_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HarnessProfilesView"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "put": {
+    "summary": "Harness Profiles Replace",
+    "description": "Replace every profile (the list is the order they are tried in).",
+    "operationId": "harness_profiles_replace_api_harness_profiles_put",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Registry"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HarnessProfilesView"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/owned/learning": {
    "get": {
     "summary": "Owned Learning Status",
@@ -29705,6 +29857,39 @@
     "type": "object",
     "title": "HTTPValidationError"
    },
+   "HarnessProfilesView": {
+    "properties": {
+     "profiles": {
+      "items": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "type": "array",
+      "title": "Profiles"
+     },
+     "readable": {
+      "type": "boolean",
+      "title": "Readable"
+     },
+     "error": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Error"
+     }
+    },
+    "type": "object",
+    "required": [
+     "profiles",
+     "readable"
+    ],
+    "title": "HarnessProfilesView"
+   },
    "HealthResponse": {
     "properties": {
      "status": {
@@ -30951,6 +31136,84 @@
     ],
     "title": "PlanRequest"
    },
+   "Profile": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._\\-]{0,63}$",
+      "title": "Name"
+     },
+     "match": {
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Match"
+     },
+     "harness": {
+      "additionalProperties": {
+       "type": "boolean"
+      },
+      "type": "object",
+      "title": "Harness"
+     },
+     "effort": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "low",
+         "medium",
+         "high",
+         "xhigh",
+         "max"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Effort"
+     },
+     "sandwich": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Sandwich"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "addendum": {
+      "type": "string",
+      "title": "Addendum",
+      "default": ""
+     },
+     "tools_allow": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 200,
+      "title": "Tools Allow"
+     },
+     "tools_deny": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 200,
+      "title": "Tools Deny"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "name",
+     "match"
+    ],
+    "title": "Profile"
+   },
    "ProjectDefaults": {
     "properties": {
      "model": {
@@ -31361,6 +31624,22 @@
      "password"
     ],
     "title": "RegisterRequest"
+   },
+   "Registry": {
+    "properties": {
+     "profiles": {
+      "items": {
+       "$ref": "#/components/schemas/Profile"
+      },
+      "type": "array",
+      "maxItems": 50,
+      "title": "Profiles"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "title": "Registry",
+    "description": "Every profile, in the order they are tried."
    },
    "ResumeEntry": {
     "properties": {
@@ -32049,6 +32328,50 @@
     ],
     "title": "SandboxRunResult",
     "description": "Response body for POST /api/sandbox/run."
+   },
+   "Sandwich": {
+    "properties": {
+     "plan": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "low",
+         "medium",
+         "high",
+         "xhigh",
+         "max"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Plan"
+     },
+     "verify": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "low",
+         "medium",
+         "high",
+         "xhigh",
+         "max"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Verify"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "title": "Sandwich",
+    "description": "The reasoning sandwich's levels; a phase left out is one step above the run's."
    },
    "ScheduleJobRequest": {
     "properties": {

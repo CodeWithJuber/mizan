@@ -55,6 +55,7 @@ import runtime_settings_bootstrap  # noqa: F401
 from _version import __version__
 from agents.agent_settings import AgentSettingsPatch
 from agents.federation import AgentFederation
+from agents.harness_profiles import Registry as HarnessProfilesRegistry
 from agents.specialized import create_agent
 from api.chat_stream import (
     HEARTBEAT_SECONDS,
@@ -642,6 +643,7 @@ _PUBLIC_API_PREFIXES = ("/api/workspaces/preview/",)
 _OPEN_API_PREFIXES = ("/api/public/",)
 _ADMIN_PREFIXES = (
     "/api/status",
+    "/api/harness",
     "/api/integrations",
     "/api/nafs",
     "/api/settings",
@@ -6985,6 +6987,51 @@ async def runtime_settings_update(
     wali.audit.log("runtime_settings_updated", {"keys": change.applied, "by": user.user_id})
     view = runtime_settings.public_view()
     return {**view, "applied": change.applied, "notes": notes}
+
+
+# === HARNESS PROFILES PER MODEL (docs/harness.md, Profiles per model) ===
+
+
+class HarnessProfilesView(BaseModel):
+    profiles: list[dict[str, Any]]
+    readable: bool
+    error: str | None = None
+
+
+def _harness_profiles_view() -> HarnessProfilesView:
+    from agents import harness_profiles
+
+    loaded = harness_profiles.load()
+    return HarnessProfilesView(
+        profiles=[harness_profiles.public(profile) for profile in loaded.profiles],
+        readable=loaded.error is None,
+        error=loaded.error,
+    )
+
+
+@app.get("/api/harness/profiles", response_model=HarnessProfilesView)
+async def harness_profiles_list(user: TokenPayload = Depends(require_auth)):
+    """Every harness profile in the order runs try them, each with its digest."""
+    _require_admin(user)
+    return _harness_profiles_view()
+
+
+@app.put("/api/harness/profiles", response_model=HarnessProfilesView)
+async def harness_profiles_replace(
+    req: HarnessProfilesRegistry, user: TokenPayload = Depends(require_auth)
+):
+    """Replace every profile (the list is the order they are tried in)."""
+    _require_admin(user)
+    from agents import harness_profiles
+
+    try:
+        await asyncio.to_thread(
+            harness_profiles.save, list(req.profiles), user.username or user.user_id
+        )
+    except OSError as exc:
+        raise HTTPException(503, "The profiles could not be saved on this server") from exc
+    wali.audit.log("harness_profiles_updated", {"count": len(req.profiles), "by": user.user_id})
+    return _harness_profiles_view()
 
 
 # === OWN ARCHITECTURE AND EXPLICIT TEACHER SUPPORT ===

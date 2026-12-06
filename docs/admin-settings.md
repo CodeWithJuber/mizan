@@ -29,7 +29,10 @@ groups (`backend/runtime_settings.py`) are:
   (`MIZAN_EFFORT_SANDWICH`), build and verify guidance for project runs
   (`MIZAN_BUILD_VERIFY`), the project's context at the start of a project run
   (`MIZAN_LOCAL_CONTEXT`), diagnostics after an edit (`MIZAN_EDIT_DIAGNOSTICS`) and
-  shortened tool results kept whole for `read_result` (`MIZAN_RESULT_OFFLOAD`)
+  shortened tool results kept whole for `read_result` (`MIZAN_RESULT_OFFLOAD`). A
+  model's own harness profile (toggles, effort, a prompt note, tools) wins over these
+  for runs of that model; profiles are not runtime settings but a JSON file edited
+  through `GET`/`PUT /api/harness/profiles` ([harness.md](harness.md#profiles-per-model))
 - API keys: Anthropic, OpenRouter, OpenAI, xAI (Grok, `XAI_API_KEY`), Meta (Muse
   Spark, `META_API_KEY`), Google (Gemini, `GEMINI_API_KEY`), the hybrid base model,
   Hugging Face, ARC

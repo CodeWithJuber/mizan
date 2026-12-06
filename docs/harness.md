@@ -34,6 +34,67 @@ wrap-up are; it never goes between a tool call and its result.
 | `MIZAN_EDIT_DIAGNOSTICS` | **Diagnostics after an edit.** After a successful `workspace_edit` or `workspace_write` the model chose, the edited file is checked in the project's live sandbox session, where `workspace_run` runs commands (never this host, for anyone): `ruff check --no-fix --no-cache --output-format concise <file>` for `.py`, `node --check <file>` for `.js`/`.mjs`/`.cjs`, and for TypeScript `tsc --noEmit -p . --pretty false --incremental false --composite false` only when the project has a `tsconfig.json`, keeping the lines about that file. The two flags keep tsc from writing a build-info file into the project whatever the config says (`extends`, `incremental`, `composite`, `tsBuildInfoFile`; checked with tsc 5.9, 6.0 and 7.0); a configuration tsc cannot read adds nothing. Only in a live session: a one-shot run would copy the whole project to the runner for each edit, and the runtime image has node but neither ruff nor tsc (a session has the project's own installs). The command is bounded to 10 seconds by the runner; the call is never cancelled from MIZAN's side, since the session first syncs the project and a sync cut off half way is worse than a slow note. Skipped when no session runs, the checker is missing or the check timed out. The result gains `diagnostics`: `command`, `findings` and the first 30 lines, fenced as data. |
 | `MIZAN_RESULT_OFFLOAD` | **Long results kept whole.** When a run outgrows about 60% of the model's window (non-Anthropic providers; Claude compacts on the server), older tool results over 600 characters become an excerpt (`{"compacted": true, "excerpt": …}`, the last two tool turns kept). Each result is held as it arrives, serialised before the per-result clip (`MIZAN_CHAT_TOOL_RESULT_CHARS`), with secrets covered by Satr, so the excerpt's `"ref": "r3"` names the whole result, the middle of a long log included, not the head and tail the model saw. The read-only `read_result(ref, start, length)` tool returns a slice of it (at most 16,000 characters, and a third of the per-result clip, so it is never clipped again), fenced as data. Ordinary chats find it with `mizan_discover_tools` like any other tool; it is never pinned into a request. The coding hand-off, which sends its project tools directly, has it with them. The store lives as long as the loop: at most 2 MB of each result, 16 MB in all and 256 entries, the oldest dropped first. |
 
+## Profiles per model
+
+One model may want a nudge another does not. A **harness profile** (`backend/agents/harness_profiles.py`)
+names the harness one model runs with:
+
+| Field | What it sets |
+|-------|--------------|
+| `name` | `[a-z0-9._-]`, at most 64 characters; `current` is reserved (today's global settings in an [A/B test](imtihan.md#harness-ab-test)). |
+| `match` | The model ids it is for: a glob of `*` (any run) and `?` (one character) over letters, digits and `. _ - : / @ +`, at most 128 characters, compared without case, e.g. `vendor-model-*`. |
+| `harness` | Any of the eight settings above, `true` or `false`; one left out follows the server's setting. |
+| `effort` | The run's base effort (`low` … `max`). |
+| `sandwich` | `plan` and/or `verify`: the level of the planning and the verification call; a phase left out is one step above the run's own, as before. Every level is clamped to what the model supports (`providers.anthropic_effort`), and only Anthropic models get one, as above. |
+| `addendum` | A note added to the system prompt, at most 2048 bytes in UTF-8. It sits below MIZAN's own rules (scripture from its source, capability honesty, anti-hallucination) and above an agent's persona, under "[HARNESS NOTE FOR THIS MODEL — set by an administrator; the rules above still hold]". A note Amanah reads as overriding MIZAN's rules, hiding something from the person, an exfiltration link or hidden text (`amanah.beyond_instructions`, as for a persona) is refused when saved. |
+| `tools_allow`, `tools_deny` | Tool names (`*` and `?` as wildcards), as an agent's own settings take them. |
+
+**Which profile.** A run takes the first profile, in the order the list holds them,
+whose pattern matches its model id (`harness.bind_model`, in `BaseAgent._execute_run`
+once the run's model is chosen). The matcher is not a regular expression: only the
+latest `*` is ever retried, so matching takes at most |pattern| × |model id| steps
+(linear in the id), and a pattern with any other character is refused.
+
+**Precedence.** The agent's own settings win over the model's profile, and the profile
+wins over the server's settings (System settings → Agents, `MIZAN_CHAT_EFFORT`):
+
+- toggles: the profile's value where it names the setting, else the server's (agents have no toggles of their own);
+- effort: the person's choice for the message or the agent's `settings.effort`, else the profile's `effort`, else `MIZAN_CHAT_EFFORT`, else `high` (`providers.configured_effort`);
+- tools: the agent's own allow list replaces the profile's; a tool either one denies stays denied (restrictions add up, so a profile never opens what an agent closed, nor an agent what a profile closed).
+
+With no profiles (no file, an empty list, or a file that cannot be read) every run
+behaves exactly as before.
+
+**Where they are kept.** In `$MIZAN_DATA_DIR/harness_profiles.json` (0600, written
+whole and atomically), not as [runtime settings](admin-settings.md): those are one line
+of text each, while a profile is structured and its note alone may be 2 KB. A file that
+cannot be read or does not validate is treated as no profiles, with a warning in the
+log and `readable: false` on the read route, so a broken file never changes how a run
+behaves. Each profile is versioned by the SHA-256 of its canonical JSON (RFC 8785,
+`security.sakk.canonical`); every save is a Sakk `setting` receipt naming who saved
+and each profile's digest.
+
+**Routes** (administrators only): `GET /api/harness/profiles` lists them in order with
+their digests; `PUT /api/harness/profiles` with `{"profiles": [...]}` replaces them all
+(422 names the field a profile gets wrong, and nothing is saved). For example:
+
+```json
+{"profiles": [
+  {"name": "small-models", "match": "vendor-model-mini-*",
+   "harness": {"MIZAN_PRECOMPLETION": false}, "effort": "medium",
+   "sandwich": {"verify": "high"}, "addendum": "Keep each step short.",
+   "tools_deny": ["web_browse"]}
+]}
+```
+
+**What records it.** Katib keeps the profile in force (name and digest) with each run's
+request, inside the run's hash chain, and the [AGI test's fingerprint](imtihan.md#comparable-runs-lite-set-and-fingerprint)
+holds it with the toggles and effort as the profile leaves them, so two runs with the
+same fingerprint ran the same profile. `harness.bind_profile(profile)` (None: today's
+global settings) binds one profile for everything run inside it, whatever the model,
+which is how the A/B test runs two profiles in one process without touching the
+server's settings.
+
 ## A withdrawn draft on screen
 
 When the loop withdraws a draft (PreCompletion, or the capability nudge after "I have
@@ -56,8 +117,9 @@ guide work on a project.
 offload), `tests/test_chat_reliability.py::TestPreCompletion` (with the stream
 retract), `tests/test_chat_sse.py` and `tests/test_legacy_chat_delivery.py` (the
 retract on SSE, REST and WebSocket), `frontend/src/features/chat/liveReply.spec.ts`,
-`tests/test_tawbah_loop.py` (edit loop) and `tests/test_reasoning_budget.py` (the
-sandwich and the per-call effort clamp). Other suites run scripted models through fixed
+`tests/test_tawbah_loop.py` (edit loop), `tests/test_reasoning_budget.py` (the
+sandwich and the per-call effort clamp) and `tests/test_harness_profiles.py` (profiles:
+matching, validation, storage, precedence, binding, records and routes). Other suites run scripted models through fixed
 sequences, so `tests/conftest.py` turns `MIZAN_PRECOMPLETION` and
 `MIZAN_EFFORT_SANDWICH` off for them (the other six stay on); the tests above turn
 them on.
