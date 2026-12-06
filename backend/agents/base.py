@@ -1604,6 +1604,13 @@ class BaseAgent:
         raised = anthropic_effort(model, raise_effort(base))
         return raised if raised != base else None
 
+    async def _read_kept(self, params: Any) -> Any:
+        """``read_result`` in a rerun: this run's own kept results, never the record's."""
+        try:
+            return await self._tool_read_result(**(params if isinstance(params, dict) else {}))
+        except TypeError:
+            return {"error": "read_result takes ref, start and length"}
+
     async def _tool_read_result(self, ref: str = "", start: int = 0, length: int | None = None):
         """A tool result of this run that was shortened to an excerpt, whole or a slice."""
         store = getattr(self, "_result_store", None)
@@ -3355,6 +3362,16 @@ class BaseAgent:
             if refused_by_hook:
                 result = {"error": f"Refused by a hook: {refused_by_hook}", "hook_denied": True}
                 return result
+            if siyaq.rerunning():
+                # I'ada (agents/iada.py): a recorded run sent again runs no tool. Each call
+                # (as it would run, after the hooks) is answered from the record once, or
+                # refused; read_result reads the rerun's own kept results.
+                result = (
+                    await self._read_kept(params)
+                    if tool_name == siyaq.TOOL
+                    else siyaq.answer(tool_name, params, nested=len(_execution_stack.get()) > 1)
+                )
+                return result
             # Siyaq: this exact call (as it would run, after the hooks) finished before
             # the run was interrupted; Katib recorded it with these same parameters.
             replayed = siyaq.recorded(tool_name, params)
@@ -3392,7 +3409,9 @@ class BaseAgent:
                 # Katib: the step, for its person to replay (Satr already covered it).
                 from security import katib
 
-                katib.tool(tool_name, params, result, receipt)
+                katib.tool(
+                    tool_name, params, result, receipt, nested=len(_execution_stack.get()) > 1
+                )
                 # What the run saw and did: references it showed are no guess
                 # (Tabayyun), and its work is what Niyyah reads against the goal.
                 tabayyun.observe(
@@ -4399,9 +4418,11 @@ Match the requested depth and self-correct errors."""
             )
         )
         from agents import standup
+        from memory import stateless
 
-        if not _evaluation_only.get():
-            # Standup: the person sees this run live (a sub-agent's under its caller's).
+        if not _evaluation_only.get() and not stateless.evaluating():
+            # Standup: the person sees this run live (a sub-agent's under its caller's);
+            # an evaluation (the AGI test, a comparison, a rerun) acts for no one.
             keeping.enter_context(
                 standup.running(
                     current_user_id() or "",
@@ -4440,15 +4461,16 @@ Match the requested depth and self-correct errors."""
             status = "stopped"
             raise
         finally:
-            katib.finish(recorded, said, status)
+            # What Fahm read the request as: the family a failure cohort groups by.
+            understood = getattr(run, "_understood", None)
+            family = str(understood.get("intent") or "") if isinstance(understood, dict) else ""
+            katib.finish(recorded, said, status, family)
             telemetry.ended(span, status)
             standup.ended(status)
             keeping.close()
             settle_reviews(reviews, answer)
             base._finish_run(run)
             if not stack and not _evaluation_only.get():
-                from memory import stateless
-
                 if not stateless.active():  # an AGI test's failures are not the agent's
                     try:
                         waqf.record_outcome(current_user_id() or "", agent_key, broke)
