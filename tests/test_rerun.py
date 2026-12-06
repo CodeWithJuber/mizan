@@ -340,13 +340,13 @@ async def test_a_reruns_model_calls_are_real_and_charged(principal, monkeypatch)
     from api import iqtisad
     from providers import AnthropicProvider
 
-    monkeypatch.setenv("MIZAN_PRICE_OVERRIDES", "claude-haiku-5-5:10/40")
+    monkeypatch.setenv("MIZAN_PRICE_OVERRIDES", "priced-model:10/40")
     iqtisad._LEDGERS.clear()
     iqtisad._INFLIGHT.clear()
 
     def respond(request):
         return httpx2.Response(200, json={
-            "id": "msg-1", "type": "message", "role": "assistant", "model": "claude-haiku-5-5",
+            "id": "msg-1", "type": "message", "role": "assistant", "model": "priced-model",
             "content": [{"type": "text", "text": "85 grams."}], "stop_reason": "end_turn",
             "stop_sequence": None, "usage": {"input_tokens": 20, "output_tokens": 30},
         })  # fmt: skip
@@ -359,7 +359,7 @@ async def test_a_reruns_model_calls_are_real_and_charged(principal, monkeypatch)
     original.close()
 
     async def impl(self, task, context, *_args, **_kwargs):
-        said = self.ai_client.create("claude-haiku-5-5", 200, "s", [{"role": "user", "content": task}])  # fmt: skip
+        said = self.ai_client.create("priced-model", 200, "s", [{"role": "user", "content": task}])  # fmt: skip
         return {"success": True, "result": said.content[0].text}
 
     monkeypatch.setattr(BaseAgent, "_execute_impl", impl)
