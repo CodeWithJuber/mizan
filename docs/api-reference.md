@@ -313,7 +313,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 |---|---|---|---|
 | GET | `/api/imtihan/arc3` | admin | Imtihan arc3 status |
 | POST | `/api/imtihan/arc3` | admin | MIZAN's explorer plays one official ARC-AGI-3 game (needs ARC_API_KEY). |
-| POST | `/api/imtihan/ibrah` | admin | Turn a failed answer in one of your chats into a regression task of the AGI test (Ibrah): the request before it, your expectation and the failure's kind are appended to the local ``tasks/ibrah.jsonl``. |
+| POST | `/api/imtihan/ibrah` | admin | Turn a failed answer in one of your chats into a regression task of the AGI test (Ibrah): the request before it, your expectation and the failure's kind are appended to ``$MIZAN_DATA_DIR/imtihan/ibrah.jsonl``. 503 when the data folder cannot be written. |
 | GET | `/api/imtihan/panel` | admin | The human panel (imtihan/quwa.py): the text items people can answer, and who has. |
 | POST | `/api/imtihan/panel` | admin | A panel member's answers (under a pseudonym), scored by the items' own rules. |
 | GET | `/api/imtihan/panel/invites` | admin | Every invite link (never its code), whether it is active and how much was answered. |

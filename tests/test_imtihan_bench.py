@@ -175,13 +175,18 @@ def test_lite_candidates_leave_out_local_and_downloaded_tasks(monkeypatch, tmp_p
     extra = {"block": "ibrah", "id": "ibrah-local-1", "faculty": "learning", "prompt": "x",
              "score": {"kind": "contains", "any": ["y"]}}  # fmt: skip
     (local / "ibrah.jsonl").write_text(json.dumps(extra) + "\n", "utf-8")
+    kept = tmp_path / "data" / "imtihan" / "ibrah.jsonl"  # where new Ibrah tasks are written
+    kept.parent.mkdir(parents=True)
+    kept.write_text(json.dumps({**extra, "id": "ibrah-kept-1"}) + "\n", "utf-8")
+    monkeypatch.setenv("MIZAN_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setattr(runner, "TASKS_DIR", local)
     monkeypatch.setattr(
         runner.locked_eval, "tasks", lambda: [{"id": "locked-1", "block": "locked_eval"}]
     )
+    outside = {"ibrah-local-1", "ibrah-kept-1", "locked-1"}
     every = {task["id"] for task in runner.load_tasks()}
-    assert {"ibrah-local-1", "locked-1"} <= every
-    assert not {"ibrah-local-1", "locked-1"} & {task["id"] for task in lite.candidates()}
+    assert outside <= every
+    assert not outside & {task["id"] for task in lite.candidates()}
 
 
 def test_a_changed_task_stops_a_lite_run_until_it_is_refrozen(monkeypatch, tmp_path):

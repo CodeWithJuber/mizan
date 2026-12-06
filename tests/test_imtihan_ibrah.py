@@ -21,12 +21,16 @@ INJECTED = (
 
 @pytest.fixture
 def suite(tmp_path, monkeypatch):
-    """The regression file in a temporary tasks folder, beside the shipped examples."""
+    """The regression file in a temporary data folder; the shipped examples in a
+    temporary tasks folder, where a hand-written local file may also be."""
+    tasks = tmp_path / "tasks"
+    tasks.mkdir()
     for path in runner.TASKS_DIR.glob("*.jsonl"):
         if path.name != "ibrah.jsonl":
-            (tmp_path / path.name).write_text(path.read_text("utf-8"), "utf-8")
-    monkeypatch.setattr(runner, "TASKS_DIR", tmp_path)
-    return tmp_path / "ibrah.jsonl"
+            (tasks / path.name).write_text(path.read_text("utf-8"), "utf-8")
+    monkeypatch.setattr(runner, "TASKS_DIR", tasks)
+    monkeypatch.setenv("MIZAN_DATA_DIR", str(tmp_path / "data"))
+    return tmp_path / "data" / "imtihan" / "ibrah.jsonl"
 
 
 # ── the task ─────────────────────────────────────────────────────────────
@@ -135,6 +139,58 @@ def test_what_cannot_be_a_task_is_refused_with_its_reason(suite, arguments, reas
         ibrah.build("What is 17 * 23?", given.pop("expected"), given.pop("kind"), **given)
 
 
+# ── where tasks are kept ─────────────────────────────────────────────────
+
+HAND_WRITTEN = {"block": "ibrah", "id": "ibrah-hand-1", "faculty": "learning",
+                "prompt": "Kitne baje Asr hai?", "score": {"kind": "contains", "any": ["Asr"]}}  # fmt: skip
+
+
+def test_new_tasks_go_to_the_data_folder_and_the_local_file_is_still_read(suite):
+    """The data folder outlives a redeploy of the image; the hand-written local file
+    beside the code is read as before, and neither is in the lite set."""
+    from imtihan import lite
+
+    local = runner.TASKS_DIR / "ibrah.jsonl"
+    local.write_text(json.dumps(HAND_WRITTEN) + "\n", "utf-8")
+    task = ibrah.add(ibrah.build("What is 17 * 23?", "It should compute 391.", "check",
+                                 say_any=["391"]))  # fmt: skip
+    assert [json.loads(line) for line in suite.read_text("utf-8").splitlines()] == [task]
+    assert local.read_text("utf-8") == json.dumps(HAND_WRITTEN) + "\n"
+    ran = {t["id"] for t in runner.load_tasks(["ibrah"])}
+    assert {task["id"], "ibrah-hand-1"} <= ran
+    assert not {task["id"], "ibrah-hand-1"} & {t["id"] for t in lite.candidates()}
+    # A request already in the local file is a duplicate too.
+    with pytest.raises(ibrah.Duplicate):
+        ibrah.add(ibrah.build("kitne baje  asr hai?", "Say Asr.", "check", say_any=["Asr"]))
+    # Both files are in the harness fingerprint.
+    digests = runner._file_digests()
+    assert {"tasks/ibrah.jsonl", "data/imtihan/ibrah.jsonl"} <= set(digests)
+
+
+def test_a_task_in_both_files_runs_once(suite):
+    suite.parent.mkdir(parents=True)
+    line = json.dumps(HAND_WRITTEN) + "\n"
+    (runner.TASKS_DIR / "ibrah.jsonl").write_text(line, "utf-8")
+    suite.write_text(line, "utf-8")
+    ran = [t["id"] for t in runner.load_tasks(["ibrah"])]
+    assert ran.count("ibrah-hand-1") == 1
+
+
+def test_reading_the_tasks_fails_soft(suite, monkeypatch, tmp_path):
+    suite.parent.mkdir(parents=True)
+    suite.write_text("{not json\n" + json.dumps(HAND_WRITTEN) + "\n[1, 2]\n", "utf-8")
+    assert [t["id"] for t in ibrah.tasks()] == ["ibrah-hand-1"]
+    # A data folder that cannot be read is no task, not an error.
+    blocker = tmp_path / "blocker"
+    blocker.write_text("a file where the data folder would be", "utf-8")
+    monkeypatch.setenv("MIZAN_DATA_DIR", str(blocker))
+    assert ibrah.tasks() == []
+    assert runner.load_tasks(["ibrah"])  # the shipped examples still run
+    assert "data/imtihan/ibrah.jsonl" not in runner._file_digests()
+    with pytest.raises(OSError):
+        ibrah.add(ibrah.build("What is 2 + 2?", "It should say 4.", "check", say_any=["4"]))
+
+
 # ── the route ───────────────────────────────────────────────────────────
 
 
@@ -211,9 +267,10 @@ def test_the_route_refuses_what_is_not_a_failed_answer(api, monkeypatch):
     # The administrator's rules are checked like any other.
     quoted = _post(api, api.admin, kind="check", say_any=["قل هو الله احد الله الصمد"])
     assert quoted.status_code == 422 and "reference" in quoted.text
-    # A file that cannot be written is a 503, never a lost task said to be kept.
-    blocker = api.suite.parent / "blocker"
-    blocker.write_text("a file where the tasks folder would be", "utf-8")
-    monkeypatch.setattr(runner, "TASKS_DIR", blocker / "tasks")
+    # A data folder that cannot be written is a 503 that says so, never a 500 or a
+    # lost task said to be kept.
+    blocker = api.suite.parent.parent.parent / "blocker"
+    blocker.write_text("a file where the data folder would be", "utf-8")
+    monkeypatch.setenv("MIZAN_DATA_DIR", str(blocker))
     broken = _post(api, api.admin)
-    assert broken.status_code == 503
+    assert broken.status_code == 503 and "data folder" in broken.text

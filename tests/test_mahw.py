@@ -423,3 +423,53 @@ async def test_the_cases_handed_to_an_administrator_about_the_chat_go_too(stores
 
     assert receipt["removed"]["escalations"] == 2
     assert [case["ref"] for case in escalation.mine(OWNER)] == ["chat-kept"]
+
+
+async def test_regression_tasks_made_from_the_chat_go_too(stores, monkeypatch, tmp_path):
+    """Ibrah (docs/imtihan.md): a regression task an administrator made from an answer
+    in the erased chat keeps its request, so it is erased with the chat; a task from
+    another chat is kept."""
+    from imtihan import ibrah, runner
+
+    monkeypatch.setattr(runner, "TASKS_DIR", tmp_path / "tasks")  # no local file
+    chat, private, folder = stores
+    await seed_chat(chat, private, folder, "chat-secret", SECRET)
+    await seed_chat(chat, private, folder, "chat-kept", KEPT)
+    for text, session in ((SECRET, "chat-secret"), (KEPT, "chat-kept")):
+        ibrah.add(ibrah.build(text, "It should answer kindly.", "complaint",
+                              say_none=["I cannot"], origin={"chat": session, "message": "m"}))  # fmt: skip
+
+    receipt = await mahw.erase_chat(
+        chat_db=chat.db_path,
+        artifacts_db=chat.db_path,
+        private=private,
+        owner=OWNER,
+        session_id="chat-secret",
+    )
+
+    assert receipt["removed"]["regression tasks"] == 1
+    assert receipt["traces"] == 0
+    assert [task["prompt"] for task in ibrah.tasks()] == [KEPT]
+    assert SECRET not in ibrah.path().read_text("utf-8")
+
+
+async def test_a_regression_task_holding_the_chats_words_is_reported(stores, monkeypatch, tmp_path):
+    """A copy in a regression task Mahw cannot tie to the chat (written by hand, or from
+    another chat) is not removed; the check must find it."""
+    from imtihan import ibrah, runner
+
+    monkeypatch.setattr(runner, "TASKS_DIR", tmp_path / "tasks")
+    chat, private, folder = stores
+    await seed_chat(chat, private, folder, "chat-secret", SECRET)
+    ibrah.add(ibrah.build(SECRET, "It should answer kindly.", "complaint", say_none=["I cannot"]))
+
+    receipt = await mahw.erase_chat(
+        chat_db=chat.db_path,
+        artifacts_db=chat.db_path,
+        private=private,
+        owner=OWNER,
+        session_id="chat-secret",
+    )
+
+    assert "regression tasks" not in receipt["removed"]
+    assert receipt["traces_by_store"].get("regression tasks", 0) > 0

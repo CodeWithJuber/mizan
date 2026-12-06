@@ -20,7 +20,7 @@ from security.approvals import ApprovalContext, bind_approvals
 from tadbir import hadith, muqabala, quran, trace
 from tadbir.waqt import bind_timezone
 
-from . import agentic, lite, locked_eval, report, scorers
+from . import agentic, ibrah, lite, locked_eval, report, scorers
 from .games import play as games
 
 logger = logging.getLogger("mizan.imtihan")
@@ -39,23 +39,21 @@ ORDER = [
 ]  # fmt: skip
 
 
-def _task_files(local: bool = True) -> list[Path]:
-    return [
-        path
-        for path in sorted(TASKS_DIR.glob("*.jsonl"))
-        if local or path.name not in lite.LOCAL_FILES
-    ]
+def _task_files() -> list[Path]:
+    """The repository's task files; the local Ibrah file is read by ``ibrah.tasks``."""
+    return [path for path in sorted(TASKS_DIR.glob("*.jsonl")) if path.name not in lite.LOCAL_FILES]
 
 
 def _gather(local: bool) -> list[dict]:
     tasks = []
-    for path in _task_files(local):
+    for path in _task_files():
         for line in path.read_text(encoding="utf-8").splitlines():
             if line.strip():
                 tasks.append(json.loads(line))
     tasks += agentic.load()
     tasks += [dict(task) for task in games.TASKS]
     if local:
+        tasks += ibrah.tasks()
         tasks += locked_eval.tasks()
     tasks.sort(key=lambda task: ORDER.index(task["block"]) if task["block"] in ORDER else 99)
     return tasks
@@ -103,11 +101,14 @@ def _commit() -> str | None:
 def _file_digests() -> dict[str, str]:
     files = {f"tasks/{path.name}": path for path in _task_files()}
     files["agentic/tasks.jsonl"] = agentic.TASKS_FILE
-    return {
-        name: hashlib.sha256(path.read_bytes()).hexdigest()
-        for name, path in sorted(files.items())
-        if path.exists()
-    }
+    files.update(ibrah.files())
+    digests = {}
+    for name, path in sorted(files.items()):
+        try:
+            digests[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            continue  # absent, or a data folder that cannot be read: no tasks from it
+    return digests
 
 
 async def fingerprint(agent: Any, tasks: list[dict], lite_set: bool) -> dict:

@@ -4,13 +4,14 @@ When a user deletes a chat or forgets a note, Mahw removes it from every place
 MIZAN keeps it and from what was derived from it: the chat's messages and
 summary, the task records, wisdom, knowledge-graph entries, learned wording and
 programs built from its requests, learner rows, debug runs, held actions, the
-chat's plan file, and the vectors and memory-strength reviews (Tadhkir's log)
-of erased notes. The pathway network (Masalik) cannot have one experience
-subtracted, since Hebbian updates do not reverse, so it is rebuilt from what is
-kept; FSRS parameters fitted on erased reviews go back to FSRS's defaults, and
-are fitted again on the kept log the next night. Weights cannot have one text
-subtracted either: a version of the language reader that learned from the
-chat's words is dropped, and the newest version that did not is used.
+chat's plan file, the AGI-test regression tasks (Ibrah) made from its answers,
+and the vectors and memory-strength reviews (Tadhkir's log) of erased notes. The
+pathway network (Masalik) cannot have one experience subtracted, since Hebbian
+updates do not reverse, so it is rebuilt from what is kept; FSRS parameters
+fitted on erased reviews go back to FSRS's defaults, and are fitted again on the
+kept log the next night. Weights cannot have one text subtracted either: a
+version of the language reader that learned from the chat's words is dropped,
+and the newest version that did not is used.
 
 Then Mahw checks its own work. It cuts each erased text into 20-character
 pieces and looks for them in every store it can read. A piece that also appears
@@ -309,6 +310,26 @@ def _probe(
                 traces += hits
         checks += len(probes)
     return checks, traces, per_store
+
+
+def _probe_held(held: Sequence[str], probes: Sequence[str], kept: str) -> tuple[int, int]:
+    """(checks, traces) like :func:`_probe`, for a store read as one text per record."""
+    if not held:
+        return 0, 0
+    unexplained = [piece for piece in probes if piece not in kept]
+    return len(probes), sum(1 for piece in unexplained for text in held if piece in text)
+
+
+def _strings(value: Any) -> Iterable[str]:
+    """Every string in a JSON value, keys aside."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
 
 
 # ── receipts ─────────────────────────────────────────────────────────────
@@ -644,6 +665,14 @@ def _erase_chat_rows(
         removed["instruction failure notes"] = tajdid.forget_chat(session_id)
     except Exception:  # noqa: BLE001 - the harness store may be absent
         removed["instruction failure notes"] = 0
+    # AGI-test regression tasks an administrator made from this chat's answers (Ibrah):
+    # each keeps the request it tests. One left behind is found by the check below.
+    from imtihan import ibrah
+
+    try:
+        removed["regression tasks"] = ibrah.forget_chat(session_id)
+    except Exception:  # noqa: BLE001 - the chat is still erased; reported as 0
+        removed["regression tasks"] = 0
     folder = private_dir(owner)
     learner = folder / "learner.sqlite3"
     rows = _select(
@@ -715,7 +744,15 @@ def _finish_chat(private: Any, owner: str, session_id: str, parts: dict, vectors
     places = _owner_places(
         parts["chat_db"], private.db_path, parts["learner"], parts["debug"], owner, session_id
     )
-    checks, traces, where = _probe(places, pieces(parts["texts"]), kept_text)
+    probes = pieces(parts["texts"])
+    checks, traces, where = _probe(places, probes, kept_text)
+    from imtihan import ibrah
+
+    held = [_normal(" ".join(_strings(task))) for task in ibrah.tasks()]
+    more, found = _probe_held(held, probes, kept_text)
+    checks, traces = checks + more, traces + found
+    if found:
+        where["regression tasks"] = found
     return _receipt(
         owner,
         "chat",

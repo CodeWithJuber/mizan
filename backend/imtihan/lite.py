@@ -1,7 +1,8 @@
 """The lite set: a frozen sample of about 30 AGI-test tasks for quick, comparable runs.
 
-Which tasks: the repository's own tasks only (never the gitignored local
-``tasks/ibrah.jsonl`` nor the downloaded locked evaluation), stratified by block.
+Which tasks: the repository's own tasks only (never one server's Ibrah tasks, in
+``$MIZAN_DATA_DIR/imtihan/ibrah.jsonl`` or the gitignored local ``tasks/ibrah.jsonl``,
+nor the downloaded locked evaluation), stratified by block.
 Every block gets one task and the rest of :data:`SIZE` goes to the larger blocks
 by largest remainder of their share; within a block the tasks are drawn by
 ``random.Random(f"{SEED}:{block}")`` from their ids in sorted order, so the same

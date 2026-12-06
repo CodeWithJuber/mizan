@@ -3,8 +3,11 @@
 An administrator names an answer of theirs that failed (a complaint about it, a Truth
 Gate correction, a failed check) and writes what it should have done. The task keeps
 the request the answer replied to, that expectation and the failure's kind, and is
-appended to the gitignored ``tasks/ibrah.jsonl`` that the AGI test runs as its
-``ibrah`` block.
+appended to ``$MIZAN_DATA_DIR/imtihan/ibrah.jsonl``, which outlives a redeploy of the
+image. The AGI test runs it as its ``ibrah`` block together with the hand-written,
+gitignored ``tasks/ibrah.jsonl`` beside the code; a task in both (the same SHA-256 of
+its canonical JSON) runs once. Reading fails soft: a file that cannot be read, or a
+line that is not a task, is skipped.
 
 What is written is checked first:
 
@@ -20,13 +23,19 @@ What is written is checked first:
 
 A request already in the file (the same words, whatever the spacing or case) is
 refused as a duplicate by its SHA-256.
+
+A task keeps the chat it came from (``from.chat``), so Mahw erases it with that chat
+(:func:`forget_chat`).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import os
 import re
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -41,6 +50,7 @@ _ARABIC = r"\u0600-\u06ff\u0750-\u077f\ufb50-\ufdff\ufe70-\ufefe"
 _ARABIC_RUN = re.compile(rf"[{_ARABIC}]+(?:\s+[{_ARABIC}]+){{3,}}")
 _HARAKAT = re.compile(r"[\u064b-\u0652\u0670]")
 _LOCK = threading.Lock()
+logger = logging.getLogger("mizan.imtihan.ibrah")
 
 
 class Refused(ValueError):
@@ -52,9 +62,20 @@ class Duplicate(ValueError):
 
 
 def path() -> Path:
+    """Where new tasks are written: the data folder, which outlives a redeploy."""
+    return Path(os.getenv("MIZAN_DATA_DIR", "/data/mizan")) / "imtihan" / "ibrah.jsonl"
+
+
+def local_path() -> Path:
+    """The hand-written, gitignored file beside the code; still read."""
     from .runner import TASKS_DIR
 
     return TASKS_DIR / "ibrah.jsonl"
+
+
+def files() -> dict[str, Path]:
+    """Every file the tasks are read from, by the name the harness fingerprint gives it."""
+    return {"tasks/ibrah.jsonl": local_path(), "data/imtihan/ibrah.jsonl": path()}
 
 
 def request_digest(text: str) -> str:
@@ -203,15 +224,46 @@ def build(
     return task
 
 
-def tasks() -> list[dict]:
-    """The tasks in the file (none when it does not exist yet)."""
-    file = path()
-    if not file.exists():
+def _lines(file: Path) -> list[str]:
+    """The file's lines; none when it is missing or cannot be read."""
+    try:
+        return file.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
         return []
+    except (OSError, UnicodeDecodeError) as exc:
+        logger.warning("Ibrah tasks not read from %s: %s", file, exc)
+        return []
+
+
+def _task(line: str) -> dict | None:
+    if not line.strip():
+        return None
+    try:
+        found = json.loads(line)
+    except ValueError:
+        found = None
+    if not isinstance(found, dict) or not found.get("id"):
+        logger.warning("Skipped a line of an Ibrah file that is not a task")
+        return None
+    return found
+
+
+def tasks() -> list[dict]:
+    """Every task, the local file's first; a task in both files (the same SHA-256 of
+    its canonical JSON) once."""
+    from security.sakk import canonical
+
+    seen: set[str] = set()
     found = []
-    for line in file.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            found.append(json.loads(line))
+    for file in (local_path(), path()):
+        for line in _lines(file):
+            task = _task(line)
+            if task is None:
+                continue
+            digest = hashlib.sha256(canonical(task)).hexdigest()
+            if digest not in seen:
+                seen.add(digest)
+                found.append(task)
     return found
 
 
@@ -231,3 +283,40 @@ def add(task: dict) -> dict:
         with file.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(task, ensure_ascii=False) + "\n")
     return task
+
+
+def forget_chat(session_id: str) -> int:
+    """Remove the tasks made from answers in this chat from every file (Mahw); returns
+    how many. A file that cannot be rewritten keeps them, and Mahw's check over
+    :func:`tasks` reports what is left."""
+    removed = 0
+    with _LOCK:
+        for file in (local_path(), path()):
+            lines = _lines(file)
+            kept = [line for line in lines if _chat_of(line) != session_id]
+            if len(kept) == len(lines):
+                continue
+            try:
+                _rewrite(file, kept)
+            except OSError as exc:
+                logger.warning("Ibrah tasks of an erased chat not removed from %s: %s", file, exc)
+                continue
+            removed += len(lines) - len(kept)
+    return removed
+
+
+def _chat_of(line: str) -> str | None:
+    origin = (_task(line) or {}).get("from")
+    return str(origin.get("chat")) if isinstance(origin, dict) and origin.get("chat") else None
+
+
+def _rewrite(file: Path, lines: list[str]) -> None:
+    """Replace the file whole, so a crash leaves the old file or the new one."""
+    handle, temporary = tempfile.mkstemp(dir=file.parent, prefix=".ibrah-", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as out:
+            out.write("".join(line + "\n" for line in lines))
+        os.replace(temporary, file)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise

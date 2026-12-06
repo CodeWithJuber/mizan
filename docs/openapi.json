@@ -14691,7 +14691,7 @@
   "/api/imtihan/ibrah": {
    "post": {
     "summary": "Imtihan Ibrah",
-    "description": "Turn a failed answer in one of your chats into a regression task of the AGI test\n(Ibrah): the request before it, your expectation and the failure's kind are appended\nto the local ``tasks/ibrah.jsonl``.",
+    "description": "Turn a failed answer in one of your chats into a regression task of the AGI test\n(Ibrah): the request before it, your expectation and the failure's kind are appended\nto ``$MIZAN_DATA_DIR/imtihan/ibrah.jsonl``. 503 when the data folder cannot be\nwritten.",
     "operationId": "imtihan_ibrah_api_imtihan_ibrah_post",
     "parameters": [
      {

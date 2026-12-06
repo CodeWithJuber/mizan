@@ -8406,7 +8406,8 @@ class IbrahTaskRequest(BaseModel):
 async def imtihan_ibrah(req: IbrahTaskRequest, user: TokenPayload = Depends(require_auth)):
     """Turn a failed answer in one of your chats into a regression task of the AGI test
     (Ibrah): the request before it, your expectation and the failure's kind are appended
-    to the local ``tasks/ibrah.jsonl``."""
+    to ``$MIZAN_DATA_DIR/imtihan/ibrah.jsonl``. 503 when the data folder cannot be
+    written."""
     from imtihan import ibrah
 
     _require_admin(user)
@@ -8456,7 +8457,11 @@ async def imtihan_ibrah(req: IbrahTaskRequest, user: TokenPayload = Depends(requ
         raise HTTPException(409, str(exc)) from exc
     except OSError as exc:
         logger.warning("Ibrah task not written: %s", exc)
-        raise HTTPException(503, "The regression suite could not be written") from exc
+        raise HTTPException(
+            503,
+            "The regression suite could not be written: MIZAN's data folder "
+            "(MIZAN_DATA_DIR) is not writable on this server. Nothing was kept.",
+        ) from exc
     wali.audit.log(
         "ibrah_task_added", {"user_id": user.user_id, "task_id": task["id"], "kind": req.kind}
     )
