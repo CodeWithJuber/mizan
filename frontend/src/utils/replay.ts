@@ -117,3 +117,52 @@ export function pauses(steps: ReplayStep[], speed: number): number[] {
     return Math.min(MAX_PAUSE_MS, gap / rate);
   });
 }
+
+/** One tool call of a run as a rerun compares it (``POST /api/runs/{id}/rerun``):
+ * ``served`` only on the rerun's side, true when the call was answered from the record,
+ * false when the record did not hold it and it was refused (it never ran). */
+export interface RerunCall {
+  tool: string;
+  params_sha256: string;
+  ok: boolean;
+  served?: boolean;
+}
+
+export interface RerunSide {
+  status: string;
+  answer: string;
+  error?: string;
+  tools: RerunCall[];
+  usage?: { input_tokens?: number | null; output_tokens?: number | null; cost_usd?: number | null; model_calls?: number };
+}
+
+export interface RerunResult {
+  run: string;
+  request: string;
+  before: RerunSide;
+  after: RerunSide;
+  diverged_at: number | null;
+  served: number;
+  unrecorded: number;
+}
+
+const calls = (count: number) => `${count} call${count === 1 ? "" : "s"}`;
+
+/** The rerun against the run in one sentence: where their tool calls first part (or
+ * that they made the same ones), then how many calls the record answered and refused
+ * (a sub-agent's calls counted too). */
+export function rerunSummary(result: RerunResult): string {
+  const at = result.diverged_at;
+  const before = result.before.tools;
+  const after = result.after.tools;
+  let first: string;
+  if (at === null) {
+    first = before.length ? `Same ${calls(before.length)} as recorded` : "Neither made a tool call";
+  } else {
+    const was = before[at]?.tool;
+    const now = after[at]?.tool;
+    const what = !now ? `the run went on with ${was}, the rerun stopped` : !was ? `the rerun went on with ${now}` : was === now ? `${now} with other input` : `${was} then, ${now} now`;
+    first = `First different at call ${at + 1}: ${what}`;
+  }
+  return `${first}. ${calls(result.served)} answered from the record, ${calls(result.unrecorded)} refused (not recorded, never run).`;
+}
