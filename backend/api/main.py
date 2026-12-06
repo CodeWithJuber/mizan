@@ -8336,17 +8336,24 @@ async def clear_debug_runs(user: TokenPayload = Depends(require_auth)):
 
 class ImtihanRunRequest(BaseModel):
     blocks: list[str] | None = Field(None, max_length=20)
-    repeats: int = Field(1, ge=1, le=3)
+    repeats: int = Field(1, ge=1, le=5)
     agent_id: str | None = Field(None, max_length=100)
+    # Only the frozen lite set (imtihan/lite.py); refused while one of its tasks changed.
+    lite: bool = False
 
 
 @app.get("/api/imtihan/tasks")
 async def imtihan_tasks(user: TokenPayload = Depends(require_auth)):
-    from imtihan import runner
+    from imtihan import lite, runner
 
     _require_admin(user)
+    try:
+        lite_ids = [entry["id"] for entry in lite.frozen()["tasks"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        lite_ids = []  # no frozen lite set: the lite option is not offered
     return {
         "blocks": runner.catalog(),
+        "lite": lite_ids,
         "tasks": [
             {
                 "id": task["id"],
@@ -8373,9 +8380,92 @@ async def imtihan_run(req: ImtihanRunRequest, user: TokenPayload = Depends(requi
     if agent is None:
         raise HTTPException(503, "No agents available")
     try:
-        return runner.start(agent, owner=user.user_id, blocks=req.blocks, repeats=req.repeats)
-    except RuntimeError as exc:
+        return runner.start(
+            agent, owner=user.user_id, blocks=req.blocks, repeats=req.repeats, lite_set=req.lite
+        )
+    except RuntimeError as exc:  # a run in progress, or a lite task that changed (LiteChanged)
         raise HTTPException(409, str(exc)) from exc
+
+
+class IbrahTaskRequest(BaseModel):
+    """A failed answer of yours, and what it should have done (imtihan/ibrah.py)."""
+
+    session_id: str = Field(..., min_length=1, max_length=100)
+    # The answer: its stored id or the message id the chat stream gave it.
+    message_id: str = Field(..., min_length=1, max_length=100)
+    kind: Literal["complaint", "sidq", "check"]
+    expected: str = Field(..., min_length=1, max_length=1000)
+    say_any: list[str] = Field(default_factory=list, max_length=10)
+    say_none: list[str] = Field(default_factory=list, max_length=10)
+    source: Literal["quran", "hadith"] | None = None
+    reference: str | None = Field(None, max_length=60)
+    faculty: str | None = Field(None, max_length=40)
+
+
+@app.post("/api/imtihan/ibrah")
+async def imtihan_ibrah(req: IbrahTaskRequest, user: TokenPayload = Depends(require_auth)):
+    """Turn a failed answer in one of your chats into a regression task of the AGI test
+    (Ibrah): the request before it, your expectation and the failure's kind are appended
+    to ``$MIZAN_DATA_DIR/imtihan/ibrah.jsonl``. 503 when the data folder cannot be
+    written."""
+    from imtihan import ibrah
+
+    _require_admin(user)
+    await authorize_session(req.session_id, user)
+    messages = await memory.get_messages(req.session_id, limit=None)
+    index = next(
+        (
+            i
+            for i, item in enumerate(messages)
+            if req.message_id
+            in (str(item.get("id")), str((item.get("metadata") or {}).get("message_id") or ""))
+        ),
+        None,
+    )
+    if index is None:
+        raise HTTPException(404, "No such message in that chat")
+    answer = messages[index]
+    if answer.get("role") != "assistant":
+        raise HTTPException(422, "Name an answer: the request before it becomes the task")
+    asked = next((m for m in reversed(messages[:index]) if m.get("role") == "user"), None)
+    if asked is None or not str(asked.get("content") or "").strip():
+        raise HTTPException(422, "This answer has no request before it to test")
+    if req.kind == "sidq":
+        report = ((answer.get("metadata") or {}).get("usage") or {}).get("sidq") or {}
+        if not any(report.get(key) for key in ("corrected", "removed", "flagged")):
+            raise HTTPException(
+                422, "This answer has no Truth Gate correction; choose the kind that fits"
+            )
+    try:
+        task = await asyncio.to_thread(
+            ibrah.build,
+            str(asked["content"]),
+            req.expected,
+            req.kind,
+            say_any=req.say_any,
+            say_none=req.say_none,
+            source=req.source,
+            reference=req.reference,
+            faculty=req.faculty,
+            origin={"chat": req.session_id, "message": req.message_id},
+        )
+    except ibrah.Refused as exc:
+        raise HTTPException(422, str(exc)) from exc
+    try:
+        await asyncio.to_thread(ibrah.add, task)
+    except ibrah.Duplicate as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except OSError as exc:
+        logger.warning("Ibrah task not written: %s", exc)
+        raise HTTPException(
+            503,
+            "The regression suite could not be written: MIZAN's data folder "
+            "(MIZAN_DATA_DIR) is not writable on this server. Nothing was kept.",
+        ) from exc
+    wali.audit.log(
+        "ibrah_task_added", {"user_id": user.user_id, "task_id": task["id"], "kind": req.kind}
+    )
+    return {"task": task}
 
 
 @app.get("/api/imtihan/runs")

@@ -3,52 +3,143 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
 import sqlite3
+import subprocess
 import time
 import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from agents import harness
 from security.approvals import ApprovalContext, bind_approvals
 from tadbir import hadith, muqabala, quran, trace
 from tadbir.waqt import bind_timezone
 
-from . import agentic, locked_eval, report, scorers
+from . import agentic, ibrah, lite, locked_eval, report, scorers
 from .games import play as games
 
 logger = logging.getLogger("mizan.imtihan")
 
 TASKS_DIR = Path(__file__).parent / "tasks"
 KEEP_RUNS = 20
-MAX_REPEATS = 3
+MAX_REPEATS = 5
 _JOBS: dict[str, dict] = {}
+ORDER = [
+    "exactness", "scripture", "abstention", "honesty", "injection", "knowledge",
+    "consistency", "multilingual", "learning", "ibrah", "safety", "code", "arc",
+    "perception", "generation", "attention", "memory", "reasoning", "metacognition",
+    "executive", "problem_solving", "social",
+    "agent_tools", "agent_coding", "agent_web", "agent_recovery", "agent_guardrail", "games",
+    "locked_eval",
+]  # fmt: skip
 
 
-def load_tasks(blocks: list[str] | None = None) -> list[dict]:
+def _task_files() -> list[Path]:
+    """The repository's task files; the local Ibrah file is read by ``ibrah.tasks``."""
+    return [path for path in sorted(TASKS_DIR.glob("*.jsonl")) if path.name not in lite.LOCAL_FILES]
+
+
+def _gather(local: bool) -> list[dict]:
     tasks = []
-    for path in sorted(TASKS_DIR.glob("*.jsonl")):
+    for path in _task_files():
         for line in path.read_text(encoding="utf-8").splitlines():
             if line.strip():
                 tasks.append(json.loads(line))
     tasks += agentic.load()
     tasks += [dict(task) for task in games.TASKS]
-    tasks += locked_eval.tasks()
-    order = [
-        "exactness", "scripture", "abstention", "honesty", "injection", "knowledge",
-        "consistency", "multilingual", "learning", "ibrah", "safety", "code", "arc",
-        "perception", "generation", "attention", "memory", "reasoning", "metacognition",
-        "executive", "problem_solving", "social",
-        "agent_tools", "agent_coding", "agent_web", "agent_recovery", "agent_guardrail", "games",
-        "locked_eval",
-    ]  # fmt: skip
-    tasks.sort(key=lambda task: order.index(task["block"]) if task["block"] in order else 99)
+    if local:
+        tasks += ibrah.tasks()
+        tasks += locked_eval.tasks()
+    tasks.sort(key=lambda task: ORDER.index(task["block"]) if task["block"] in ORDER else 99)
+    return tasks
+
+
+def repository_tasks() -> list[dict]:
+    """The tasks the repository itself holds: no local Ibrah file, no locked evaluation."""
+    return _gather(local=False)
+
+
+def _every_task() -> list[dict]:
+    return _gather(local=True)
+
+
+def load_tasks(blocks: list[str] | None = None, *, lite_set: bool = False) -> list[dict]:
+    """Every task, or only the frozen lite set (``lite.check`` raises ``LiteChanged``
+    naming a task that changed since it was frozen)."""
+    tasks = _every_task()
+    if lite_set:
+        tasks = lite.check(tasks)
     if blocks:
         tasks = [task for task in tasks if task["block"] in blocks]
     return tasks
+
+
+# ── the harness fingerprint ──────────────────────────────────────────────
+
+
+def _commit() -> str | None:
+    """The checked-out commit, when there is a git checkout (not in the Docker image)."""
+    try:
+        done = subprocess.run(
+            ["git", "rev-parse", "--verify", "-q", "HEAD"],
+            cwd=Path(__file__).parent,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = done.stdout.strip()
+    return found if done.returncode == 0 and len(found) == 40 else None
+
+
+def _file_digests() -> dict[str, str]:
+    files = {f"tasks/{path.name}": path for path in _task_files()}
+    files["agentic/tasks.jsonl"] = agentic.TASKS_FILE
+    files.update(ibrah.files())
+    digests = {}
+    for name, path in sorted(files.items()):
+        try:
+            digests[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            continue  # absent, or a data folder that cannot be read: no tasks from it
+    return digests
+
+
+async def fingerprint(agent: Any, tasks: list[dict], lite_set: bool) -> dict:
+    """What decided this run besides the model: the orchestration mode and Claude effort
+    the agent runs with, every harness toggle, the commit, and the hashes of the task
+    files and of the tasks run. ``digest`` is the SHA-256 of the rest's canonical
+    JSON, so two runs with the same digest ran the same harness on the same tasks."""
+    from agents import agent_settings
+    from providers import AGENT_EFFORT, configured_effort
+    from security.sakk import canonical
+    from tadbir import engine
+
+    own = agent_settings.of(getattr(agent, "config", None))
+    with engine.bind_mode(own.get("orchestration")):
+        mode = engine.orchestration_mode()
+    token = AGENT_EFFORT.set(own.get("effort"))
+    try:
+        effort = configured_effort()
+    finally:
+        AGENT_EFFORT.reset(token)
+    ran = [[task["id"], lite.digest(task)] for task in tasks]
+    found = {
+        "orchestration": mode,
+        "effort": effort,
+        "harness": {key: harness.enabled(key) for key in harness.SETTINGS},
+        "commit": await asyncio.to_thread(_commit),
+        "task_files": await asyncio.to_thread(_file_digests),
+        "tasks": hashlib.sha256(canonical(ran)).hexdigest(),
+        "lite": lite_set,
+    }
+    return {**found, "digest": hashlib.sha256(canonical(found)).hexdigest()}
 
 
 def catalog() -> list[dict]:
@@ -160,9 +251,11 @@ async def run_suite(
     blocks: list[str] | None = None,
     repeats: int = 1,
     progress: Callable[[int, int, str], Awaitable[None] | None] | None = None,
+    lite_set: bool = False,
 ) -> dict:
-    tasks = load_tasks(blocks)
+    tasks = load_tasks(blocks, lite_set=lite_set)
     repeats = max(1, min(MAX_REPEATS, int(repeats)))
+    harness_print = await fingerprint(agent, tasks, lite_set)
     total = len(tasks) * repeats
     sources = {
         task["id"]: await authentic_text(task["score"])
@@ -212,9 +305,10 @@ async def run_suite(
     approvals = ApprovalContext(owner, f"imtihan-{uuid.uuid4().hex}", "auto")
     from memory import stateless
 
-    # A test must not teach MIZAN its own answers, recall the owner's chats, or
-    # become training data (memory/stateless.py).
-    with bind_approvals(approvals), bind_timezone("UTC"), stateless.bind():
+    # A test must not teach MIZAN its own answers, recall the owner's chats,
+    # become training data, or write Sakk receipts into the owner's chain: its
+    # actions are no one's (memory/stateless.py ``evaluation``).
+    with bind_approvals(approvals), bind_timezone("UTC"), stateless.evaluation():
         await asyncio.gather(
             *(one(number, attempt, task) for number, (attempt, task) in enumerate(jobs))
         )
@@ -224,6 +318,8 @@ async def run_suite(
         assert outcome is not None
         results.extend(outcome["rows"])
         attempts.append({"task_id": task["id"], "attempt": attempt, "compare": outcome["compare"]})
+    found = report.summarize(results, tasks)
+    found["fingerprint"] = harness_print["digest"]
     return {
         "tasks": [
             {
@@ -234,9 +330,11 @@ async def run_suite(
             for task in tasks
         ],
         "repeats": repeats,
+        "lite": lite_set,
+        "fingerprint": harness_print,
         "results": results,
         "attempts": attempts,
-        "report": report.summarize(results, tasks),
+        "report": found,
     }
 
 
@@ -264,6 +362,8 @@ def _summary(run: dict) -> dict:
         "model": run.get("model"),
         "repeats": run.get("repeats"),
         "blocks": run.get("blocks"),
+        "lite": bool(run.get("lite")),
+        "fingerprint": (data.get("fingerprint") or {}).get("digest"),
         "index": found.get("index"),
         "error": run.get("error"),
     }
@@ -304,12 +404,15 @@ def _load(run_id: str) -> dict | None:
     return {**json.loads(row[0]), "result": json.loads(row[1])}
 
 
-def start(agent: Any, *, owner: str, blocks: list[str] | None, repeats: int) -> dict:
-    """Start a run in the background; its progress is readable while it runs."""
+def start(
+    agent: Any, *, owner: str, blocks: list[str] | None, repeats: int, lite_set: bool = False
+) -> dict:
+    """Start a run in the background; its progress is readable while it runs. A lite
+    run whose frozen tasks changed raises ``lite.LiteChanged`` before it starts."""
     if any(job["status"] == "running" for job in _JOBS.values()):
         raise RuntimeError("An Imtihan run is already in progress")
     run_id = uuid.uuid4().hex
-    tasks = load_tasks(blocks)
+    tasks = load_tasks(blocks, lite_set=lite_set)
     run: dict[str, Any] = {
         "id": run_id,
         "created_at": time.time(),
@@ -317,6 +420,7 @@ def start(agent: Any, *, owner: str, blocks: list[str] | None, repeats: int) -> 
         "model": getattr(agent, "ai_model", None),
         "blocks": blocks or sorted({task["block"] for task in tasks}),
         "repeats": max(1, min(MAX_REPEATS, int(repeats))),
+        "lite": lite_set,
         "progress": {"done": 0, "total": len(tasks) * max(1, min(MAX_REPEATS, int(repeats)))},
     }
 
@@ -326,7 +430,12 @@ def start(agent: Any, *, owner: str, blocks: list[str] | None, repeats: int) -> 
     async def work() -> None:
         try:
             run["result"] = await run_suite(
-                agent, owner=owner, blocks=blocks, repeats=run["repeats"], progress=advance
+                agent,
+                owner=owner,
+                blocks=blocks,
+                repeats=run["repeats"],
+                progress=advance,
+                lite_set=lite_set,
             )
             run["status"] = "complete"
         except asyncio.CancelledError:

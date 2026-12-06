@@ -12,6 +12,7 @@ import {
   categoryRows,
   gameRows,
   intervalText,
+  passAtRow,
   pct,
   signed,
   type Report,
@@ -56,6 +57,7 @@ export function ReportSummary({ report, model }: { report: Report; model?: strin
   const categories = categoryRows(report);
   const dimensions = agenticRows(report);
   const played = gameRows(report);
+  const repeated = passAtRow(report);
   const hero = (arm: "base" | "mizan", title: string) => (
     <div className="card p-4">
       <div className="text-xs text-gray-500">{title}</div>
@@ -78,6 +80,23 @@ export function ReportSummary({ report, model }: { report: Report; model?: strin
           <div className="text-xs text-gray-500">mean of block pass rates{model ? ` · ${model}` : ""}</div>
         </div>
       </div>
+      {(repeated || report.fingerprint) && (
+        <div className="space-y-0.5 text-xs text-muted-foreground tabular-nums">
+          {repeated &&
+            (["base", "mizan"] as const).map((arm) => (
+              <div key={arm}>
+                {arm === "base" ? "Base model" : "MIZAN"}:{" "}
+                {repeated.ks.map((k, i) => `pass@${k} ${pct(repeated[arm][i])}`).join(" · ")} · pass^{repeated.k}{" "}
+                {pct(arm === "base" ? repeated.allBase : repeated.allMizan)}
+              </div>
+            ))}
+          {report.fingerprint && (
+            <div title={report.fingerprint}>
+              Harness fingerprint <span className="font-mono">{report.fingerprint.slice(0, 12)}</span>
+            </div>
+          )}
+        </div>
+      )}
 
       {report.faculties && report.faculties.faculties.length > 0 && <FacultyProfile profile={report.faculties} />}
 

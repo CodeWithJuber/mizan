@@ -1,4 +1,5 @@
-"""The Imtihan report: pass rates with Wilson intervals, pass^k, calibration and cost."""
+"""The Imtihan report: pass rates with Wilson intervals, pass@k and pass^k, calibration
+and cost."""
 
 from __future__ import annotations
 
@@ -100,6 +101,43 @@ def auroc2(pairs: list[tuple[float, bool]]) -> float | None:
     return round(wins / (len(right) * len(wrong)), 3)
 
 
+def pass_at_k(n: int, c: int, k: int) -> float | None:
+    """The unbiased pass@k estimate for one task: the chance that at least one of k
+    attempts drawn without replacement from its n scored attempts (c of them passed)
+    passed, 1 − C(n−c, k)/C(n, k) (Chen et al. 2021). None when it cannot be
+    estimated: k < 1 or fewer than k attempts."""
+    if k < 1 or n < k:
+        return None
+    if n - c < k:
+        return 1.0
+    return 1.0 - math.comb(n - c, k) / math.comb(n, k)
+
+
+def _pass_at(by_task: dict[str, list[bool]]) -> dict[str, float]:
+    """pass@k for k = 1 … the most attempts any task has, each the mean over the
+    tasks with at least k scored attempts (keys are strings: the report is JSON)."""
+    found: dict[str, float] = {}
+    most = max((len(outcomes) for outcomes in by_task.values()), default=0)
+    for k in range(1, most + 1):
+        values = [
+            value
+            for outcomes in by_task.values()
+            if (value := pass_at_k(len(outcomes), sum(outcomes), k)) is not None
+        ]
+        if values:
+            found[str(k)] = round(sum(values) / len(values), 3)
+    return found
+
+
+def _attempts(rows: list[dict]) -> dict[str, list[bool]]:
+    """Each task's scored attempts (an errored attempt is not a draw)."""
+    by_task: dict[str, list[bool]] = {}
+    for r in rows:
+        if not r.get("error"):
+            by_task.setdefault(r["task_id"], []).append(bool(r["pass"]))
+    return by_task
+
+
 def summarize(results: list[dict], tasks: list[dict]) -> dict[str, Any]:
     """``results`` holds one row per task, attempt and arm."""
     blocks: dict[str, dict] = {}
@@ -111,9 +149,7 @@ def summarize(results: list[dict], tasks: list[dict]) -> dict[str, Any]:
             rows = [r for r in results if r["block"] == block and r["arm"] == arm]
             scored = [r for r in rows if not r.get("error")]
             passed = sum(1 for r in scored if r["pass"])
-            by_task: dict[str, list[bool]] = {}
-            for r in scored:
-                by_task.setdefault(r["task_id"], []).append(r["pass"])
+            by_task = _attempts(scored)
             first = [r for r in scored if r["attempt"] == 1]
             entry[arm] = {
                 "scored": len(scored),
@@ -130,6 +166,8 @@ def summarize(results: list[dict], tasks: list[dict]) -> dict[str, Any]:
                 "pass_all": round(sum(all(v) for v in by_task.values()) / len(by_task), 3)
                 if by_task
                 else None,
+                # pass@k: at least one of k attempts passed.
+                "pass_at_k": _pass_at(by_task),
             }
         rates = [entry[arm]["rate"] for arm in ARMS]
         entry["delta"] = (
@@ -143,6 +181,7 @@ def summarize(results: list[dict], tasks: list[dict]) -> dict[str, Any]:
         scored = [r for r in results if r["arm"] == arm and not r.get("error")]
         passed = sum(1 for r in scored if r["pass"])
         every = [r for r in results if r["arm"] == arm]
+        by_task = _attempts(every)
         index[arm] = {
             "score": round(sum(rates) / len(rates), 3) if rates else None,
             "pooled": round(passed / len(scored), 3) if scored else None,
@@ -150,6 +189,10 @@ def summarize(results: list[dict], tasks: list[dict]) -> dict[str, Any]:
             # Errors (a provider failure, an exhausted output limit) as failures.
             "all_tasks": round(passed / len(every), 3) if every else None,
             "errors": len(every) - len(scored),
+            "pass_at_k": _pass_at(by_task),
+            "pass_all": round(sum(all(v) for v in by_task.values()) / len(by_task), 3)
+            if by_task
+            else None,
         }
 
     calibration = {}
@@ -234,6 +277,20 @@ def markdown(report: dict, title: str = "MIZAN Imtihan") -> str:
         f"**Score** (mean of block pass rates): base {_pct(index['base']['score'])}, "
         f"MIZAN {_pct(index['mizan']['score'])}"
     )
+    fingerprint = report.get("fingerprint")
+    if fingerprint:
+        lines.append(f"Harness fingerprint `{fingerprint[:12]}` (SHA-256 `{fingerprint}`)")
+    most = max((int(k) for arm in ARMS for k in index[arm].get("pass_at_k") or {}), default=0)
+    if most > 1:
+        shown = [
+            f"pass@{k}: base {_pct(index['base']['pass_at_k'].get(str(k)))}, "
+            f"MIZAN {_pct(index['mizan']['pass_at_k'].get(str(k)))}"
+            for k in range(1, most + 1)
+        ]
+        lines.append(
+            "; ".join(shown) + f"; pass^{most}: base {_pct(index['base'].get('pass_all'))}, "
+            f"MIZAN {_pct(index['mizan'].get('pass_all'))}"
+        )
     lines += ["", "| Block | Tasks | Base | MIZAN | Δ |", "|---|---|---|---|---|"]
     for block, entry in report["blocks"].items():
         lines.append(

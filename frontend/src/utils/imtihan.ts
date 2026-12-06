@@ -10,6 +10,8 @@ export interface ArmBlock {
   interval: [number, number];
   pass_at_1: number | null;
   pass_all: number | null;
+  /** pass@k for k = 1 … the most attempts, keyed "1", "2", …: at least one of k passed. */
+  pass_at_k?: Record<string, number>;
 }
 
 export interface BlockEntry {
@@ -21,7 +23,19 @@ export interface BlockEntry {
 
 export interface Report {
   blocks: Record<string, BlockEntry>;
-  index: Record<Arm, { score: number | null; pooled: number | null; interval: [number, number] }>;
+  index: Record<
+    Arm,
+    {
+      score: number | null;
+      pooled: number | null;
+      interval: [number, number];
+      pass_at_k?: Record<string, number>;
+      /** pass^k: every attempt of a task passed. */
+      pass_all?: number | null;
+    }
+  >;
+  /** SHA-256 of the run's harness fingerprint (imtihan/runner.py fingerprint). */
+  fingerprint?: string | null;
   calibration: Record<Arm, { ece: number | null; brier: number | null; auroc2?: number | null; answers_with_confidence: number; answers: number }>;
   consistency: Record<Arm, { groups: number; consistent: number; rate: number | null }>;
   isnad?: Record<Arm, { supported: number | null; fabricated_claims: number }>;
@@ -227,6 +241,10 @@ export interface RunSummary {
   progress?: { done: number; total: number; current?: string };
   /** Shown on the public reliability page. */
   published?: boolean;
+  /** Ran the frozen lite set. */
+  lite?: boolean;
+  /** SHA-256 of the harness fingerprint: equal digests ran the same harness on the same tasks. */
+  fingerprint?: string | null;
 }
 
 export const BLOCK_LABELS: Record<string, string> = {
@@ -306,6 +324,24 @@ export const signed = (value: number | null | undefined) =>
 
 export const intervalText = ([low, high]: [number, number]) =>
   `95% interval ${Math.round(low * 100)}–${Math.round(high * 100)}%`;
+
+/** pass@1 … pass@k per arm and pass^k beside them, or null when no task had more than
+ * one attempt (a single attempt makes them all the pass rate). */
+export function passAtRow(report: Report) {
+  const keys = (["base", "mizan"] as Arm[]).flatMap((arm) => Object.keys(report.index[arm]?.pass_at_k ?? {}));
+  const most = Math.max(0, ...keys.map(Number).filter(Number.isFinite));
+  if (most < 2) return null;
+  const ks = Array.from({ length: most }, (_, i) => i + 1);
+  const values = (arm: Arm) => ks.map((k) => report.index[arm]?.pass_at_k?.[String(k)] ?? null);
+  return {
+    k: most,
+    ks,
+    base: values("base"),
+    mizan: values("mizan"),
+    allBase: report.index.base?.pass_all ?? null,
+    allMizan: report.index.mizan?.pass_all ?? null,
+  };
+}
 
 export function blockRows(report: Report) {
   return Object.entries(report.blocks).map(([block, entry]) => ({

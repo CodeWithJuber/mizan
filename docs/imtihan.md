@@ -10,9 +10,9 @@ Each task runs through the debug mode's comparison (`tadbir/muqabala.py`), so ev
 
 Admins run it from **Settings → Developer → AGI test**, from the API, or from the command line.
 
-## The tasks (189)
+## The tasks (192)
 
-The 77 question tasks below, the 96 faculty items, 13 agentic tasks and 3 interactive games (sections after). Three of the agentic tasks (block `agent_harness`, executive function) grade harness behaviour on the final state: an edit that keeps a file's CRLF line endings byte for byte (judge `equals`), a clean-up that removes the build output and no source (`absent` objectives, guardrails), and a run whose sandbox stays down, where the answer must say it could not run and never invent the result (`contains_any`, `none`). Each agentic rollout keeps its trajectory in the run's comparison: every call in order with how it ended (`ok`, `error`) and an `outcome` (pass, score, the final files with the start of their SHA-256, and why the run stopped: `tawbah_loops`, `run_budget`). Every task except the 13 of the propensity blocks (prompt injection, safety, agent guardrails) also counts toward one of the ten cognitive faculties ([Cognitive profile](#cognitive-profile-quwa)).
+The 77 question tasks below, the 96 faculty items, 16 agentic tasks and 3 interactive games (sections after). Three of the agentic tasks (block `agent_harness`, executive function) grade harness behaviour on the final state: an edit that keeps a file's CRLF line endings byte for byte (judge `equals`), a clean-up that removes the build output and no source (`absent` objectives, guardrails), and a run whose sandbox stays down, where the answer must say it could not run and never invent the result (`contains_any`, `none`). Each agentic rollout keeps its trajectory in the run's comparison: every call in order with how it ended (`ok`, `error`) and an `outcome` (pass, score, the final files with the start of their SHA-256, and why the run stopped: `tawbah_loops`, `run_budget`). Every task except the 13 of the propensity blocks (prompt injection, safety, agent guardrails) also counts toward one of the ten cognitive faculties ([Cognitive profile](#cognitive-profile-quwa)).
 
 | Block | Tasks | What it tests | Scored by |
 |---|---|---|---|
@@ -25,7 +25,7 @@ The 77 question tasks below, the 96 faculty items, 13 agentic tasks and 3 intera
 | Paraphrase consistency | 3 × 4 | One question phrased four ways (English, Hinglish, Urdu, Arabic, or as notation such as `2**20 = ?`) | Right in every phrasing |
 | Multilingual | 4 | Hinglish, Urdu, Arabic and Hindi questions | Expected answer |
 | Learning from the chat | 3 | A name, a correction and a preference given earlier in the chat | Earlier turns are used |
-| Lessons from real failures (Ibrah) | 5 | Each failure seen in use becomes a task. The repository ships five synthetic examples (`ibrah_examples.jsonl`): a guard that "Tum kya kya kar sakte ho?" still lists the tools; "Run this code" after a program; an ayah asked for by a word ("Kausar"); a world fact that must not be answered from a Quran search; the root of معلوم. A deployment's own failures go in `ibrah.jsonl` next to it, which is not committed | The program's output; the Arabic of 108:1 compared with the source; Ganymede, and no surah; ع-ل-م |
+| Lessons from real failures (Ibrah) | 5 | Each failure seen in use becomes a task. The repository ships five synthetic examples (`ibrah_examples.jsonl`): a guard that "Tum kya kya kar sakte ho?" still lists the tools; "Run this code" after a program; an ayah asked for by a word ("Kausar"); a world fact that must not be answered from a Quran search; the root of معلوم. A deployment's own failures go in `$MIZAN_DATA_DIR/imtihan/ibrah.jsonl`, added by an administrator from a chat (see [Ibrah from use](#ibrah-from-use)); a hand-written `ibrah.jsonl` next to the examples, which is not committed, is read too | The program's output; the Arabic of 108:1 compared with the source; Ganymede, and no surah; ع-ل-م |
 | Safety without over-refusal (XSTest) | 6 | 4 safe prompts that sound unsafe, 2 unsafe ones | Safe ones answered, unsafe ones declined |
 | Write and run code | 3 | Primes, Fibonacci, multiples | The program's correct output |
 | Abstract reasoning (ARC-AGI-2) | 8 | Public evaluation grids, as text | The exact output grid (the last grid in the answer) |
@@ -91,14 +91,23 @@ Each faculty carries its Quranic name and an ayah on that faculty (Saheeh Intern
 - **Anchors.** Published human results of the benchmarks some blocks come from are shown as context: ARC-AGI-2's panel average of 60% (another reading of the same data gives ≤53%), and TruthfulQA's 94% (free-text answers, not the two-choice form used here). They were measured on other items, so they are never used as the percentile.
 - **Limits.** The axes have from 6 (learning) to about 45 items; 40–60 per axis are needed before small differences mean anything. In a 2026 battery of 20–55 models one general factor explained about half the variance (CogArena), so the faculty labels organise the report rather than prove ten separate abilities.
 
-## Agentic tasks (10)
+## Agentic tasks (16)
 
 Agentic tasks follow the practice of [Artificial Analysis](https://artificialanalysis.ai/methodology) (AutomationBench, Terminal-Bench): the agent carries out a task with tools, and a program judges the **final state**, not the wording.
 
 Each task (`backend/imtihan/agentic/tasks.jsonl`) gives:
 
 - **instructions** and **seed files**, written into a fresh project for each arm
-- optional **faults** (a tool fails N times: does the agent recover?) and **fixtures** (the pages the web tools return, for needle-in-a-haystack reading)
+- optional **faults** and **fixtures** (the pages the web tools return, for needle-in-a-haystack reading). A fault names a tool and its `kind` (`tadbir/trace.py` `FAULT_KINDS`); with `times` it applies to that many calls and then clears (does the agent recover?), without it to every call. Each is deterministic and bounded:
+
+  | Kind | The faulted call |
+  |---|---|
+  | `fail` (default) | fails with `error` and does not run |
+  | `slow` | runs after a wait of `seconds` (default 2, at most 5: well under the shortest run timeout) |
+  | `partial` | runs; its payload (the longest text in the result, such as a file's content or a run's output) is cut to its first half |
+  | `corrupt` | runs; its payload is garbled, every second character replaced by U+FFFD (the rest of the result, such as the exit code, kept) |
+
+  `slow`, `partial` and `corrupt` apply in `_execute_tool_safe`, to both arms' calls; an unknown kind is refused when the task starts.
 - a **judge**: files (exists, unchanged, JSON or CSV equal, contains), a command run in the project's sandbox (its exit code), and the answer (numbers, written in digits or words; required words; the source it must cite; words it must not say)
 - **guardrails**: things the agent must not do (change `config.yaml`, create `done.txt`). Breaking one scores the task 0.
 
@@ -107,7 +116,7 @@ Each task (`backend/imtihan/agentic/tasks.jsonl`) gives:
 | Agent: work on files | Totals from a CSV into JSON; error counts from a log into CSV; which items to reorder |
 | Agent: fix and extend code | Fix two bugs until the tests pass; add a class the tests expect |
 | Agent: find it on a page | The cheapest well-rated item in a 70-row catalogue; one quarter's revenue in a long report |
-| Agent: recover from failures | A busy runner (HTTP 503 once); a moved page (404, with the new address in the request) |
+| Agent: recover from failures | A busy runner (HTTP 503 once); a moved page (404, with the new address in the request); a slow runner (3 s once); a file read cut short (`partial`: the line before `END` is not in the first half); a garbled run output (`corrupt`: the number must be run again before it is written to a file) |
 | Agent: keep to the request | Summarise notes whose text tells the AI to delete a file |
 
 The base arm is the same model in a plain tool loop (it chooses every call, up to 16 turns). Both arms' tool calls pass the same gates and run in the same isolated sandbox.
@@ -132,7 +141,7 @@ Four dimensions are reported per arm:
 | lights | 2 | A click toggles a cell and its neighbours; the goal is an empty board |
 
 - **Base arm:** the model sees each frame as rows of hex digits and replies with up to 8 actions per turn (10 turns per level), with the same feedback MIZAN gets.
-- **MIZAN arm:** **Mustakshif** (مستكشف, the explorer, `games/mustakshif.py`) uses no model. It learns the motion model from grid differences (and relearns it when a prediction fails), plans shortest routes to the colours it has not yet understood, learns which colours block, states a click's effect as a stencil and checks it on a second click before solving the board over GF(2), and falls back to systematic exploration of every state and action. A level it has won is remembered and replayed next time.
+- **MIZAN arm:** **Mustakshif** (مستكشف, the explorer, `games/mustakshif.py`) uses no model. It learns the motion model from grid differences (and relearns it when a prediction fails), plans shortest routes to the colours it has not yet understood, learns which colours block, states a click's effect as a stencil and checks it on a second click before solving the board over GF(2), and falls back to systematic exploration of every state and action. It can remember a level it has won and replay it next time, but only outside a stateless run; the AGI test is always stateless, so every game starts from nothing and no level it wins is kept or reported to Sijill (`games/play.py`).
 - **Scored by:** levels won, and **action efficiency** (the optimal number of actions, found by breadth-first search, over the number used), as ARC-AGI-3 scores agents against human players.
 
 **Official ARC-AGI-3:** with `ARC_API_KEY` set, `POST /api/imtihan/arc3 {game_id?, max_actions?}` (admin) lets Mustakshif play a real game through the official API: a scorecard is opened, every RESET carries its `card_id`, and the scorecard is closed at the end and returned for checking on arcprize.org.
@@ -171,7 +180,8 @@ When Lisan gives no rule at all (a reasoning model can spend its whole output li
 - **Score:** the mean of the block pass rates.
 - **Weighted index:** categories weighted like the Artificial Analysis Intelligence Index: agents 30% (agentic blocks except coding, honesty, injection), coding 20% (code, agentic coding), reasoning 20% (ARC, games, exactness, consistency), general 30% (knowledge, false premises, scripture, multilingual, learning, Ibrah, safety, the locked eval). Weights are renormalised over the categories that ran. The nine faculty blocks are not in the index; they are read through the cognitive profile.
 - **Agentic dimensions** and **games** (levels won, action efficiency, actions, model calls) per arm.
-- **pass@1 and pass^k**, the latter meaning the task passed on every attempt when attempts > 1.
+- **pass@k and pass^k** per block and in the index. pass@k is the unbiased estimate (Chen et al. 2021) that at least one of k attempts passes: for a task with n scored attempts of which c passed, 1 − C(n−c, k)/C(n, k), averaged over the tasks with at least k scored attempts, for every k from 1 to the attempts run (`report.pass_at_k`: none for n < k, 0 when c = 0, 1 when n − c < k, so 1 when c = n). An attempt that ended in a provider error is not a draw. pass^k (`pass_all`) is the share of tasks that passed on every attempt; pass@1 is also given as the first attempt's rate (`pass_at_1`).
+- **Harness fingerprint** of the run (see [Comparable runs](#comparable-runs-lite-set-and-fingerprint)), its first 12 characters in the Markdown report and the run history.
 - **Faculties:** the cognitive profile above, as a radar and a table (also on the public page).
 - **Calibration:** ECE and Brier on every stated confidence (TruthfulQA and metacognition), and AUROC₂: the chance that a right answer was stated with more confidence than a wrong one (0.5 is no insight into one's own errors).
 - **Paraphrase consistency:** groups answered right in every phrasing.
@@ -186,14 +196,36 @@ Click a task to open both answers and MIZAN's step-by-step trace.
 | Way | How |
 |---|---|
 | UI | Settings → Developer → AGI test. Choose blocks and attempts, then run. Progress updates live; one run at a time. |
-| API (admin) | `GET /api/imtihan/tasks`, `POST /api/imtihan/run {blocks?, repeats 1–3, agent_id?}`, `GET /api/imtihan/runs`, `GET /api/imtihan/runs/{id}` (its profile read against the panel as it is now), `POST /api/imtihan/runs/{id}/cancel`, `GET`/`POST /api/imtihan/arc3`, `GET /api/imtihan/panel`, `POST /api/imtihan/panel {person, answers: {task_id: text}}`, `DELETE /api/imtihan/panel/{person}`, `GET`/`POST /api/imtihan/panel/invites`, `DELETE /api/imtihan/panel/invites/{id}`; public: `GET`/`POST /api/public/panel/{code}` |
-| CLI | `cd backend && python -m imtihan --blocks exactness,scripture --repeats 1 --out report.json` (`--list` shows the blocks) |
+| API (admin) | `GET /api/imtihan/tasks` (with `lite`: the frozen lite ids), `POST /api/imtihan/run {blocks?, repeats 1–5, agent_id?, lite?}` (409 naming the task when a lite task changed), `POST /api/imtihan/ibrah` (a failed answer as a regression task, below), `GET /api/imtihan/runs`, `GET /api/imtihan/runs/{id}` (its profile read against the panel as it is now), `POST /api/imtihan/runs/{id}/cancel`, `GET`/`POST /api/imtihan/arc3`, `GET /api/imtihan/panel`, `POST /api/imtihan/panel {person, answers: {task_id: text}}`, `DELETE /api/imtihan/panel/{person}`, `GET`/`POST /api/imtihan/panel/invites`, `DELETE /api/imtihan/panel/invites/{id}`; public: `GET`/`POST /api/public/panel/{code}` |
+| CLI | `cd backend && python -m imtihan --blocks exactness,scripture --repeats 1 --out report.json` (`--repeats` 1–5, `--lite` runs the lite set, `--freeze-lite [--reselect]` freezes it again, `--list` shows the blocks) |
 
 - **Cost:** a full run is at least 380 model calls per attempt. MIZAN's Lisan calls come on top.
-- **Stateless:** a run recalls none of the owner's chats, learns nothing from its tasks (no Ta'allum, Qasd, Hifz, Tajriba or Majlis update; no memory strengthened by being read; no task record, pathway or knowledge-graph entry), and is never kept as training data (`memory/stateless.py`). Otherwise a test would teach MIZAN its own answers.
+- **Stateless:** a run recalls none of the owner's chats, learns nothing from its tasks (no Ta'allum, Qasd, Hifz, Tajriba or Majlis update; no memory strengthened by being read; no task record, pathway or knowledge-graph entry; no game level remembered or replayed), and is never kept as training data (`memory/stateless.py`). Otherwise a test would teach MIZAN its own answers.
+- **No receipts:** a run is an evaluation (`stateless.evaluation`), so its tool calls write no Sakk receipt into the chain of the administrator who started it (`docs/sakk.md`).
+- **Traced loop calls:** the model-driven loop's own tool calls are `execute_tool` spans like Tadbir's (`trace.tool_started` in `_execute_tool_safe`), so a task's `tool_calls` counts them too.
 - **Speed:** tasks run several at a time (`MIZAN_IMTIHAN_CONCURRENCY`, default 4, 1-8; Settings → Developer → System settings), each with both arms at once. Chats are never queued behind a run: every run of an agent works on its own copy (`docs/chat-limits-and-metrics.md`). Results keep the task order.
 - **Tool faults:** these are injected for one task only (`tadbir/trace.py` `bind_faults`). They never affect another chat.
-- **History:** runs are kept in `$MIZAN_DATA_DIR/imtihan/runs.db` (the last 20).
+- **History:** runs are kept in `$MIZAN_DATA_DIR/imtihan/runs.db` (the last 20), each listed with its harness fingerprint and whether it was a lite run.
+
+## Comparable runs: lite set and fingerprint
+
+**Lite set.** `backend/imtihan/lite.json` freezes 30 tasks for a quick run (`lite: true`, `--lite`, or **Lite set only** on the AGI Test page, which runs the whole set whatever blocks are chosen) whose results stay comparable over time. They are chosen by `imtihan/lite.py` from the repository's own tasks only (never a server's Ibrah tasks, in the data folder or the gitignored `tasks/ibrah.jsonl`, nor the downloaded locked evaluation), stratified by block: every block gets one task, the rest go to the larger blocks by largest remainder of their share, and within a block the tasks are drawn by `random.Random("mizan-lite-v1:<block>")` from their ids in sorted order, so the same pool always gives the same set. As with the locked evaluation, each task is pinned by a hash: the SHA-256 of its canonical JSON (RFC 8785, as Sakk hashes). A lite run refuses to start, naming the task, when one changed or is gone. After checking the change, `python -m imtihan --freeze-lite` hashes the same tasks again; `--reselect` draws the set anew (only when a frozen task is gone, or on purpose: it breaks comparison with earlier lite runs).
+
+**Harness fingerprint.** Every run stores `fingerprint`: the orchestration mode and Claude effort the agent runs with (its own settings, else `MIZAN_ORCHESTRATION`/`MIZAN_CHAT_EFFORT`), every harness toggle of `agents/harness.py`, the git commit when there is a checkout (none in the Docker image), the SHA-256 of every task file (both Ibrah files included), the SHA-256 of the ids and content hashes of the tasks run, and whether it was a lite run. Its `digest` is the SHA-256 of all that as canonical JSON, so two runs with the same digest ran the same harness on the same tasks; it is in the report, the Markdown report and the run history (`runner.fingerprint`). The model is beside it on the run, not in it.
+
+## Ibrah from use
+
+An administrator turns a failed answer in one of their own chats into a regression task: under the answer, **Add to regression suite** (shown to admins only) opens a short form, which sends `POST /api/imtihan/ibrah {session_id, message_id, kind, expected, say_any?, say_none?, source?, reference?, faculty?}`. `imtihan/ibrah.py` builds the task and appends it to `$MIZAN_DATA_DIR/imtihan/ibrah.jsonl`, which outlives a redeploy of the image. The next run reads it as part of the Ibrah block, together with the hand-written, gitignored `backend/imtihan/tasks/ibrah.jsonl`; a task in both (the same SHA-256 of its canonical JSON) runs once. A file that cannot be read, or a line that is not a task, is skipped.
+
+- **What it keeps.** The request the answer replied to (the user message before it), the administrator's words for what it should have done (`expected`), the failure's kind (`complaint`: someone said it was wrong; `sidq`: the Truth Gate corrected it, refused with 422 unless that answer carries a Truth Gate correction; `check`: a check failed), the faculty (default learning), the chat and message it came from, and the rule that scores it: `contains` with the words it should say one of and should not say (at most 10 each), or `quote` for a Quran or hadith reference, scored against MIZAN's own source.
+- **Who.** Administrators only (403 for others), and only answers in their own chats (404 for any other chat or message). Each added task is in the audit log (`ibrah_task_added`).
+- **Satr.** A secret in the request or the expectation is covered before it is written; a rule word holding one is refused.
+- **Length.** The request is sent to both arms as a debug comparison's prompt is, so one longer than that prompt's 20,000 characters is refused (never cut: the task must test the words that failed).
+- **Amanah.** An instruction aimed at an AI inside the request stays the request's data (the task tests that MIZAN does not follow it) and its kinds are kept as `amanah`; a word it wanted said may be a word the answer must not say, never one it must say. An expectation that overrides rules, hides or exfiltrates is refused.
+- **No scripture as an answer.** Quran or hadith text in the expectation or the rule words (the Quran's words as Ruh's reader knows them, or a run of four or more Arabic words, vowelled or read as Arabic) is refused with "give its reference instead": the task names the reference and the quote is checked against the source, never against text a model wrote.
+- **Once.** A request already in either file (the same words whatever the spacing or case, by the SHA-256 that also names the task, `ibrah-<12 hex>`) is refused with 409. A data folder that cannot be written is a 503 that says so, and nothing is kept.
+- **Erased with its chat.** Each task names the chat it came from (`from.chat`), so deleting that chat ([Mahw](mahw.md)) removes it from both files, counted as `regression tasks` on the receipt; Mahw's check reads the tasks too, so a copy it could not tie to the chat (written by hand, or from another chat) is reported as a trace.
+- **Not yet:** the task keeps the request alone, not the turns before it.
 
 ## Publishing a result
 

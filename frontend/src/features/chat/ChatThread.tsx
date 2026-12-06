@@ -12,11 +12,13 @@ import { StreamingMarkdown } from "../../components/StreamingMarkdown";
 import { ChatRunStatus } from "../../components/ChatRunStatus";
 import { recoveryWorthShowing } from "../../utils/chatRecovery.ts";
 import { routeForLegacyTab } from "../../app/legacyTabs";
+import { useIsAdmin } from "../../app/auth";
 import { useAgents, useSelectedAgent } from "../agents/agents";
 import { useChatActions, useChatState } from "./ChatProvider";
 import { RunTimeline } from "./RunTimeline";
 import { useLiveText } from "./liveStore";
 import { EmptyState } from "./EmptyState";
+import { RegressionDialog } from "./RegressionDialog";
 
 /** The reply that is arriving right now. Only this re-renders on each chunk. */
 function LiveReply({ agentName, onNear }: { agentName: string; onNear: () => void }) {
@@ -60,6 +62,9 @@ export function ChatThread() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const nearBottom = useRef(true);
   const [showScrollDown, setShowScrollDown] = useState(false);
+  const admin = useIsAdmin();
+  // The answer an admin is turning into a regression task, by its message id.
+  const [regression, setRegression] = useState<string | null>(null);
 
   const scrollToEnd = useCallback((smooth = false) => {
     const element = scrollRef.current;
@@ -99,7 +104,12 @@ export function ChatThread() {
     navigate("/settings/developer/debug");
   }, [actions, navigate]);
 
+  const onRegression = useCallback((messageId: string) => setRegression(messageId), []);
+
   const { messages, streaming } = state;
+  const regressionAt = regression ? messages.findIndex((message) => message.messageId === regression) : -1;
+  const regressionRequest =
+    messages.slice(0, Math.max(0, regressionAt)).reverse().find((message) => message.role === "user")?.content ?? "";
   const lastAssistant = messages.reduce((last, message, index) => (message.role === "assistant" ? index : last), -1);
   const retryText = (() => {
     for (let index = lastAssistant - 1; index >= 0; index--) {
@@ -158,6 +168,7 @@ export function ChatThread() {
                 onCompare={message.role === "user" && state.debugAllowed && state.debugOn ? onCompare : undefined}
                 onRewind={message.role === "user" && message.checkpoint && !streaming ? onRewind : undefined}
                 onRetry={index === lastAssistant && !streaming && retryText ? () => void actions.sendMessage(retryText) : undefined}
+                onRegression={admin && message.role === "assistant" && message.messageId && !streaming ? onRegression : undefined}
               />
             ))}
             {streaming && <LiveReply agentName={agentName} onNear={followIfNear} />}
@@ -202,6 +213,15 @@ export function ChatThread() {
         >
           <ArrowDown />
         </Button>
+      )}
+      {regression && regressionAt >= 0 && (
+        <RegressionDialog
+          sessionId={state.sessionId}
+          messageId={regression}
+          request={regressionRequest}
+          open
+          onOpenChange={(open) => !open && setRegression(null)}
+        />
       )}
     </div>
   );

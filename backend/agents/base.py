@@ -3330,6 +3330,10 @@ class BaseAgent:
         from agents import standup
 
         doing = standup.tool_started(tool_name, params)
+        from tadbir import trace
+
+        # A comparison's trace sees the loop's own calls as it sees Tadbir's.
+        traced = trace.tool_started(tool_name, params, agent=self.name)
         try:
             from agents import research
 
@@ -3357,11 +3361,16 @@ class BaseAgent:
             if replayed is not None:
                 result = replayed
                 return result
-            result = satr.cover(await self._execute_tool_checked(tool_name, params))
+            # The AGI test's slow, partial and corrupt faults (trace.bind_faults): a
+            # no-op outside a test that declares one.
+            await trace.slowed(tool_name)
+            checked = await self._execute_tool_checked(tool_name, params)
+            result = satr.cover(trace.degraded(tool_name, checked))
             return result
         finally:
             from core import telemetry
 
+            trace.tool_finished(traced, result, not tool_result_failed(result))
             # OpenTelemetry: every call, with its real duration (no input or result).
             telemetry.tool_call(tool_name, _outcome(result), (time.perf_counter() - started) * 1000)
             standup.tool_finished(

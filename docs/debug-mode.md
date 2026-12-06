@@ -32,7 +32,7 @@ A comparison calls the model twice, once for the base model and at least once fo
 |---|---|
 | `understand` | The intent Fahm recognised, the language, and who understood it: `fahm`, `lisan`, `lisan_plan` or `mizan_learned` |
 | `invoke_agent` | The agent Majlis gave the work to |
-| `execute_tool` | Every tool MIZAN ran and every authentic source it read (Quran, hadith), with input and result |
+| `execute_tool` | Every tool MIZAN ran and every authentic source it read (Quran, hadith), with input and result: Tadbir's calls and the model-driven loop's own (`_execute_tool_safe`, `trace.tool_started`), each counted once; input and result are Satr-covered, the result trimmed to 4,000 characters |
 | `chat` `lisan.<task>` | Each Lisan request: its instructions, its prompt, the model Wazn chose and the reply |
 | `chat` `<model>` | Each observed provider call, with tokens, cost and latency |
 | `verify` | Furqan verdicts, JSON Schema checks of tool arguments, Amanah findings, Tathabbut cross-checks, Qiyas and Silsila rule checks, and checks of a page program or a browse plan |
@@ -85,6 +85,7 @@ A comparison is an evaluation, so it is stateless (`memory/stateless.py`):
 - MIZAN's arm recalls none of your other chats;
 - it learns nothing from the run (no learned wording, routing or programs);
 - it strengthens no memory it reads (no review of a note's strength, no pathway strengthening) and leaves no task record, pathway or knowledge-graph entry;
-- it never becomes a training candidate.
+- it never becomes a training candidate;
+- its tool calls write no Sakk receipt into your chain: what an evaluation does acts for no one (`stateless.evaluation`, `docs/sakk.md`).
 
-The same holds for a chat sent with `stateless: true`.
+The first four also hold for a chat sent with `stateless: true`. Such a chat still acts for you, so its tool calls keep their receipts.

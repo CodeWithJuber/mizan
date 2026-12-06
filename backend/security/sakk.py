@@ -460,8 +460,21 @@ def store() -> Sakk:
     return _STORES[path]
 
 
+def _evaluating() -> bool:
+    """An evaluation (the AGI test, a debug comparison) acts for no one: what its
+    tools do in a sandbox is not the action of the administrator who started it,
+    so it is kept out of their chain. Stateless alone is not enough: a person's
+    ``stateless: true`` chat still acts for them and keeps every receipt."""
+    from memory import stateless
+
+    return bool(stateless.evaluating())
+
+
 def record_tool(owner: str, tool: str, params: Any, result: Any) -> dict | None:
-    """Write a tool receipt and return it; an unwritable store is logged, never raised."""
+    """Write a tool receipt and return it; an unwritable store is logged, never raised.
+    None inside an evaluation, which writes no receipt."""
+    if _evaluating():
+        return None
     try:
         sakk = store()
     except Exception:  # noqa: BLE001 - e.g. a read-only data directory
@@ -471,6 +484,8 @@ def record_tool(owner: str, tool: str, params: Any, result: Any) -> dict | None:
 
 
 def record(owner: str, kind: str, fields: dict, display: str = "") -> None:
+    if _evaluating():
+        return
     try:
         sakk = store()
     except Exception:  # noqa: BLE001

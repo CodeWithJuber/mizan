@@ -1,6 +1,8 @@
 """Run the Imtihan from the command line.
 
     cd backend && python -m imtihan --blocks exactness,scripture --repeats 1 --out report.json
+    cd backend && python -m imtihan --lite --repeats 3
+    cd backend && python -m imtihan --freeze-lite      # after a lite task was changed
 
 It uses the provider configured in the environment, the same way the server does.
 """
@@ -16,13 +18,20 @@ from pathlib import Path
 from agents.specialized import create_agent
 from security.izn import IznPermission
 
-from . import report, runner
+from . import lite, report, runner
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m imtihan", description=__doc__)
     parser.add_argument("--blocks", help="comma-separated blocks (default: all)")
-    parser.add_argument("--repeats", type=int, default=1, help="attempts per task (1-3)")
+    parser.add_argument("--repeats", type=int, default=1, help="attempts per task (1-5)")
+    parser.add_argument("--lite", action="store_true", help="run only the frozen lite set")
+    parser.add_argument(
+        "--freeze-lite", action="store_true", help="hash the lite set's tasks again and exit"
+    )
+    parser.add_argument(
+        "--reselect", action="store_true", help="with --freeze-lite: draw the lite set anew"
+    )
     parser.add_argument("--out", help="write the full result as JSON to this file")
     parser.add_argument("--list", action="store_true", help="list the blocks and exit")
     args = parser.parse_args(argv)
@@ -30,6 +39,19 @@ def main(argv: list[str] | None = None) -> int:
         for entry in runner.catalog():
             print(f"{entry['block']}: {entry['tasks']} tasks")
         return 0
+    if args.freeze_lite:
+        try:
+            manifest = lite.freeze(lite.candidates(), reselect=args.reselect)
+        except lite.LiteChanged as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        print(f"Froze {len(manifest['tasks'])} lite tasks in {lite.PATH}")
+        return 0
+    try:
+        runner.load_tasks(lite_set=args.lite)
+    except lite.LiteChanged as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     agent = create_agent("khalifah", izn=IznPermission())
     if getattr(agent, "ai_client", None) is None:
         print("No language model is configured (set a provider key).", file=sys.stderr)
@@ -41,7 +63,12 @@ def main(argv: list[str] | None = None) -> int:
 
     result = asyncio.run(
         runner.run_suite(
-            agent, owner="imtihan-cli", blocks=blocks, repeats=args.repeats, progress=progress
+            agent,
+            owner="imtihan-cli",
+            blocks=blocks,
+            repeats=args.repeats,
+            progress=progress,
+            lite_set=args.lite,
         )
     )
     print(report.markdown(result["report"]))

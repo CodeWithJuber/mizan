@@ -13,7 +13,7 @@ import type {
 } from "../types";
 import { Markdown, type Components } from "./Markdown";
 import {
-  Check, Copy, GitCompareArrows, History, Pencil, RotateCcw, Scale, Volume2, VolumeX,
+  Check, Copy, FlaskConical, GitCompareArrows, History, Pencil, RotateCcw, Scale, Volume2, VolumeX,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -733,6 +733,8 @@ interface ChatMessageBubbleProps {
   onRewind?: (checkpoint: NonNullable<ChatMessageType["checkpoint"]>) => void;
   /** The thinking steps of this answer, shown with its tools in the run summary. */
   trace?: ThinkingTrace;
+  /** Admins: turn this answer into a regression task of the AGI test (by its message id). */
+  onRegression?: (messageId: string) => void;
 }
 
 export const ChatMessageBubble = memo(function ChatMessageBubble({
@@ -747,6 +749,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
   onCompare,
   onRewind,
   trace,
+  onRegression,
 }: ChatMessageBubbleProps) {
   const cta = (msg as ChatMessageType & { cta?: { label: string; tab: string } }).cta;
 
@@ -855,6 +858,11 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
               {onRetry && (
                 <IconAction label="Ask again" onClick={onRetry}>
                   <RotateCcw />
+                </IconAction>
+              )}
+              {onRegression && msg.messageId && (
+                <IconAction label="Add to regression suite" onClick={() => onRegression(msg.messageId!)}>
+                  <FlaskConical />
                 </IconAction>
               )}
               <span className="ml-1 font-mono text-[11px] text-muted-foreground">{msg.ts}</span>

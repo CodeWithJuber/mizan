@@ -9,6 +9,11 @@ training candidate. Outside evaluations the user's own choices apply
 words are captured for training only with ``training: on``
 (:func:`allow_training`). The chat's own messages are still saved, so the run can be
 read back.
+
+An evaluation (:func:`evaluation`) is stateless and also acts for no one: its tool
+calls write no Sakk receipt into the chain of the person who started it
+(``security.sakk``). A ``stateless: true`` chat is not an evaluation: it acts for
+its person, who keeps a receipt of every action.
 """
 
 from __future__ import annotations
@@ -26,6 +31,8 @@ _no_training: ContextVar[str] = ContextVar("mizan_no_training", default="")
 # Why MIZAN may not learn from this run for the user, when it may not (the
 # user's ``learning: off``; docs/consent.md).
 _no_learning: ContextVar[str] = ContextVar("mizan_no_learning", default="")
+# An AGI-test run or a debug comparison: stateless, and acting for no one.
+_evaluation: ContextVar[bool] = ContextVar("mizan_evaluation", default=False)
 
 
 def active() -> bool:
@@ -94,3 +101,20 @@ def bind(on: bool = True) -> Iterator[None]:
         yield
     finally:
         _stateless.reset(token)
+
+
+def evaluating() -> bool:
+    """Whether this run is an evaluation (the AGI test or a debug comparison)."""
+    return _evaluation.get()
+
+
+@contextmanager
+def evaluation() -> Iterator[None]:
+    """An evaluation run: stateless (:func:`bind`), and its actions are not the
+    action of the person who started it, so they write no Sakk receipt."""
+    token = _evaluation.set(True)
+    try:
+        with bind():
+            yield
+    finally:
+        _evaluation.reset(token)

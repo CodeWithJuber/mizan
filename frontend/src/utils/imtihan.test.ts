@@ -1,4 +1,4 @@
-import { agenticRows, blockRows, categoryRows, facultyPoints, gameRows, historyPoints, inviteCode, patternText, plainArms, intervalText, pct, percentileText, signed, taskRows, type FacultyEntry, type Report, type ResultRow, type RunSummary } from "./imtihan.ts";
+import { agenticRows, blockRows, passAtRow, categoryRows, facultyPoints, gameRows, historyPoints, inviteCode, patternText, plainArms, intervalText, pct, percentileText, signed, taskRows, type FacultyEntry, type Report, type ResultRow, type RunSummary } from "./imtihan.ts";
 
 let checks = 0;
 function check(name: string, condition: boolean) {
@@ -103,5 +103,18 @@ check(
 
 check("invite code read from its link", inviteCode("/panel/AbC_123-xyzAbC_123-x/") === "AbC_123-xyzAbC_123-x");
 check("no invite code elsewhere", inviteCode("/panel/short") === null && inviteCode("/reliability") === null);
+
+check("no pass@k line for a single attempt", passAtRow(report) === null);
+const repeated: Report = {
+  ...report,
+  index: {
+    base: { ...report.index.base, pass_at_k: { "1": 0.5, "2": 0.667, "3": 0.75 }, pass_all: 0.25 },
+    mizan: { ...report.index.mizan, pass_at_k: { "1": 0.8, "3": 1 }, pass_all: 0.6 },
+  },
+};
+const line = passAtRow(repeated);
+check("pass@k for every k up to the most attempts", line !== null && line.ks.join() === "1,2,3");
+check("a k an arm lacks is null", line !== null && line.mizan[1] === null && line.base[1] === 0.667);
+check("pass^k beside pass@k", line !== null && line.k === 3 && line.allBase === 0.25 && line.allMizan === 0.6);
 
 console.log(`imtihan: ${checks} checks passed`);
