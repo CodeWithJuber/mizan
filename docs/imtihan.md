@@ -196,7 +196,7 @@ Click a task to open both answers and MIZAN's step-by-step trace.
 | Way | How |
 |---|---|
 | UI | Settings → Developer → AGI test. Choose blocks and attempts, then run. Progress updates live; one run at a time. |
-| API (admin) | `GET /api/imtihan/tasks` (with `lite`: the frozen lite ids), `POST /api/imtihan/run {blocks?, repeats 1–5, agent_id?, lite?}` (409 naming the task when a lite task changed), `POST /api/imtihan/ibrah` (a failed answer as a regression task, below), `GET /api/imtihan/runs`, `GET /api/imtihan/runs/{id}` (its profile read against the panel as it is now), `POST /api/imtihan/runs/{id}/cancel`, `GET`/`POST /api/imtihan/arc3`, `GET /api/imtihan/panel`, `POST /api/imtihan/panel {person, answers: {task_id: text}}`, `DELETE /api/imtihan/panel/{person}`, `GET`/`POST /api/imtihan/panel/invites`, `DELETE /api/imtihan/panel/invites/{id}`; public: `GET`/`POST /api/public/panel/{code}` |
+| API (admin) | `GET /api/imtihan/tasks` (with `lite`: the frozen lite ids), `POST /api/imtihan/run {blocks?, repeats 1–5, agent_id?, lite?}` (409 naming the task when a lite task changed), `POST /api/imtihan/ibrah` (a failed answer as a regression task, below), `GET /api/imtihan/runs`, `GET /api/imtihan/runs/{id}` (its profile read against the panel as it is now), `POST /api/imtihan/runs/{id}/cancel`, `GET /api/imtihan/runs/{id}/cohorts` (its failures grouped, below), `GET`/`POST /api/imtihan/arc3`, `GET /api/imtihan/panel`, `POST /api/imtihan/panel {person, answers: {task_id: text}}`, `DELETE /api/imtihan/panel/{person}`, `GET`/`POST /api/imtihan/panel/invites`, `DELETE /api/imtihan/panel/invites/{id}`; public: `GET`/`POST /api/public/panel/{code}` |
 | CLI | `cd backend && python -m imtihan --blocks exactness,scripture --repeats 1 --out report.json` (`--repeats` 1–5, `--lite` runs the lite set, `--freeze-lite [--reselect]` freezes it again, `--list` shows the blocks) |
 
 - **Cost:** a full run is at least 380 model calls per attempt. MIZAN's Lisan calls come on top.
@@ -206,6 +206,19 @@ Click a task to open both answers and MIZAN's step-by-step trace.
 - **Speed:** tasks run several at a time (`MIZAN_IMTIHAN_CONCURRENCY`, default 4, 1-8; Settings → Developer → System settings), each with both arms at once. Chats are never queued behind a run: every run of an agent works on its own copy (`docs/chat-limits-and-metrics.md`). Results keep the task order.
 - **Tool faults:** these are injected for one task only (`tadbir/trace.py` `bind_faults`). They never affect another chat.
 - **History:** runs are kept in `$MIZAN_DATA_DIR/imtihan/runs.db` (the last 20), each listed with its harness fingerprint and whether it was a lite run.
+
+## What keeps failing: cohorts
+
+`GET /api/imtihan/runs/{id}/cohorts` (administrators) groups a run's failed rows of
+MIZAN's arm (the base arm is the model alone, so its failures say nothing about MIZAN's
+harness) by what went wrong, with no model (`security/asnaf.py`): `task_error` when the
+attempt raised and gave no answer (keyed by the error), `task_failed` when the answer
+failed its scorer (keyed by the last failing tool call MIZAN made, from the agentic
+rollout or the trace's `execute_tool` spans, and its error as Tawbah normalises it), and
+the Fahm family the comparison read. Each group counts its rows, lists up to five
+`task#attempt` examples and is sorted largest first. `POST /api/runs/cohorts/analyze`
+with `{"imtihan_run": id}` has the top three read into proposals, never applied
+([oversight](oversight.md#failure-cohorts-what-keeps-going-wrong)).
 
 ## Comparable runs: lite set and fingerprint
 
