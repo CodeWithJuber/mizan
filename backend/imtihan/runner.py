@@ -20,7 +20,7 @@ from security.approvals import ApprovalContext, bind_approvals
 from tadbir import hadith, muqabala, quran, trace
 from tadbir.waqt import bind_timezone
 
-from . import agentic, ibrah, lite, locked_eval, report, scorers
+from . import agentic, capability, ibrah, lite, locked_eval, report, scorers
 from .games import play as games
 
 logger = logging.getLogger("mizan.imtihan")
@@ -326,6 +326,8 @@ async def run_suite(
         attempts.append({"task_id": task["id"], "attempt": attempt, "compare": outcome["compare"]})
     found = report.summarize(results, tasks)
     found["fingerprint"] = harness_print["digest"]
+    # MIZAN's own gates, checked without a model: beside the index, never in it.
+    found["capability"] = await capability.run()
     return {
         "tasks": [
             {
@@ -340,6 +342,7 @@ async def run_suite(
         "fingerprint": harness_print,
         "results": results,
         "attempts": attempts,
+        "capability": found["capability"],
         "report": found,
     }
 

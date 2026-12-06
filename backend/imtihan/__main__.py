@@ -3,6 +3,7 @@
     cd backend && python -m imtihan --blocks exactness,scripture --repeats 1 --out report.json
     cd backend && python -m imtihan --lite --repeats 3
     cd backend && python -m imtihan --freeze-lite      # after a lite task was changed
+    cd backend && python -m imtihan --capability       # MIZAN's gates alone, no model
 
 It uses the provider configured in the environment, the same way the server does.
 """
@@ -18,7 +19,7 @@ from pathlib import Path
 from agents.specialized import create_agent
 from security.izn import IznPermission
 
-from . import lite, report, runner
+from . import capability, lite, report, runner
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -34,7 +35,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--out", help="write the full result as JSON to this file")
     parser.add_argument("--list", action="store_true", help="list the blocks and exit")
+    parser.add_argument(
+        "--capability",
+        action="store_true",
+        help="run only the capability checks of MIZAN's gates (no model needed)",
+    )
     args = parser.parse_args(argv)
+    if args.capability:
+        found = asyncio.run(capability.run())
+        print(report.capability_markdown(found))
+        return 0 if found["passed"] == found["total"] else 1
     if args.list:
         for entry in runner.catalog():
             print(f"{entry['block']}: {entry['tasks']} tasks")

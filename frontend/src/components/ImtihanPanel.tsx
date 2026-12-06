@@ -16,6 +16,7 @@ import {
   YAxis,
 } from "recharts";
 import type { ApiClient } from "../types";
+import { CapabilityChecks } from "./CapabilityChecks";
 import { CompareView, type Run } from "./DebugCompare";
 import HumanPanel from "./HumanPanel";
 import { Legend2, ReportSummary, VIZ_STYLE } from "./ReportSummary";
@@ -81,6 +82,7 @@ function ReportView({ run, onOpen }: { run: RunDetail; onOpen: (taskId: string) 
   return (
     <div className="space-y-4">
       <ReportSummary report={result.report} model={run.model} />
+      <CapabilityChecks result={result.report.capability} />
       <div className="card p-4">
         <h3 className="font-semibold text-sm mb-2">Tasks</h3>
         <div className="divide-y divide-gray-100 dark:divide-zinc-800">

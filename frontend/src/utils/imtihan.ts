@@ -52,6 +52,21 @@ export interface Report {
   games?: Partial<Record<Arm, GamesSummary>>;
   /** The ten faculties of Google DeepMind's Cognitive Taxonomy (imtihan/quwa.py). */
   faculties?: FacultyProfile;
+  /** MIZAN's own gates checked without a model (imtihan/capability.py): off the index. */
+  capability?: CapabilityResult;
+}
+
+export interface CapabilityCheck {
+  id: string;
+  name: string;
+  passed: boolean;
+  reason: string;
+}
+
+export interface CapabilityResult {
+  checks: CapabilityCheck[];
+  passed: number;
+  total: number;
 }
 
 export interface Percentile {
