@@ -60,7 +60,17 @@ wins over the server's settings (System settings → Agents, `MIZAN_CHAT_EFFORT`
 
 - toggles: the profile's value where it names the setting, else the server's (agents have no toggles of their own);
 - effort: the person's choice for the message or the agent's `settings.effort`, else the profile's `effort`, else `MIZAN_CHAT_EFFORT`, else `high` (`providers.configured_effort`);
-- tools: the agent's own allow list replaces the profile's; a tool either one denies stays denied (restrictions add up, so a profile never opens what an agent closed, nor an agent what a profile closed).
+- tools: a profile only narrows what the agent's own settings allow. With an allow list on both, a tool must be in both; with one, that list holds; a tool either one denies stays denied (restrictions add up, so a profile never opens what an agent closed, nor an agent what a profile closed).
+
+**Denials hold where a tool runs.** Allow lists shape the tools the model is offered;
+a denial also holds for every call, whoever makes it: the model, a Tadbir recipe,
+Majlis or a sub-agent. `BaseAgent._execute_tool_checked` refuses a denied tool before
+it runs (and before the AGI test's fixed pages, so an A/B arm's denial holds there
+too) with `{"error": …, "code": "tool_denied", "denied_by": "profile" | "agent" |
+"parent"}`, and the call's Sakk receipt records the refusal. A run's denials (its
+profile's and its agent's own) pass to every run nested in it (`harness.bind_denials`
+in `_execute_run`), so a sub-agent, or a delegated agent on a model no profile
+matches, never runs what the run that started it may not.
 
 With no profiles (no file, an empty list, or a file that cannot be read) every run
 behaves exactly as before.
@@ -147,8 +157,9 @@ retract), `tests/test_chat_sse.py` and `tests/test_legacy_chat_delivery.py` (the
 retract on SSE, REST and WebSocket), `frontend/src/features/chat/liveReply.spec.ts`,
 `tests/test_tawbah_loop.py` (edit loop), `tests/test_reasoning_budget.py` (the
 sandwich and the per-call effort clamp) and `tests/test_harness_profiles.py` (profiles:
-matching, validation, storage (an unreadable file kept, concurrent saves), precedence,
-binding, records and routes), with the editor's in
+matching, validation, storage (an unreadable file kept, concurrent saves), precedence
+(both allow lists), denials where a tool runs (a Tadbir recipe, a sub-agent), binding,
+records and routes), with the editor's in
 `frontend/src/components/HarnessProfiles.spec.tsx` and `frontend/src/utils/harness.spec.ts`. Other suites run scripted models through fixed
 sequences, so `tests/conftest.py` turns `MIZAN_PRECOMPLETION` and
 `MIZAN_EFFORT_SANDWICH` off for them (the other six stay on); the tests above turn

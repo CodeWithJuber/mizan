@@ -3459,6 +3459,12 @@ class BaseAgent:
             return {"error": "In this coding task only the project's workspace tools may be used"}
         if only and str(params.get("workspace_id") or only) != only:
             return {"error": "Only this chat's project may be used in this coding task"}
+        # A denial (the run's harness profile, the agent's own settings or a run this
+        # one is nested in) holds wherever the call comes from: the model, a Tadbir
+        # recipe or Majlis. Before the AGI test's fixed pages, so an A/B arm's holds too.
+        denied = harness.denied_by(agent_settings.of(getattr(self, "config", None)), tool_name)
+        if denied is not None:
+            return harness.refusal(tool_name, denied)
         from tadbir import trace
 
         # The AGI test's injected faults and fixed pages (bound only during a test run).
@@ -4657,6 +4663,9 @@ Match the requested depth and self-correct errors."""
         # for the agent's own, for this run only.
         effort_binding = AGENT_EFFORT.set(REQUESTED_EFFORT.get() or own.get("effort"))
         harness_binding = harness.bind_run()  # PreCompletion once in this execution
+        # Tools this run may not call, kept for every run nested in it (sub-agents,
+        # delegates): the parent's denials, this run's profile's and the agent's own.
+        denial_binding = harness.bind_denials(own)
         self._fitrah_advisories: list[dict] = []
         self._tawbah_loops: list[dict] = []
         self._run_budget = None
@@ -5001,6 +5010,7 @@ Match the requested depth and self-correct errors."""
             _agent_mode.reset(mode_binding)
             AGENT_EFFORT.reset(effort_binding)
             harness.reset_run(harness_binding)
+            harness.reset_denials(denial_binding)
             harness.reset_profile(profile_binding)
             _execution_stack.reset(stack_binding)
             if steer_binding is not None:

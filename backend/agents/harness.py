@@ -154,17 +154,73 @@ def addendum() -> str:
     return str(profile.addendum) if profile is not None else ""
 
 
+def _matches(name: str, patterns: Any) -> bool:
+    return any(fnmatchcase(name, pattern) for pattern in patterns)
+
+
 def tool_allowed(own: dict, name: str) -> bool:
-    """The profile's tool restrictions. The agent's own allow list replaces the
-    profile's; a tool either denies stays denied (restrictions add up)."""
+    """Whether the profile in force lets the model be offered a tool. A profile only
+    narrows the agent's own lists (``agent_settings.tool_allowed`` checks the agent's
+    allow list and connectors): a tool either denies stays denied, and with both allow
+    lists a tool must be in both (docs/harness.md, Precedence)."""
     profile = active_profile()
     if profile is None:
         return True
-    if any(fnmatchcase(name, pattern) for pattern in profile.tools_deny):
+    if _matches(name, profile.tools_deny) or _matches(name, own.get("tools_deny") or ()):
         return False
-    if own.get("tools_allow") or not profile.tools_allow:
-        return True
-    return any(fnmatchcase(name, pattern) for pattern in profile.tools_allow)
+    return not profile.tools_allow or _matches(name, profile.tools_allow)
+
+
+# The tools a run may not call (``BaseAgent._execute_tool_checked``): its profile's and
+# its agent's own denials and those of every run it is nested in, so a sub-agent or a
+# delegated agent never runs what the run that started it may not.
+_DENIED: ContextVar[tuple[str, ...]] = ContextVar("mizan_harness_denied", default=())
+
+
+def bind_denials(own: dict) -> Token[tuple[str, ...]]:
+    """This run's denials, for every run nested in it: its parent's plus its profile's
+    and its agent's own. A nested run can only add to them."""
+    profile = active_profile()
+    found = (
+        *_DENIED.get(),
+        *(profile.tools_deny if profile is not None else ()),
+        *(own.get("tools_deny") or ()),
+    )
+    return _DENIED.set(tuple(dict.fromkeys(found)))
+
+
+def reset_denials(token: Token[tuple[str, ...]]) -> None:
+    _DENIED.reset(token)
+
+
+def denied_by(own: dict, name: str) -> str | None:
+    """Who denies this call wherever it comes from (the model, a Tadbir recipe,
+    Majlis): ``profile`` (the profile in force), ``agent`` (the agent's own
+    settings) or ``parent`` (a run this one is nested in); None when nothing does.
+    Allow lists only shape what the model is offered; a denial holds everywhere."""
+    profile = active_profile()
+    if profile is not None and _matches(name, profile.tools_deny):
+        return "profile"
+    if _matches(name, own.get("tools_deny") or ()):
+        return "agent"
+    if _matches(name, _DENIED.get()):
+        return "parent"
+    return None
+
+
+def refusal(name: str, by: str) -> dict:
+    """The typed result of a denied call (``code: tool_denied``); the tool never runs."""
+    profile = active_profile()
+    who = {
+        "profile": f"the harness profile {getattr(profile, 'name', '')}".rstrip(),
+        "agent": "this agent's own settings",
+        "parent": "the run that started this one",
+    }.get(by, by)
+    return {
+        "error": f"{name} is denied by {who}; it was not run",
+        "code": "tool_denied",
+        "denied_by": by,
+    }
 
 
 def now() -> float:

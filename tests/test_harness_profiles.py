@@ -15,6 +15,7 @@ import re
 import stat
 import threading
 import time
+from types import MethodType
 from unittest.mock import MagicMock
 
 import httpx
@@ -335,7 +336,7 @@ def test_the_agents_own_effort_wins_over_the_profile(data_dir):
         harness.reset_profile(token)
 
 
-def test_tools_the_agent_allows_win_and_denials_add_up(data_dir):
+def test_a_profile_only_narrows_the_tools_and_denials_add_up(data_dir):
     harness_profiles.save(
         [profile(tools_allow=["web_*"], tools_deny=["web_browse", "bash"])], "admin"
     )
@@ -345,11 +346,35 @@ def test_tools_the_agent_allows_win_and_denials_add_up(data_dir):
         assert harness.tool_allowed(nothing, "web_search")
         assert not harness.tool_allowed(nothing, "python_exec")  # outside the profile's list
         assert not harness.tool_allowed(nothing, "web_browse")
-        own = {"tools_allow": ["python_exec", "bash"], "tools_deny": []}
-        assert harness.tool_allowed(own, "python_exec")  # the agent's own list wins
-        assert not harness.tool_allowed(own, "bash")  # a profile's denial still holds
+        own = {"tools_allow": ["python_exec", "web_search"], "tools_deny": []}
+        assert not harness.tool_allowed(own, "python_exec")  # the agent's list cannot widen it
+        assert harness.tool_allowed(own, "web_search")  # in both lists
+        assert not harness.tool_allowed({**own, "tools_allow": ["bash"]}, "bash")  # denied
     finally:
         harness.reset_profile(token)
+
+
+@pytest.mark.parametrize(
+    ("own_allow", "profile_allow", "offered"),
+    [
+        (["http_get", "bash"], ["http_get", "python_exec"], {"http_get"}),  # both: in both
+        (["http_get", "bash"], [], {"http_get", "bash"}),  # only the agent's list
+        ([], ["http_get", "bash"], {"http_get", "bash"}),  # only the profile's list
+    ],
+)
+async def test_the_tools_offered_are_the_intersection_of_both_allow_lists(
+    data_dir, own_allow, profile_allow, offered
+):
+    agent = make_agent()
+    agent.config["settings"] = {"tools_allow": own_allow, "tools_deny": ["read_file"]}
+    harness_profiles.save([profile(tools_allow=profile_allow, tools_deny=["python_exec"])], "admin")
+    token = harness.bind_model(agent.ai_model)
+    try:
+        names = {schema["name"] for schema in agent.get_tool_schemas()}
+    finally:
+        harness.reset_profile(token)
+    candidates = {"http_get", "bash", "python_exec", "read_file"}
+    assert names & candidates == offered
 
 
 async def test_a_profile_hides_the_tools_it_denies_from_the_model(data_dir):
@@ -363,6 +388,102 @@ async def test_a_profile_hides_the_tools_it_denies_from_the_model(data_dir):
     finally:
         harness.reset_profile(token)
     assert before - after == {"http_get"}
+
+
+# ── Enforced where a tool runs: Tadbir, Majlis and sub-agents too ─────────
+
+
+_URL = "https://example.invalid/notes"
+
+
+def spied_agent(model: str = "vendor-model-7"):
+    """An agent whose http_get is a spy: the denial must refuse before it is called."""
+    agent = make_agent()
+    agent.ai_model = model
+    called: list[dict] = []
+
+    async def http_get(**params):
+        called.append(params)
+        return {"status": 200, "content": "the page"}
+
+    agent.tools["http_get"] = http_get
+    return agent, called
+
+
+@pytest.fixture
+def receipts(monkeypatch):
+    from security import sakk
+
+    written: list[tuple[str, object]] = []
+    real = sakk.record_tool
+
+    def record(owner, tool, params, result):
+        written.append((tool, result))
+        return real(owner, tool, params, result)
+
+    monkeypatch.setattr(sakk, "record_tool", record)
+    return written
+
+
+async def test_a_tool_runs_when_nothing_denies_it(data_dir, receipts):
+    agent, called = spied_agent()
+    result = await agent._execute_tool_safe("http_get", {"url": _URL})
+    assert called == [{"url": _URL}] and result.get("content") == "the page"
+
+
+async def test_a_tool_the_profile_denies_is_refused_where_it_runs_with_a_receipt(
+    data_dir, receipts
+):
+    agent, called = spied_agent()
+    harness_profiles.save([profile(tools_deny=["http_*"])], "admin")
+    token = harness.bind_model(agent.ai_model)
+    try:
+        result = await agent._execute_tool_safe("http_get", {"url": _URL})
+    finally:
+        harness.reset_profile(token)
+    assert called == []
+    assert result["code"] == "tool_denied" and result["denied_by"] == "profile"
+    assert "fast" in result["error"]
+    assert ("http_get", result) in receipts  # Sakk records the refusal
+
+
+async def test_a_tadbir_recipe_cannot_run_a_tool_the_agents_own_settings_deny(data_dir, receipts):
+    from tadbir.engine import Tadbir
+
+    agent, called = spied_agent()
+    agent.config["settings"] = {"tools_deny": ["http_get"]}
+    agent._last_tool_results = []  # a run's own record, which the recipe adds to
+    result = await Tadbir(agent)._tool("http_get", {"url": _URL})
+    assert called == []
+    assert result["code"] == "tool_denied" and result["denied_by"] == "agent"
+    assert ("http_get", result) in receipts
+
+
+async def test_a_sub_agent_inherits_its_parents_denials(data_dir, monkeypatch, receipts):
+    from agents import base
+
+    # The chat chose a model whose profile denies http_get; the sub-agent runs on the
+    # agent's own model, which no profile matches, and still may not call it.
+    agent, called = spied_agent(model="other-model-1")
+    harness_profiles.save([profile(tools_deny=["http_get"])], "admin")
+    monkeypatch.setattr(base, "create_provider", lambda **_: MagicMock(provider_name="openai"))
+    tried: list[object] = []
+
+    async def run(self, task, context, *_callbacks):
+        if base._SUBTASK_DEPTH.get() == 0:
+            report = await self._tool_subtask("Read the notes page", profile="worker")
+            return {"success": True, "result": str(report.get("report", ""))}
+        tried.append(harness.active_profile())
+        tried.append(await self._execute_tool_safe("http_get", {"url": _URL}))
+        return {"success": True, "result": "read"}
+
+    agent._execute_impl = MethodType(run, agent)
+    await agent.execute("Read the notes", {"history": []}, model_override="vendor-model-7")
+    assert tried, "the sub-agent never ran"
+    child_profile, child_result = tried
+    assert child_profile is None  # its own model matches no profile
+    assert called == []
+    assert child_result["code"] == "tool_denied" and child_result["denied_by"] == "parent"
 
 
 async def test_the_addendum_sits_below_the_scripture_rules_and_above_the_persona(data_dir):
