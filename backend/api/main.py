@@ -8434,6 +8434,94 @@ async def imtihan_run(req: ImtihanRunRequest, user: TokenPayload = Depends(requi
         raise HTTPException(409, str(exc)) from exc
 
 
+class ImtihanABRequest(BaseModel):
+    """Two harness profiles (saved names, or ``current``) on one model, MIZAN only."""
+
+    a: str = Field(..., min_length=1, max_length=64)
+    b: str = Field(..., min_length=1, max_length=64)
+    blocks: list[str] | None = Field(None, max_length=64)
+    repeats: int = Field(1, ge=1, le=5)
+    agent_id: str | None = Field(None, max_length=100)
+
+
+def _ab_blocks(blocks: list[str] | None) -> list[str] | None:
+    from imtihan import runner
+
+    known = {entry["block"] for entry in runner.catalog()}
+    if blocks and not set(blocks) <= known:
+        raise HTTPException(400, f"Unknown blocks: {sorted(set(blocks) - known)}")
+    return blocks or None
+
+
+@app.get("/api/imtihan/ab/estimate")
+async def imtihan_ab_estimate(
+    blocks: str = "",
+    repeats: int = Query(1, ge=1, le=5),
+    user: TokenPayload = Depends(require_auth),
+):
+    """How many MIZAN runs an A/B test makes and, from the latest run, what it may cost."""
+    from imtihan import ab
+
+    _require_admin(user)
+    chosen = _ab_blocks([part.strip() for part in blocks.split(",") if part.strip()])
+    try:
+        return await ab.estimate(blocks=chosen, repeats=repeats)
+    except RuntimeError as exc:  # a lite task that changed (LiteChanged)
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/imtihan/ab")
+async def imtihan_ab_start(req: ImtihanABRequest, user: TokenPayload = Depends(require_auth)):
+    """Start a harness A/B test in the background: each task under both profiles."""
+    from imtihan import ab
+
+    _require_admin(user)
+    chosen = _ab_blocks(req.blocks)
+    agent = active_agents.get(req.agent_id) if req.agent_id else _tadbir_coordinator()
+    if agent is None:
+        raise HTTPException(503, "No agents available")
+    try:
+        return ab.start(
+            agent, owner=user.user_id, a=req.a, b=req.b, blocks=chosen, repeats=req.repeats
+        )
+    except ValueError as exc:  # no profile of that name
+        raise HTTPException(422, str(exc)) from exc
+    except RuntimeError as exc:  # a test in progress, or a lite task that changed
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.get("/api/imtihan/ab/runs")
+async def imtihan_ab_runs(user: TokenPayload = Depends(require_auth)):
+    """Harness A/B tests, newest first (the last 20 are kept)."""
+    from imtihan import ab
+
+    _require_admin(user)
+    return {"runs": await ab.runs()}
+
+
+@app.get("/api/imtihan/ab/runs/{run_id}")
+async def imtihan_ab_run(run_id: str, user: TokenPayload = Depends(require_auth)):
+    """One harness A/B test: both arms, the pairs, the e-values and the decision."""
+    from imtihan import ab
+
+    _require_admin(user)
+    found = await ab.get(run_id)
+    if found is None:
+        raise HTTPException(404, "No such A/B test")
+    return found
+
+
+@app.post("/api/imtihan/ab/runs/{run_id}/cancel")
+async def imtihan_ab_cancel(run_id: str, user: TokenPayload = Depends(require_auth)):
+    """Stop a harness A/B test in progress."""
+    from imtihan import ab
+
+    _require_admin(user)
+    if not ab.cancel(run_id):
+        raise HTTPException(404, "No A/B test in progress with that id")
+    return {"cancelled": run_id}
+
+
 class IbrahTaskRequest(BaseModel):
     """A failed answer of yours, and what it should have done (imtihan/ibrah.py)."""
 

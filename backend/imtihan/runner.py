@@ -224,25 +224,43 @@ def concurrency() -> int:
     return max(1, min(8, value))
 
 
-async def run_task(agent: Any, task: dict, attempt: int, authentic: str | None) -> dict:
+async def run_task(
+    agent: Any,
+    task: dict,
+    attempt: int,
+    authentic: str | None,
+    *,
+    arms: tuple[str, ...] = report.ARMS,
+) -> dict:
+    """One task, both arms compared; with ``arms=("mizan",)`` (the harness A/B test)
+    MIZAN alone, as an evaluation, with no base call and no comparison kept."""
     history = list(task.get("history") or [])
     context = {"history": history}
+    both = tuple(arms) == tuple(report.ARMS)
     with trace.bind_faults(task.get("fault")):
-        compared = await muqabala.compare(agent, task["prompt"], context, history)
+        if both:
+            compared = await muqabala.compare(agent, task["prompt"], context, history)
+        else:
+            from memory import stateless
+
+            with stateless.evaluation():
+                alone = await muqabala.mizan_arm(agent, task["prompt"], context)
+            compared = {"mizan": alone, "checks": {}}
     executed: dict[str, bool] = {}
     if task["score"].get("kind") == "locked" and task["score"].get("task") == "coding":
-        for arm in report.ARMS:  # the code is checked by running it, not by reading it
+        for arm in arms:  # the code is checked by running it, not by reading it
             executed[arm] = await locked_eval.passes_tests(
                 str(compared[arm].get("text") or ""), str(task["score"].get("tests") or "")
             )
     rows = [
-        _arm_row(task, attempt, arm, compared[arm], authentic, executed.get(arm))
-        for arm in report.ARMS
+        _arm_row(task, attempt, arm, compared[arm], authentic, executed.get(arm)) for arm in arms
     ]
     for row in rows:
         graded = (compared.get("checks", {}).get("isnad") or {}).get(row["arm"]) or {}
         row["supported"] = graded.get("supported")
         row["fabricated"] = (graded.get("counts") or {}).get("mawdu", 0)
+    if not both:
+        return {"rows": rows, "compare": None}
     # Sullam: a multi-agent answer against the lone one at no more budget (counts only).
     from tadbir import sullam
 
