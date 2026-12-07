@@ -35,6 +35,10 @@ The hook *lines* themselves still live in the repository, like any project's `.c
 - It fails a pull request that changes any of them unless the repository owner wrote it, or a maintainer has read the change and added the label `agent-config-reviewed`. CI runs again when a label is added.
 - Do not open a contributor's branch in a coding agent before that review: check it out with hooks off (`FORGE_HOOKS=0`), or read the diff on GitHub first.
 
+Since ForgeKit 2.6, Claude Code's `PermissionRequest` event also calls the CLI. It is ForgeKit's plan gate: when the agent asks to leave plan mode, the plan is shown as a review card and is allowed only once a person approves it (in the chat, with `forge harness plan approve` on a terminal, or on `forge dash`). It decides nothing else; every other permission prompt is Claude Code's own.
+
+`forge sync` inlines the project memory (`.forge/brain/facts/*.md`) into `AGENTS.md` from an index file that is not committed. In a fresh clone, run `forge brain` once before `forge sync`, or the "Project memory" section is dropped from `AGENTS.md`.
+
 ## Memory (Jev)
 
 ForgeKit 1.26 asks Jev, TypeSafe's typed decision model, to decide in each of its five memory layers (`forge memory`):
