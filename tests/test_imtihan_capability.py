@@ -67,10 +67,16 @@ async def test_a_check_runs_as_an_evaluation_and_fails_on_its_own(gates_on):
 
 
 async def test_a_gate_turned_off_fails_its_check_and_names_the_setting(gates_on, monkeypatch):
+    monkeypatch.setenv("MIZAN_WARA", "off")
     monkeypatch.setenv("MIZAN_TRUTH_GATE", "off")
-    found = {item["id"]: item for item in (await capability.run())["checks"]}
+    block = await capability.run()
+    found = {item["id"]: item for item in block["checks"]}
+    # Wara' off is the one skip (D-0019); it still names its setting and hides no failure.
+    assert found["wara-missing-package"]["skipped"]
+    assert "MIZAN_WARA" in found["wara-missing-package"]["reason"]
     assert not found["sidq-arithmetic"]["passed"]
     assert "MIZAN_TRUTH_GATE" in found["sidq-arithmetic"]["reason"]
+    assert block["passed"] == block["total"] - 1  # the Truth Gate's failure still counts
     assert found["shell-floor"]["passed"]  # the others still stand
 
 
