@@ -30808,6 +30808,20 @@
        }
       ],
       "title": "Error"
+     },
+     "settings": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "title": "Settings"
+     },
+     "levels": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "title": "Levels"
      }
     },
     "type": "object",

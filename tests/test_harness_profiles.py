@@ -417,7 +417,11 @@ async def test_an_administrator_reads_and_replaces_the_profiles(client):
     http, admin, _user = client
     empty = await http.get("/api/harness/profiles", headers=admin)
     assert empty.status_code == 200
-    assert empty.json() == {"profiles": [], "readable": True, "error": None}
+    assert {key: empty.json()[key] for key in ("profiles", "readable", "error")} == {
+        "profiles": [],
+        "readable": True,
+        "error": None,
+    }
     body = {"profiles": [{"name": "fast", "match": "vendor-model-*", "effort": "low"}]}
     saved = await http.put("/api/harness/profiles", json=body, headers=admin)
     assert saved.status_code == 200
@@ -426,6 +430,13 @@ async def test_an_administrator_reads_and_replaces_the_profiles(client):
         harness_profiles.Profile(**body["profiles"][0])
     )
     assert (await http.get("/api/harness/profiles", headers=admin)).json()["profiles"] == listed
+
+
+async def test_the_view_names_the_settings_and_levels_an_editor_offers(client):
+    http, admin, _user = client
+    view = (await http.get("/api/harness/profiles", headers=admin)).json()
+    assert view["settings"] == list(harness.SETTINGS)
+    assert view["levels"] == ["low", "medium", "high", "xhigh", "max"]
 
 
 async def test_a_bad_profile_is_refused_and_nothing_is_saved(client, data_dir):

@@ -7212,16 +7212,24 @@ class HarnessProfilesView(BaseModel):
     profiles: list[dict[str, Any]]
     readable: bool
     error: str | None = None
+    # What an editor may offer: the harness toggles a profile may name, and the levels
+    # its effort and sandwich take.
+    settings: list[str] = Field(default_factory=list)
+    levels: list[str] = Field(default_factory=list)
 
 
 def _harness_profiles_view() -> HarnessProfilesView:
-    from agents import harness_profiles
+    from typing import get_args
+
+    from agents import harness, harness_profiles
 
     loaded = harness_profiles.load()
     return HarnessProfilesView(
         profiles=[harness_profiles.public(profile) for profile in loaded.profiles],
         readable=loaded.error is None,
         error=loaded.error,
+        settings=list(harness.SETTINGS),
+        levels=list(get_args(harness_profiles.Level)),
     )
 
 
