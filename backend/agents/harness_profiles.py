@@ -158,7 +158,7 @@ def digest(profile: Profile) -> str:
     """The profile's version: SHA-256 of its canonical JSON."""
     from security.sakk import digest as canonical_digest
 
-    return canonical_digest(profile.model_dump(mode="json"))
+    return str(canonical_digest(profile.model_dump(mode="json")))
 
 
 def public(profile: Profile) -> dict[str, Any]:
@@ -190,7 +190,8 @@ def load() -> Loaded:
         return Loaded(())  # no file (or no data folder): no profiles
     key = (str(path), info.st_mtime_ns, info.st_size)
     if _cache["key"] == key:
-        return _cache["loaded"]
+        cached: Loaded = _cache["loaded"]
+        return cached
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):

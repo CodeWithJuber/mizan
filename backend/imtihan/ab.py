@@ -223,7 +223,7 @@ def markdown(found: dict) -> str:
 
     def named(entry: dict) -> str:
         digest = entry["profile"]["digest"]
-        return entry["profile"]["name"] + (f" (`{digest[:12]}`)" if digest else "")
+        return str(entry["profile"]["name"]) + (f" (`{digest[:12]}`)" if digest else "")
 
     lines = [
         "# Harness A/B",
