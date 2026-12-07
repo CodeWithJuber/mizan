@@ -124,6 +124,7 @@ from skills.registry import SkillRegistry
 from task_queue.priorities import TaskPriority
 from task_queue.task_queue import MizanTaskQueue, QueuedTask
 from task_queue.worker import TaskWorker
+from task_queue.worker import concurrency as queue_concurrency
 from training_manager import training_manager
 
 logger = logging.getLogger("mizan.api")
@@ -294,7 +295,17 @@ async def lifespan(app: FastAPI):
         if not agent_id or agent_id not in active_agents:
             return {"error": "No agent available"}
         agent = active_agents[agent_id]
-        result = await _run_unattended(agent, task_text, payload.get("owner_id"), "queue")
+        # A project named here was checked as the owner's when queued; it is checked
+        # again as the run starts (workspace/jobs.py), and the task fails if it is gone.
+        workspace_id = payload.get("workspace_id")
+        result = await _run_unattended(
+            agent,
+            task_text,
+            payload.get("owner_id"),
+            "queue",
+            workspace_id=str(workspace_id) if workspace_id else None,
+            fresh_copy=bool(payload.get("fresh_copy")),
+        )
         await manager.broadcast(
             {
                 "type": "queue_task_complete",
@@ -305,7 +316,7 @@ async def lifespan(app: FastAPI):
         )
         return cast(dict, result)
 
-    task_worker = TaskWorker(task_queue, handle_queued_task, max_concurrent=3)
+    task_worker = TaskWorker(task_queue, handle_queued_task, max_concurrent=queue_concurrency())
     asyncio.create_task(task_worker.start())
     logger.info("[QUEUE] Task queue initialized, worker started")
 
@@ -1123,6 +1134,10 @@ class ScheduleJobRequest(BaseModel):
     cron: str = Field(..., min_length=1, max_length=100)
     task: str = Field(..., min_length=1, max_length=10000)
     agent_id: str | None = None
+    # One of your coding projects the job works on, checked as yours now and at each
+    # run; fresh_copy: each run works on a new copy of it (docs/automation.md).
+    workspace_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    fresh_copy: bool = False
 
 
 class JobUpdateRequest(BaseModel):
@@ -5590,11 +5605,22 @@ def _unattended_principal(owner_id: str | None) -> TokenPayload | None:
     return _owner_token(owner_id)
 
 
-async def _run_unattended(agent, task: str, owner_id: str | None, origin: str) -> dict:
+async def _run_unattended(
+    agent,
+    task: str,
+    owner_id: str | None,
+    origin: str,
+    *,
+    workspace_id: str | None = None,
+    fresh_copy: bool = False,
+) -> dict:
     """A run no one is watching (a schedule, a trigger, the queue): it acts as its
     owner, through that owner's own agent and gates, and every action that needs
-    a person is held for them instead of run."""
+    a person is held for them instead of run. With ``workspace_id`` it works on that
+    project of the owner's (or a fresh copy of it), bound as a chat turn binds one;
+    a project that is gone, not theirs or busy raises ``jobs.ProjectUnavailable``."""
     from security import approvals
+    from workspace import jobs
 
     user = _unattended_principal(owner_id)
     if user is None:
@@ -5607,21 +5633,36 @@ async def _run_unattended(agent, task: str, owner_id: str | None, origin: str) -
             approvals.unattended(user.user_id, f"unattended:{origin}", origin),
             await owner_consent(user.user_id),
         ):
-            return cast(dict, await own.execute(task))
+            if not workspace_id:
+                return cast(dict, await own.execute(task))
+            async with jobs.bound(user.user_id, workspace_id, fresh_copy, origin) as project:
+                result = cast(dict, await own.execute(task))
+            return {**result, "project": project}
     finally:
         reset_principal(binding)
 
 
-async def _automation_run(task: str, agent_id: str | None, owner_id: str | None, origin: str):
-    """A scheduled job's or a webhook trigger's run, as its owner."""
+async def _automation_run(
+    task: str, agent_id: str | None, owner_id: str | None, origin: str, **project
+):
+    """A scheduled job's or a webhook trigger's run, as its owner (on its project)."""
     aid = agent_id or (choose_agent_for_task(task) if active_agents else None)
     if aid and aid in active_agents:
-        return await _run_unattended(active_agents[aid], task, owner_id, origin)
+        return await _run_unattended(active_agents[aid], task, owner_id, origin, **project)
     return {"error": "No agent available"}
 
 
-async def _scheduled_run(task: str, agent_id: str | None, owner_id: str | None):
-    return await _automation_run(task, agent_id, owner_id, "schedule")
+async def _scheduled_run(
+    task: str,
+    agent_id: str | None,
+    owner_id: str | None,
+    *,
+    workspace_id: str | None = None,
+    fresh_copy: bool = False,
+):
+    return await _automation_run(
+        task, agent_id, owner_id, "schedule", workspace_id=workspace_id, fresh_copy=fresh_copy
+    )
 
 
 async def _triggered_run(task: str, agent_id: str | None, owner_id: str | None):
@@ -9169,11 +9210,24 @@ async def list_jobs(user: TokenPayload = Depends(require_auth)):
 
 @app.post("/api/automation/jobs")
 async def create_job(req: ScheduleJobRequest, user: TokenPayload = Depends(require_auth)):
-    """Create a scheduled job; it runs as you, and what needs you is held for you"""
+    """Create a scheduled job; it runs as you, and what needs you is held for you.
+    On one of your projects (``workspace_id``), checked now and at each run, or on a
+    fresh copy of it each run (``fresh_copy``, counted against your project quota)."""
+    from workspace import jobs
+
     _checked_cron(req.cron)
     if req.agent_id:
         _visible_agent(user, req.agent_id)
-    job = await scheduler.add_job(req.name, req.cron, req.task, req.agent_id, owner_id=user.user_id)
+    jobs.check_saved(user.user_id, req.workspace_id, req.fresh_copy)
+    job = await scheduler.add_job(
+        req.name,
+        req.cron,
+        req.task,
+        req.agent_id,
+        owner_id=user.user_id,
+        workspace_id=req.workspace_id,
+        fresh_copy=req.fresh_copy,
+    )
     wali.audit.log("job_created", {"name": req.name, "cron": req.cron, "owner": user.user_id})
     return job.to_dict()
 
@@ -9944,6 +9998,10 @@ class QueueTaskRequest(BaseModel):
     # The same key submitted again returns the same task: a retried request never
     # queues the work twice (docs/task-queue.md).
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=200)
+    # One of your coding projects the task works on (checked now and when it runs),
+    # or a fresh copy of it (docs/task-queue.md).
+    workspace_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    fresh_copy: bool = False
 
 
 @app.post("/api/queue/tasks")
@@ -9951,16 +10009,28 @@ async def enqueue_task(
     req: QueueTaskRequest,
     user: TokenPayload | None = Depends(get_current_user),
 ):
-    """Add a task to the priority queue."""
+    """Add a task to the priority queue (on one of your projects, or a fresh copy)."""
+    from workspace import jobs
+
     priority = PRIORITY_MAP.get(req.priority.lower(), TaskPriority.TAHSINIYYAH)
-    # These keys name MIZAN's own document tasks, which run as the person they name:
-    # they are set only in code, never from a request.
-    metadata = {k: v for k, v in req.metadata.items() if k not in {"kind", "owner", "document"}}
+    if (req.workspace_id or req.fresh_copy) and user is None:
+        raise HTTPException(401, "Sign in to run a task on a project")
+    jobs.check_saved(user.user_id if user else "", req.workspace_id, req.fresh_copy)
+    # These keys name MIZAN's own document tasks, which run as the person they name,
+    # and the project a task works on: set only in code or from the checked fields,
+    # never from metadata.
+    metadata = {
+        k: v
+        for k, v in req.metadata.items()
+        if k not in {"kind", "owner", "document", "workspace_id", "fresh_copy"}
+    }
     payload = {
         "task": req.task,
         "agent_id": req.agent_id,
         **metadata,
         "owner_id": user.user_id if user else None,
+        "workspace_id": req.workspace_id,
+        "fresh_copy": bool(req.fresh_copy and req.workspace_id),
     }
     # An agent's task may act on the world: it runs once and is never retried by itself.
     key = f"{user.user_id if user else ''}:{req.idempotency_key}" if req.idempotency_key else None

@@ -225,9 +225,12 @@ described above.
 Watchers, schedules, triggers, queued tasks and messages from the outside
 channels (Telegram, email, WhatsApp: [Bab](bab.md)) run while no one can
 answer a prompt in the middle of the run. They act as their owner (the
-watcher's owner, the queued task's sender, the linked account's user, or for
-schedules and triggers the first administrator) through that owner's own
-gates. Every action that needs a person is **held** instead of run:
+watcher's owner, the queued task's sender, the linked account's user, or the
+schedule's or trigger's owner) through that owner's own gates. A queued task
+or a scheduled job may work on one of its owner's coding projects, or on a
+fresh copy of it, bound as a chat turn binds one
+([automation.md](automation.md#on-a-coding-project)). Every action that needs
+a person is **held** instead of run:
 
 - What goes ahead: reading, private project edits, and programs in MIZAN's
   isolated sandbox (`workspace_run`, and ForgeKit's `workspace_verify`, which

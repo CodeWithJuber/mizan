@@ -89,7 +89,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | Method | Path | Who | What it does |
 |---|---|---|---|
 | GET | `/api/automation/jobs` | admin | Your scheduled jobs (administrators: everyone's), each with its owner |
-| POST | `/api/automation/jobs` | admin | Create a scheduled job; it runs as you, and what needs you is held for you |
+| POST | `/api/automation/jobs` | admin | Create a scheduled job; it runs as you, and what needs you is held for you. On one of your projects (``workspace_id``), checked now and at each run, or on a fresh copy of it each run (``fresh_copy``, counted against your project quota). |
 | DELETE | `/api/automation/jobs/{job_id}` | admin | Remove one of your scheduled jobs |
 | PATCH | `/api/automation/jobs/{job_id}` | admin | Change or pause one of your jobs. An administrator saving a job that has no owner (made before jobs had owners) becomes its owner. |
 | GET | `/api/automation/webhooks` | admin | Your webhook triggers (administrators: everyone's); secrets are masked |
@@ -509,7 +509,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 |---|---|---|---|
 | GET | `/api/queue/status` | admin | Get overall queue status with counts and worker state. |
 | GET | `/api/queue/tasks` | admin | List tasks in the queue, optionally filtered by status. |
-| POST | `/api/queue/tasks` | admin | Add a task to the priority queue. |
+| POST | `/api/queue/tasks` | admin | Add a task to the priority queue (on one of your projects, or a fresh copy). |
 | DELETE | `/api/queue/tasks/{task_id}` | admin | Cancel a pending queued task. |
 | GET | `/api/queue/tasks/{task_id}` | admin | Get status and details of a specific queued task. |
 

@@ -1,0 +1,536 @@
+"""Background coding jobs: a queued task or a scheduled job on one of its owner's projects.
+
+- The owner is checked when the job is saved and again when it runs; a project deleted
+  since (or never the owner's) fails the run with a clear error, with nothing touched.
+- ``fresh_copy``: the run works on a new project of the same owner, a copy of the
+  source's files (no ``.git``) with its protected paths, rules, goal and defaults, named
+  "<source> (job <UTC date-time>)"; it counts against the quota, at save and at run.
+- Without it a project another run works in refuses the job, as a delete does.
+- The run binds the project as a chat turn does (bound project, busy mark, the project's
+  cap per run), and its result names the project it worked on.
+- ``MIZAN_QUEUE_CONCURRENCY`` (1-8, default 3) sizes the queue's worker at startup.
+"""
+
+import os
+import secrets
+import sqlite3
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import HTTPException
+
+import runtime_settings as rs
+from automation import store as automation_store
+from automation.qadr import QadrScheduler
+from automation.store import AutomationStore
+from task_queue.worker import concurrency as queue_concurrency
+from workspace import context as workspace_context
+from workspace import jobs
+from workspace.store import DEFAULT_PROTECTED, WorkspaceStore, protected_match
+
+
+@pytest.fixture
+def data_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("MIZAN_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("MIZAN_WORKSPACE_ROOT", raising=False)
+    monkeypatch.delenv("MIZAN_WORKSPACE_MAX_PROJECTS", raising=False)
+    automation_store._STORES.clear()
+    return tmp_path
+
+
+def _project(owner: str = "alice", name: str = "App") -> tuple[WorkspaceStore, str]:
+    store = WorkspaceStore(owner)
+    workspace = store.create(name)["id"]
+    store.write(workspace, "src/app.py", "print('hi')\n")
+    store.write(workspace, ".env", "PLACEHOLDER=1\n")
+    return store, workspace
+
+
+# ── The copy ───────────────────────────────────────────────────────────────
+
+
+def test_a_copy_is_a_new_project_of_the_same_owner_with_the_sources_rules(data_dir):
+    store, source = _project()
+    store.update_project(
+        source,
+        protected_paths=["secrets/**", ".env"],
+        rules=[{"tool": "workspace_run", "match": "rm *", "effect": "deny"}],
+    )
+    store.set_goal(source, "Ship the parser")
+    store.set_settings(source, defaults={"effort": "high"}, run_usd=0.5)
+    store.set_github(source, {"repo": "someone/app", "base": "main"})
+    git = store.project(source) / "files" / ".git"
+    git.mkdir()
+    (git / "config").write_text("[core]\n")
+    store.checkpoint(source, "Before")
+
+    copy = store.copy_project(source, "App (job 2026-12-07 10:00 UTC)")
+
+    assert copy["id"] != source and copy["name"] == "App (job 2026-12-07 10:00 UTC)"
+    assert copy["copied_from"] == source
+    assert store.files(copy["id"]) == store.files(source)  # .git is never part of files
+    assert not (store.project(copy["id"]) / "files" / ".git").exists()
+    public = {item["id"]: item for item in store.list()}[copy["id"]]
+    assert public["protected_paths"] == ["secrets/**", ".env"]
+    assert public["rules"] == store.rules(source)
+    assert public["goal"] == "Ship the parser"
+    assert public["defaults"] == {"effort": "high"} and public["run_usd"] == 0.5
+    assert "github" not in public and not public.get("reserved")
+    # A .env inside the project is copied as a file and stays protected.
+    assert protected_match(".env", store.protected_paths(copy["id"])) == ".env"
+    # Someone else never sees it: projects live under their owner's own root.
+    with pytest.raises(HTTPException) as other:
+        WorkspaceStore("mallory").project(copy["id"])
+    assert other.value.status_code == 404
+
+
+def test_a_copy_keeps_the_default_protection_and_reuses_stored_objects(data_dir):
+    store, source = _project()
+    saved = store.checkpoint(source, "Before")
+    copy = store.copy_project(source, "Copy")
+    assert store.protected_paths(copy["id"]) == list(DEFAULT_PROTECTED)
+    [first] = store.checkpoints(copy["id"])
+    assert first["kind"] == "manual" and first["id"] != saved["id"]
+    # The copy's first checkpoint holds the same content-addressed objects, linked.
+    objects = lambda workspace: {  # noqa: E731
+        path.name: path.stat().st_ino
+        for path in (store.project(workspace) / "checkpoints" / "objects").rglob("*")
+        if path.is_file()
+    }
+    assert objects(copy["id"]) == objects(source)
+    assert store.diff(copy["id"], first["id"])["files"] == []
+
+
+def test_a_copy_counts_against_the_quota_and_leaves_nothing_when_refused(data_dir, monkeypatch):
+    monkeypatch.setenv("MIZAN_WORKSPACE_MAX_PROJECTS", "2")
+    store, source = _project()
+    store.copy_project(source, "First copy")
+    before = sorted(path.name for path in store.root.iterdir())
+    with pytest.raises(HTTPException) as full:
+        store.copy_project(source, "Second copy")
+    assert full.value.status_code == 413
+    assert sorted(path.name for path in store.root.iterdir()) == before
+    with pytest.raises(HTTPException):
+        store.check_quota()
+
+
+def test_a_job_copy_is_named_for_its_source_and_the_time():
+    from datetime import UTC, datetime
+
+    when = datetime(2026, 12, 7, 9, 5, tzinfo=UTC)
+    assert jobs.copy_name("Parser", when) == "Parser (job 2026-12-07 09:05 UTC)"
+    long = jobs.copy_name("p" * 100, when)
+    assert len(long) == 100 and long.endswith(" (job 2026-12-07 09:05 UTC)")
+
+
+# ── Busy ───────────────────────────────────────────────────────────────────
+
+
+def test_a_claim_refuses_a_busy_project_and_holds_it_while_it_runs(data_dir):
+    _store, workspace = _project()
+    with workspace_context.running_in("alice", workspace):
+        with pytest.raises(HTTPException) as busy:
+            with workspace_context.claimed("alice", workspace, "run the job"):
+                pass
+        assert busy.value.status_code == 409 and "run the job" in busy.value.detail
+    with workspace_context.claimed("alice", workspace, "run the job"):
+        assert workspace_context.busy("alice", workspace)
+        with pytest.raises(HTTPException):
+            with workspace_context.claimed("alice", workspace, "run the job"):
+                pass
+    assert not workspace_context.busy("alice", workspace)
+
+
+# ── Saved, then run ────────────────────────────────────────────────────────
+
+
+def test_saving_checks_the_owner_and_the_quota(data_dir, monkeypatch):
+    _store, workspace = _project()
+    jobs.check_saved("alice", workspace, False)
+    jobs.check_saved("alice", None, False)
+    with pytest.raises(HTTPException) as other:
+        jobs.check_saved("mallory", workspace, False)
+    assert other.value.status_code == 404
+    with pytest.raises(HTTPException) as nothing:
+        jobs.check_saved("alice", None, True)
+    assert nothing.value.status_code == 422
+    with pytest.raises(HTTPException) as malformed:
+        jobs.check_saved("alice", "../../etc", False)
+    assert malformed.value.status_code == 404
+    monkeypatch.setenv("MIZAN_WORKSPACE_MAX_PROJECTS", "1")
+    jobs.check_saved("alice", workspace, False)  # no copy: the quota does not matter
+    with pytest.raises(HTTPException) as full:
+        jobs.check_saved("alice", workspace, True)
+    assert full.value.status_code == 413
+
+
+async def test_a_run_binds_the_project_as_a_chat_turn_does(data_dir):
+    from api import iqtisad
+
+    store, workspace = _project()
+    store.set_settings(workspace, run_usd=0.25)
+    async with jobs.bound("alice", workspace, False, "queue") as project:
+        assert project == {"id": workspace, "name": "App", "fresh_copy": False}
+        assert workspace_context.bound_workspace_id() == workspace
+        assert workspace_context.busy("alice", workspace)
+        assert iqtisad.project_cap_usd() == 0.25
+    assert workspace_context.bound_workspace_id() is None
+    assert not workspace_context.busy("alice", workspace)
+    assert [item["message"] for item in store.checkpoints(workspace)] == [
+        "Before a background job (queue)"
+    ]
+
+
+async def test_a_fresh_copy_run_works_on_the_copy(data_dir):
+    store, workspace = _project()
+    store.set_settings(workspace, run_usd=0.4)
+    async with jobs.bound("alice", workspace, True, "schedule") as project:
+        copy = project["id"]
+        assert copy != workspace and project["copied_from"] == workspace
+        assert project["fresh_copy"] is True and project["name"].startswith("App (job ")
+        assert workspace_context.bound_workspace_id() == copy
+        assert workspace_context.busy("alice", copy)
+        assert not workspace_context.busy("alice", workspace)
+        store.write(copy, "src/app.py", "changed\n")
+    assert store.read(workspace, "src/app.py")["content"] == "print('hi')\n"  # untouched
+
+
+async def test_a_busy_source_still_gets_a_fresh_copy(data_dir):
+    _store, workspace = _project()
+    with workspace_context.running_in("alice", workspace):
+        async with jobs.bound("alice", workspace, True, "queue") as project:
+            assert project["id"] != workspace
+
+
+@pytest.mark.parametrize("fresh_copy", [False, True])
+async def test_a_project_gone_since_it_was_saved_fails_the_run_untouched(data_dir, fresh_copy):
+    store, workspace = _project()
+    jobs.check_saved("alice", workspace, fresh_copy)
+    store.remove(workspace)
+    before = sorted(path.name for path in store.root.iterdir())
+    with pytest.raises(jobs.ProjectUnavailable) as gone:
+        async with jobs.bound("alice", workspace, fresh_copy, "queue"):
+            raise AssertionError("the run must not start")
+    assert "no longer available" in str(gone.value)
+    assert sorted(path.name for path in store.root.iterdir()) == before
+
+
+async def test_another_persons_project_is_never_run_on(data_dir):
+    _store, workspace = _project("bob")
+    for fresh_copy in (False, True):
+        with pytest.raises(jobs.ProjectUnavailable):
+            async with jobs.bound("alice", workspace, fresh_copy, "queue"):
+                raise AssertionError("the run must not start")
+    assert [item["id"] for item in WorkspaceStore("alice").list()] == []
+    assert len(WorkspaceStore("bob").list()) == 1
+
+
+async def test_a_busy_project_refuses_the_job_and_nothing_is_touched(data_dir):
+    store, workspace = _project()
+    with workspace_context.running_in("alice", workspace):
+        with pytest.raises(jobs.ProjectUnavailable) as busy:
+            async with jobs.bound("alice", workspace, False, "queue"):
+                raise AssertionError("the run must not start")
+    assert "working in this project" in str(busy.value)
+    assert store.checkpoints(workspace) == []
+
+
+async def test_a_quota_reached_since_the_save_refuses_the_copy(data_dir, monkeypatch):
+    store, workspace = _project()
+    jobs.check_saved("alice", workspace, True)
+    store.create("Another")
+    monkeypatch.setenv("MIZAN_WORKSPACE_MAX_PROJECTS", "2")
+    with pytest.raises(jobs.ProjectUnavailable) as full:
+        async with jobs.bound("alice", workspace, True, "schedule"):
+            raise AssertionError("the run must not start")
+    assert "quota" in str(full.value).lower()
+    assert len(store.list()) == 2
+
+
+# ── The queue's concurrency ────────────────────────────────────────────────
+
+
+def test_the_queue_concurrency_is_a_restart_setting():
+    setting = rs.BY_KEY["MIZAN_QUEUE_CONCURRENCY"]
+    assert (setting.kind, setting.default, setting.minimum, setting.maximum) == ("int", "3", 1, 8)
+    assert setting.apply == "restart"
+
+
+@pytest.mark.parametrize("value,expected", [(None, 3), ("6", 6), ("0", 1), ("12", 8), ("lots", 3)])
+def test_the_queue_concurrency_is_read_and_clamped(monkeypatch, value, expected):
+    if value is None:
+        monkeypatch.delenv("MIZAN_QUEUE_CONCURRENCY", raising=False)
+    else:
+        monkeypatch.setenv("MIZAN_QUEUE_CONCURRENCY", value)
+    assert queue_concurrency() == expected
+
+
+# ── Qadr keeps the project ─────────────────────────────────────────────────
+
+
+async def test_a_job_keeps_its_project_across_a_restart_and_runs_with_it(data_dir):
+    runs = []
+
+    async def executor(task, agent_id, owner_id, **project):
+        runs.append((task, owner_id, project))
+
+    store = AutomationStore()
+    scheduler = QadrScheduler()
+    scheduler.load(store)
+    scheduler.set_executor(executor)
+    plain = await scheduler.add_job("Plain", "* * * * *", "News", owner_id="alice")
+    coded = await scheduler.add_job(
+        "Nightly", "* * * * *", "Fix lint", owner_id="alice", workspace_id="a" * 32,
+        fresh_copy=True,
+    )  # fmt: skip
+    assert coded.to_dict()["workspace_id"] == "a" * 32 and coded.to_dict()["fresh_copy"] is True
+    assert plain.to_dict()["workspace_id"] is None and plain.to_dict()["fresh_copy"] is False
+
+    reloaded = QadrScheduler()
+    reloaded.load(AutomationStore(store.path))
+    reloaded.set_executor(executor)
+    job = reloaded.get_job(coded.id)
+    assert job is not None and (job.workspace_id, job.fresh_copy) == ("a" * 32, True)
+    from datetime import UTC, datetime, timedelta
+
+    await reloaded.run_due(datetime.now(UTC) + timedelta(minutes=2))
+    assert sorted(runs) == sorted(
+        [
+            ("News", "alice", {}),
+            ("Fix lint", "alice", {"workspace_id": "a" * 32, "fresh_copy": True}),
+        ]
+    )
+
+
+def test_an_older_jobs_table_gains_the_project_columns(data_dir):
+    path = str(data_dir / "old.db")
+    with sqlite3.connect(path) as conn:
+        conn.execute(
+            "CREATE TABLE jobs (id TEXT PRIMARY KEY, owner_id TEXT, name TEXT NOT NULL, "
+            "cron TEXT NOT NULL, task TEXT NOT NULL, agent_id TEXT, enabled INTEGER NOT NULL, "
+            "note TEXT, last_run TEXT, run_count INTEGER NOT NULL DEFAULT 0, "
+            "created_at TEXT NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO jobs (id, owner_id, name, cron, task, agent_id, enabled, run_count, "
+            "created_at) VALUES ('old', 'alice', 'Old', '0 9 * * *', 'Old task', NULL, 1, 0, "
+            "'2026-01-01T00:00:00+00:00')"
+        )
+    store = AutomationStore(path)
+    [row] = store.jobs()
+    assert row["workspace_id"] is None and row["fresh_copy"] is False
+    scheduler = QadrScheduler()
+    scheduler.load(store)
+    assert scheduler.get_job("old").fresh_copy is False
+
+
+async def test_a_job_run_that_fails_on_its_project_is_an_error_and_moves_on(data_dir):
+    async def executor(task, agent_id, owner_id, **project):
+        raise jobs.ProjectUnavailable("The job's project is no longer available")
+
+    scheduler = QadrScheduler()
+    scheduler.load(AutomationStore())
+    scheduler.set_executor(executor)
+    job = await scheduler.add_job(
+        "Nightly", "* * * * *", "Fix", owner_id="alice", workspace_id="b" * 32
+    )
+    from datetime import UTC, datetime, timedelta
+
+    ran, errors = await scheduler.run_due(datetime.now(UTC) + timedelta(minutes=2))
+    assert ran == 1 and "no longer available" in errors[0]
+    assert scheduler.get_job(job.id).run_count == 1
+
+
+# ── The API ────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def api(tmp_path, monkeypatch, data_dir):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "memory.db"))
+    monkeypatch.setenv("MIZAN_OWNED_DB", str(tmp_path / "owned.sqlite3"))
+    import api.main as main
+    from memory.dhikr import DhikrMemorySystem
+    from security.auth import MizanAuth
+
+    # Made at run time: nothing that looks like a credential is written in the file.
+    auth = MizanAuth(secrets.token_hex(32), data_dir=str(tmp_path))
+    root = auth.create_user("root", secrets.token_urlsafe(12), roles=["admin"])
+    ops = auth.create_user("ops", secrets.token_urlsafe(12), roles=["admin"])
+    monkeypatch.setattr(main, "auth", auth)
+    monkeypatch.setattr(main, "memory", DhikrMemorySystem(str(tmp_path / "memory.db")))
+    scheduler = QadrScheduler()
+    scheduler.load(AutomationStore(str(tmp_path / "automation.db")))
+    monkeypatch.setattr(main, "scheduler", scheduler)
+    submitted: list = []
+
+    async def submit(payload, priority, agent_id, key=None):
+        submitted.append(payload)
+        return f"task-{len(submitted)}", True
+
+    monkeypatch.setattr(main.task_queue, "submit", submit)
+
+    def headers(user):
+        return {"Authorization": "Bearer " + auth.create_token(user)}
+
+    return SimpleNamespace(
+        client=TestClient(main.app),
+        main=main,
+        root=root,
+        ops=ops,
+        headers=headers,
+        scheduler=scheduler,
+        submitted=submitted,
+    )
+
+
+def test_a_scheduled_job_on_a_project_is_checked_when_saved(api, monkeypatch):
+    mine = WorkspaceStore(api.root.id).create("Mine")["id"]
+    theirs = WorkspaceStore(api.ops.id).create("Theirs")["id"]
+    body = {"name": "Nightly", "cron": "0 2 * * *", "task": "Fix lint"}
+    made = api.client.post(
+        "/api/automation/jobs",
+        json={**body, "workspace_id": mine, "fresh_copy": True},
+        headers=api.headers(api.root),
+    )
+    assert made.status_code == 200, made.text
+    assert made.json()["workspace_id"] == mine and made.json()["fresh_copy"] is True
+    refused = api.client.post(
+        "/api/automation/jobs",
+        json={**body, "workspace_id": theirs},
+        headers=api.headers(api.root),
+    )
+    assert refused.status_code == 404  # another person's project, even for an admin
+    malformed = api.client.post(
+        "/api/automation/jobs",
+        json={**body, "workspace_id": "../x"},
+        headers=api.headers(api.root),
+    )
+    assert malformed.status_code == 422
+    monkeypatch.setenv("MIZAN_WORKSPACE_MAX_PROJECTS", "1")
+    full = api.client.post(
+        "/api/automation/jobs",
+        json={**body, "workspace_id": mine, "fresh_copy": True},
+        headers=api.headers(api.root),
+    )
+    assert full.status_code == 413
+    assert [job.name for job in api.scheduler.jobs.values()] == ["Nightly"]
+
+
+def test_a_queued_task_on_a_project_is_checked_and_the_ids_come_from_the_request_only(api):
+    mine = WorkspaceStore(api.root.id).create("Mine")["id"]
+    theirs = WorkspaceStore(api.ops.id).create("Theirs")["id"]
+    queued = api.client.post(
+        "/api/queue/tasks",
+        json={"task": "Fix lint", "workspace_id": mine, "fresh_copy": True},
+        headers=api.headers(api.root),
+    )
+    assert queued.status_code == 200, queued.text
+    assert api.submitted[-1]["workspace_id"] == mine and api.submitted[-1]["fresh_copy"] is True
+    assert api.submitted[-1]["owner_id"] == api.root.id
+    refused = api.client.post(
+        "/api/queue/tasks",
+        json={"task": "Fix lint", "workspace_id": theirs},
+        headers=api.headers(api.root),
+    )
+    assert refused.status_code == 404 and len(api.submitted) == 1
+    # Metadata never names a project or asks for a copy.
+    smuggled = api.client.post(
+        "/api/queue/tasks",
+        json={"task": "x", "metadata": {"workspace_id": theirs, "fresh_copy": True, "n": 1}},
+        headers=api.headers(api.root),
+    )
+    assert smuggled.status_code == 200
+    payload = api.submitted[-1]
+    assert payload["workspace_id"] is None and payload["fresh_copy"] is False
+    assert payload["n"] == 1
+    plain = api.client.post(
+        "/api/queue/tasks", json={"task": "x", "fresh_copy": True}, headers=api.headers(api.root)
+    )
+    assert plain.status_code == 422
+
+
+async def test_an_unattended_run_on_a_project_binds_it_and_says_which(api, monkeypatch):
+    main = api.main
+    seen = []
+
+    class Agent:
+        async def execute(self, task, context=None):
+            seen.append(workspace_context.bound_workspace_id())
+            return {"response": "ok"}
+
+    monkeypatch.setattr(main, "chat_agent_for", AsyncMock(side_effect=lambda user, agent: agent))
+    store = WorkspaceStore(api.root.id)
+    mine = store.create("Mine")["id"]
+    result = await main._run_unattended(Agent(), "Fix", api.root.id, "queue", workspace_id=mine)
+    assert seen == [mine]
+    assert result["project"] == {"id": mine, "name": "Mine", "fresh_copy": False}
+    copied = await main._run_unattended(
+        Agent(), "Fix", api.root.id, "schedule", workspace_id=mine, fresh_copy=True
+    )
+    assert copied["project"]["copied_from"] == mine and seen[-1] == copied["project"]["id"]
+    theirs = WorkspaceStore(api.ops.id).create("Theirs")["id"]
+    with pytest.raises(jobs.ProjectUnavailable):
+        await main._run_unattended(Agent(), "Fix", api.root.id, "queue", workspace_id=theirs)
+    assert len(seen) == 2
+    # The scheduled path passes the project through.
+    monkeypatch.setattr(main, "active_agents", {"a1": Agent()})
+    ran = await main._scheduled_run("Fix", "a1", api.root.id, workspace_id=mine)
+    assert ran["project"]["id"] == mine
+
+
+async def test_a_queued_task_whose_project_is_gone_fails_with_that_reason(
+    api, monkeypatch, tmp_path
+):
+    import asyncio
+
+    from task_queue.priorities import TaskPriority
+    from task_queue.task_queue import MizanTaskQueue
+    from task_queue.worker import TaskWorker
+
+    main = api.main
+    ran = []
+
+    class Agent:
+        async def execute(self, task, context=None):
+            ran.append(task)
+            return {"response": "ok"}
+
+    monkeypatch.setattr(main, "chat_agent_for", AsyncMock(side_effect=lambda user, agent: agent))
+    store = WorkspaceStore(api.root.id)
+    workspace = store.create("Mine")["id"]
+    store.remove(workspace)  # deleted after the task was queued
+
+    async def handler(payload):
+        return await main._run_unattended(
+            Agent(), payload["task"], payload["owner_id"], "queue",
+            workspace_id=payload["workspace_id"], fresh_copy=payload["fresh_copy"],
+        )  # fmt: skip
+
+    queue = MizanTaskQueue(str(tmp_path / "queue.db"))
+    await queue.initialize()
+    task_id, _ = await queue.submit(
+        {"task": "Fix", "owner_id": api.root.id, "workspace_id": workspace, "fresh_copy": False},
+        TaskPriority.TAHSINIYYAH,
+        None,
+    )
+    worker = TaskWorker(queue, handler, max_concurrent=1)
+    loop = asyncio.create_task(worker.start())
+    try:
+        for _ in range(400):
+            task = await queue.get_task(task_id)
+            if task.status in {"failed", "complete"}:
+                break
+            await asyncio.sleep(0.02)
+    finally:
+        await worker.stop()
+        loop.cancel()
+    assert task.status == "failed" and "no longer available" in (task.error or "")
+    assert ran == [] and store.list() == []
+
+
+def test_no_worker_count_is_written_into_startup():
+    source = open(os.path.join(os.path.dirname(__file__), "..", "backend", "api", "main.py")).read()
+    assert "max_concurrent=3" not in source

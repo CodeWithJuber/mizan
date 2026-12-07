@@ -2,7 +2,8 @@
 
 MIZAN's background work runs on its own priority queue (`backend/task_queue/`): a
 SQLite table (`QUEUE_DB_PATH`, default `/data/mizan_queue.db`) and one worker in the
-server process (`TaskWorker`, three tasks at a time). An administrator adds an agent's
+server process (`TaskWorker`, `MIZAN_QUEUE_CONCURRENCY` tasks at a time: 1–8, default 3,
+read when MIZAN starts, System settings → Model). An administrator adds an agent's
 task with `POST /api/queue/tasks`; MIZAN's own features (such as document processing)
 submit theirs in code with `task_queue.submit(...)`.
 
@@ -23,6 +24,28 @@ An agent's task (`POST /api/queue/tasks`) is **never** retried by itself: it may
 sent a message, written a file or called a connector, and running it again could do
 that twice. Its attempts and outcome are on `GET /api/queue/tasks/{id}` (`attempts`,
 `max_attempts`).
+
+## A task on a coding project
+
+`POST /api/queue/tasks` takes an optional `workspace_id`, one of the sender's own coding
+projects, and `fresh_copy`. The task then runs as a chat turn on that project would:
+the project bound for the workspace tools, marked busy, its cap per run in force, and a
+checkpoint "Before a background job (queue)" first, so its changes can be undone.
+
+- The project is checked as the sender's when the task is queued (404 for an id that is
+  not theirs, 422 for `fresh_copy` without a project) and again when it starts. A
+  project deleted since fails the task with "The job's project is no longer available
+  (deleted, or not yours): not run", and nothing is touched.
+- Without `fresh_copy`, a project a chat or another job is working in fails the task
+  ("A chat or job is working in this project; run the job when it finishes").
+- With `fresh_copy`, the task works on a new project of the sender's, copied from the
+  source as the run starts and named "<source> (job <UTC date-time>)". It counts against
+  `MIZAN_WORKSPACE_MAX_PROJECTS`: refused when queued (413) if the sender is at the
+  limit, and failed at the start if they reached it since. The copy and its rules are
+  described in [automation.md](automation.md#on-a-coding-project).
+- `metadata` never names a project or asks for a copy: those keys are dropped from it.
+- The task's result carries `project`: `{id, name, fresh_copy}`, plus `copied_from` for
+  a copy.
 
 ## In code
 
@@ -45,3 +68,5 @@ task_id, created = await task_queue.submit(
 keys across restarts, retries only when safe, backoff, lease recovery, restart, an
 older database gaining the new columns, a locked database, the worker's time limit and
 its loop surviving a database error, and the API's per-person keys.
+`tests/test_background_jobs.py` covers tasks and jobs on a project: the checks at save
+and at run, the copy, busy projects, the quota and `MIZAN_QUEUE_CONCURRENCY`.

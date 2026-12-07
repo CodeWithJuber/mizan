@@ -16696,7 +16696,7 @@
    },
    "post": {
     "summary": "Create Job",
-    "description": "Create a scheduled job; it runs as you, and what needs you is held for you",
+    "description": "Create a scheduled job; it runs as you, and what needs you is held for you.\nOn one of your projects (``workspace_id``), checked now and at each run, or on a\nfresh copy of it each run (``fresh_copy``, counted against your project quota).",
     "operationId": "create_job_api_automation_jobs_post",
     "parameters": [
      {
@@ -18532,7 +18532,7 @@
   "/api/queue/tasks": {
    "post": {
     "summary": "Enqueue Task",
-    "description": "Add a task to the priority queue.",
+    "description": "Add a task to the priority queue (on one of your projects, or a fresh copy).",
     "operationId": "enqueue_task_api_queue_tasks_post",
     "parameters": [
      {
@@ -31713,6 +31713,23 @@
        }
       ],
       "title": "Idempotency Key"
+     },
+     "workspace_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "pattern": "^[0-9a-f]{32}$"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Workspace Id"
+     },
+     "fresh_copy": {
+      "type": "boolean",
+      "title": "Fresh Copy",
+      "default": false
      }
     },
     "type": "object",
@@ -33014,6 +33031,23 @@
        }
       ],
       "title": "Agent Id"
+     },
+     "workspace_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "pattern": "^[0-9a-f]{32}$"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Workspace Id"
+     },
+     "fresh_copy": {
+      "type": "boolean",
+      "title": "Fresh Copy",
+      "default": false
      }
     },
     "type": "object",

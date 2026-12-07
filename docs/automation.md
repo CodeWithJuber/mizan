@@ -17,9 +17,23 @@ Every job and every trigger records its **owner**: the signed-in person who made
 
 The list routes show a person only their own jobs and webhooks, and an administrator everyone's. Changing or deleting someone else's answers 404.
 
+## On a coding project
+
+A scheduled job (and a [queued task](task-queue.md#a-task-on-a-coding-project)) may name one of its owner's coding projects (`workspace_id`) and ask for a fresh copy of it at each run (`fresh_copy`). The code is `backend/workspace/jobs.py`.
+
+- **Owner checked twice.** When the job is saved, the project must be the owner's: every project lives under its owner's own root, so another person's id, even for an administrator, answers 404, and a malformed one 422. At each run it is checked again; a project deleted since (or no longer the owner's) fails that run with "The job's project is no longer available (deleted, or not yours): not run", before anything is touched. The job stays and runs again at its next time.
+- **Bound as a chat turn.** The run binds the project for the workspace tools (the model cannot switch it), marks it busy, applies the project's cap per run, and writes a checkpoint "Before a background job (schedule)" first, so the run's changes can be undone from the project's checkpoints.
+- **Busy.** Without `fresh_copy`, a project a chat or another job is working in refuses the run ("A chat or job is working in this project; run the job when it finishes"); it is never run beside it.
+- **Fresh copy.** With `fresh_copy`, each run starts by copying the source's current files into a new project of the same owner, named "<source name> (job <UTC date-time>)" (the source's name shortened so the whole fits in 100 characters), and works only there; the source is never written. The copy:
+  - has no `.git` (as the project's files never include it); `.env` files inside the project are copied as files and stay protected, and nothing outside the project is ever copied;
+  - keeps the source's protected paths, rules, goal, defaults and cap per run, but not its GitHub link;
+  - reuses the source's stored objects (its first checkpoint, "Copied from <source>", links the same content-addressed blobs);
+  - counts against the owner's `MIZAN_WORKSPACE_MAX_PROJECTS`: a job asking for a copy is refused when saved (413) if the owner is at the limit, and a run fails if they reached it since. Copies are not removed by MIZAN: delete the ones you no longer need on the Code page.
+- **The result** of a run on a project carries `project`: `{id, name, fresh_copy}`, plus `copied_from` for a copy.
+
 ## Kept across restarts
 
-Jobs and triggers are kept in `$MIZAN_DATA_DIR/automation.db` (SQLite, tables `jobs` and `triggers`, each with an `owner_id` column) and loaded at startup. A trigger's secret is sealed with the same data key as connector secrets (`connectors.key` or `MIZAN_CONNECTORS_KEY`), so back the key up with the data volume.
+Jobs and triggers are kept in `$MIZAN_DATA_DIR/automation.db` (SQLite, tables `jobs` and `triggers`, each with an `owner_id` column; `jobs` also keeps `workspace_id` and `fresh_copy`, added to an older file when it is opened) and loaded at startup. A trigger's secret is sealed with the same data key as connector secrets (`connectors.key` or `MIZAN_CONNECTORS_KEY`), so back the key up with the data volume.
 
 | Loaded row | What happens |
 |---|---|
@@ -32,7 +46,7 @@ Jobs and triggers are kept in `$MIZAN_DATA_DIR/automation.db` (SQLite, tables `j
 | Route | What it does |
 |---|---|
 | `GET /api/automation/jobs` | Your jobs (administrators: everyone's), with `owner_id`, `enabled`, `note`, `next_run` |
-| `POST /api/automation/jobs` | `name`, `cron` (5 fields; an invalid one answers 422), `task`, optional `agent_id` |
+| `POST /api/automation/jobs` | `name`, `cron` (5 fields; an invalid one answers 422), `task`, optional `agent_id`, optional `workspace_id` (one of your projects) and `fresh_copy` ([on a coding project](#on-a-coding-project)) |
 | `PATCH /api/automation/jobs/{id}` | Any of `name`, `cron`, `task`, `agent_id`, `enabled` |
 | `DELETE /api/automation/jobs/{id}` | Remove it |
 | `GET /api/automation/webhooks` | Your webhooks, with `signed`, `path` and the secret masked (`"********"`) |
