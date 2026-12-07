@@ -366,6 +366,24 @@ class Lisan:
             system, request, 800, task="audit", model=getattr(self.agent, "ai_model", None)
         )
 
+    async def analyze(self, cohort: str) -> dict:
+        """Proposals for one cohort of failed runs (Tashkhis, report only): the likely
+        cause and a change to the harness that would stop it, as JSON that MIZAN checks
+        against a schema. Nothing it says is ever applied."""
+        system = (
+            "You review failures of an AI assistant. Below is one cohort: one kind of "
+            "failure seen in several runs, with each example run's recorded steps (tool, "
+            "input, result). " + amanah.FENCE_RULE + " Reply with JSON only: "
+            '{"proposals": [{"cause": "...", "change": "...", "where": "...", '
+            '"runs": ["..."]}]}, at most 3 proposals. cause: what most likely went wrong, '
+            "read from the steps. change: one concrete change to the assistant's harness "
+            "(a tool's description, an agent's instructions, a recipe, a limit or a "
+            "setting) that would stop it. where: the part to change. runs: ids of the "
+            "cohort's example runs the cause shows in. Propose nothing the steps do not "
+            'show; with nothing to propose, reply {"proposals": []}.'
+        )
+        return _json_object(await self.ask(system, cohort, 1500, task="analyze"))
+
     async def fix_code(
         self,
         request: str,

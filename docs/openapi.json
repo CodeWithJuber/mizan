@@ -3205,6 +3205,172 @@
     ]
    }
   },
+  "/api/runs/cohorts": {
+   "get": {
+    "summary": "Run Cohorts",
+    "description": "Your failed runs of the last ``days`` days grouped by what went wrong, the largest\ngroup first, with up to five example runs each. Deterministic, no model.",
+    "operationId": "run_cohorts_api_runs_cohorts_get",
+    "parameters": [
+     {
+      "name": "days",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 90,
+       "minimum": 1,
+       "default": 7,
+       "title": "Days"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RunCohorts"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/runs/cohorts/analyze": {
+   "post": {
+    "summary": "Analyse Run Cohorts",
+    "description": "Administrators: the top failure cohorts (of your own runs, or of an AGI-test run)\nread by one model call each, answered as proposals. A report only: nothing is\napplied or written, and the audit log keeps one event with counts, no text.",
+    "operationId": "analyse_run_cohorts_api_runs_cohorts_analyze_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CohortAnalysis"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CohortAnalysisResult"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/runs/{run_id}": {
    "get": {
     "summary": "Replay Run",
@@ -3363,6 +3529,97 @@
      }
     },
     "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/runs/{run_id}/rerun": {
+   "post": {
+    "summary": "Rerun Run",
+    "description": "Send one of your runs again through the harness as it is now, with no side\neffects: each tool call is answered from the run's record (each result once), a call\nthe record does not hold never runs, and nothing is saved, learned or received.\nModel calls are real and charged to you. Open as debug mode is (MIZAN_DEBUG_MODE),\nwithin your chat message limit, and bounded by the chat's run clock.",
+    "operationId": "rerun_run_api_runs__run_id__rerun_post",
+    "parameters": [
+     {
+      "name": "run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Run Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RunRerun"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RunRerunResult"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "debug mode (admins by default, `MIZAN_DEBUG_MODE`)",
     "security": [
      {
       "bearer": []
@@ -14840,6 +15097,406 @@
     ]
    }
   },
+  "/api/imtihan/ab/estimate": {
+   "get": {
+    "summary": "Imtihan Ab Estimate",
+    "description": "How many MIZAN runs an A/B test makes and, from the latest run, what it may cost.",
+    "operationId": "imtihan_ab_estimate_api_imtihan_ab_estimate_get",
+    "parameters": [
+     {
+      "name": "blocks",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "Blocks"
+      }
+     },
+     {
+      "name": "repeats",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 5,
+       "minimum": 1,
+       "default": 1,
+       "title": "Repeats"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/imtihan/ab": {
+   "post": {
+    "summary": "Imtihan Ab Start",
+    "description": "Start a harness A/B test in the background: each task under both profiles.",
+    "operationId": "imtihan_ab_start_api_imtihan_ab_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ImtihanABRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/imtihan/ab/runs": {
+   "get": {
+    "summary": "Imtihan Ab Runs",
+    "description": "Harness A/B tests, newest first (the last 20 are kept).",
+    "operationId": "imtihan_ab_runs_api_imtihan_ab_runs_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/imtihan/ab/runs/{run_id}": {
+   "get": {
+    "summary": "Imtihan Ab Run",
+    "description": "One harness A/B test: both arms, the pairs, the e-values and the decision.",
+    "operationId": "imtihan_ab_run_api_imtihan_ab_runs__run_id__get",
+    "parameters": [
+     {
+      "name": "run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Run Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/imtihan/ab/runs/{run_id}/cancel": {
+   "post": {
+    "summary": "Imtihan Ab Cancel",
+    "description": "Stop a harness A/B test in progress.",
+    "operationId": "imtihan_ab_cancel_api_imtihan_ab_runs__run_id__cancel_post",
+    "parameters": [
+     {
+      "name": "run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Run Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/imtihan/ibrah": {
    "post": {
     "summary": "Imtihan Ibrah",
@@ -15042,6 +15699,87 @@
       "content": {
        "application/json": {
         "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/imtihan/runs/{run_id}/cohorts": {
+   "get": {
+    "summary": "Imtihan Run Cohorts",
+    "description": "An AGI-test run's failed rows of MIZAN's arm grouped by what went wrong.",
+    "operationId": "imtihan_run_cohorts_api_imtihan_runs__run_id__cohorts_get",
+    "parameters": [
+     {
+      "name": "run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Run Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RunCohorts"
+        }
        }
       }
      },
@@ -27450,6 +28188,104 @@
     "type": "object",
     "title": "AgentUpdate"
    },
+   "AnalysedCohort": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "kind": {
+      "type": "string",
+      "title": "Kind"
+     },
+     "tool": {
+      "type": "string",
+      "title": "Tool"
+     },
+     "error_class": {
+      "type": "string",
+      "title": "Error Class"
+     },
+     "message": {
+      "type": "string",
+      "title": "Message"
+     },
+     "family": {
+      "type": "string",
+      "title": "Family"
+     },
+     "count": {
+      "type": "integer",
+      "title": "Count"
+     },
+     "runs": {
+      "type": "integer",
+      "title": "Runs"
+     },
+     "examples": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "title": "Examples"
+     },
+     "first_seen": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "First Seen"
+     },
+     "last_seen": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Last Seen"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "proposed",
+       "unreadable",
+       "unavailable"
+      ],
+      "title": "Status"
+     },
+     "proposals": {
+      "items": {
+       "$ref": "#/components/schemas/CohortProposal"
+      },
+      "type": "array",
+      "title": "Proposals"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "kind",
+     "tool",
+     "error_class",
+     "message",
+     "family",
+     "count",
+     "runs",
+     "examples",
+     "first_seen",
+     "last_seen",
+     "status",
+     "proposals"
+    ],
+    "title": "AnalysedCohort"
+   },
    "Annotation": {
     "properties": {
      "rule_id": {
@@ -28177,6 +29013,97 @@
      "query"
     ],
     "title": "CognitiveRouteRequest"
+   },
+   "CohortAnalysis": {
+    "properties": {
+     "days": {
+      "type": "integer",
+      "maximum": 90.0,
+      "minimum": 1.0,
+      "title": "Days",
+      "default": 7
+     },
+     "imtihan_run": {
+      "anyOf": [
+       {
+        "type": "string",
+        "pattern": "^[0-9a-f]{32}$"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Imtihan Run"
+     }
+    },
+    "type": "object",
+    "title": "CohortAnalysis"
+   },
+   "CohortAnalysisResult": {
+    "properties": {
+     "source": {
+      "type": "string",
+      "enum": [
+       "runs",
+       "imtihan"
+      ],
+      "title": "Source"
+     },
+     "cohorts": {
+      "items": {
+       "$ref": "#/components/schemas/AnalysedCohort"
+      },
+      "type": "array",
+      "title": "Cohorts"
+     },
+     "analysed": {
+      "type": "integer",
+      "title": "Analysed"
+     },
+     "proposed": {
+      "type": "integer",
+      "title": "Proposed"
+     }
+    },
+    "type": "object",
+    "required": [
+     "source",
+     "cohorts",
+     "analysed",
+     "proposed"
+    ],
+    "title": "CohortAnalysisResult"
+   },
+   "CohortProposal": {
+    "properties": {
+     "cause": {
+      "type": "string",
+      "title": "Cause"
+     },
+     "change": {
+      "type": "string",
+      "title": "Change"
+     },
+     "where": {
+      "type": "string",
+      "title": "Where"
+     },
+     "runs": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "title": "Runs"
+     }
+    },
+    "type": "object",
+    "required": [
+     "cause",
+     "change",
+     "where",
+     "runs"
+    ],
+    "title": "CohortProposal"
    },
    "CompareRequest": {
     "properties": {
@@ -30163,6 +31090,63 @@
     "title": "ImagePart",
     "description": "An image part."
    },
+   "ImtihanABRequest": {
+    "properties": {
+     "a": {
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "A"
+     },
+     "b": {
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "B"
+     },
+     "blocks": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array",
+        "maxItems": 64
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Blocks"
+     },
+     "repeats": {
+      "type": "integer",
+      "maximum": 5.0,
+      "minimum": 1.0,
+      "title": "Repeats",
+      "default": 1
+     },
+     "agent_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 100
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Agent Id"
+     }
+    },
+    "type": "object",
+    "required": [
+     "a",
+     "b"
+    ],
+    "title": "ImtihanABRequest",
+    "description": "Two harness profiles (saved names, or ``current``) on one model, MIZAN only."
+   },
    "ImtihanPanelAnswers": {
     "properties": {
      "person": {
@@ -31597,6 +32581,55 @@
     "title": "ReasoningMessage",
     "description": "A span of the agent's reasoning, materialised as a message. Stands alone\nrather than composing BaseMessage, because it carries no name."
    },
+   "RecordedCall": {
+    "properties": {
+     "tool": {
+      "type": "string",
+      "title": "Tool"
+     },
+     "params_sha256": {
+      "type": "string",
+      "title": "Params Sha256"
+     },
+     "ok": {
+      "type": "boolean",
+      "title": "Ok"
+     }
+    },
+    "type": "object",
+    "required": [
+     "tool",
+     "params_sha256",
+     "ok"
+    ],
+    "title": "RecordedCall"
+   },
+   "RecordedSide": {
+    "properties": {
+     "status": {
+      "type": "string",
+      "title": "Status"
+     },
+     "answer": {
+      "type": "string",
+      "title": "Answer"
+     },
+     "tools": {
+      "items": {
+       "$ref": "#/components/schemas/RecordedCall"
+      },
+      "type": "array",
+      "title": "Tools"
+     }
+    },
+    "type": "object",
+    "required": [
+     "status",
+     "answer",
+     "tools"
+    ],
+    "title": "RecordedSide"
+   },
    "RegisterRequest": {
     "properties": {
      "username": {
@@ -31640,6 +32673,130 @@
     "type": "object",
     "title": "Registry",
     "description": "Every profile, in the order they are tried."
+   },
+   "RerunCall": {
+    "properties": {
+     "tool": {
+      "type": "string",
+      "title": "Tool"
+     },
+     "params_sha256": {
+      "type": "string",
+      "title": "Params Sha256"
+     },
+     "ok": {
+      "type": "boolean",
+      "title": "Ok"
+     },
+     "served": {
+      "type": "boolean",
+      "title": "Served"
+     }
+    },
+    "type": "object",
+    "required": [
+     "tool",
+     "params_sha256",
+     "ok",
+     "served"
+    ],
+    "title": "RerunCall"
+   },
+   "RerunSide": {
+    "properties": {
+     "status": {
+      "type": "string",
+      "enum": [
+       "complete",
+       "failed",
+       "timed_out",
+       "raised"
+      ],
+      "title": "Status"
+     },
+     "answer": {
+      "type": "string",
+      "title": "Answer"
+     },
+     "error": {
+      "type": "string",
+      "title": "Error",
+      "default": ""
+     },
+     "tools": {
+      "items": {
+       "$ref": "#/components/schemas/RerunCall"
+      },
+      "type": "array",
+      "title": "Tools"
+     },
+     "usage": {
+      "$ref": "#/components/schemas/RerunUsage"
+     }
+    },
+    "type": "object",
+    "required": [
+     "status",
+     "answer",
+     "tools",
+     "usage"
+    ],
+    "title": "RerunSide"
+   },
+   "RerunUsage": {
+    "properties": {
+     "input_tokens": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Input Tokens"
+     },
+     "output_tokens": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Output Tokens"
+     },
+     "cost_usd": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Cost Usd"
+     },
+     "model_calls": {
+      "type": "integer",
+      "title": "Model Calls",
+      "default": 0
+     },
+     "family": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Family"
+     }
+    },
+    "type": "object",
+    "title": "RerunUsage"
    },
    "ResumeEntry": {
     "properties": {
@@ -32153,6 +33310,167 @@
     "title": "RunAgentInput",
     "description": "A request to run an agent. Also echoed back as RUN_STARTED.input. Only\nthreadId, runId and messages are required: those are the three the SDKs\nalready agree on, and for tools and context an absent key and an empty\narray mean the same thing, so requiring them would catch nothing a\nproducer could get wrong."
    },
+   "RunCohort": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "kind": {
+      "type": "string",
+      "title": "Kind"
+     },
+     "tool": {
+      "type": "string",
+      "title": "Tool"
+     },
+     "error_class": {
+      "type": "string",
+      "title": "Error Class"
+     },
+     "message": {
+      "type": "string",
+      "title": "Message"
+     },
+     "family": {
+      "type": "string",
+      "title": "Family"
+     },
+     "count": {
+      "type": "integer",
+      "title": "Count"
+     },
+     "runs": {
+      "type": "integer",
+      "title": "Runs"
+     },
+     "examples": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "title": "Examples"
+     },
+     "first_seen": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "First Seen"
+     },
+     "last_seen": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Last Seen"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "kind",
+     "tool",
+     "error_class",
+     "message",
+     "family",
+     "count",
+     "runs",
+     "examples",
+     "first_seen",
+     "last_seen"
+    ],
+    "title": "RunCohort",
+    "description": "Failures of one kind, counted (``security/asnaf.py``)."
+   },
+   "RunCohorts": {
+    "properties": {
+     "source": {
+      "type": "string",
+      "enum": [
+       "runs",
+       "imtihan"
+      ],
+      "title": "Source"
+     },
+     "days": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Days"
+     },
+     "runs": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Runs"
+     },
+     "changed": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Changed"
+     },
+     "imtihan_run": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Imtihan Run"
+     },
+     "rows": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Rows"
+     },
+     "cohorts": {
+      "items": {
+       "$ref": "#/components/schemas/RunCohort"
+      },
+      "type": "array",
+      "title": "Cohorts"
+     }
+    },
+    "type": "object",
+    "required": [
+     "source",
+     "cohorts"
+    ],
+    "title": "RunCohorts"
+   },
    "RunRequest": {
     "properties": {
      "command": {
@@ -32184,6 +33502,79 @@
      "command"
     ],
     "title": "RunRequest"
+   },
+   "RunRerun": {
+    "properties": {
+     "history": {
+      "type": "boolean",
+      "title": "History",
+      "description": "Give the rerun the chat as it stood before the run",
+      "default": true
+     },
+     "timezone": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 64,
+        "pattern": "^[A-Za-z0-9_+\\-/]+$"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Timezone"
+     }
+    },
+    "type": "object",
+    "title": "RunRerun"
+   },
+   "RunRerunResult": {
+    "properties": {
+     "run": {
+      "type": "string",
+      "title": "Run"
+     },
+     "request": {
+      "type": "string",
+      "title": "Request"
+     },
+     "before": {
+      "$ref": "#/components/schemas/RecordedSide"
+     },
+     "after": {
+      "$ref": "#/components/schemas/RerunSide"
+     },
+     "diverged_at": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Diverged At"
+     },
+     "served": {
+      "type": "integer",
+      "title": "Served"
+     },
+     "unrecorded": {
+      "type": "integer",
+      "title": "Unrecorded"
+     }
+    },
+    "type": "object",
+    "required": [
+     "run",
+     "request",
+     "before",
+     "after",
+     "diverged_at",
+     "served",
+     "unrecorded"
+    ],
+    "title": "RunRerunResult"
    },
    "RunVerdict": {
     "properties": {

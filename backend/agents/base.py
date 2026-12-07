@@ -463,6 +463,10 @@ _arguments_proposed: ContextVar[bool] = ContextVar("mizan_arguments_proposed", d
 # own step cap.
 _SUBTASK_DEPTH: ContextVar[int] = ContextVar("mizan_subtask_depth", default=0)
 _SUBTASK_STEPS: ContextVar[int] = ContextVar("mizan_subtask_steps", default=0)
+# The one call the subtask tool is about to make: (the run's base agent, the child's
+# task). That agent is already on the run stack, so execute() would read its own
+# sub-agent as a delegation cycle; it lets exactly this entry through, once.
+_SUBTASK_ENTRY: ContextVar[tuple[int, str] | None] = ContextVar("mizan_subtask_entry", default=None)
 SUBTASK_STEPS = 25
 SUBTASK_PARALLEL = 3
 SUBTASK_PREFIX = (
@@ -1604,6 +1608,13 @@ class BaseAgent:
         raised = anthropic_effort(model, harness.sandwich_level(phase, base))
         return raised if raised != base else None
 
+    async def _read_kept(self, params: Any) -> Any:
+        """``read_result`` in a rerun: this run's own kept results, never the record's."""
+        try:
+            return await self._tool_read_result(**(params if isinstance(params, dict) else {}))
+        except TypeError:
+            return {"error": "read_result takes ref, start and length"}
+
     async def _tool_read_result(self, ref: str = "", start: int = 0, length: int | None = None):
         """A tool result of this run that was shortened to an excerpt, whole or a slice."""
         store = getattr(self, "_result_store", None)
@@ -2717,6 +2728,18 @@ class BaseAgent:
             if not ruling and not ahl_dhikr.factual(task):
                 return
             language = fahm.detect_language(task)
+            from agents import siyaq
+
+            if siyaq.rerunning():
+                # A rerun reaches out to nothing: Wikipedia and the web are asked
+                # outside the tool gate, so the sources are not asked again.
+                result["ahl"] = {
+                    **ahl_dhikr.report([], [], ruling_question=ruling),
+                    "not_asked": "rerun",
+                }
+                if ruling:
+                    result["ahl"]["referral"] = phrase("ahl_ruling", language)
+                return
             ledger = (result.get("isnad") or {}).get("ledger") or []
 
             async def web(query: str) -> Any:
@@ -3357,6 +3380,16 @@ class BaseAgent:
             if refused_by_hook:
                 result = {"error": f"Refused by a hook: {refused_by_hook}", "hook_denied": True}
                 return result
+            if siyaq.rerunning():
+                # I'ada (agents/iada.py): a recorded run sent again runs no tool. Each call
+                # (as it would run, after the hooks) is answered from the record once, or
+                # refused; read_result reads the rerun's own kept results.
+                result = (
+                    await self._read_kept(params)
+                    if tool_name == siyaq.TOOL
+                    else siyaq.answer(tool_name, params, nested=len(_execution_stack.get()) > 1)
+                )
+                return result
             # Siyaq: this exact call (as it would run, after the hooks) finished before
             # the run was interrupted; Katib recorded it with these same parameters.
             replayed = siyaq.recorded(tool_name, params)
@@ -3394,7 +3427,9 @@ class BaseAgent:
                 # Katib: the step, for its person to replay (Satr already covered it).
                 from security import katib
 
-                katib.tool(tool_name, params, result, receipt)
+                katib.tool(
+                    tool_name, params, result, receipt, nested=len(_execution_stack.get()) > 1
+                )
                 # What the run saw and did: references it showed are no guess
                 # (Tabayyun), and its work is what Niyyah reads against the goal.
                 tabayyun.observe(
@@ -4353,7 +4388,14 @@ Match the requested depth and self-correct errors."""
         context = _research.strip(context)
         base: Any = getattr(self, "_run_base", self)
         stack = _execution_stack.get()
-        if id(base) in stack:
+        entry = _SUBTASK_ENTRY.get()
+        # The subtask tool's own child: the run directly above is this same agent and
+        # the task is the one it started. The entry is spent here, so anything the child
+        # runs (or delegates back to this agent) is checked as a cycle again.
+        own_subtask = entry == (id(base), task) and bool(stack) and stack[-1] == id(base)
+        if entry is not None:
+            _SUBTASK_ENTRY.set(None)
+        if id(base) in stack and not own_subtask:
             raise ValueError("Cyclic agent delegation is not permitted")
         if not hasattr(base, "_execution_lock"):
             base._execution_lock = asyncio.Lock()
@@ -4413,9 +4455,11 @@ Match the requested depth and self-correct errors."""
             )
         )
         from agents import standup
+        from memory import stateless
 
-        if not _evaluation_only.get():
-            # Standup: the person sees this run live (a sub-agent's under its caller's).
+        if not _evaluation_only.get() and not stateless.evaluating():
+            # Standup: the person sees this run live (a sub-agent's under its caller's);
+            # an evaluation (the AGI test, a comparison, a rerun) acts for no one.
             keeping.enter_context(
                 standup.running(
                     current_user_id() or "",
@@ -4454,15 +4498,16 @@ Match the requested depth and self-correct errors."""
             status = "stopped"
             raise
         finally:
-            katib.finish(recorded, said, status)
+            # What Fahm read the request as: the family a failure cohort groups by.
+            understood = getattr(run, "_understood", None)
+            family = str(understood.get("intent") or "") if isinstance(understood, dict) else ""
+            katib.finish(recorded, said, status, family)
             telemetry.ended(span, status)
             standup.ended(status)
             keeping.close()
             settle_reviews(reviews, answer)
             base._finish_run(run)
             if not stack and not _evaluation_only.get():
-                from memory import stateless
-
                 if not stateless.active():  # an AGI test's failures are not the agent's
                     try:
                         waqf.record_outcome(current_user_id() or "", agent_key, broke)
@@ -6668,13 +6713,16 @@ Match the requested depth and self-correct errors."""
             slots = self._subtask_slots = asyncio.Semaphore(SUBTASK_PARALLEL)
         async with slots:
             depth, steps = _SUBTASK_DEPTH.set(1), _SUBTASK_STEPS.set(SUBTASK_STEPS)
+            task = SUBTASK_PREFIX + prompt.strip()
+            entry = _SUBTASK_ENTRY.set((id(base), task))
             try:
                 with bind_approvals(child_approvals):
-                    result = await base.execute(SUBTASK_PREFIX + prompt.strip(), {"history": []})
+                    result = await base.execute(task, {"history": []})
             except Exception as exc:  # noqa: BLE001 - a failed sub-agent is a result
                 logger.warning("[SUBTASK] %s sub-agent failed: %s", profile, exc)
                 return {"status": "error", "profile": profile, "error": str(exc)[:500]}
             finally:
+                _SUBTASK_ENTRY.reset(entry)
                 _SUBTASK_STEPS.reset(steps)
                 _SUBTASK_DEPTH.reset(depth)
         report = str(result.get("result") or result.get("error") or "")

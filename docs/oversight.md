@@ -14,6 +14,8 @@ protected paths, Satr, Sakk receipts and Iqtisad's spending limits.
 | Dual control | `MIZAN_DUAL_CONTROL_TOOLS` | Two different people (the owner and an administrator) allow one action |
 | Audit | Sakk | Every tool call, decision, pause and resume is a signed receipt ([sakk](sakk.md)) |
 | Audit replay | Katib, `security/katib.py` | Every step of a run, kept for its person to replay and judge sound or flawed |
+| Rerun | I'ada, `agents/iada.py` | One of your runs sent again through today's harness, its tools answered from the record, never run |
+| Failure cohorts | Asnaf, `security/asnaf.py`; Tashkhis, `tadbir/tashkhis.py` | Failed runs grouped by what went wrong; administrators may have the top groups read into proposals, never applied |
 | Kill switch | Waqf, `security/waqf.py` | Pause everything, a person, an agent or unattended runs; a circuit breaker pulls it |
 | Standup | `agents/standup.py` | Every run of a person's agents live: needs you, blocked, waiting, working, stalled, done, sub-agents under their callers |
 | Escalation | `security/escalation.py` | A person hands one held action, run or chat to an administrator, who answers once and may deny, never allow |
@@ -153,6 +155,96 @@ Nothing is kept for stateless runs (evaluations, `stateless: true` chats) or wit
 chat's messages, so `learning: off` does not stop it. Runs older than
 `MIZAN_RUN_RECORD_DAYS` (30) are pruned every day for everyone, and erasing a chat (Mahw)
 erases its runs; a run with no chat (an API task) goes only at its days' end.
+
+## Rerun: a run sent again through today's harness
+
+*I'ada* (إعادة) is sending again. A run that went wrong can be sent again after the
+harness changed (a new recipe, instruction, model or setting) to see whether it would go
+right now, without doing anything twice. **Rerun with the current harness** under a run
+in Settings → Oversight (`?run=<id>` opens one) calls `POST /api/runs/{id}/rerun`
+(`agents/iada.py`, the route in `api/main.py`):
+
+- the run's request goes to the agent that ran it, while it exists and is still yours to
+  use, else to your default agent, with the chat's messages from before the run (the
+  latest 50; `history: false` sends none) and the chat's project while it is still yours;
+- **no tool runs.** Every tool call, wherever it comes from (a Tadbir recipe, the model's
+  loop, a sub-agent of `subtask` or `delegate_task`, a deep-research angle, a connector's
+  `mcp__…` tool), passes `BaseAgent._execute_tool_safe`, and inside a rerun that gate
+  answers it from the record by (tool, SHA-256 of its parameters), each recorded result
+  once (`siyaq.bind_rerun`, `siyaq.answer`). A call the record does not hold is refused
+  with `{"error": "not recorded: a rerun never runs a tool", "unrecorded": true}` and
+  never reaches the tool, its approval or its sandbox. `read_result` reads only the
+  results this rerun was given. The harness's own sandbox probes (session tools,
+  diagnostics after an edit) are skipped, and a watcher the request asks for is not
+  saved;
+- the rerun is an evaluation (`stateless.evaluation()`): no Sakk receipt, no learning
+  write, no Katib record of its own and no Standup entry. Its **model calls are real**,
+  charged to you through Iqtisad like any other;
+- it is bounded by the chat's run clock (`MIZAN_CHAT_RUN_SECONDS`) and ends `timed_out`
+  past it.
+
+The answer puts the two side by side: the run as recorded (status, answer, its top-level
+tool calls) and the rerun (status, answer, each call marked answered from the record or
+refused, the model calls and their cost), the first call where they part (`diverged_at`:
+another tool or other parameters, or one stopped sooner) and how many calls were served
+and refused, a sub-agent's calls counted too.
+
+**What a rerun cannot see.** It sees each result as the record kept it: Satr-covered and
+cut at 4,000 characters (`{"cut": true, "text": …}`). A long result the record cut, or a
+secret Satr covered, can change what the harness does next, so a difference there may be
+the record's, not the harness's. Plugin hooks still run before the gate (the recorded
+parameters are the ones after the hooks), and project files the harness reads directly
+(not through a tool) are read as they are now. Ahl al-Dhikr asks no source about the
+rerun's answer (Wikipedia and the web are asked outside the tool gate): `ahl` says
+`not_asked: "rerun"`, and a ruling question still ends with its referral to a scholar.
+With `history`, the rerun is given the chat as it stood: the messages saved before the
+run started, less the request itself when it was saved first (compared as the record
+keeps it), so an earlier message left unanswered stays.
+
+**Who may rerun.** Your own runs only: anyone else's, an administrator's request
+included, answers 404, as every `/api/runs*` route does. A run whose record changed after
+it was written (`record_changed`), one still running (`still_running`) or one with no
+request (`no_request`) is refused with 409 and that code. A rerun is open as debug mode
+is (`MIZAN_DEBUG_MODE` = admins | users | off, 403 otherwise; the panel shows only where
+`GET /api/debug/status` says so), because like a debug comparison it spends model calls
+on a request already answered and shows the harness's working, and each counts against
+your chat message limit (`MIZAN_CHAT_PER_MINUTE`, 429 with `Retry-After`), checked before
+the record is read.
+
+## Failure cohorts: what keeps going wrong
+
+*Asnaf* (أصناف, kinds) groups failed runs by what went wrong (`security/asnaf.py`),
+deterministic and with no model: the same records always give the same groups.
+`GET /api/runs/cohorts?days=7` (1 to 90) reads your own runs of that window that failed
+or stopped on an error, were interrupted, were judged flawed, or had a tool call that
+failed, and groups them by:
+
+- the kind: `tool_failed` (one failed call), `run_failed`, `run_interrupted`, `flawed`;
+- the tool (for a run, the last call that failed, or the last call it made);
+- the error's class and first line as Tawbah normalises them (`core.tawbah`:
+  `normalize_error`, `error_class`), so what varies between identical failures (times,
+  ids, paths, numbers) is gone;
+- and the Fahm family the run was read as, when one was recorded.
+
+Each group says how many failures and runs it holds, up to five example run ids, and
+when it was first and last seen, the largest first. A person's note on a flawed run is
+never part of a key. A run whose record changed is counted apart (`changed`) and never
+grouped. The groups are read from the window's newest 500 failed runs; `truncated: true`
+says the window held more. For administrators, `GET /api/imtihan/runs/{id}/cohorts` groups an AGI-test
+run's failed rows of MIZAN's arm the same way ([imtihan](imtihan.md)).
+
+**The trace analyzer** (*Tashkhis*, تشخيص, diagnosis; `tadbir/tashkhis.py`), for
+administrators and a report only: `POST /api/runs/cohorts/analyze` with `{days}` (your
+own runs) or `{imtihan_run}` (an AGI-test run) reads at most the three largest groups,
+two at a time, one model call each (Lisan task `analyze`: Wazn's cheapest ready model,
+charged through Iqtisad to the administrator). Each call is given the group's key and its
+examples' steps as Katib kept them (Satr-covered, bounded), fenced as data by Amanah, and
+must answer JSON proposals (`cause`, `change`, `where`, `runs`) that pass a schema; any
+other answer is reported `unreadable`, and no model `unavailable`. A run a proposal cites
+that the group does not hold is dropped. Nothing is applied or written (no setting,
+instruction, lesson or skill): the proposals are returned for a person to read, and the
+audit log keeps one `failure_cohorts_analysed` event with the counts, no text. Katib is
+the trace: there is no store of its own.
 
 ## Escalation: ask an administrator
 

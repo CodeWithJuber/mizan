@@ -2955,6 +2955,13 @@ class Tadbir:
         owner = current_user_id()
         if not owner or muraqabah.inside_watcher():
             raise Defer  # a watcher's own task never creates watchers
+        from memory import stateless
+
+        if stateless.evaluating():
+            # The AGI test, a comparison or a rerun acts for no one: it saves no watcher
+            # (nor the place one would read) for the person who started it.
+            reason = "a test or rerun saves nothing"
+            return Outcome(phrase("watch_failed", u.language, reason=reason), False, {}, tool_backed=False)  # fmt: skip
         await self._begin(["Understand the standing request (MIZAN)", "Save the watcher", "Reply"])
         store = muraqabah.default_store()
         trigger = u.entities["trigger"]

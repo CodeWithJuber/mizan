@@ -1,18 +1,30 @@
 /**
  * Katib on the Oversight page: your recent runs, each replayed step by step (the
  * request, every tool call with its input and result, every model call, the answer)
- * and judged sound or flawed. Administrators also see the runs sampled for review
- * (only of people who chose review: on) and a scorecard per agent.
+ * and judged sound or flawed, and (where debug mode is open) one of your runs sent again
+ * through the harness as it is now, its tools answered from the record. Administrators
+ * also see the runs sampled for review (only of people who chose review: on) and a
+ * scorecard per agent.
  */
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { AskAdmin } from "../components/AskAdmin";
 import { addToast } from "../components/Toast";
 import { config } from "../config";
 import { authFetch } from "../utils/authFetch";
-import { grouped, highlights, pauses, type Highlight } from "../utils/replay";
+import {
+  grouped,
+  highlights,
+  pauses,
+  rerunSummary,
+  type Highlight,
+  type RerunCall,
+  type RerunResult,
+  type RerunSide,
+} from "../utils/replay";
 
 export interface RunRow {
   id: string;
@@ -49,7 +61,11 @@ type Replay = Omit<RunRow, "steps"> & { intact: boolean; steps: Step[] };
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await authFetch(`${config.API_URL}${path}`, init);
   const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(typeof body.detail === "string" ? body.detail : `Request failed (${response.status})`);
+  if (!response.ok) {
+    // A refusal with a code (a rerun's 409) carries its message under detail.message.
+    const said = typeof body.detail === "string" ? body.detail : body.detail?.message;
+    throw new Error(typeof said === "string" ? said : `Request failed (${response.status})`);
+  }
   return body as T;
 }
 
@@ -151,6 +167,94 @@ function Playback({ id, steps }: { id: string; steps: Step[] }) {
   );
 }
 
+const STATUS: Record<string, string> = {
+  complete: "Finished",
+  failed: "Failed",
+  raised: "Stopped by an error",
+  timed_out: "Ran out of time",
+  interrupted: "Interrupted",
+  stopped: "Stopped by you",
+};
+
+function RerunColumn({ title, side, at }: { title: string; side: RerunSide; at: number | null }) {
+  const usage = side.usage;
+  return (
+    <div className="min-w-0 space-y-1.5 rounded-md border p-2 text-xs">
+      <h4 className="font-medium">{title}</h4>
+      <p className="text-muted-foreground">
+        {STATUS[side.status] ?? side.status}
+        {side.error ? ` · ${side.error}` : ""}
+        {usage ? ` · ${usage.model_calls ?? 0} model calls${usage.cost_usd != null ? ` · $${usage.cost_usd.toFixed(4)}` : ""}` : ""}
+      </p>
+      {side.tools.length ? (
+        <ol className="space-y-1">
+          {side.tools.map((call: RerunCall, index) => (
+            <li key={`${index}-${call.params_sha256}`}
+              className={`flex flex-wrap items-center gap-1.5 rounded px-1.5 py-1 ${index === at ? "border border-warning/60" : ""}`}>
+              <span>{index + 1}. {call.tool}</span>
+              {!call.ok && <span className="text-muted-foreground">failed</span>}
+              {call.served === true && <Badge variant="secondary">from the record</Badge>}
+              {call.served === false && <Badge variant="outline" className="border-warning/60">refused: not recorded</Badge>}
+              {index === at && <span className="text-muted-foreground">first difference</span>}
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <p className="text-muted-foreground">No tool calls.</p>
+      )}
+      <p className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded bg-muted/50 p-2">
+        {side.answer || "No answer."}
+      </p>
+    </div>
+  );
+}
+
+/** One of your runs sent again through the harness as it is now: its tools are answered
+ * from this record (a call it does not hold is refused, never run) and its model calls
+ * are real and charged to you. Shown where debug mode is open, as the server checks. */
+function Rerun({ id }: { id: string }) {
+  const rerun = useMutation({
+    mutationFn: () =>
+      call<RerunResult>(`/runs/${id}/rerun`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+      }),
+  });
+  const result = rerun.data;
+  return (
+    <div className="space-y-2 rounded-md border border-dashed p-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" variant="outline" disabled={rerun.isPending} onClick={() => rerun.mutate()}>
+          {rerun.isPending ? "Rerunning…" : result ? "Rerun again" : "Rerun with the current harness"}
+        </Button>
+        <p className="min-w-0 flex-1 text-xs text-muted-foreground">
+          Sends this request through MIZAN as it is now. No tool runs: each call gets the result
+          this record kept, and a call it did not keep is refused. Model calls are charged.
+        </p>
+      </div>
+      <p className="sr-only" aria-live="polite">
+        {rerun.isPending ? "Rerunning" : result ? rerunSummary(result) : rerun.isError ? "The rerun failed" : ""}
+      </p>
+      {rerun.isError && (
+        <p className="text-xs text-destructive">
+          Not rerun: {rerun.error instanceof Error ? rerun.error.message : "the server did not answer"}. Try
+          again, or rerun a newer run.
+        </p>
+      )}
+      {result && (
+        <div className="space-y-2">
+          <p className="text-xs">{rerunSummary(result)}</p>
+          <div className="grid gap-2 md:grid-cols-2">
+            <RerunColumn title="As recorded" side={result.before} at={result.diverged_at} />
+            <RerunColumn title="Now" side={result.after} at={result.diverged_at} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function RunReplay({ id, owner, onJudged }: { id: string; owner?: string; onJudged: () => void }) {
   const [note, setNote] = useState("");
   const navigate = useNavigate();
@@ -158,6 +262,13 @@ function RunReplay({ id, owner, onJudged }: { id: string; owner?: string; onJudg
   const run = useQuery({
     queryKey: ["oversight", "run", owner ?? "me", id],
     queryFn: () => call<Replay>(path),
+  });
+  // A rerun is open as debug mode is (MIZAN_DEBUG_MODE), and only for your own runs.
+  const debug = useQuery({
+    queryKey: ["oversight", "debug-status"],
+    queryFn: () => call<{ enabled: boolean }>("/debug/status"),
+    enabled: !owner,
+    staleTime: 5 * 60_000,
   });
   const judge = (verdict: "sound" | "flawed") =>
     call(`${path}/verdict`, {
@@ -190,6 +301,7 @@ function RunReplay({ id, owner, onJudged }: { id: string; owner?: string; onJudg
           </Button>
         )}
       </div>
+      {!owner && debug.data?.enabled && <Rerun id={id} />}
     </div>
   );
 }

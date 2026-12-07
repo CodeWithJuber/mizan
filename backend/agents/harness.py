@@ -415,8 +415,11 @@ _NO_NPM_TEST = "no test specified"
 
 async def sandbox_tools(owner: str, store: Any, workspace_id: str) -> list[str] | None:
     """Which of ``PROBED`` the project's sandbox has, probed once per project session
-    (cached); None when there is no runner or the probe failed."""
-    if not _runner():
+    (cached); None when there is no runner or the probe failed, and in a rerun (it runs
+    nothing in the person's sandbox: agents/iada.py)."""
+    from agents import siyaq
+
+    if siyaq.rerunning() or not _runner():
         return None
     from workspace import session_client
 
@@ -649,13 +652,14 @@ async def edit_diagnostics(owner: str, workspace_id: str, path: str) -> dict | N
     Only a live session: a one-shot run would copy the whole project to the runner for
     every edit, and the runtime image has node but neither ruff nor tsc, which a session
     gets from the project's own installs."""
+    from agents import siyaq
     from core.tawbah import edit_path
     from tadbir import amanah
     from workspace.store import WorkspaceStore
 
     path = edit_path(path)  # "./src/a.ts" is "src/a.ts", as tsc prints it
-    if not path or not _runner():
-        return None
+    if not path or siyaq.rerunning() or not _runner():
+        return None  # a rerun runs nothing in the person's sandbox (agents/iada.py)
     store = WorkspaceStore(owner)
     tsconfig = _text(store, workspace_id, "tsconfig.json")
     planned = _diagnostic(path, tsconfig)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { grouped, highlights, MAX_PAUSE_MS, outcome, pauses, type ReplayStep } from "./replay";
+import { grouped, highlights, MAX_PAUSE_MS, outcome, pauses, rerunSummary, type ReplayStep, type RerunResult } from "./replay";
 
 const tool = (seq: number, at: number, result: unknown, name = "bash"): ReplayStep => ({ seq, at, kind: "tool", tool: name, result });
 // A sub-agent's step as Katib records it: its angle id and label.
@@ -108,5 +108,32 @@ describe("run replay", () => {
     expect(pauses(steps, 4)).toEqual([0, 500, MAX_PAUSE_MS]);
     expect(pauses(steps, 0)).toEqual(pauses(steps, 1));
     expect(pauses([], 2)).toEqual([]);
+  });
+});
+
+describe("rerun summary", () => {
+  const side = (tools: string[], served?: boolean[]) => ({
+    status: "complete",
+    answer: "",
+    tools: tools.map((tool, index) => ({ tool, params_sha256: `${tool}-${index}`, ok: true, served: served?.[index] })),
+  });
+  const result = (before: string[], after: string[], diverged_at: number | null, served = 0, unrecorded = 0): RerunResult => ({
+    run: "r", request: "q", before: side(before), after: side(after), diverged_at, served, unrecorded,
+  });
+
+  it("says when the rerun made the same calls", () => {
+    expect(rerunSummary(result(["web_search"], ["web_search"], null, 1))).toBe(
+      "Same 1 call as recorded. 1 call answered from the record, 0 calls refused (not recorded, never run).",
+    );
+    expect(rerunSummary(result([], [], null))).toMatch(/^Neither made a tool call\./);
+  });
+
+  it("names the first call where the two part", () => {
+    expect(rerunSummary(result(["web_search", "web_read"], ["web_search", "http_get"], 1, 1, 1))).toMatch(
+      /^First different at call 2: web_read then, http_get now\. 1 call answered from the record, 1 call refused/,
+    );
+    expect(rerunSummary(result(["web_search"], ["web_search"], 0))).toMatch(/call 1: web_search with other input/);
+    expect(rerunSummary(result(["web_search"], ["web_search", "web_search"], 1))).toMatch(/call 2: the rerun went on with web_search/);
+    expect(rerunSummary(result(["web_search", "web_read"], ["web_search"], 1))).toMatch(/call 2: the run went on with web_read, the rerun stopped/);
   });
 });
