@@ -3,6 +3,8 @@
  * (backend/agents/harness_profiles.py, docs/harness.md#profiles-per-model). The list
  * is the order runs try the profiles in; each is added, edited or removed in a dialog
  * and the whole list is saved with PUT /api/harness/profiles, which checks every field.
+ * A file the server cannot read is never overwritten by an edit: it is replaced only by
+ * its own action, after asking, and the server keeps it as a dated backup.
  */
 
 import { useCallback, useEffect, useState } from "react";
@@ -12,7 +14,9 @@ import {
   draftFrom,
   fieldErrors,
   profileFrom,
+  profilesBody,
   shortDigest,
+  unreadableConflict,
   withProfile,
   withoutProfile,
   type Choice,
@@ -68,6 +72,7 @@ function ProfileDialog({
   index,
   onClose,
   onSaved,
+  onUnreadable,
   api,
 }: {
   view: ProfilesView;
@@ -75,6 +80,8 @@ function ProfileDialog({
   index: number | null;
   onClose: () => void;
   onSaved: (view: ProfilesView) => void;
+  /** The server could no longer read its file, so nothing was saved. */
+  onUnreadable: (message: string) => void;
   api: ApiClient;
 }) {
   const editing = index === null ? undefined : view.profiles[index];
@@ -90,10 +97,15 @@ function ProfileDialog({
     setErrors({ fields: {}, general: [] });
     try {
       const profiles = withProfile(view.profiles, index, profileFrom(draft));
-      const saved = (await api.put("/harness/profiles", { profiles })) as unknown as ProfilesView;
+      const saved = (await api.put("/harness/profiles", profilesBody(profiles))) as unknown as ProfilesView;
       addToast({ type: "success", title: editing ? `Saved ${draft.name.trim()}` : `Added ${draft.name.trim()}` });
       onSaved(saved);
     } catch (exc) {
+      const unreadable = unreadableConflict(exc);
+      if (unreadable) {
+        onUnreadable(unreadable);
+        return;
+      }
       const found = exc instanceof ApiError ? fieldErrors(exc.detail, index ?? view.profiles.length) : null;
       if (found && (Object.keys(found.fields).length || found.general.length)) setErrors(found);
       else {
@@ -270,6 +282,9 @@ export default function HarnessProfiles({ api }: { api: ApiClient }) {
   const [loadError, setLoadError] = useState("");
   const [editing, setEditing] = useState<number | null | undefined>(undefined);
   const [removing, setRemoving] = useState(false);
+  const [replacing, setReplacing] = useState(false);
+  // The name the server kept an unreadable file under, after replacing it.
+  const [kept, setKept] = useState("");
 
   const load = useCallback(
     () =>
@@ -287,6 +302,39 @@ export default function HarnessProfiles({ api }: { api: ApiClient }) {
     void load();
   }, [load]);
 
+  // A save refused because the file became unreadable meanwhile: nothing was saved.
+  const unreadable = (message: string) => {
+    addToast({ type: "error", title: "Nothing was saved", description: message });
+    setEditing(undefined);
+    void load();
+  };
+
+  const replaceUnreadable = async () => {
+    const ok = await confirmDialog({
+      title: "Replace the unreadable profiles file?",
+      description:
+        "The server keeps the file as it is under a dated name in the data folder, then saves an empty list. " +
+        "Runs keep using no profiles until you add them again.",
+      confirmLabel: "Replace it",
+      destructive: true,
+    });
+    if (!ok) return;
+    setReplacing(true);
+    try {
+      const next = (await api.put("/harness/profiles", profilesBody([], { replaceUnreadable: true }))) as unknown as ProfilesView;
+      setView(next);
+      setKept(next.backup ?? "");
+    } catch (exc) {
+      addToast({
+        type: "error",
+        title: "The file was not replaced",
+        description: exc instanceof Error && exc.message ? exc.message : "MIZAN could not be reached. Try again.",
+      });
+    } finally {
+      setReplacing(false);
+    }
+  };
+
   const remove = async (index: number) => {
     if (!view) return;
     const name = view.profiles[index]?.name ?? "";
@@ -300,9 +348,14 @@ export default function HarnessProfiles({ api }: { api: ApiClient }) {
     setRemoving(true);
     try {
       const profiles = withoutProfile(view.profiles, index);
-      setView((await api.put("/harness/profiles", { profiles })) as unknown as ProfilesView);
+      setView((await api.put("/harness/profiles", profilesBody(profiles))) as unknown as ProfilesView);
       addToast({ type: "success", title: `Removed ${name}` });
     } catch (exc) {
+      const message = unreadableConflict(exc);
+      if (message) {
+        unreadable(message);
+        return;
+      }
       addToast({
         type: "error",
         title: `${name} was not removed`,
@@ -339,10 +392,21 @@ export default function HarnessProfiles({ api }: { api: ApiClient }) {
         ) : (
           <>
             {locked && (
-              <div role="alert" className="rounded-lg border border-destructive px-3 py-2 text-sm">
-                The profiles file on the server could not be read ({view.error}), so runs use none. Fix or remove
-                harness_profiles.json in the data folder, then reload; editing here would replace it.
+              <div role="alert" className="space-y-2 rounded-lg border border-destructive px-3 py-2 text-sm">
+                <p>
+                  The profiles file on the server could not be read ({view.error}), so runs use none. Fix
+                  harness_profiles.json in the data folder and reload, or replace it here: the server keeps the
+                  unreadable file as a dated backup.
+                </p>
+                <Button variant="outline" size="sm" disabled={replacing} onClick={() => void replaceUnreadable()}>
+                  Replace the unreadable file (a backup is kept)
+                </Button>
               </div>
+            )}
+            {kept && (
+              <output className="block text-sm text-muted-foreground">
+                The unreadable file was kept as <code className="text-xs">{kept}</code> in the data folder.
+              </output>
             )}
             {view.profiles.length === 0 && !locked ? (
               <p className="text-sm text-muted-foreground">
@@ -397,6 +461,7 @@ export default function HarnessProfiles({ api }: { api: ApiClient }) {
               setView(saved);
               setEditing(undefined);
             }}
+            onUnreadable={unreadable}
           />
         )}
       </CardContent>

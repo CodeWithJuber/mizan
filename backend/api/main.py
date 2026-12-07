@@ -7216,9 +7216,16 @@ class HarnessProfilesView(BaseModel):
     # its effort and sandwich take.
     settings: list[str] = Field(default_factory=list)
     levels: list[str] = Field(default_factory=list)
+    # After a save that replaced an unreadable file: the name it was kept under.
+    backup: str | None = None
 
 
-def _harness_profiles_view() -> HarnessProfilesView:
+class HarnessProfilesReplace(HarnessProfilesRegistry):
+    # Replace a file that could not be read; it is kept as a dated backup first.
+    replace_unreadable: bool = False
+
+
+def _harness_profiles_view(backup: str | None = None) -> HarnessProfilesView:
     from typing import get_args
 
     from agents import harness, harness_profiles
@@ -7230,6 +7237,7 @@ def _harness_profiles_view() -> HarnessProfilesView:
         error=loaded.error,
         settings=list(harness.SETTINGS),
         levels=list(get_args(harness_profiles.Level)),
+        backup=backup,
     )
 
 
@@ -7242,20 +7250,34 @@ async def harness_profiles_list(user: TokenPayload = Depends(require_auth)):
 
 @app.put("/api/harness/profiles", response_model=HarnessProfilesView)
 async def harness_profiles_replace(
-    req: HarnessProfilesRegistry, user: TokenPayload = Depends(require_auth)
+    req: HarnessProfilesReplace, user: TokenPayload = Depends(require_auth)
 ):
-    """Replace every profile (the list is the order they are tried in)."""
+    """Replace every profile (the list is the order they are tried in). A file that
+    could not be read is replaced only with ``replace_unreadable``, after it is kept
+    as a dated backup; otherwise 409 ``profiles_unreadable`` and nothing changes."""
     _require_admin(user)
     from agents import harness_profiles
 
     try:
-        await asyncio.to_thread(
-            harness_profiles.save, list(req.profiles), user.username or user.user_id
+        backup = await asyncio.to_thread(
+            harness_profiles.save,
+            list(req.profiles),
+            user.username or user.user_id,
+            replace_unreadable=req.replace_unreadable,
         )
+    except harness_profiles.Unreadable as exc:
+        message = (
+            f"{exc.reason}. Nothing was saved; fix the file, or send replace_unreadable "
+            "to replace it (it is kept as a dated backup)"
+        )
+        raise HTTPException(409, {"code": "profiles_unreadable", "message": message}) from None
     except OSError as exc:
         raise HTTPException(503, "The profiles could not be saved on this server") from exc
-    wali.audit.log("harness_profiles_updated", {"count": len(req.profiles), "by": user.user_id})
-    return _harness_profiles_view()
+    wali.audit.log(
+        "harness_profiles_updated",
+        {"count": len(req.profiles), "by": user.user_id, "kept_unreadable": backup},
+    )
+    return _harness_profiles_view(backup)
 
 
 # === OWN ARCHITECTURE AND EXPLICIT TEACHER SUPPORT ===

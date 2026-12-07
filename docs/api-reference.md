@@ -300,7 +300,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | Method | Path | Who | What it does |
 |---|---|---|---|
 | GET | `/api/harness/profiles` | admin | Every harness profile in the order runs try them, each with its digest. |
-| PUT | `/api/harness/profiles` | admin | Replace every profile (the list is the order they are tried in). |
+| PUT | `/api/harness/profiles` | admin | Replace every profile (the list is the order they are tried in). A file that could not be read is replaced only with ``replace_unreadable``, after it is kept as a dated backup; otherwise 409 ``profiles_unreadable`` and nothing changes. |
 
 ## health
 

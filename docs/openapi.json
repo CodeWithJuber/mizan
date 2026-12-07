@@ -10977,7 +10977,7 @@
    },
    "put": {
     "summary": "Harness Profiles Replace",
-    "description": "Replace every profile (the list is the order they are tried in).",
+    "description": "Replace every profile (the list is the order they are tried in). A file that\ncould not be read is replaced only with ``replace_unreadable``, after it is kept\nas a dated backup; otherwise 409 ``profiles_unreadable`` and nothing changes.",
     "operationId": "harness_profiles_replace_api_harness_profiles_put",
     "parameters": [
      {
@@ -11018,7 +11018,7 @@
      "content": {
       "application/json": {
        "schema": {
-        "$ref": "#/components/schemas/Registry"
+        "$ref": "#/components/schemas/HarnessProfilesReplace"
        }
       }
      }
@@ -30784,6 +30784,26 @@
     "type": "object",
     "title": "HTTPValidationError"
    },
+   "HarnessProfilesReplace": {
+    "properties": {
+     "profiles": {
+      "items": {
+       "$ref": "#/components/schemas/Profile"
+      },
+      "type": "array",
+      "maxItems": 50,
+      "title": "Profiles"
+     },
+     "replace_unreadable": {
+      "type": "boolean",
+      "title": "Replace Unreadable",
+      "default": false
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "title": "HarnessProfilesReplace"
+   },
    "HarnessProfilesView": {
     "properties": {
      "profiles": {
@@ -30822,6 +30842,17 @@
       },
       "type": "array",
       "title": "Levels"
+     },
+     "backup": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Backup"
      }
     },
     "type": "object",
@@ -32671,22 +32702,6 @@
      "password"
     ],
     "title": "RegisterRequest"
-   },
-   "Registry": {
-    "properties": {
-     "profiles": {
-      "items": {
-       "$ref": "#/components/schemas/Profile"
-      },
-      "type": "array",
-      "maxItems": 50,
-      "title": "Profiles"
-     }
-    },
-    "additionalProperties": false,
-    "type": "object",
-    "title": "Registry",
-    "description": "Every profile, in the order they are tried."
    },
    "RerunCall": {
     "properties": {

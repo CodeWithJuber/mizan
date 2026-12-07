@@ -11,16 +11,22 @@ Profiles are kept in ``$MIZAN_DATA_DIR/harness_profiles.json``, not as runtime
 settings: those are one line of text each, while a profile is structured and its note
 alone may be 2 KB. A missing file is no profiles; an unreadable or invalid one is also
 no profiles, with a warning in the log, so a broken file never changes how a run
-behaves. Each profile is versioned by the SHA-256 of its canonical JSON (RFC 8785).
+behaves, and a save never replaces it unless asked (it is then kept as a dated backup).
+A save is atomic: written to a temporary file, synced, then renamed over the old one.
+Each profile is versioned by the SHA-256 of its canonical JSON (RFC 8785).
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
 import re
+import tempfile
+import threading
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -205,18 +211,44 @@ def load() -> Loaded:
     return loaded
 
 
-def save(profiles: list[Profile], actor: str) -> None:
-    """Replace every profile; a Sakk receipt names who and each profile's digest."""
+class Unreadable(Exception):
+    """The saved file could not be read: replacing it unasked would lose what an
+    administrator wrote there."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+# One save at a time in this process, from reading the old file to the rename.
+_lock = threading.Lock()
+
+
+def save(profiles: list[Profile], actor: str, *, replace_unreadable: bool = False) -> str | None:
+    """Replace every profile; a Sakk receipt names who and each profile's digest.
+
+    An unreadable file is never replaced unasked (``Unreadable``). With
+    ``replace_unreadable`` it is first kept as ``harness_profiles.json.bad-<UTC time>``,
+    and that name is returned (None when there was nothing to keep)."""
     registry = Registry(profiles=profiles)
+    body = [profile.model_dump(mode="json") for profile in registry.profiles]
     path = _path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".tmp")
-    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        body = [profile.model_dump(mode="json") for profile in registry.profiles]
-        json.dump({"version": 1, "profiles": body}, handle, indent=1, ensure_ascii=False)
-    os.replace(temporary, path)
-    _cache.update(key=None)
+    backup: Path | None = None
+    with _lock:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        error = load().error
+        if error is not None and not replace_unreadable:
+            raise Unreadable(error)
+        temporary = _write_temporary(path, {"version": 1, "profiles": body})
+        try:
+            if error is not None:
+                backup = _keep_unreadable(path)
+            os.replace(temporary, path)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+        _sync_folder(path.parent)
+        _cache.update(key=None)
     try:
         from security import sakk
 
@@ -227,11 +259,56 @@ def save(profiles: list[Profile], actor: str) -> None:
                 "keys": ["harness_profiles"],
                 "by": actor,
                 "profiles": {profile.name: digest(profile) for profile in registry.profiles},
+                **({"kept_unreadable": backup.name} if backup else {}),
             },
             "settings · harness profiles",
         )
     except Exception:  # noqa: BLE001 - the change is saved; the receipt is best effort
         logger.warning("Harness profiles change receipt not written")
+    return backup.name if backup else None
+
+
+def _write_temporary(path: Path, content: dict[str, Any]) -> Path:
+    """The new file beside the old one (so the rename stays on one file system),
+    private (``mkstemp`` makes it 0600) and on disk before it is renamed."""
+    handle = tempfile.NamedTemporaryFile(
+        "w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False
+    )
+    temporary = Path(handle.name)
+    try:
+        with handle:
+            json.dump(content, handle, indent=1, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+    return temporary
+
+
+def _keep_unreadable(path: Path) -> Path:
+    """Move the unreadable file aside under a dated name no earlier backup has."""
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    backup = path.with_name(f"{path.name}.bad-{stamp}")
+    count = 1
+    while backup.exists():
+        count += 1
+        backup = path.with_name(f"{path.name}.bad-{stamp}-{count}")
+    os.rename(path, backup)
+    return backup
+
+
+def _sync_folder(folder: Path) -> None:
+    """Make the rename itself durable, where the platform lets a folder be opened."""
+    try:
+        descriptor = os.open(folder, os.O_RDONLY)
+    except OSError:
+        return  # Windows: a folder cannot be opened this way
+    try:
+        with contextlib.suppress(OSError):
+            os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def match(model: str) -> Profile | None:

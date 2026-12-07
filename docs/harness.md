@@ -65,20 +65,28 @@ wins over the server's settings (System settings → Agents, `MIZAN_CHAT_EFFORT`
 With no profiles (no file, an empty list, or a file that cannot be read) every run
 behaves exactly as before.
 
-**Where they are kept.** In `$MIZAN_DATA_DIR/harness_profiles.json` (0600, written
-whole and atomically), not as [runtime settings](admin-settings.md): those are one line
-of text each, while a profile is structured and its note alone may be 2 KB. A file that
-cannot be read or does not validate is treated as no profiles, with a warning in the
-log and `readable: false` on the read route, so a broken file never changes how a run
-behaves. Each profile is versioned by the SHA-256 of its canonical JSON (RFC 8785,
-`security.sakk.canonical`); every save is a Sakk `setting` receipt naming who saved
-and each profile's digest.
+**Where they are kept.** In `$MIZAN_DATA_DIR/harness_profiles.json` (0600), not as
+[runtime settings](admin-settings.md): those are one line of text each, while a profile
+is structured and its note alone may be 2 KB. A file that cannot be read or does not
+validate is treated as no profiles, with a warning in the log and `readable: false` on
+the read route, so a broken file never changes how a run behaves, and a save never
+replaces it unless asked (below). A save is whole and atomic, one at a time: under a
+lock it reads the old file, writes a temporary file in the same folder, flushes and
+syncs it, renames it over the old one and syncs the folder where the platform allows,
+so two saves at once leave one complete file. Each profile is versioned by the SHA-256
+of its canonical JSON (RFC 8785, `security.sakk.canonical`); every save is a Sakk
+`setting` receipt naming who saved and each profile's digest (and the backup, when it
+replaced an unreadable file).
 
 **Routes** (administrators only): `GET /api/harness/profiles` lists them in order with
 their digests, with `readable` and `error` for the file, `settings` (the harness
 settings a profile may set) and `levels` (the effort levels); `PUT /api/harness/profiles`
 with `{"profiles": [...]}` replaces them all and answers the same view (422 names the
-field a profile gets wrong, and nothing is saved). For example:
+field a profile gets wrong, and nothing is saved). When the saved file cannot be read,
+`PUT` answers 409 with `detail` `{"code": "profiles_unreadable", "message": …}` and the
+file is not touched; only `"replace_unreadable": true` replaces it, after the file is
+renamed to `harness_profiles.json.bad-<UTC time>` (`-2`, `-3`, … when that name is
+taken), and the view's `backup` names it (null otherwise). For example:
 
 ```json
 {"profiles": [
@@ -107,9 +115,13 @@ the ones the server names in `settings` and `levels`, and each may be left at "S
 setting" (or unset). Saving sends the whole list, without digests, through `PUT`, so the
 server checks it as it would any other: a field it refuses is marked in the dialog with
 the server's own words, and the dialog stays open. **Remove** asks first. When the file
-cannot be read, the page shows why and offers no change, so a broken file is never
-overwritten from here; fix or remove `harness_profiles.json` in the data folder. The
-saved profiles are the choices of the AGI test's [harness A/B test](imtihan.md#harness-ab-test).
+cannot be read, the page shows why and no edit is offered, so a broken file is never
+overwritten by an edit: fix `harness_profiles.json` in the data folder and reload, or
+use **Replace the unreadable file (a backup is kept)**, which asks first, sends an
+empty list with `replace_unreadable`, and names the backup the server kept. A save
+refused because the file became unreadable meanwhile (409) saves nothing and shows the
+page's lock again. The saved profiles are the choices of the AGI test's
+[harness A/B test](imtihan.md#harness-ab-test).
 
 ## A withdrawn draft on screen
 
@@ -135,7 +147,8 @@ retract), `tests/test_chat_sse.py` and `tests/test_legacy_chat_delivery.py` (the
 retract on SSE, REST and WebSocket), `frontend/src/features/chat/liveReply.spec.ts`,
 `tests/test_tawbah_loop.py` (edit loop), `tests/test_reasoning_budget.py` (the
 sandwich and the per-call effort clamp) and `tests/test_harness_profiles.py` (profiles:
-matching, validation, storage, precedence, binding, records and routes), with the editor's in
+matching, validation, storage (an unreadable file kept, concurrent saves), precedence,
+binding, records and routes), with the editor's in
 `frontend/src/components/HarnessProfiles.spec.tsx` and `frontend/src/utils/harness.spec.ts`. Other suites run scripted models through fixed
 sequences, so `tests/conftest.py` turns `MIZAN_PRECOMPLETION` and
 `MIZAN_EFFORT_SANDWICH` off for them (the other six stay on); the tests above turn

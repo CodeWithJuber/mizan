@@ -23,6 +23,8 @@ export interface ProfilesView {
   /** The harness toggles a profile may name, and the levels effort and sandwich take. */
   settings: string[];
   levels: string[];
+  /** After a save that replaced an unreadable file: the name the server kept it under. */
+  backup?: string | null;
 }
 
 export interface Choice {
@@ -125,6 +127,24 @@ export function withProfile(list: HarnessProfile[], index: number | null, profil
 
 export function withoutProfile(list: HarnessProfile[], index: number): HarnessProfile[] {
   return list.filter((_, at) => at !== index).map(withoutDigest);
+}
+
+/** The body of PUT /harness/profiles. `replace_unreadable` goes only when the person chose
+ * to replace a file the server could not read; the server keeps that file as a backup. */
+export function profilesBody(list: HarnessProfile[], options: { replaceUnreadable?: boolean } = {}) {
+  const body: { profiles: HarnessProfile[]; replace_unreadable?: true } = { profiles: list.map(withoutDigest) };
+  if (options.replaceUnreadable) body.replace_unreadable = true;
+  return body;
+}
+
+/** The server's message when it refused to replace an unreadable file (409
+ * `profiles_unreadable`); null for any other error. */
+export function unreadableConflict(error: unknown): string | null {
+  if (!error || typeof error !== "object") return null;
+  const { status, detail } = error as { status?: unknown; detail?: unknown };
+  if (status !== 409 || !detail || typeof detail !== "object") return null;
+  const { code, message } = detail as { code?: unknown; message?: unknown };
+  return code === "profiles_unreadable" && typeof message === "string" ? message : null;
 }
 
 export interface FieldErrors {

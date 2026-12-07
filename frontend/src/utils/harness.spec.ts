@@ -10,8 +10,10 @@ import {
   passAtText,
   profileChoices,
   profileFrom,
+  profilesBody,
   rateText,
   shortDigest,
+  unreadableConflict,
   withProfile,
   withoutProfile,
   type HarnessProfile,
@@ -126,6 +128,29 @@ describe("profile editor", () => {
 
   it("reads no field errors from a message that is not a validation list", () => {
     expect(fieldErrors("The profiles could not be saved on this server", 0)).toEqual({ fields: {}, general: [] });
+  });
+});
+
+describe("profiles request", () => {
+  it("sends the list without digests and never asks to replace a file unless told", () => {
+    const { digest: _digest, ...plain } = fast;
+    const body = profilesBody([fast]);
+    expect(body).toEqual({ profiles: [plain] });
+    expect("replace_unreadable" in body).toBe(false);
+    expect(profilesBody([fast], { replaceUnreadable: false })).toEqual(body);
+  });
+
+  it("asks to replace an unreadable file when the person chose to", () => {
+    expect(profilesBody([], { replaceUnreadable: true })).toEqual({ profiles: [], replace_unreadable: true });
+  });
+
+  it("reads the server's refusal to replace an unreadable file, and nothing else", () => {
+    const detail = { code: "profiles_unreadable", message: "The saved profiles could not be read (JSONDecodeError)" };
+    expect(unreadableConflict({ status: 409, detail })).toBe(detail.message);
+    expect(unreadableConflict({ status: 409, detail: { code: "other", message: "x" } })).toBeNull();
+    expect(unreadableConflict({ status: 422, detail })).toBeNull();
+    expect(unreadableConflict(new Error("offline"))).toBeNull();
+    expect(unreadableConflict(null)).toBeNull();
   });
 });
 

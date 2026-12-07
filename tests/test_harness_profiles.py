@@ -11,7 +11,9 @@ import hashlib
 import json
 import logging
 import os
+import re
 import stat
+import threading
 import time
 from unittest.mock import MagicMock
 
@@ -198,6 +200,80 @@ def test_a_save_is_a_signed_receipt_naming_each_profiles_digest(data_dir, monkey
     assert (owner, kind) == ("system", "setting")
     assert body["keys"] == ["harness_profiles"] and body["by"] == "admin-1"
     assert body["profiles"] == {"fast": harness_profiles.digest(kept)}
+
+
+def _profile_files(folder):
+    return sorted(path.name for path in folder.iterdir() if "harness_profiles" in path.name)
+
+
+_BACKUP = re.compile(r"harness_profiles\.json\.bad-\d{8}T\d{6}Z(-\d+)?")
+
+
+def test_a_save_never_replaces_an_unreadable_file_unasked(data_dir):
+    path = data_dir / "harness_profiles.json"
+    path.write_text("{not json")
+    with pytest.raises(harness_profiles.Unreadable):
+        harness_profiles.save([profile(effort="low")], "admin")
+    assert path.read_text() == "{not json"
+    assert _profile_files(data_dir) == ["harness_profiles.json"]
+
+
+def test_replacing_an_unreadable_file_keeps_it_as_a_dated_backup(data_dir, monkeypatch):
+    from security import sakk
+
+    recorded = []
+    monkeypatch.setattr(sakk, "record", lambda *args, **kwargs: recorded.append(args))
+    path = data_dir / "harness_profiles.json"
+    path.write_text("{not json")
+    backup = harness_profiles.save([profile(effort="low")], "admin", replace_unreadable=True)
+    assert backup is not None and _BACKUP.fullmatch(backup)
+    assert (data_dir / backup).read_text() == "{not json"
+    assert recorded[0][2]["kept_unreadable"] == backup  # the receipt names the backup
+    loaded = harness_profiles.load()
+    assert loaded.error is None and [p.name for p in loaded.profiles] == ["fast"]
+    path.write_text("{still not json")  # a second bad file in the same second
+    second = harness_profiles.save([profile()], "admin", replace_unreadable=True)
+    assert second is not None and second != backup and _BACKUP.fullmatch(second)
+    assert (data_dir / backup).read_text() == "{not json"  # the first backup is kept
+    assert (data_dir / second).read_text() == "{still not json"
+
+
+def test_asking_to_replace_a_readable_file_only_saves(data_dir):
+    harness_profiles.save([profile()], "admin")
+    assert harness_profiles.save([profile(effort="low")], "admin", replace_unreadable=True) is None
+    assert _profile_files(data_dir) == ["harness_profiles.json"]
+    assert [p.effort for p in harness_profiles.load().profiles] == ["low"]
+
+
+def test_concurrent_saves_leave_one_complete_valid_file(data_dir, monkeypatch):
+    real_replace = os.replace
+
+    def slow_replace(source, target):
+        time.sleep(0.02)  # widen the window between writing a save and renaming it
+        real_replace(source, target)
+
+    monkeypatch.setattr(harness_profiles.os, "replace", slow_replace)
+    lists = [[profile(name=f"p{index}", effort="low")] for index in range(6)]
+    barrier = threading.Barrier(len(lists))
+    failures: list[BaseException] = []
+
+    def save(profiles):
+        barrier.wait()
+        try:
+            harness_profiles.save(profiles, "admin")
+        except BaseException as exc:  # noqa: BLE001 - every failure is the finding
+            failures.append(exc)
+
+    threads = [threading.Thread(target=save, args=(each,)) for each in lists]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert failures == []
+    loaded = harness_profiles.load()
+    assert loaded.error is None
+    assert [[p.name for p in loaded.profiles]] in [[[f"p{index}"]] for index in range(6)]
+    assert _profile_files(data_dir) == ["harness_profiles.json"]  # no temporary file left
 
 
 # ── Precedence: the agent's own > the model's profile > global ─────────────
@@ -450,6 +526,36 @@ async def test_a_bad_profile_is_refused_and_nothing_is_saved(client, data_dir):
         refused = await http.put("/api/harness/profiles", json={"profiles": [bad]}, headers=admin)
         assert refused.status_code == 422, bad
     assert not (data_dir / "harness_profiles.json").exists()
+
+
+async def test_a_put_over_an_unreadable_file_is_a_typed_conflict_and_changes_nothing(
+    client, data_dir
+):
+    http, admin, _user = client
+    path = data_dir / "harness_profiles.json"
+    path.write_text("{not json")
+    body = {"profiles": [{"name": "fast", "match": "vendor-model-*"}]}
+    refused = await http.put("/api/harness/profiles", json=body, headers=admin)
+    assert refused.status_code == 409
+    detail = refused.json()["detail"]
+    assert detail["code"] == "profiles_unreadable" and "replace_unreadable" in detail["message"]
+    assert path.read_text() == "{not json"
+    assert _profile_files(data_dir) == ["harness_profiles.json"]
+
+
+async def test_a_put_that_asks_replaces_the_unreadable_file_and_names_the_backup(client, data_dir):
+    http, admin, _user = client
+    path = data_dir / "harness_profiles.json"
+    path.write_text("{not json")
+    body = {"profiles": [{"name": "fast", "match": "vendor-model-*"}], "replace_unreadable": True}
+    saved = await http.put("/api/harness/profiles", json=body, headers=admin)
+    assert saved.status_code == 200
+    view = saved.json()
+    assert view["readable"] and [p["name"] for p in view["profiles"]] == ["fast"]
+    assert _BACKUP.fullmatch(view["backup"])
+    assert (data_dir / view["backup"]).read_text() == "{not json"
+    again = await http.put("/api/harness/profiles", json=body, headers=admin)
+    assert again.status_code == 200 and again.json()["backup"] is None  # it read fine
 
 
 async def test_only_administrators_see_or_change_profiles(client):

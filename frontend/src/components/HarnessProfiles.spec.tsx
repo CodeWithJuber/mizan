@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 vi.mock("./ui/confirm", () => ({ confirmDialog: vi.fn(async () => true) }));
 
 import { ApiError } from "../hooks/useApi";
+import { confirmDialog } from "./ui/confirm";
 import type { ApiClient } from "../types";
 import type { ProfilesView } from "../utils/harness";
 import HarnessProfiles from "./HarnessProfiles";
@@ -113,11 +114,50 @@ describe("HarnessProfiles", () => {
     expect(calls[0]).toEqual({ profiles: [{ name: "slow", match: "vendor-*" }] });
   });
 
-  it("does not let an unreadable file be overwritten from here and says how to fix it", async () => {
+  it("does not let an unreadable file be overwritten by an edit and says how to fix it", async () => {
     const { api } = client(view([], { readable: false, error: "invalid JSON" }));
     render(<HarnessProfiles api={api} />);
     expect((await screen.findByRole("alert")).textContent).toContain("invalid JSON");
     expect((screen.getByRole("button", { name: "Add a profile" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("replaces an unreadable file only after asking, and names the backup it kept", async () => {
+    const backup = "harness_profiles.json.bad-20261207T101500Z";
+    const { api, calls } = client(view([], { readable: false, error: "invalid JSON" }), async () =>
+      view([], { backup }) as unknown as Record<string, unknown>,
+    );
+    render(<HarnessProfiles api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Replace the unreadable file (a backup is kept)" }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(vi.mocked(confirmDialog)).toHaveBeenCalled();
+    expect(calls[0]).toEqual({ profiles: [], replace_unreadable: true });
+    expect((await screen.findByRole("status")).textContent).toContain(backup);
+    expect((screen.getByRole("button", { name: "Add a profile" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("changes nothing when the person does not confirm the replacement", async () => {
+    vi.mocked(confirmDialog).mockResolvedValueOnce(false);
+    const { api, calls } = client(view([], { readable: false, error: "invalid JSON" }));
+    render(<HarnessProfiles api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Replace the unreadable file (a backup is kept)" }));
+    await waitFor(() => expect(vi.mocked(confirmDialog)).toHaveBeenCalled());
+    expect(calls).toHaveLength(0);
+  });
+
+  it("shows the lock again when the file became unreadable before a save", async () => {
+    const refusal = async () => {
+      throw new ApiError(409, "The request is not valid", {
+        code: "profiles_unreadable",
+        message: "The saved profiles could not be read (JSONDecodeError); none are used. Nothing was saved",
+      });
+    };
+    const { api } = client(view([saved]), refusal);
+    render(<HarnessProfiles api={api} />);
+    vi.mocked(api.get).mockResolvedValueOnce(
+      view([], { readable: false, error: "JSONDecodeError" }) as unknown as Record<string, unknown>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Remove fast" }));
+    expect(await screen.findByRole("button", { name: "Replace the unreadable file (a backup is kept)" })).toBeTruthy();
   });
 
   it("names the problem when the profiles cannot be loaded and offers to try again", async () => {
