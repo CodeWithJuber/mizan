@@ -107,7 +107,9 @@ Programs still see it, so `git` works in a run; the runner's 500-entry and
 limit and projects a 10 MiB/500-entry limit (see `agentic-coding.md` for raising
 them). Each user may keep `MIZAN_WORKSPACE_MAX_PROJECTS` projects (default 10,
 at most 200; System settings, applied on the next create). The private Scratch
-project that plain-chat code runs in and the AGI test's projects do not count.
+project that plain-chat code runs in and the AGI test's projects do not count; the
+fresh copies a background job makes do
+([automation.md](automation.md#on-a-coding-project)).
 
 The `coding_workspace` built-in skill exposes actual `workspace_*` tools to the
 agent registry. Authenticated chat binds its selected `workspace_id`; tools

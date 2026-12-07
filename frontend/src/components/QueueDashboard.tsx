@@ -9,6 +9,8 @@ import { confirmDialog } from "./ui/confirm";
 interface QueueDashboardProps {
   api: ApiClient;
   onCancel?: (taskId: string) => void;
+  /** Changes when a task was just added, to show it without waiting for the next poll. */
+  refreshKey?: number;
 }
 
 const STATUS_COLORS: Record<string, string> = {
@@ -35,7 +37,7 @@ function formatTime(timestamp: number): string {
   return date.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 }
 
-export function QueueDashboard({ api, onCancel }: QueueDashboardProps) {
+export function QueueDashboard({ api, onCancel, refreshKey }: QueueDashboardProps) {
   const [status, setStatus] = useState<QueueStatus | null>(null);
   const [loading, setLoading] = useState(true);
 
@@ -58,7 +60,7 @@ export function QueueDashboard({ api, onCancel }: QueueDashboardProps) {
     fetchStatus();
     const interval = setInterval(fetchStatus, 5000);
     return () => clearInterval(interval);
-  }, [fetchStatus]);
+  }, [fetchStatus, refreshKey]);
 
   const handleCancel = async (taskId: string) => {
     const ok = await confirmDialog({
@@ -188,7 +190,7 @@ export function QueueDashboard({ api, onCancel }: QueueDashboardProps) {
       ) : (
         <div className="text-center py-4 bg-muted/40 rounded-lg border border-dashed border-border">
           <p className="text-sm text-gray-400">No tasks in queue</p>
-          <p className="text-xs text-gray-400 mt-1">Tasks are queued via chat or API</p>
+          <p className="text-xs text-gray-400 mt-1">Add one above, or queue it through the API</p>
         </div>
       )}
     </div>

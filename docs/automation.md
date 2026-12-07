@@ -19,7 +19,7 @@ The list routes show a person only their own jobs and webhooks, and an administr
 
 ## On a coding project
 
-A scheduled job (and a [queued task](task-queue.md#a-task-on-a-coding-project)) may name one of its owner's coding projects (`workspace_id`) and ask for a fresh copy of it at each run (`fresh_copy`). The code is `backend/workspace/jobs.py`.
+A scheduled job (and a [queued task](task-queue.md#a-task-on-a-coding-project)) may name one of its owner's coding projects (`workspace_id`) and ask for a fresh copy of it at each run (`fresh_copy`): on the Schedules form, pick a project and switch on "Run on a fresh copy". The code is `backend/workspace/jobs.py`.
 
 - **Owner checked twice.** When the job is saved, the project must be the owner's: every project lives under its owner's own root, so another person's id, even for an administrator, answers 404, and a malformed one 422. At each run it is checked again; a project deleted since (or no longer the owner's) fails that run with "The job's project is no longer available (deleted, or not yours): not run", before anything is touched. The job stays and runs again at its next time.
 - **Bound as a chat turn.** The run binds the project for the workspace tools (the model cannot switch it), marks it busy, applies the project's cap per run, and writes a checkpoint "Before a background job (schedule)" first, so the run's changes can be undone from the project's checkpoints.
