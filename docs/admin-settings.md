@@ -34,7 +34,9 @@ groups (`backend/runtime_settings.py`) are:
   Spark, `META_API_KEY`), Google (Gemini, `GEMINI_API_KEY`), the hybrid base model,
   Hugging Face, ARC
 - Chat limits, including the tool schema window (`MIZAN_TOOL_CATALOG_LIMIT` 16,
-  `MIZAN_TOOL_CATALOG_BYTES` 32768)
+  `MIZAN_TOOL_CATALOG_BYTES` 32768) and the sub-agents one run may have working at once
+  (`MIZAN_SUBAGENTS_MAX`, 1–8, default 3: `subtask` and `delegate_task` together, and Deep
+  research's angles; read when a run starts, [agentic-coding.md](agentic-coding.md#sub-agents-and-hooks))
 - Learning & memory
 - NLP & hybrid
 - Connectors & coding: public URL, local MCP servers, private connector hosts,

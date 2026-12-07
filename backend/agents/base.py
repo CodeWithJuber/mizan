@@ -34,7 +34,7 @@ from typing import Any, cast
 
 import httpx
 
-from agents import agent_settings, harness, siyaq, tool_args
+from agents import agent_settings, harness, siyaq, subagents, tool_args
 from agents.events import emit as emit_event
 from agents.events import summarize as summarize_event
 from agents.execution_contract import completion_metadata, prepare_tool_call, tool_result_failed
@@ -463,16 +463,26 @@ _arguments_proposed: ContextVar[bool] = ContextVar("mizan_arguments_proposed", d
 # own step cap.
 _SUBTASK_DEPTH: ContextVar[int] = ContextVar("mizan_subtask_depth", default=0)
 _SUBTASK_STEPS: ContextVar[int] = ContextVar("mizan_subtask_steps", default=0)
+# A delegated agent's run (the delegate_task tool): it neither delegates again nor starts
+# sub-agents, as its own run would take them from a fresh pool of its own.
+_DELEGATE_DEPTH: ContextVar[int] = ContextVar("mizan_delegate_depth", default=0)
 # The one call the subtask tool is about to make: (the run's base agent, the child's
 # task). That agent is already on the run stack, so execute() would read its own
 # sub-agent as a delegation cycle; it lets exactly this entry through, once.
 _SUBTASK_ENTRY: ContextVar[tuple[int, str] | None] = ContextVar("mizan_subtask_entry", default=None)
 SUBTASK_STEPS = 25
-SUBTASK_PARALLEL = 3
 SUBTASK_PREFIX = (
     "You are a sub-agent. Do only the task below with the tools you have. Your final "
     "message is your report to the agent that started you: what you found or did, "
-    "with file paths and evidence, in a few short paragraphs.\n\nTask: "
+    "with file paths and evidence, in a few short paragraphs. "
+    + subagents.REPORT_FORMAT
+    + "\n\nTask: "
+)
+DELEGATE_PREFIX = (
+    "Another agent handed you the task below. Your final message is your report to "
+    "it: what you found or did, with file paths and evidence. "
+    + subagents.REPORT_FORMAT
+    + "\n\nTask: "
 )
 _AMANAH_REASON = (
     "Content read earlier in this run tried to instruct the AI. MIZAN asks before any "
@@ -956,8 +966,10 @@ class BaseAgent:
                     "Start a sub-agent with a fresh context for one self-contained part of the "
                     "work; only its final report comes back, so its reading does not fill this "
                     "conversation. profile 'explore' (default) may only read; 'worker' may also "
-                    "change things under this chat's permission mode. Up to 3 run at once; a "
-                    "sub-agent cannot start sub-agents."
+                    "change things under this chat's permission mode. Up to "
+                    "MIZAN_SUBAGENTS_MAX (default 3) run at once, counted with delegate_task; "
+                    "a sub-agent cannot start sub-agents. Returns summary, findings, the "
+                    "files its own tool calls touched, and its report."
                 ),
                 "input_schema": {
                     "type": "object",
@@ -974,7 +986,13 @@ class BaseAgent:
             },
             {
                 "name": "delegate_task",
-                "description": "Delegate a sub-task to another agent in the federation. Use when a task requires expertise you don't have (e.g., delegate coding to Katib, browsing to Mubashir).",
+                "description": (
+                    "Delegate a sub-task to another agent in the federation. Use when a task "
+                    "requires expertise you don't have (e.g., delegate coding to Katib, "
+                    "browsing to Mubashir). Counted with subtask against MIZAN_SUBAGENTS_MAX "
+                    "(default 3) at once; a delegated agent cannot delegate again. Returns "
+                    "summary, findings, the files its own tool calls touched, and its result."
+                ),
                 "input_schema": {
                     "type": "object",
                     "properties": {
@@ -3415,6 +3433,8 @@ class BaseAgent:
 
             # A research angle's sub-agent: the links it really opened (FR-014).
             research.note_opened(tool_name, params, result)
+            # A sub-agent's files: what its own calls read or changed, never its words.
+            subagents.note(tool_name, params, result)
             if not _evaluation_only.get() and not _language_only.get():
                 from security import sakk
                 from tadbir import athar, tabayyun
@@ -4504,8 +4524,8 @@ Match the requested depth and self-correct errors."""
         """The agent a pause names: every person's copy of an agent is that agent."""
         return str(getattr(self, "_template_id", None) or self.id)
 
-    # The subtask tool's slots for sub-agents running at once, per run (set on the
-    # run's own copy of the agent).
+    # The slots for sub-agents running at once (subtask and delegate_task share them),
+    # per run (set on the run's own copy of the agent).
     _subtask_slots: asyncio.Semaphore | None = None
     # The Waqf pause that stopped this run (security/waqf.py), reset per run.
     _paused: dict | None = None
@@ -4645,8 +4665,9 @@ Match the requested depth and self-correct errors."""
         self._run_budget = None
         self._file_reads = {}
         self._announced = {"dirs": set(), "skills": set()}
-        # Sub-agents of this run only: never shared with another run or chat.
-        self._subtask_slots = asyncio.Semaphore(SUBTASK_PARALLEL)
+        # Sub-agents of this run only (subtask and delegate_task together), sized by
+        # MIZAN_SUBAGENTS_MAX as it is now: never shared with another run or chat.
+        self._subtask_slots = subagents.pool()
         from api import iqtisad
         from tadbir import amanah
 
@@ -6667,9 +6688,10 @@ Match the requested depth and self-correct errors."""
         """A sub-agent (Harness Engineering, orchestration): a fresh MIZAN run with no
         history, its own step cap, this run's budget (Iqtisad counts it with this run)
         and cancellation; only its final report comes back. ``explore`` runs in plan
-        mode (reads only); ``worker`` keeps this chat's mode and rules. Depth 1, at most
-        SUBTASK_PARALLEL at once."""
-        if _SUBTASK_DEPTH.get() >= 1:
+        mode (reads only); ``worker`` keeps this chat's mode and rules. Depth 1; a slot
+        from the run's one pool shared with delegate_task (MIZAN_SUBAGENTS_MAX). Returns
+        the report's summary and findings, and the files its own tool calls touched."""
+        if _SUBTASK_DEPTH.get() >= 1 or _DELEGATE_DEPTH.get() >= 1:
             return {"error": "A sub-agent cannot start sub-agents; do this part yourself"}
         if profile not in ("explore", "worker"):
             return {"error": "profile is 'explore' or 'worker'"}
@@ -6690,15 +6712,12 @@ Match the requested depth and self-correct errors."""
             child_approvals = approvals
         base = getattr(self, "_run_base", self)
         # Per parent run (this run's own copy of the agent), never across chats.
-        slots = self._subtask_slots
-        if slots is None:
-            slots = self._subtask_slots = asyncio.Semaphore(SUBTASK_PARALLEL)
-        async with slots:
+        async with subagents.slots(self):
             depth, steps = _SUBTASK_DEPTH.set(1), _SUBTASK_STEPS.set(SUBTASK_STEPS)
             task = SUBTASK_PREFIX + prompt.strip()
             entry = _SUBTASK_ENTRY.set((id(base), task))
             try:
-                with bind_approvals(child_approvals):
+                with bind_approvals(child_approvals), subagents.collecting() as files:
                     result = await base.execute(task, {"history": []})
             except Exception as exc:  # noqa: BLE001 - a failed sub-agent is a result
                 logger.warning("[SUBTASK] %s sub-agent failed: %s", profile, exc)
@@ -6728,14 +6747,24 @@ Match the requested depth and self-correct errors."""
         return {
             "status": "done" if result.get("success", True) else "error",
             "profile": profile,
-            "report": report[:8000],
+            **subagents.outcome(report, files),
+            "report": report[: subagents.REPORT_CAP],
             **({"stopped": result["run_budget"]} if result.get("run_budget") else {}),
             # Why it stopped (a spending limit stops the rest of a research run).
             **({"error_code": result["error_code"]} if result.get("error_code") else {}),
         }
 
     async def _tool_delegate_task(self, task: str, preferred_role: str = "general") -> dict:
-        """Delegate a task to another agent via the federation."""
+        """Delegate a task to another agent via the federation: a slot from the run's one
+        pool shared with subtask (MIZAN_SUBAGENTS_MAX); the delegated agent's run starts
+        no sub-agent of its own. Returns the report's summary and findings, and the files
+        its own tool calls touched."""
+        if _DELEGATE_DEPTH.get() >= 1:
+            return {"error": "A delegated agent cannot delegate again; do this part yourself"}
+        if _SUBTASK_DEPTH.get() >= 1:
+            return {"error": "A sub-agent cannot start sub-agents; do this part yourself"}
+        if not isinstance(task, str) or not task.strip():
+            return {"error": "Give the task to delegate in task"}
         if not self._agent_registry:
             return {"error": "No agent registry available for delegation"}
 
@@ -6775,15 +6804,24 @@ Match the requested depth and self-correct errors."""
             task[:80],
         )
 
-        try:
-            result = await target_agent.execute(task, {"history": []})
-            return {
-                "delegated_to": target_agent.name,
-                "success": result.get("success", False),
-                "result": str(result.get("result", result.get("error", "")))[:2000],
-            }
-        except Exception as e:
-            return {"error": f"Delegation to {target_agent.name} failed: {e}"}
+        async with subagents.slots(self):
+            depth = _DELEGATE_DEPTH.set(1)
+            try:
+                with subagents.collecting() as files:
+                    result = await target_agent.execute(
+                        DELEGATE_PREFIX + task.strip(), {"history": []}
+                    )
+            except Exception as e:
+                return {"error": f"Delegation to {target_agent.name} failed: {e}"}
+            finally:
+                _DELEGATE_DEPTH.reset(depth)
+        text = str(result.get("result", result.get("error", "")))
+        return {
+            "delegated_to": target_agent.name,
+            "success": result.get("success", False),
+            **subagents.outcome(text, files),
+            "result": text[: subagents.REPORT_CAP],
+        }
 
     async def _tool_query_knowledge(self, entity: str) -> dict:
         """Query the knowledge graph for facts about an entity."""
