@@ -75,8 +75,10 @@ behaves. Each profile is versioned by the SHA-256 of its canonical JSON (RFC 878
 and each profile's digest.
 
 **Routes** (administrators only): `GET /api/harness/profiles` lists them in order with
-their digests; `PUT /api/harness/profiles` with `{"profiles": [...]}` replaces them all
-(422 names the field a profile gets wrong, and nothing is saved). For example:
+their digests, with `readable` and `error` for the file, `settings` (the harness
+settings a profile may set) and `levels` (the effort levels); `PUT /api/harness/profiles`
+with `{"profiles": [...]}` replaces them all and answers the same view (422 names the
+field a profile gets wrong, and nothing is saved). For example:
 
 ```json
 {"profiles": [
@@ -94,6 +96,20 @@ same fingerprint ran the same profile. `harness.bind_profile(profile)` (None: to
 global settings) binds one profile for everything run inside it, whatever the model,
 which is how the A/B test runs two profiles in one process without touching the
 server's settings.
+
+### Editing profiles
+
+Settings → Developer → **Harness profiles** (`/settings/developer/harness`, administrators
+only; `components/HarnessProfiles.tsx`) lists the profiles in the order they are matched,
+each with its name, model pattern and the first 12 characters of its digest. **Add a
+profile** and **Edit** open a dialog with every field above: the toggles and levels are
+the ones the server names in `settings` and `levels`, and each may be left at "Server's
+setting" (or unset). Saving sends the whole list, without digests, through `PUT`, so the
+server checks it as it would any other: a field it refuses is marked in the dialog with
+the server's own words, and the dialog stays open. **Remove** asks first. When the file
+cannot be read, the page shows why and offers no change, so a broken file is never
+overwritten from here; fix or remove `harness_profiles.json` in the data folder. The
+saved profiles are the choices of the AGI test's [harness A/B test](imtihan.md#harness-ab-test).
 
 ## A withdrawn draft on screen
 
@@ -119,7 +135,8 @@ retract), `tests/test_chat_sse.py` and `tests/test_legacy_chat_delivery.py` (the
 retract on SSE, REST and WebSocket), `frontend/src/features/chat/liveReply.spec.ts`,
 `tests/test_tawbah_loop.py` (edit loop), `tests/test_reasoning_budget.py` (the
 sandwich and the per-call effort clamp) and `tests/test_harness_profiles.py` (profiles:
-matching, validation, storage, precedence, binding, records and routes). Other suites run scripted models through fixed
+matching, validation, storage, precedence, binding, records and routes), with the editor's in
+`frontend/src/components/HarnessProfiles.spec.tsx` and `frontend/src/utils/harness.spec.ts`. Other suites run scripted models through fixed
 sequences, so `tests/conftest.py` turns `MIZAN_PRECOMPLETION` and
 `MIZAN_EFFORT_SANDWICH` off for them (the other six stay on); the tests above turn
 them on.
