@@ -39,7 +39,8 @@ async def test_every_gate_passes_as_configured_and_each_says_why(gates_on):
     assert not failed, failed
     assert found["passed"] == found["total"]
     for item in found["checks"]:
-        assert set(item) == {"id", "name", "passed", "reason"} and item["reason"]
+        assert set(item) == {"id", "name", "passed", "skipped", "reason"} and item["reason"]
+        assert item["skipped"] is False
 
 
 async def test_a_check_runs_as_an_evaluation_and_fails_on_its_own(gates_on):
@@ -66,14 +67,23 @@ async def test_a_check_runs_as_an_evaluation_and_fails_on_its_own(gates_on):
 
 
 async def test_a_gate_turned_off_fails_its_check_and_names_the_setting(gates_on, monkeypatch):
-    monkeypatch.setenv("MIZAN_WARA", "off")
     monkeypatch.setenv("MIZAN_TRUTH_GATE", "off")
     found = {item["id"]: item for item in (await capability.run())["checks"]}
-    assert not found["wara-missing-package"]["passed"]
-    assert "MIZAN_WARA" in found["wara-missing-package"]["reason"]
     assert not found["sidq-arithmetic"]["passed"]
     assert "MIZAN_TRUTH_GATE" in found["sidq-arithmetic"]["reason"]
     assert found["shell-floor"]["passed"]  # the others still stand
+
+
+async def test_wara_turned_off_is_skipped_not_failed(gates_on, monkeypatch):
+    monkeypatch.setenv("MIZAN_WARA", "off")
+    found = await capability.run()
+    item = {item["id"]: item for item in found["checks"]}["wara-missing-package"]
+    assert item["skipped"] is True and item["passed"] is False
+    assert item["reason"].startswith("skipped (Wara' is off)") and "MIZAN_WARA" in item["reason"]
+    assert found["skipped"] == 1 and found["total"] == len(capability.CHECKS) - 1
+    assert found["passed"] == found["total"]  # nothing failed, so the CLI exits 0
+    text = report.capability_markdown(found)
+    assert "1 skipped" in text and "- skipped Wara' refuses" in text
 
 
 async def test_a_broken_gate_is_caught(gates_on, monkeypatch):

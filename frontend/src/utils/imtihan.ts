@@ -60,13 +60,17 @@ export interface CapabilityCheck {
   id: string;
   name: string;
   passed: boolean;
+  /** Not run as configured (Wara' turned off): neither passed nor failed. */
+  skipped?: boolean;
   reason: string;
 }
 
 export interface CapabilityResult {
   checks: CapabilityCheck[];
   passed: number;
+  /** The checks that ran; a skipped one is not counted. */
   total: number;
+  skipped?: number;
 }
 
 export interface Percentile {

@@ -345,15 +345,17 @@ def markdown(report: dict, title: str = "MIZAN Imtihan") -> str:
 
 
 def capability_markdown(found: dict) -> str:
-    """The capability block (``imtihan.capability``): each gate's check, pass or fail,
-    with its reason; MIZAN only and off the index."""
+    """The capability block (``imtihan.capability``): each gate's check, pass, fail
+    or skipped, with its reason; MIZAN only and off the index."""
+    skipped = found.get("skipped") or 0
     lines = [
         f"## Capability checks (MIZAN only, off the index): "
-        f"{found.get('passed', 0)}/{found.get('total', 0)} passed",
+        f"{found.get('passed', 0)}/{found.get('total', 0)} passed"
+        + (f", {skipped} skipped" if skipped else ""),
         "",
     ]
     for item in found.get("checks") or []:
-        mark = "pass" if item.get("passed") else "FAIL"
+        mark = "skipped" if item.get("skipped") else "pass" if item.get("passed") else "FAIL"
         lines.append(f"- {mark} {item.get('name')}: {item.get('reason')}")
     return "\n".join(lines)
 

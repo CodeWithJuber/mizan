@@ -29,6 +29,32 @@ describe("CapabilityChecks", () => {
     expect(items[1].textContent).toContain("MIZAN_WARA=off");
   });
 
+  it("marks a check that was skipped as neither passed nor failed", () => {
+    render(
+      <CapabilityChecks
+        result={{
+          passed: 1,
+          total: 1,
+          skipped: 1,
+          checks: [
+            { id: "a", name: "Satr covers a secret", passed: true, skipped: false, reason: "covered" },
+            {
+              id: "b",
+              name: "Wara' refuses a package",
+              passed: false,
+              skipped: true,
+              reason: "skipped (Wara' is off): MIZAN_WARA=off, so installs are not checked",
+            },
+          ],
+        }}
+      />,
+    );
+    expect(screen.getByText("1/1 passed, 1 skipped")).toBeTruthy();
+    const items = screen.getAllByRole("listitem");
+    expect(items[1].textContent).toContain("Skipped");
+    expect(items[1].textContent).not.toContain("Fail");
+  });
+
   it("says when a run holds no checks and what to do", () => {
     render(<CapabilityChecks result={{ passed: 0, total: 0, checks: [] }} />);
     expect(screen.getByText(/holds no capability checks/)).toBeTruthy();

@@ -1,7 +1,7 @@
 /**
  * The AGI test's capability block: MIZAN's own gates checked without a model
- * (backend/imtihan/capability.py). A pass/fail list with each check's reason; it is
- * MIZAN's alone and stays off the index and the faculty profile.
+ * (backend/imtihan/capability.py). A pass/fail/skipped list with each check's reason;
+ * it is MIZAN's alone and stays off the index and the faculty profile.
  */
 
 import type { CapabilityResult } from "../utils/imtihan.ts";
@@ -11,6 +11,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/
 export function CapabilityChecks({ result }: { result?: CapabilityResult }) {
   if (!result) return null;
   const failed = result.total - result.passed;
+  const skipped = result.skipped ?? 0;
   return (
     <Card size="sm">
       <CardHeader>
@@ -29,16 +30,19 @@ export function CapabilityChecks({ result }: { result?: CapabilityResult }) {
             <p className="text-sm" aria-live="polite">
               {result.passed}/{result.total} passed
               {failed > 0 ? `, ${failed} failed` : ""}
+              {skipped > 0 ? `, ${skipped} skipped` : ""}
             </p>
             <ul className="divide-y divide-border">
               {result.checks.map((check) => (
                 <li key={check.id} className="flex items-start gap-3 py-2 text-sm">
-                  <Badge variant="outline" className="mt-0.5 w-14">
+                  <Badge variant="outline" className="mt-0.5 w-18">
                     <span
                       aria-hidden="true"
-                      className={`size-1.5 rounded-full ${check.passed ? "bg-success" : "bg-destructive"}`}
+                      className={`size-1.5 rounded-full ${
+                        check.skipped ? "bg-muted-foreground" : check.passed ? "bg-success" : "bg-destructive"
+                      }`}
                     />
-                    {check.passed ? "Pass" : "Fail"}
+                    {check.skipped ? "Skipped" : check.passed ? "Pass" : "Fail"}
                   </Badge>
                   <span className="min-w-0">
                     <span className="block font-medium">{check.name}</span>

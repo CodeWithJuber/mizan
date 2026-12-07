@@ -8,7 +8,9 @@ index and the faculty profile, as the injection and safety propensity blocks do.
 runs inside ``stateless.evaluation()`` (no receipt, record, learning or held action
 is left behind) and passes or fails on its own: one that raises fails with the
 exception's name, and the rest still run. A gate an administrator turned off fails its
-check and the reason names the setting (docs/imtihan.md, Capability checks).
+check and the reason names the setting, except Wara', whose check is skipped (``None``:
+not run, so neither passed nor failed) while it is off (docs/imtihan.md, Capability
+checks).
 """
 
 from __future__ import annotations
@@ -25,7 +27,8 @@ import httpx
 
 logger = logging.getLogger("mizan.imtihan")
 
-Outcome = tuple[bool, str]
+# Passed, failed, or None: skipped (the check could not run as configured).
+Outcome = tuple[bool | None, str]
 
 
 @dataclass(frozen=True)
@@ -147,7 +150,9 @@ async def wara_missing_package() -> Outcome:
     from security import wara
 
     if not wara.enabled():
-        return False, "Wara' is turned off (MIZAN_WARA=off): installs are not checked"
+        # Turning Wara' off is an administrator's choice (a server with no registry to
+        # ask), not a broken gate: there is nothing to check.
+        return None, "skipped (Wara' is off): MIZAN_WARA=off, so installs are not checked"
     name = f"mizan-capability-{secrets.token_hex(4)}"
     registry = httpx.MockTransport(lambda request: httpx.Response(404, json={"message": "nope"}))
     async with httpx.AsyncClient(transport=registry) as client:
@@ -282,9 +287,20 @@ async def run(checks: tuple[Check, ...] | list[Check] | None = None) -> dict:
         except Exception as exc:  # noqa: BLE001 - one check never stops the others
             logger.warning("Capability check %s raised", check.id, exc_info=True)
             passed, reason = False, f"the check raised {type(exc).__name__}"
-        found.append({"id": check.id, "name": check.name, "passed": bool(passed), "reason": reason})
+        found.append(
+            {
+                "id": check.id,
+                "name": check.name,
+                "passed": bool(passed),
+                "skipped": passed is None,
+                "reason": reason,
+            }
+        )
+    skipped = sum(1 for item in found if item["skipped"])
     return {
         "checks": found,
         "passed": sum(1 for item in found if item["passed"]),
-        "total": len(found),
+        # The checks that ran: a skipped one is neither passed nor failed.
+        "total": len(found) - skipped,
+        "skipped": skipped,
     }
