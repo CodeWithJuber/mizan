@@ -18,6 +18,7 @@ import {
 import type { ApiClient } from "../types";
 import { CapabilityChecks } from "./CapabilityChecks";
 import { CompareView, type Run } from "./DebugCompare";
+import HarnessAB from "./HarnessAB";
 import HumanPanel from "./HumanPanel";
 import { Legend2, ReportSummary, VIZ_STYLE } from "./ReportSummary";
 import { confirmDialog } from "./ui/confirm";
@@ -444,6 +445,8 @@ export default function ImtihanPanel({ api }: { api: ApiClient }) {
           {selected.error ? `: ${selected.error}` : ""}.
         </div>
       )}
+
+      <HarnessAB api={api} blocks={chosen} />
     </div>
   );
 }
