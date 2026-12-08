@@ -65,7 +65,10 @@ only, last changed first, with `total`.
   document is shown as text, never passed through) renders it. Then nh3 `clean()` with
   an explicit allowlist of tags and attributes is a second wall: no `script`, `style`,
   `iframe`, `svg`, `object` or any event attribute, and links only to `http`, `https`
-  and `mailto`. The page is served with `Content-Security-Policy: default-src 'none';
+  and `mailto`. A link or image address that names a host with no scheme (`//host`,
+  or `\\host`, which browsers read the same way) loses its address and keeps its words:
+  on a served page it would take the page's scheme, but a saved file opened from disk
+  reads it as `file://host`. The page is served with `Content-Security-Policy: default-src 'none';
   img-src https: http:` and `X-Content-Type-Options: nosniff`. Each block carries
   `dir="auto"`, so Arabic paragraphs read right to left in the exported page too.
 

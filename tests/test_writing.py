@@ -239,6 +239,29 @@ def test_the_sanitizer_holds_even_when_html_reaches_it():
     assert '<a href="https://ok.example/" rel="noopener noreferrer">ok</a>' in cleaned
 
 
+def test_a_host_relative_address_is_not_kept_in_the_export():
+    # "//host" has no scheme, so a scheme allowlist lets it through; a saved page
+    # opened from disk would read it as file://host.
+    markdown = (
+        "[a](<//evil.example/a>) [b]( //evil.example/b) [c](///evil.example/c)\n\n"
+        "![i](//evil.example/i.png)\n\n"
+        "[ok](https://ok.example/) [rel](/notes/plan) [top](#top) [mail](mailto:a@example.org)\n"
+    )
+    page = export.html("Links", markdown)
+    raw = export.clean(
+        '<a href="/\\evil.example/d">d</a><a href="\\\\evil.example/e">e</a>'
+        '<a href="  //evil.example/f">f</a><img src="\\/evil.example/j.png" alt="j">'
+    )
+    for markup in (page, raw):
+        assert "evil.example" not in markup
+    links = [attrs.get("href") for tag, attrs in tags(page) if tag == "a"]
+    assert links == [None, None, None, "https://ok.example/", "/notes/plan", "#top",
+                     "mailto:a@example.org"]  # fmt: skip
+    assert [attrs.get("src") for tag, attrs in tags(page) if tag == "img"] == [None]
+    assert ">a</a>" in page and 'alt="i"' in page  # the words stay, only the address goes
+    assert [attrs.get("href") for tag, attrs in tags(raw) if tag == "a"] == [None, None, None]
+
+
 def test_the_title_and_file_name_are_inert():
     page = export.html('<script>alert("t")</script> & co', "body")
     assert "<title>&lt;script&gt;alert(&quot;t&quot;)&lt;/script&gt; &amp; co</title>" in page

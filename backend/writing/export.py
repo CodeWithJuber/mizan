@@ -3,8 +3,9 @@
 HTML is made in two walls. markdown-it-py renders CommonMark with raw HTML off, so a
 ``<script>`` in a document is shown as text, and it refuses ``javascript:``, ``data:``
 (other than images), ``vbscript:`` and ``file:`` links. nh3 then keeps only the tags
-and attributes listed here, links and images only to http, https or mailto addresses,
-and no event attribute, style or script whatever reached it.
+and attributes listed here, links and images only to http, https or mailto addresses
+(never a host given with no scheme, "//host"), and no event attribute, style or script
+whatever reached it.
 """
 
 from __future__ import annotations
@@ -38,6 +39,19 @@ _DIRECTION = {tag: {"dir": "auto"} for tag in ("p", "li", "blockquote", "h1", "h
 
 _markdown = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
 
+# "//host" names a host with no scheme, so the scheme allowlist lets it through: on a
+# served page it is the page's own scheme, but a saved file opened from disk reads it
+# as file://host. Browsers read a backslash there as a slash ("\\host", "/\host").
+_HOST_RELATIVE = re.compile(r"^[\s\x00-\x1f]*[/\\]{2}")
+
+
+def _address(tag: str, attribute: str, value: str) -> str | None:
+    """An address attribute's value, or None (the attribute is dropped) for a host
+    given with no scheme; the element and its words stay."""
+    if attribute in ("href", "src") and _HOST_RELATIVE.match(value):
+        return None
+    return value
+
 
 def clean(markup: str) -> str:
     """HTML with only the allowed tags, attributes and link schemes."""
@@ -46,6 +60,7 @@ def clean(markup: str) -> str:
         tags=TAGS,
         clean_content_tags=DROPPED,
         attributes=ATTRIBUTES,
+        attribute_filter=_address,
         url_schemes=SCHEMES,
         filter_style_properties={"text-align"},
         set_tag_attribute_values=_DIRECTION,
