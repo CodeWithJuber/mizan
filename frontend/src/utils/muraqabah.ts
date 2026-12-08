@@ -6,7 +6,8 @@ export const PRAYERS = ["fajr", "dhuhr", "asr", "maghrib", "isha"] as const;
 export interface Watcher {
   id: string;
   title: string;
-  trigger: Record<string, unknown> & { kind: TriggerKind };
+  /** "once": a one-time reminder (the Inbox's Remind me); it is not made from this form. */
+  trigger: Record<string, unknown> & { kind: TriggerKind | "once" };
   task: string;
   priority: "judge" | "always";
   enabled: boolean;
