@@ -23,31 +23,77 @@ password keeps the code.
 administrator makes one-time codes with `POST /api/admin/invites`: 128 bits, kept as SHA-256,
 7 days, single use) or `closed` (403 with a sentence). `GET /api/auth/signup` (public) tells
 the sign-in page the mode, whether the server can send mail, and the minimum length.
-Sign-ups are limited per client address (5 a minute) with `Retry-After`.
+Sign-ups are limited per client address (5 a minute) with `Retry-After`, and in `open` mode to
+3 accounts a UTC day per client address (`SIGNUPS_PER_DAY`): the fourth is 429 with a sentence
+and `Retry-After` until UTC midnight. Each account may spend the built-in daily limit, so this
+bounds what one place gains by making accounts; `MIZAN_BUDGET_ALL_DAILY_USD` bounds everyone
+together ([iqtisad.md](iqtisad.md)). An invite is an administrator's choice and is not counted.
+
+The client address is what uvicorn reads from `X-Forwarded-For` (`--proxy-headers
+--forwarded-allow-ips "*"`), and the bundled nginx appends to that header rather than
+replacing it, so a client that sends its own `X-Forwarded-For` chooses the address these
+limits count. Where nginx is the first hop, `proxy_set_header X-Forwarded-For $remote_addr`
+(or `real_ip` behind a known load balancer, and `--forwarded-allow-ips` set to the proxy's
+address) makes the address the real one; until then the server-wide spending ceiling is the
+bound that holds.
+
+An address given at sign-up must look like one (`name@host.tld`, no spaces or line breaks;
+422 otherwise, before any account exists). The account and its codes are made first: when
+the confirmation mail cannot be sent, sign-up still answers 200 with the codes,
+`email_pending: false` and `email_problem`, a sentence saying the mail was not sent.
 
 ## Recovery codes and email
 
-Sign-up returns eight one-time recovery codes once; only their SHA-256 is kept.
+Sign-up returns eight one-time recovery codes once; only an HMAC-SHA256 of each is kept,
+under a 32-byte server key sealed with the connectors key (`server_keys` in `accounts.db`):
+a copy of `accounts.db` alone cannot be searched for codes. A sealed key that no longer opens
+stops recovery with an error rather than being replaced. Codes made before this kept a plain
+SHA-256; no server ran that version, so nothing is migrated.
 `POST /api/auth/recovery-codes` (with the password) makes a new set and the old set stops.
 `POST /api/auth/recover` takes the name, a code and a new password; the answer is the same
-for an unknown name. If the server has mail settings (`MIZAN_EMAIL_*`, Bab's mailbox), a
-person may add an address (sealed with the connectors key plus a SHA-256 for lookup) that
-counts after they open the confirmation link; `POST /api/auth/forgot` then mails a one-time
-reset link (128 bits, SHA-256, 30 minutes) and answers alike for every address. Without mail
-settings these routes answer 404 and the page offers recovery codes only. Recovery, reset and
-forgot are rate-limited like failed sign-ins. Every event is audit-logged without the secret.
+for an unknown name. Wrong codes are counted per client address only (5 a minute), never per
+name, so wrong codes sent from elsewhere cannot lock a name's owner out; the address limit
+already bounds every (address, name) pair. A failed recovery is audit-logged with the first 16
+hex of a SHA-256 of the typed name, never the name.
+
+If the server has mail settings (`MIZAN_EMAIL_*`, Bab's mailbox) **and** its public address
+(`MIZAN_PUBLIC_URL`, http(s)), a person may add an address (sealed with the connectors key plus
+a SHA-256 for lookup) that counts after they open the confirmation link; `POST /api/auth/forgot`
+then mails a one-time reset link (128 bits, SHA-256, 30 minutes) and answers alike for every
+address. Links in mail are always absolute (`<MIZAN_PUBLIC_URL>/login?…`). Without mail
+settings or a public address these routes answer 404 and the page offers recovery codes only.
+
+Each link names the address it was made for (a SHA-256) and works only while the account still
+holds that address: a confirm link while it is the account's address, a reset link while it is
+also confirmed. Adding another address or removing it ends every earlier confirm and reset link
+of the person. One address is confirmed for one account only (a unique index): confirming an
+address another account already confirmed answers 409 with a sentence, and the link is spent.
+
+Account mail is limited to 3 an hour per person and 3 an hour per target address: past it,
+adding an address answers 429 with `Retry-After`, a reset request sends nothing and answers as
+always, and sign-up skips the mail and says so in `email_problem`. Recovery, reset and forgot
+are rate-limited like failed sign-ins. Every event is audit-logged without the secret.
 
 ## Change password
 
 `POST /api/auth/password`: the current and the new password; every other session of the
-person ends, the answer carries a fresh token for this one.
+person ends, and so does every API key (`api_keys_ended` counts them); the answer carries a
+fresh token for this one. Recovery with a code and a reset link end every session and every
+API key too. `POST /api/auth/logout` with `everywhere` refuses every API key made before it
+(a key records when it was made); keys made afterwards work.
 
 ## Delete my account
 
 `DELETE /api/auth/account` with `{"password": ...}`: the person's password again (a wrong one
 is 403 and counts against the sign-in failure limit; an API key cannot delete an account),
 then everything of theirs, then the account. Refused with 409 and a plain sentence while one
-of their chats or queued tasks is running, and for the last administrator. Data goes first and
+of their chats or queued tasks is running, and for the last administrator. One deletion runs
+at a time on the server (one lock around the checks, the erasure and the account's removal),
+so two administrators deleting each other at once leave one; an account already deleted while
+the request waited answers 409. From the moment its erasure starts, the person's own token,
+API keys and open WebSocket are refused (401, "This account is being deleted."; a socket is
+closed with 4401 at its next message), so nothing new is written into a store after its step
+erased it. A request already past its sign-in check when the erasure starts is not stopped. Data goes first and
 the account last: when a step fails the others still run, the account stays so the person
 can sign in and try again, and the answer is 503 naming the steps that failed (never content).
 Every step is safe to repeat, so asking again finishes the job. Afterwards every token and API
@@ -68,35 +114,45 @@ checks the other's is untouched.
    receipt.
 3. **chat records**: choices (`chat_preferences`: learning, training, the rest), run request
    receipts, chat rows.
-4. **artifacts**: the person's artifacts and their versions.
-5. **agents**: their personal agents (live and saved) and their default-agent choice.
-6. **projects**: each project as the Code page deletes one (its sandbox session stopped
+4. **chat plans**: the person's whole `session_state/<sha256(owner)>/` folder, also plan files
+   of chats with no chat row (the step above reaches only chats with one).
+5. **audit log**: the security events kept in the chat database (`audit_log`) whose user or
+   details name the person.
+6. **artifacts**: the person's artifacts and their versions.
+7. **agents**: their personal agents (live and saved) and their default-agent choice.
+8. **projects**: each project as the Code page deletes one (its sandbox session stopped
    first), then the person's whole workspace folder.
-7. **connectors**: each connector signed out where the server allows (best effort), its
+9. **connectors**: each connector signed out where the server allows (best effort), its
    connection closed, then the sealed configuration file.
-8. **channels and devices**: Bab links, link codes, Slack threads and web-push devices.
-9. **jobs and webhooks**: scheduled jobs and webhook triggers, from the scheduler and its table.
-10. **queue**: queued and finished tasks they made, with payload and result.
-11. **held actions**: held actions and "Always" grants.
-12. **escalations**: cases they opened.
-13. **spending**: spend rows, limits and their time zone.
-14. **compare votes**: their blind-compare votes.
-15. **media**: their images.
-16. **github token**: the saved GitHub token.
-17. **learning notes**: Sijill's live learning notes.
-18. **pauses**: Waqf pauses that name them.
-19. **private folder**: `private/<sha256(owner)>/`, which holds their own memory database (notes,
+10. **channels and devices**: Bab links, link codes, Slack threads and web-push devices.
+11. **voice allowance**: the per-day `stt:<owner>:<date>` counters of speech turned into text.
+12. **jobs and webhooks**: scheduled jobs and webhook triggers, from the scheduler and its table.
+13. **queue**: queued and finished tasks they made, with payload and result.
+14. **held actions**: held actions and "Always" grants.
+15. **escalations**: cases they opened.
+16. **spending**: spend rows, limits and their time zone (the server's day total, which holds
+    no owner, is kept: erasing an account never lowers it).
+17. **compare votes**: their blind-compare votes.
+18. **owned model reviews**: requests and answers the server's own model kept for review
+    (`MIZAN_OWNED_DB`): the review routes are for administrators, but a chat through an
+    agent on the `mizan-owned` provider writes them under the person's id.
+19. **media**: their images.
+20. **github token**: the saved GitHub token.
+21. **learning notes**: Sijill's live learning notes.
+22. **pauses**: Waqf pauses that name them.
+23. **private folder**: `private/<sha256(owner)>/`, which holds their own memory database (notes,
     task records, wisdom, knowledge graph, learned state), Daftar, Azm, Katib run records,
     the Tadrib and learning stores, episodes, Writing, Inbox (mail accounts), Calendar and
     to-dos, documents, the learner and debug runs.
-20. **recovery codes and email**: recovery codes, the sealed address, confirmation and reset links.
-21. **erase receipts**: their Mahw receipts (the step before only wrote them for chats).
-22. **receipt chain**: see below.
+24. **recovery codes and email**: recovery codes, the sealed address, confirmation and reset links.
+25. **erase receipts**: their Mahw receipts (the step before only wrote them for chats).
+26. **receipt chain**: see below.
 
 Then the account record, its API keys and its tokens.
 
-Not erased, and why: the security audit log (events such as sign-ins, kept as a record of
-the server's use, holding ids and no content); an administrator's own notes and knowledge in
+Not erased, and why: the in-process security event list (`wali.audit`, ids and no content,
+gone at the next restart; failed sign-ins there still name the typed username); an
+administrator's own notes and knowledge in
 the shared store that administrators use (rows there carry no owner, so they cannot be told
 apart); the mail MIZAN already sent (reset links, notices) and copies pushed to Telegram or
 another service; what a connector's remote service holds; spans a telemetry endpoint received.

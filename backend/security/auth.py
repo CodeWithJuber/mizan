@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -134,6 +134,10 @@ class UserRecord:
     created_at: str
     api_keys: list[str]
     enabled: bool = True
+    # When each API key was made (epoch seconds): a key made before the account's
+    # "every token until now" moment is refused like a token (a key without a time
+    # predates this record and counts as made at 0).
+    api_key_times: dict[str, float] = field(default_factory=dict)
 
 
 class MizanAuth:
@@ -162,6 +166,9 @@ class MizanAuth:
         self._revoked_before: dict[str, float] = {}
         self._revocations_file = self.data_dir / REVOCATIONS_FILENAME
         self._api_keys: dict[str, str] = {}  # api_key -> user_id
+        # Accounts whose deletion has passed its checks: every credential of theirs is
+        # refused from that moment, so nothing new is written after its store was erased.
+        self._deleting: set[str] = set()
 
         # Load persisted users before the default-admin check so a
         # restarted server keeps its accounts.
@@ -213,6 +220,11 @@ class MizanAuth:
                     created_at=str(item.get("created_at") or ""),
                     api_keys=list(item.get("api_keys") or []),
                     enabled=bool(item.get("enabled", True)),
+                    api_key_times={
+                        str(key): float(moment)
+                        for key, moment in dict(item.get("api_key_times") or {}).items()
+                        if isinstance(moment, int | float)
+                    },
                 )
             except (KeyError, TypeError, ValueError) as exc:
                 logger.warning("Skipping malformed user record: %s", exc)
@@ -326,6 +338,48 @@ class MizanAuth:
         self.revoke_all(user_id)
         return True
 
+    def end_api_keys(self, user_id: str) -> int:
+        """End every API key of the account (after a recovery, a reset or a password
+        change); how many ended."""
+        with self._lock:
+            user = self._users.get(user_id)
+            keys = set(user.api_keys if user else []) | {
+                key for key, owner in self._api_keys.items() if owner == user_id
+            }
+            for key in keys:
+                self._api_keys.pop(key, None)
+            if user is not None:
+                user.api_keys, user.api_key_times = [], {}
+                self._save_users()
+        return len(keys)
+
+    # -- an account being deleted
+    def begin_deletion(self, user_id: str) -> None:
+        self._deleting.add(user_id)
+
+    def end_deletion(self, user_id: str) -> None:
+        self._deleting.discard(user_id)
+
+    def being_deleted(self, user_id: str) -> bool:
+        return user_id in self._deleting
+
+    def credential_owner(
+        self, authorization: str | None = None, api_key: str | None = None
+    ) -> str | None:
+        """Whose credential this is when it is genuine, without the other checks (to
+        say why it was refused)."""
+        if authorization and authorization.startswith("Bearer "):
+            try:
+                payload = jwt.decode(
+                    authorization[7:], self.secret_key, algorithms=[self.algorithm]
+                )
+            except jwt.InvalidTokenError:
+                return None
+            return str(payload.get("user_id") or "") or None
+        if api_key:
+            return self._api_keys.get(api_key)
+        return None
+
     def find_by_username(self, username: str) -> UserRecord | None:
         for user in self._users.values():
             if user.username == username and user.enabled:
@@ -369,6 +423,8 @@ class MizanAuth:
                 str(payload.get("user_id")), 0.0
             ):
                 return None
+            if str(payload.get("user_id")) in self._deleting:
+                return None
 
             return TokenPayload(
                 user_id=payload["user_id"],
@@ -404,6 +460,7 @@ class MizanAuth:
             key = f"mzn_{uuid.uuid4().hex}"
             self._api_keys[key] = user_id
             self._users[user_id].api_keys.append(key)
+            self._users[user_id].api_key_times[key] = time.time()
             self._save_users()
             return key
 
@@ -414,7 +471,10 @@ class MizanAuth:
             return None
 
         user = self._users[user_id]
-        if not user.enabled:
+        if not user.enabled or user_id in self._deleting:
+            return None
+        # Like a token: a key made before the account ended every session is refused.
+        if user.api_key_times.get(key, 0.0) < self._revoked_before.get(user_id, 0.0):
             return None
 
         return TokenPayload(

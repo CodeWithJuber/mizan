@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import logging
+import os
 import shutil
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -119,6 +121,26 @@ async def _chat_records(t: Targets) -> int:
         ),
         t.user_id,
     )
+
+
+async def _audit(t: Targets) -> int:
+    """Security events kept in the chat database that name the person (sign-ins,
+    tool checks); the in-process event list lives only until the server restarts."""
+    return int(
+        mahw._run(
+            t.memory.db_path,
+            "DELETE FROM audit_log WHERE user_id = ? OR instr(details, ?) > 0",
+            (t.user_id, json.dumps(t.user_id)),
+        )
+    )
+
+
+async def _session_state(t: Targets) -> int:
+    """Every chat's plan file of the person, also of chats with no chat_sessions row
+    (the chats step reaches only those with one)."""
+    from agents import session_state
+
+    return await asyncio.to_thread(_folder, session_state._path(t.user_id, "x").parent)
 
 
 async def _artifacts(t: Targets) -> int:
@@ -232,6 +254,28 @@ async def _votes(t: Targets) -> int:
     return int(await asyncio.to_thread(votes.erase, t.user_id))
 
 
+async def _voice_counter(t: Targets) -> int:
+    """Seconds of speech turned into text per day (Sama's allowance)."""
+    from gateway.store import store
+
+    prefix = f"stt:{t.user_id}:"
+    return int(
+        mahw._run(
+            store().path,
+            "DELETE FROM state WHERE substr(key, 1, ?) = ?",
+            (len(prefix), prefix),
+        )
+    )
+
+
+async def _owned_reviews(t: Targets) -> int:
+    """Requests and answers the server's own model kept for review: a chat through an
+    agent on the mizan-owned provider writes them under the person's id, although the
+    review routes themselves are for administrators."""
+    path = os.getenv("MIZAN_OWNED_DB", "data/mizan_owned.sqlite3")
+    return _tables(path, (("proposals", "owner"), ("events", "owner")), t.user_id)
+
+
 async def _media(t: Targets) -> int:
     from perception import basar
 
@@ -278,7 +322,7 @@ async def _erase_receipts(t: Targets) -> int:
 async def _receipt_chain(t: Targets) -> int:
     """The chain holds digests and no content, and signed checkpoints cover it, so it
     stays under a tombstone: one last receipt, then the digest key is deleted and
-    nothing can link the digests to content again (D-0085)."""
+    nothing can link the digests to content again (D-0084)."""
     from security import sakk
 
     sakk.record(t.user_id, "account_erased", {"by": "owner"}, "account erased")
@@ -291,17 +335,21 @@ STEPS: list[Step] = [
     ("watchers", _watchers),
     ("chats", _chats),
     ("chat records", _chat_records),
+    ("chat plans", _session_state),
+    ("audit log", _audit),
     ("artifacts", _artifacts),
     ("agents", _agents),
     ("projects", _projects),
     ("connectors", _connectors),
     ("channels and devices", _channels),
+    ("voice allowance", _voice_counter),
     ("jobs and webhooks", _jobs),
     ("queue", _queue),
     ("held actions", _held),
     ("escalations", _escalations),
     ("spending", _spending),
     ("compare votes", _votes),
+    ("owned model reviews", _owned_reviews),
     ("media", _media),
     ("github token", _github),
     ("learning notes", _learning_notes),

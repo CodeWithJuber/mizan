@@ -318,6 +318,13 @@ SETTINGS: tuple[Setting, ...] = (
             "float",
             "Hard limit on what each user's model calls may cost per calendar month, checked "
             "the same way as the daily limit. Empty: no limit.", "", minimum=0),
+    Setting("MIZAN_BUDGET_ALL_DAILY_USD", "Model", "Daily limit for everyone together (USD)",
+            "float",
+            "Hard limit on what all people who are not administrators may spend together in "
+            "one UTC day, on top of each person's own limit: a sign-up of many accounts "
+            "cannot spend more than this. Calls in flight count. 0: nobody but administrators "
+            "may use a paid model. Empty: no limit for everyone together. Reset: $20.",
+            "20", minimum=0),
     Setting("MIZAN_BUDGET_UNPRICED", "Model", "Models with no known price", "choice",
             "While a spending limit applies, a model MIZAN has no price for cannot be kept "
             "inside it. refuse blocks such calls; allow lets them run and charges what the "

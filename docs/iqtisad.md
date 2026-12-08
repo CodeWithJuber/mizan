@@ -2,7 +2,9 @@
 
 Every paid model call is checked against its user's remaining budget **before it is sent**. Its answer length is capped to what the money left can pay for. A limit is therefore a hard stop that no single call can cross, not a warning after the fact. Spending is held to a measure (al-Furqan 25:67).
 
-The code is in `backend/api/iqtisad.py`. It is called from the paid providers in `backend/providers.py`: Anthropic, OpenAI and OpenRouter, for both normal and streamed calls. Every caller (chat, Lisan, debug mode, the AGI test, summaries, deep research) goes through those providers. Local models (Ollama, Ruh, the owned model) cost nothing and are not metered.
+The code is in `backend/api/iqtisad.py`. It is called from the paid providers in `backend/providers.py`: Anthropic, OpenAI and OpenRouter, for both normal and streamed calls, and the Qwen3 serverless endpoint (RunPod), priced as `qwen3/<model>`. Every caller (chat, Lisan, debug mode, the AGI test, summaries, deep research) goes through those providers. Local models (Ollama, Ruh, the owned model) cost nothing and are not metered.
+
+Qwen3 has no list price: until an administrator adds one to `MIZAN_PRICE_OVERRIDES` (for example `qwen3/qwen3-0.6b-quran:0.2/0.2`), a person under a limit is refused it like any unpriced model. A 4xx from the endpoint, or Qwen3 switched off or not configured, charges nothing; a failure after the request may have run (timeouts, retries used up, an unreadable answer) is charged at its bound. Only the endpoint's token counts are charged, never a cost it reports for itself. The `/api/v1/qwen3/*` routes call the endpoint directly and are not admitted yet.
 
 ## How a call is admitted
 
@@ -10,7 +12,7 @@ The code is in `backend/api/iqtisad.py`. It is called from the paid providers in
 |---|---|
 | Input | **Hard bound:** a byte-level tokenizer makes at most one token per UTF-8 byte of the request, so the byte count is an upper bound.<br>**Learned estimate:** once a model has been seen at least three times, MIZAN uses its learned tokens-per-byte ratio (exponentially weighted mean + 2σ), which is cheaper.<br>**Near the limit:** whenever the money left is within twice the learned estimate, MIZAN goes back to the hard bound.<br>**Images:** each counts at the provider's documented ceiling.<br>**Anthropic prompt-cache writes:** counted at 1.25× input. |
 | Output | `max_tokens` is capped at what the money left buys. Providers enforce `max_tokens`, so this bound holds. If even this model's learned 10th-percentile answer no longer fits, the call is refused instead of being cut short. |
-| Calls running at the same time | Each admitted call reserves its worst case until it is settled, so two calls in parallel cannot spend the same money. |
+| Calls running at the same time | Each admitted call reserves its worst case until it is settled, so two calls in parallel cannot spend the same money. The same reservations count against the server-wide day below. |
 | A model with no known price | Refused while a limit applies (`MIZAN_BUDGET_UNPRICED=refuse`, the default). With `allow` it runs and is charged what the provider reports. |
 | OpenRouter fallback models | The request is priced at the most expensive model OpenRouter may serve it with. |
 
@@ -34,8 +36,8 @@ calls; a run started inside it adds to the same count), which an agent's own
 
 A paid action that is not a model call, such as a WhatsApp template message
 ([Bab](bab.md)), goes through `charge_fee`: it is sent only when the owner's
-daily and monthly limits (with what is in flight) leave room for its price,
-and it is recorded in the same ledger (`source: fee`).
+daily and monthly limits and the server-wide day (with what is in flight) leave
+room for its price, and it is recorded in the same ledger (`source: fee`).
 
 ## Prices
 
@@ -51,12 +53,14 @@ and it is recorded in the same ledger (`source: fee`).
 |---|---|
 | `MIZAN_BUDGET_DAILY_USD` | Limit per user per local day. Empty means no limit. |
 | `MIZAN_BUDGET_MONTHLY_USD` | Limit per user per calendar month. Empty means no limit. |
+| `MIZAN_BUDGET_ALL_DAILY_USD` | What everyone who is not an administrator may spend **together** in one UTC day. Unset or reset: $20. `0`: nobody but administrators may use a paid model. Empty (or `off` in `.env`): no limit for everyone together. |
 | `MIZAN_BUDGET_UNPRICED` | `refuse` (default) or `allow` for models with no known price. |
 
 Who each limit applies to:
 
 - **Server default:** the two server limits apply to every user who is not an administrator.
-- **Per-user limit (administrator):** an administrator can set limits for any user, including another administrator, with `PUT /api/iqtisad/limits/{user_id}`. These replace the server default for that user. Empty values return the user to the default.
+- **Per-user limit (administrator):** an administrator can set limits for any user, including another administrator, with `PUT /api/iqtisad/limits/{user_id}`. These replace the server default for that user, period by period: a period the administrator leaves empty keeps the server default for it (and for a person who is not an administrator, the built-in day), so setting only a monthly limit never lifts the daily one. Empty values for both return the user to the default.
+- **Everyone together:** `MIZAN_BUDGET_ALL_DAILY_USD` bounds the sum over every person who is not an administrator, on top of each one's own limit. Each person's limit bounds one account; this ceiling bounds what many accounts made from one place can spend (sign-ups are limited too, see [accounts.md](accounts.md)). Every call of such a person counts toward the day's total, whether or not a ceiling is set, so a ceiling set at noon sees the morning; calls in flight are reserved against it like a person's own. Erasing an account removes its spend rows but never lowers the day's total.
 - **Own limit (every user):** every user can set their own limits with `PUT /api/iqtisad/limits`. These only make the budget smaller: the lowest limit that applies wins.
 
 The day is the user's local day. Its timezone is the place the user set for prayer times (Muraqabah), else the timezone remembered from the first chat that sent one, else UTC. A chat that later sends another timezone never moves the spending day, since that would renew the daily limit early.
@@ -70,17 +74,19 @@ The day is the user's local day. Its timezone is the place the user set for pray
   - the user's own limits.
   - Administrators also see every user's spend this month and can set their limits.
 - **When the budget is used up:** the chat ends with "Your daily model budget of $X is used up … It renews at …" (error code `budget_exhausted`).
+- **When everyone's day is used up:** "Today's model spending for everyone on this server is used up … It renews at midnight UTC, or an administrator can raise it." Same code `budget_exhausted`; the `budget` object names which limit with `scope`: `person` or `server`.
 - **Work that needs no model:** MIZAN's own tools still answer. Quran and hadith quotes, calculations and dates need no model.
 - **Tadbir recipes:** a recipe that needed the language model says why it stopped.
 
 ## Storage
 
-`$MIZAN_DATA_DIR/iqtisad.db` has four tables:
+`$MIZAN_DATA_DIR/iqtisad.db` has five tables:
 
 - `spend`: one row per call, with the owner, local day and month, model, tokens, cost, whether the cost came from the provider, the table or a bound, the chat request it was made for (`request_id`) and the Lisan task that made it (`task`, empty when the model answered in words), so spend can be split by request and by kind of work ([teacher-calls.md](teacher-calls.md));
 - `limits`
 - `zones`
-- `calibration`: the learned ratios.
+- `calibration`: the learned ratios;
+- `totals`: what everyone who is not an administrator spent on each UTC day (no owner, so erasing an account leaves it).
 
 If the data directory cannot be written and a limit applies, no paid call runs (fail closed). With no limit, calls run and are not recorded.
 

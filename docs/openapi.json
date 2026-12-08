@@ -143,7 +143,7 @@
   "/api/auth/password": {
    "post": {
     "summary": "Change Password",
-    "description": "Change your password; every other session of yours ends, this one continues.",
+    "description": "Change your password; every other session of yours and every API key end, this\nsession continues.",
     "operationId": "change_password_api_auth_password_post",
     "parameters": [
      {
@@ -37668,6 +37668,7 @@
      "email": {
       "type": "string",
       "maxLength": 254,
+      "pattern": "^(|[^@\\s]+@[^@\\s]+\\.[^@\\s]+)$",
       "title": "Email",
       "description": "Optional, only where the server can send mail.",
       "default": ""

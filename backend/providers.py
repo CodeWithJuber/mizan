@@ -1443,26 +1443,46 @@ class Qwen3ServerlessProvider(BaseLLMProvider):
         self.config = config or Qwen3Config.from_env()
 
     def create(self, model, max_tokens, system, messages, tools=None, temperature=None):
-        from api.qwen3_client import Qwen3Unavailable, get_client
+        from api.qwen3_client import Qwen3RequestError, Qwen3Unavailable, get_client
 
         if tools:
             logger.debug("qwen3 provider: ignoring %d tool definitions (unsupported)", len(tools))
         client = get_client(self.config)
+        chosen = model or self.config.model
+        # A paid endpoint like the others: admitted against the person's limits and
+        # priced as "qwen3/<model>" (MIZAN_PRICE_OVERRIDES), unpriced until an admin sets it.
+        ticket = _admit(f"qwen3/{chosen}", max_tokens, (system, messages))
         try:
             result = client.generate_sync(
                 messages,
                 system=system,
-                model=model or self.config.model,
-                max_tokens=max_tokens,
+                model=chosen,
+                max_tokens=ticket.max_tokens,
                 temperature=temperature if temperature is not None else 0.7,
             )
+        except Qwen3RequestError:
+            ticket.release()  # the endpoint refused it (4xx): it did not run
+            raise
         except Qwen3Unavailable as exc:
+            if exc.code in ("qwen3_disabled", "qwen3_not_configured"):
+                ticket.release()  # never sent
+            else:
+                ticket.settle(None)  # may have run upstream: charged at its bound
             raise RuntimeError(f"qwen3 unavailable: [{exc.code}] {exc.detail}") from exc
+        except BaseException:
+            ticket.settle(None)
+            raise
+        usage = dict(result.usage)
+        for native, normalized in (("prompt_tokens", "input"), ("completion_tokens", "output")):
+            if native in usage:
+                usage[normalized] = usage[native]
+        # Only the token counts are charged: the endpoint is not trusted to price itself.
+        ticket.settle({key: usage[key] for key in ("input", "output") if key in usage})
         return LLMResponse(
             content=[ContentBlock(type="text", text=result.text)],
             stop_reason="end_turn",
             model=result.model,
-            usage=result.usage,
+            usage=usage,
         )
 
 

@@ -89,7 +89,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | POST | `/api/auth/login` | public | Authenticate and get JWT token |
 | POST | `/api/auth/logout` | user | End this token now (it stays revoked across restarts); with ``everywhere``, every token the account was given before now. |
 | GET | `/api/auth/me` | user | Who this credential belongs to, its roles, when the token expires, and the server's default permission mode for chats. |
-| POST | `/api/auth/password` | user | Change your password; every other session of yours ends, this one continues. |
+| POST | `/api/auth/password` | user | Change your password; every other session of yours and every API key end, this session continues. |
 | POST | `/api/auth/recover` | public | Choose a new password with one of the eight recovery codes; each works once. The answer is the same whether the name exists or not. |
 | POST | `/api/auth/recovery-codes` | user | Make a new set of eight codes; the old set stops working. Shown once. |
 | POST | `/api/auth/register` | public | Register a new user aged 16 or older (docs/consent.md): chats with an Islamic assistant reveal religious belief, a special category of personal data, and a younger child needs a parent's consent. Eight one-time recovery codes come back once (docs/accounts.md). |

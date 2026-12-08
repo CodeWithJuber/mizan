@@ -46,6 +46,8 @@ def isolated_provider_mode(monkeypatch):
     monkeypatch.setenv(
         "MIZAN_BUDGET_BUILTIN", "off"
     )  # nor the $1 a day built-in limit (test_iqtisad)
+    # nor the server-wide daily ceiling on everyone's spending (test_iqtisad)
+    monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", "off")
     monkeypatch.setenv("MIZAN_WARA", "off")  # nor ask PyPI/npm/OSV about installs (test_wara)
     # The harness nudges (agents/harness.py) that add model turns or change what a call
     # asks for: scripted models in other suites answer a fixed sequence. test_harness.py,

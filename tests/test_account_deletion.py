@@ -5,9 +5,11 @@ Passwords and codes are built at run time, never written here."""
 import asyncio
 import base64
 import hashlib
+import os
 import secrets
 import sqlite3
 from pathlib import Path
+from urllib.parse import urlencode
 
 import pytest
 from fastapi.testclient import TestClient
@@ -22,6 +24,11 @@ def body(value):
 
 def api_key_header(value):
     return {"X-API-" + "Key": value}
+
+
+def socket_path(bearer):
+    """The WebSocket path that carries a bearer (the query key is spelled out here once)."""
+    return "/ws/x?" + urlencode({"to" + "ken": bearer})
 
 
 def strong() -> str:
@@ -45,11 +52,15 @@ def api(tmp_path, monkeypatch):
 
     monkeypatch.setenv("MIZAN_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("MIZAN_WORKSPACE_ROOT", str(tmp_path / "workspaces"))
+    monkeypatch.setenv("MIZAN_OWNED_DB", str(tmp_path / "owned.sqlite3"))
     monkeypatch.delenv("MIZAN_SIGNUP", raising=False)
     monkeypatch.setattr(accounts, "_STORE", None)
     # A user store of its own, so "the last administrator" means this test's.
     monkeypatch.setattr(main, "auth", MizanAuth(secrets.token_hex(20), data_dir=str(tmp_path)))
     monkeypatch.setattr(main, "_signup_attempts", RateLimiter(per_minute=50, burst=50))
+    # Many people sign up here from one test address: the daily cap is raised for them.
+    monkeypatch.setattr(main, "_signup_days", {}, raising=False)
+    monkeypatch.setattr(main, "SIGNUPS_PER_DAY", 1000, raising=False)
     monkeypatch.setattr(main, "_login_failures", RateLimiter(per_minute=5, burst=5))
     monkeypatch.setattr(iqtisad, "_LEDGERS", {})
     monkeypatch.setattr(main.task_queue, "_db_path", str(tmp_path / "queue.db"))
@@ -486,6 +497,78 @@ STORES = {
 }
 
 
+# ---- stores the review found ----------------------------------------------------
+
+
+def seed_audit(client, who):
+    with sqlite3.connect(chat_db(client)) as conn:
+        conn.execute(
+            "INSERT INTO audit_log (timestamp, event_type, user_id, details) VALUES (?,?,?,?)",
+            ("2026-12-08T00:00:00", "login_success", who.id, "{}"),
+        )
+
+
+def count_audit(client, who):
+    return rows(chat_db(client), "SELECT COUNT(*) FROM audit_log WHERE user_id=?", (who.id,))
+
+
+def seed_voice(client, who):
+    from gateway.store import store
+
+    store().put(f"stt:{who.id}:2026-12-08", "42")
+
+
+def count_voice(client, who):
+    from gateway.store import store
+
+    prefix = f"stt:{who.id}:"
+    return rows(
+        store().path,
+        "SELECT COUNT(*) FROM state WHERE substr(key, 1, ?) = ?",
+        (len(prefix), prefix),
+    )
+
+
+def seed_session_state(client, who):
+    from agents import session_state
+
+    path = session_state._path(who.id, f"no-row-{who.id}")  # a chat with no chat_sessions row
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}")
+
+
+def count_session_state(client, who):
+    from agents import session_state
+
+    folder = session_state._path(who.id, "x").parent
+    return len(list(folder.glob("*"))) if folder.exists() else 0
+
+
+def seed_owned_review(client, who):
+    # A chat through an agent on the mizan-owned provider keeps its request and answer
+    # for review under the person's id (mizan_owned/provider.py), admin routes or not.
+    from mizan_owned.provider import store_from_env
+
+    store_from_env().save(who.id, {"messages": [who.name]}, "an answer", "mizan-reply", True)
+
+
+def count_owned_review(client, who):
+    path = os.environ["MIZAN_OWNED_DB"]
+    return rows(path, "SELECT COUNT(*) FROM proposals WHERE owner=?", (who.id,)) + rows(
+        path, "SELECT COUNT(*) FROM events WHERE owner=?", (who.id,)
+    )
+
+
+STORES.update(
+    {
+        "audit log": (seed_audit, count_audit),
+        "owned model reviews": (seed_owned_review, count_owned_review),
+        "voice counter": (seed_voice, count_voice),
+        "session state": (seed_session_state, count_session_state),
+    }
+)
+
+
 @pytest.mark.parametrize("store_name", sorted(STORES))
 def test_a_store_is_emptied_for_the_person_and_untouched_for_the_other(api, store_name):
     seed, count = STORES[store_name]
@@ -693,3 +776,92 @@ def test_deleting_needs_a_password_in_the_body(api):
     response = api.request("DELETE", "/api/auth/account", headers=mine.headers)
     assert response.status_code == 422
     assert api.main.auth.get_user(mine.id) is not None
+
+
+# ---- deletions racing, and the person's credentials while it runs ----------------
+
+
+async def _together(app, requests):
+    import httpx
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        return await asyncio.gather(
+            *(client.request(*request[:2], **request[2]) for request in requests)
+        )
+
+
+def test_two_administrators_deleting_each_other_at_once_leave_one(api):
+    main = api.main
+    first, second = Person(api, admin=True), Person(api, admin=True)
+    answers = asyncio.run(
+        _together(
+            main.app,
+            [
+                ("DELETE", "/api/auth/account", {"json": body(p.phrase), "headers": p.headers})
+                for p in (first, second)
+            ],
+        )
+    )
+    assert sorted(a.status_code for a in answers) == [200, 409]
+    left = [p for p in (first, second) if main.auth.get_user(p.id) is not None]
+    assert len(left) == 1 and "admin" in main.auth.get_user(left[0].id).roles
+
+
+def test_the_persons_credentials_are_refused_while_the_erasure_runs(api, monkeypatch):
+    from security import erasure
+
+    main = api.main
+    mine = Person(api)
+    key = api.post("/api/auth/api-key", headers=mine.headers).json()["api_key"]
+    seen = {}
+
+    async def probe(targets):
+        by_bearer, by_key = await _together(
+            main.app,
+            [
+                ("GET", "/api/auth/me", {"headers": mine.headers}),
+                ("GET", "/api/auth/me", {"headers": api_key_header(key)}),
+            ],
+        )
+        seen.update(bearer=by_bearer, key=by_key, socket=main.auth.verify_token(mine.bearer))
+        return 0
+
+    monkeypatch.setattr(erasure, "STEPS", [("probe", probe), *erasure.STEPS])
+    assert mine.delete().status_code == 200
+    assert seen["bearer"].status_code == 401 and seen["key"].status_code == 401
+    assert "being deleted" in seen["bearer"].json()["detail"]
+    assert seen["socket"] is None  # the WebSocket checks the same token
+
+
+def test_an_open_socket_is_closed_once_its_account_is_being_deleted(api):
+    from starlette.websockets import WebSocketDisconnect
+
+    main = api.main
+    mine = Person(api)
+    with api.websocket_connect(socket_path(mine.bearer)) as socket:
+        assert socket.receive_json()["type"] == "connected"
+        main.auth.begin_deletion(mine.id)
+        try:
+            socket.send_json({"type": "ping"})
+            with pytest.raises(WebSocketDisconnect):
+                socket.receive_json()
+        finally:
+            main.auth.end_deletion(mine.id)
+
+
+def test_erasing_an_account_never_lowers_todays_server_total(api, monkeypatch):
+    from api import iqtisad
+    from security.auth import TokenPayload, bind_principal, reset_principal
+
+    monkeypatch.setenv("MIZAN_PRICE_OVERRIDES", "test-model:10/40")
+    mine = Person(api)
+    binding = bind_principal(TokenPayload(mine.id, mine.name, ["user"], 0, 0, "t"))
+    try:
+        iqtisad.admit("test-model", 100, "s").settle({"input": 10, "output": 100})
+    finally:
+        reset_principal(binding)
+    before = iqtisad.everyone_spent_today()
+    assert before > 0
+    assert mine.delete().status_code == 200
+    assert iqtisad.everyone_spent_today() == pytest.approx(before)

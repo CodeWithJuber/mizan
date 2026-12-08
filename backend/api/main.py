@@ -18,6 +18,7 @@ import sys
 import time
 import unicodedata
 import uuid
+import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
 from copy import deepcopy
@@ -854,7 +855,19 @@ async def credentials_first(request: Request, call_next):
         )
     ):
         return await call_next(request)
-    return JSONResponse(status_code=401, content=error_body(401, "Authentication required"))
+    refusal = _credential_refusal(
+        request.headers.get("authorization"), request.headers.get("x-api-key")
+    )
+    return JSONResponse(status_code=401, content=error_body(401, refusal))
+
+
+def _credential_refusal(authorization: str | None, api_key: str | None) -> str:
+    """Why a credential is refused, in plain words: an account whose deletion has
+    begun refuses its own genuine credentials from that moment."""
+    owner = auth.credential_owner(authorization, api_key)
+    if owner and auth.being_deleted(owner):
+        return "This account is being deleted."
+    return "Authentication required"
 
 
 # ===== SECURITY HEADERS MIDDLEWARE =====
@@ -984,7 +997,7 @@ async def require_auth(
     """Require authentication - raises 401 if not authenticated"""
     token = auth.extract_token(authorization, x_api_key)
     if not token:
-        raise HTTPException(401, "Authentication required")
+        raise HTTPException(401, _credential_refusal(authorization, x_api_key))
     set_request_roles(token.roles)
     return token
 
@@ -1150,8 +1163,12 @@ MINIMUM_AGE = 16  # the owner's decision of 30 Oct 2026 (docs/consent.md)
 
 class RegisterRequest(LoginRequest):
     invite: str = Field("", max_length=100, description="One-time invite code (invite mode).")
+    # The same rule as EmailRequest.address, or empty: a newline never reaches a header.
     email: str = Field(
-        "", max_length=254, description="Optional, only where the server can send mail."
+        "",
+        max_length=254,
+        pattern=r"^(|[^@\s]+@[^@\s]+\.[^@\s]+)$",
+        description="Optional, only where the server can send mail.",
     )
     age_16_or_older: bool = Field(
         False, description=f"The person confirms they are {MINIMUM_AGE} or older."
@@ -1364,8 +1381,49 @@ async def login(req: LoginRequest, request: Request):
 # Sign-ups per client address (a forged forwarded address cannot be spread across
 # names, but a person can make a few accounts, not thousands): 5 a minute by default.
 _signup_attempts = RateLimiter(per_minute=5, burst=5)
+# Open sign-ups per client address per UTC day, keyed like the login limiter: each
+# account may spend the built-in daily limit, so this bounds what one address gains by
+# making accounts (MIZAN_BUDGET_ALL_DAILY_USD bounds everyone together). An invite is
+# an administrator's own choice and is not counted.
+SIGNUPS_PER_DAY = 3
+_signup_days: dict[str, tuple[str, int]] = {}
 # Recovery, reset and forgot-password answers: counted like failed sign-ins.
 _recovery_failures = RateLimiter(per_minute=5, burst=5)
+# Mail MIZAN sends for accounts (confirmations, resets): three an hour per person and
+# per address, so nobody can make MIZAN's mailbox flood an address.
+_account_mail = RateLimiter(per_minute=3 / 60, burst=3)
+
+
+def _signups_today(key: str) -> int:
+    day, count = _signup_days.get(key, ("", 0))
+    return count if day == datetime.now(UTC).date().isoformat() else 0
+
+
+def _count_signup(key: str) -> None:
+    today = datetime.now(UTC).date().isoformat()
+    for old in [k for k, (day, _) in _signup_days.items() if day != today]:
+        del _signup_days[old]
+    _signup_days[key] = (today, _signups_today(key) + 1)
+
+
+def _until_utc_midnight() -> int:
+    now = datetime.now(UTC)
+    tomorrow = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return max(1, int((tomorrow - now).total_seconds()))
+
+
+def _mail_wait(user_id: str, address: str) -> int:
+    """0 when one more account mail may go to this person and address (and counts it),
+    else the seconds until one may."""
+    from security import accounts
+
+    keys = (f"mail-user:{user_id}", f"mail-to:{accounts.digest(address.strip().lower())}")
+    wait = int(max(_account_mail.wait_seconds(key) for key in keys))
+    if wait:
+        return wait
+    for key in keys:
+        _account_mail.check(key)
+    return 0
 
 
 def _signup_mode() -> str:
@@ -1399,16 +1457,26 @@ async def signup_info():
 
     return SignupInfo(
         mode=_signup_mode(),
-        email=accounts.mail_config() is not None,
+        email=_mail_ready(),
         min_length=accounts.MIN_PASSWORD_LENGTH,
     )
+
+
+def _mail_ready() -> bool:
+    """Mail for accounts needs MIZAN's mailbox and its public address: a link in a
+    mail must open from the reader's own mail program."""
+    from security import accounts
+
+    config = accounts.mail_config()
+    return config is not None and config.public_url.startswith(("https://", "http://"))
 
 
 def _send_email_link(address: str, kind: str, token: str) -> bool:
     from security import accounts
 
-    base = (accounts.mail_config().public_url if accounts.mail_config() else "") or ""
-    link = f"{base}/login?{kind}=1&k={token}"
+    if not _mail_ready():
+        return False
+    link = f"{accounts.mail_config().public_url}/login?{kind}=1&k={token}"
     if kind == "confirm":
         subject, text = (
             "Confirm your email for MIZAN",
@@ -1441,11 +1509,15 @@ async def register(req: RegisterRequest, request: Request):
         raise _plain_error(
             403, "Sign-up is closed on this server. Ask an administrator for an account."
         )
-    _limited(
-        _signup_attempts,
-        _client_key(request, "signup"),
-        "Too many sign-ups from here; try again later",
-    )
+    signups = _client_key(request, "signup")
+    _limited(_signup_attempts, signups, "Too many sign-ups from here; try again later")
+    if mode == "open" and _signups_today(signups) >= SIGNUPS_PER_DAY:
+        raise HTTPException(
+            429,
+            f"{SIGNUPS_PER_DAY} accounts were already made from this address today. "
+            "Try again tomorrow, or ask an administrator for an invite.",
+            headers={"Retry-After": str(_until_utc_midnight())},
+        )
     if not req.age_16_or_older:
         raise HTTPException(
             422, f"MIZAN is for people aged {MINIMUM_AGE} or older; confirm your age to sign up"
@@ -1467,14 +1539,25 @@ async def register(req: RegisterRequest, request: Request):
         raise invite_refused
 
     user = auth.create_user(req.username, req.password, roles=["user"])
+    if mode == "open":
+        _count_signup(signups)  # no await since the check: two sign-ups cannot both pass
     token = auth.create_token(user)
     codes = accounts.store().new_recovery_codes(user.id)
-    email_pending = False
-    if req.email.strip() and accounts.mail_config() is not None:
-        link = accounts.store().set_email(user.id, req.email)
-        email_pending = await asyncio.to_thread(
-            _send_email_link, req.email.strip(), "confirm", link
-        )
+    email_pending, email_problem = False, None
+    address = req.email.strip()
+    if address and _mail_ready():
+        # The account and its codes are made: a mail that cannot go never undoes them.
+        try:
+            if not _mail_wait(user.id, address):
+                link = accounts.store().set_email(user.id, address)
+                email_pending = await asyncio.to_thread(_send_email_link, address, "confirm", link)
+        except Exception as exc:  # noqa: BLE001 - reported to the person, never a 500
+            logger.warning("Sign-up confirmation mail failed: %s", type(exc).__name__)
+        if not email_pending:
+            email_problem = (
+                "The confirmation mail could not be sent. Your account is ready; add your "
+                "address again later in Settings."
+            )
     wali.audit.log(
         "user_registered",
         {"username": req.username, "user_id": user.id, "age_attested": MINIMUM_AGE},
@@ -1485,6 +1568,7 @@ async def register(req: RegisterRequest, request: Request):
         "username": user.username,
         "recovery_codes": codes,
         "email_pending": email_pending,
+        "email_problem": email_problem,
     }
 
 
@@ -1503,24 +1587,27 @@ async def recover(req: RecoverRequest, request: Request):
     The answer is the same whether the name exists or not."""
     from security import accounts
 
-    keys = (_client_key(request, "recover"), f"recover-user:{req.username.casefold()}")
-    for key in keys:
-        if _recovery_failures.peek(key) < 1:
-            raise HTTPException(
-                429, "Too many tries; wait a while", headers=_rate_headers(_recovery_failures, key)
-            )
+    # Counted per client address only (which bounds every (address, name) pair):
+    # wrong codes sent from elsewhere never lock a name's owner out.
+    key = _client_key(request, "recover")
+    if _recovery_failures.peek(key) < 1:
+        raise HTTPException(
+            429, "Too many tries; wait a while", headers=_rate_headers(_recovery_failures, key)
+        )
     problem = accounts.check_password(req.new_password, req.username)
     if problem:  # said before a code is spent, and says nothing about the name
         raise HTTPException(422, problem)
     user = auth.find_by_username(req.username)
     valid = bool(user) and accounts.store().use_recovery_code(user.id, req.code)  # type: ignore[union-attr]
     if not valid:
-        for key in keys:
-            _recovery_failures.check(key)
-        wali.audit.log("recovery_failed", {"username": req.username}, severity="warning")
+        _recovery_failures.check(key)
+        # A hash of what was typed (a password typed in the wrong field never lands here).
+        typed = accounts.digest(req.username.casefold())[:16]
+        wali.audit.log("recovery_failed", {"name_sha256": typed}, severity="warning")
         raise HTTPException(400, _RECOVERY_REFUSED)
     auth.set_password(user.id, req.new_password)  # type: ignore[union-attr]
     auth.revoke_all(user.id)  # type: ignore[union-attr]
+    auth.end_api_keys(user.id)  # type: ignore[union-attr]
     wali.audit.log("password_recovered", {"user_id": user.id})  # type: ignore[union-attr]
     return {"recovered": True}
 
@@ -1550,7 +1637,8 @@ def _check_current(user: TokenPayload, password: str, request: Request) -> UserR
 async def change_password(
     req: PasswordChange, request: Request, user: TokenPayload = Depends(require_auth)
 ):
-    """Change your password; every other session of yours ends, this one continues."""
+    """Change your password; every other session of yours and every API key end, this
+    session continues."""
     from security import accounts
 
     if user.jti.startswith("apikey_"):
@@ -1561,8 +1649,9 @@ async def change_password(
         raise HTTPException(422, problem)
     auth.set_password(record.id, req.new_password)
     auth.revoke_all(record.id)
-    wali.audit.log("password_changed", {"user_id": record.id})
-    return {"changed": True, "token": auth.create_token(record)}
+    ended = auth.end_api_keys(record.id)
+    wali.audit.log("password_changed", {"user_id": record.id, "api_keys_ended": ended})
+    return {"changed": True, "token": auth.create_token(record), "api_keys_ended": ended}
 
 
 class PasswordOnly(BaseModel):
@@ -1587,9 +1676,7 @@ class EmailRequest(BaseModel):
 
 
 def _need_mail() -> None:
-    from security import accounts
-
-    if accounts.mail_config() is None:
+    if not _mail_ready():
         raise HTTPException(404, "This server cannot send email.")
 
 
@@ -1599,6 +1686,13 @@ async def add_email(req: EmailRequest, user: TokenPayload = Depends(require_auth
     from security import accounts
 
     _need_mail()
+    wait = _mail_wait(user.user_id, req.address)
+    if wait:
+        raise HTTPException(
+            429,
+            "MIZAN sent enough account mail for now; try again within the hour.",
+            headers={"Retry-After": str(wait)},
+        )
     link = accounts.store().set_email(user.user_id, req.address)
     sent = await asyncio.to_thread(_send_email_link, req.address, "confirm", link)
     wali.audit.log("email_added", {"user_id": user.user_id})
@@ -1623,10 +1717,14 @@ async def confirm_email(req: TokenBody, request: Request):
     from security import accounts
 
     _limited(_recovery_failures, _client_key(request, "confirm"), "Too many tries; wait a while")
-    owner = accounts.store().use_link(req.token, "confirm")
+    try:
+        owner = accounts.store().confirm(req.token)
+    except accounts.AddressTaken:
+        raise HTTPException(
+            409, "That address is already confirmed for another account. Use another address."
+        ) from None
     if owner is None:
         raise HTTPException(400, "That link has expired or was already used.")
-    accounts.store().confirm_email(owner)
     wali.audit.log("email_confirmed", {"user_id": owner})
     return {"confirmed": True}
 
@@ -1643,8 +1741,9 @@ async def forgot_password(req: ForgotRequest, request: Request):
     _need_mail()
     _limited(_recovery_failures, _client_key(request, "forgot"), "Too many tries; wait a while")
     owner = accounts.store().user_for_confirmed_address(req.address)
-    if owner:
-        one_time = accounts.store().new_link(owner, "reset", accounts.RESET_TTL)
+    # Past the hourly mail limit nothing is sent, and the answer stays the same.
+    if owner and not _mail_wait(owner, req.address.strip()):
+        one_time = accounts.store().new_link(owner, "reset", accounts.RESET_TTL, req.address)
         await asyncio.to_thread(_send_email_link, req.address.strip(), "reset", one_time)
         wali.audit.log("reset_link_sent", {"user_id": owner})
     return {"sent": True}
@@ -1671,6 +1770,7 @@ async def reset_password(req: ResetRequest, request: Request):
         raise HTTPException(400, "That link has expired or was already used.")
     auth.set_password(owner, req.new_password)
     auth.revoke_all(owner)
+    auth.end_api_keys(owner)
     wali.audit.log("password_reset", {"user_id": owner})
     return {"reset": True}
 
@@ -1738,6 +1838,21 @@ def _has_active_run(user_id: str) -> bool:
     return any(t.status == "running" for t in task_queue.owned_by(user_id))
 
 
+# One deletion at a time, from its checks to the account's removal (two administrators
+# deleting each other must leave one). Per event loop: tests run several.
+_DELETION_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _deletion_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _DELETION_LOCKS.get(loop)
+    if lock is None:
+        lock = _DELETION_LOCKS[loop] = asyncio.Lock()
+    return lock
+
+
 @app.delete("/api/auth/account")
 async def delete_account(
     req: AccountDeletion, request: Request, user: TokenPayload = Depends(require_auth)
@@ -1745,26 +1860,39 @@ async def delete_account(
     """Delete your account: your password again, then everything of yours (every store
     in ``docs/accounts.md``), then the account. Data goes first; when a step fails the
     account stays, the answer is 503 naming the steps, and asking again finishes."""
-    from security import erasure
-
     if user.jti.startswith("apikey_"):
         raise HTTPException(400, "Sign in with your password to delete your account")
     record = _check_current(user, req.password, request)
-    if "admin" in record.roles and not any(
-        other.id != record.id and other.enabled and "admin" in other.roles
-        for other in auth._users.values()
-    ):
-        raise HTTPException(
-            409,
-            "You are the only administrator. Make someone else an administrator first, "
-            "then delete your account.",
-        )
-    if _has_active_run(record.id):
-        raise HTTPException(
-            409,
-            "One of your chats or tasks is still running. Stop it or wait for it to finish, "
-            "then delete your account.",
-        )
+    async with _deletion_lock():
+        if auth.get_user(record.id) is None:
+            raise HTTPException(409, "Your account was already deleted.")
+        if "admin" in record.roles and not any(
+            other.id != record.id and other.enabled and "admin" in other.roles
+            for other in auth._users.values()
+        ):
+            raise HTTPException(
+                409,
+                "You are the only administrator. Make someone else an administrator first, "
+                "then delete your account.",
+            )
+        if _has_active_run(record.id):
+            raise HTTPException(
+                409,
+                "One of your chats or tasks is still running. Stop it or wait for it to "
+                "finish, then delete your account.",
+            )
+        # From here every credential of the person is refused (HTTP, API key, WebSocket),
+        # so nothing new is written into a store after its step erased it.
+        auth.begin_deletion(record.id)
+        try:
+            return await _erase_account(record, user)
+        finally:
+            auth.end_deletion(record.id)
+
+
+async def _erase_account(record: UserRecord, user: TokenPayload) -> dict:
+    from security import erasure
+
     wali.audit.log("account_deletion_started", {"user_id": record.id})
     try:
         removed, failed = await erasure.run(
@@ -3100,6 +3228,13 @@ def _budget_message(budget: dict) -> str:
         )
     if budget.get("reason") == "unavailable":
         return "MIZAN cannot read its spending ledger right now, so no paid model call may run."
+    if budget.get("scope") == "server":
+        return (
+            "Today's model spending for everyone on this server is used up, so MIZAN did not "
+            "send this to the model. It renews at midnight UTC, or an administrator can raise "
+            "it. MIZAN's own tools (Quran, hadith, calculations, dates) still work without "
+            "the model."
+        )
     word = "daily" if budget.get("period") == "day" else "monthly"
     limit = budget.get("limit_usd")
     amount = f" of ${float(limit):.2f}" if isinstance(limit, (int, float)) else ""
@@ -12269,7 +12404,7 @@ async def extensibility_status():
 async def websocket_endpoint(websocket: WebSocket, client_id: str, token: str | None = None):
     user = auth.verify_token(token) if token else None
     if not user:
-        await websocket.close(code=4401, reason="Authentication required")
+        await websocket.close(code=4401, reason=_credential_refusal(f"Bearer {token}", None))
         return
     principal_binding = bind_principal(user)
     # The path label is only a client hint; never use it as a routing key.
@@ -12305,6 +12440,13 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str, token: str | 
     try:
         while True:
             data = await websocket.receive_json()
+            # The token is read again for every message: a revoked token, or an account
+            # whose deletion has begun, ends an open socket too.
+            if not auth.verify_token(token or ""):
+                await websocket.close(
+                    code=4401, reason=_credential_refusal(f"Bearer {token}", None)
+                )
+                break
 
             # Rate limit WebSocket messages
             rl = wali.check_rate_limit(f"ws:{client_id}")

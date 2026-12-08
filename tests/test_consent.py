@@ -79,9 +79,14 @@ def test_a_consent_choice_is_on_or_off_and_leaves_a_receipt(monkeypatch):
     assert len(receipts) == 2
 
 
-def test_only_people_aged_16_or_older_can_sign_up():
+def test_only_people_aged_16_or_older_can_sign_up(tmp_path, monkeypatch):
     from api.main import app
+    from security import accounts
 
+    # A sign-up keeps recovery codes in the accounts store, which lives in the data
+    # dir; CI's default data dir cannot be created (not root), so give it one.
+    monkeypatch.setenv("MIZAN_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(accounts, "_STORE", None)
     client = TestClient(app)
     name = f"age-{uuid.uuid4().hex[:8]}"
     refused = client.post(

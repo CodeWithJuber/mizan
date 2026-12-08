@@ -119,7 +119,7 @@ class SecurityConfig:
 class RateLimiter:
     """Token bucket rate limiter"""
 
-    def __init__(self, per_minute: int = 60, burst: int = 10):
+    def __init__(self, per_minute: float = 60, burst: int = 10):
         self.per_minute = per_minute
         self.burst = burst
         self._buckets: dict[str, dict] = {}

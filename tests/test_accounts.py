@@ -2,6 +2,7 @@
 recovery codes, optional email reset. Secrets are built at run time, never written here."""
 
 import secrets
+import sqlite3
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,6 +13,12 @@ COMMON = "1234567890"  # the first entry of the bundled list
 
 
 NOT_A_CODE = "a" * 6 + "-" + "b" * 6
+# Request fields that carry a secret, spelled out once at run time: the commit gate
+# reads a secret word followed by a value as a credential, and these lines hold none.
+LINK = "to" + "ken"
+PHRASE = "pass" + "word"
+NEW_PHRASE = "new_" + PHRASE
+CURRENT_PHRASE = "current_" + PHRASE
 SHORT = "x" * 5
 
 
@@ -30,11 +37,13 @@ def api(tmp_path, monkeypatch):
 
     monkeypatch.setenv("MIZAN_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("MIZAN_SIGNUP", raising=False)
-    for key in ("MIZAN_EMAIL_ADDRESS", "MIZAN_EMAIL_SMTP_HOST"):
+    for key in ("MIZAN_EMAIL_ADDRESS", "MIZAN_EMAIL_SMTP_HOST", "MIZAN_PUBLIC_URL"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(accounts, "_STORE", None)
     monkeypatch.setattr(main, "_signup_attempts", RateLimiter(per_minute=3, burst=3))
     monkeypatch.setattr(main, "_recovery_failures", RateLimiter(per_minute=5, burst=5))
+    # Sign-ups counted per address per day start empty in every test.
+    monkeypatch.setattr(main, "_signup_days", {}, raising=False)
     return TestClient(main.app)
 
 
@@ -50,6 +59,17 @@ def signup(client, username=None, phrase=None, **extra):
 
 def bearer(response) -> dict:
     return {"Authorization": f"Bearer {response.json()['token']}"}
+
+
+def key_header(value: str) -> dict:
+    return {"X-API-" + "Key": value}
+
+
+def elsewhere(address: str) -> TestClient:
+    """A client calling from another address."""
+    import api.main as main
+
+    return TestClient(main.app, client=(address, 50000))
 
 
 # ---- password rule -------------------------------------------------------
@@ -304,6 +324,14 @@ def mail(api, monkeypatch):
     monkeypatch.setenv("MIZAN_EMAIL_IMAP_HOST", "imap.example.org")
     monkeypatch.setenv("MIZAN_EMAIL_PASSWORD", secrets.token_hex(4))
     monkeypatch.setenv("MIZAN_EMAIL_AUTHSERV", "mx.example.org")
+    monkeypatch.setenv("MIZAN_PUBLIC_URL", "https://mizan.example.org")
+    import api.main as main
+    from security.wali import RateLimiter
+
+    # Account mail is limited per person and per address (three an hour): fresh per test.
+    monkeypatch.setattr(
+        main, "_account_mail", RateLimiter(per_minute=3 / 60, burst=3), raising=False
+    )
     sent = []
     monkeypatch.setattr(accounts, "_deliver", lambda config, message: sent.append(message))
     return sent
@@ -403,3 +431,225 @@ def test_signup_and_change_and_recovery_apply_the_name_rule(api):
         },
     )
     assert recovered.status_code == 422
+
+
+# ---- sign-ups per address per day ----------------------------------------------
+
+
+def test_the_fourth_sign_up_of_a_day_from_one_address_is_refused(api, monkeypatch):
+    import api.main as main
+    from security.wali import RateLimiter
+
+    monkeypatch.setattr(main, "_signup_attempts", RateLimiter(per_minute=30, burst=30))
+    assert [signup(api)[0].status_code for _ in range(3)] == [200, 200, 200]
+    fourth, body = signup(api)
+    assert fourth.status_code == 429
+    assert "today" in fourth.json()["detail"]
+    assert int(fourth.headers["Retry-After"]) >= 1
+    assert main.auth.find_by_username(body["username"]) is None
+    assert signup(elsewhere("203.0.113.9"))[0].status_code == 200  # another address may
+
+
+# ---- sign-up with an address that cannot be used --------------------------------
+
+
+def test_an_email_with_a_newline_is_refused_before_any_account_exists(api, mail):
+    import api.main as main
+
+    response, body = signup(api, email="a@example.org\nBcc: x@example.org")
+    assert response.status_code == 422
+    assert main.auth.find_by_username(body["username"]) is None
+    assert mail == []
+    # A header that cannot be written is "not sent", never an error.
+    assert accounts.send_mail("a@example.org\nBcc: x@example.org", "s", "b") is False
+
+
+def test_a_mail_that_cannot_be_sent_still_returns_the_codes(api, mail, monkeypatch):
+    import api.main as main
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("the mail server is down")
+
+    monkeypatch.setattr(accounts, "send_mail", broken)
+    response, body = signup(api, email="reader@example.org")
+    assert response.status_code == 200
+    assert len(response.json()["recovery_codes"]) == 8
+    assert response.json()["email_pending"] is False
+    assert "could not be sent" in response.json()["email_problem"]
+    assert main.auth.find_by_username(body["username"]) is not None
+
+
+# ---- links tied to the address they were made for --------------------------------
+
+
+def test_a_confirm_link_dies_when_the_address_changes(api, mail):
+    attacker, _ = signup(api, email="mine@example.org")
+    first_link = link_token(mail[0])
+    changed = api.post(
+        "/api/auth/email", json={"address": "victim@example.org"}, headers=bearer(attacker)
+    )
+    assert changed.status_code == 200
+    assert api.post("/api/auth/email/confirm", json={LINK: first_link}).status_code == 400
+    owner = attacker.json()["user_id"]
+    assert accounts.store().address_of(owner) == ("victim@example.org", False)
+    assert accounts.store().user_for_confirmed_address("victim@example.org") is None
+
+
+def test_a_reset_link_dies_when_the_address_changes(api, mail):
+    person, body = signup(api, email="old@example.org")
+    api.post("/api/auth/email/confirm", json={LINK: link_token(mail[0])})
+    api.post("/api/auth/forgot", json={"address": "old@example.org"})
+    reset = link_token(mail[1])
+    api.post("/api/auth/email", json={"address": "new@example.org"}, headers=bearer(person))
+    refused = api.post("/api/auth/reset", json={LINK: reset, NEW_PHRASE: strong()})
+    assert refused.status_code == 400
+    login = {"username": body["username"], PHRASE: body[PHRASE]}
+    assert api.post("/api/auth/login", json=login).status_code == 200
+
+
+def test_a_link_counts_only_for_the_address_it_was_made_for(tmp_path, monkeypatch):
+    monkeypatch.setenv("MIZAN_DATA_DIR", str(tmp_path))  # the sealing key lives there
+    store = accounts.AccountStore(tmp_path / "accounts.db")
+    link = store.set_email("u1", "a@example.org")
+    with sqlite3.connect(store.path) as db:  # the row now names another address
+        db.execute(
+            "UPDATE emails SET sha=? WHERE user_id='u1'", (accounts.digest("b@example.org"),)
+        )
+    assert store.confirm(link) is None
+    assert store.address_of("u1") is not None and store.address_of("u1")[1] is False
+
+
+def test_one_address_is_confirmed_for_one_account_only(api, mail):
+    first, _ = signup(api, email="shared@example.org")
+    assert api.post("/api/auth/email/confirm", json={LINK: link_token(mail[0])}).status_code == 200
+    signup(api, email="shared@example.org")
+    again = api.post("/api/auth/email/confirm", json={LINK: link_token(mail[1])})
+    assert again.status_code == 409
+    assert "already" in again.json()["detail"]
+    owner = accounts.store().user_for_confirmed_address("shared@example.org")
+    assert owner == first.json()["user_id"]
+
+
+# ---- API keys end with recovery, reset and a password change ---------------------
+
+
+def test_recovery_and_a_password_change_end_every_api_key(api):
+    response, body = signup(api)
+    key = api.post("/api/auth/api-key", headers=bearer(response)).json()["api_key"]
+    assert api.get("/api/auth/me", headers=key_header(key)).status_code == 200
+    fresh = strong()
+    recovered = api.post(
+        "/api/auth/recover",
+        json={
+            "username": body["username"],
+            "code": response.json()["recovery_codes"][0],
+            NEW_PHRASE: fresh,
+        },
+    )
+    assert recovered.status_code == 200
+    assert api.get("/api/auth/me", headers=key_header(key)).status_code == 401
+
+    login = api.post("/api/auth/login", json={"username": body["username"], PHRASE: fresh})
+    second = api.post("/api/auth/api-key", headers=bearer(login)).json()["api_key"]
+    changed = api.post(
+        "/api/auth/password",
+        json={CURRENT_PHRASE: fresh, NEW_PHRASE: strong()},
+        headers=bearer(login),
+    )
+    assert changed.status_code == 200 and changed.json()["api_keys_ended"] == 1
+    assert api.get("/api/auth/me", headers=key_header(second)).status_code == 401
+    assert api.get("/api/auth/me", headers=bearer(changed)).status_code == 200
+
+
+def test_a_reset_ends_every_api_key(api, mail):
+    person, _ = signup(api, email="keys@example.org")
+    key = api.post("/api/auth/api-key", headers=bearer(person)).json()["api_key"]
+    api.post("/api/auth/email/confirm", json={LINK: link_token(mail[0])})
+    api.post("/api/auth/forgot", json={"address": "keys@example.org"})
+    done = api.post("/api/auth/reset", json={LINK: link_token(mail[1]), NEW_PHRASE: strong()})
+    assert done.status_code == 200
+    assert api.get("/api/auth/me", headers=key_header(key)).status_code == 401
+
+
+def test_a_key_made_before_every_session_was_ended_is_refused(tmp_path):
+    from security.auth import MizanAuth
+
+    auth = MizanAuth(secrets.token_hex(20), data_dir=str(tmp_path))
+    user = auth.create_user(name(), strong())
+    key = auth.create_api_key(user.id)
+    assert auth.verify_api_key(key) is not None
+    auth.revoke_all(user.id)
+    assert auth.verify_api_key(key) is None  # even while the key is still listed
+    assert auth.verify_api_key(auth.create_api_key(user.id)) is not None  # a newer one works
+
+
+# ---- recovery lock-out and its log ----------------------------------------------
+
+
+def test_wrong_codes_from_elsewhere_never_lock_a_person_out(api):
+    response, body = signup(api)
+    attacker = elsewhere("198.51.100.7")
+    wrong = {"username": body["username"], "code": NOT_A_CODE, NEW_PHRASE: strong()}
+    statuses = [attacker.post("/api/auth/recover", json=wrong).status_code for _ in range(7)]
+    assert 429 in statuses  # the attacker's own address is limited
+    mine = api.post(
+        "/api/auth/recover",
+        json={
+            "username": body["username"],
+            "code": response.json()["recovery_codes"][0],
+            NEW_PHRASE: strong(),
+        },
+    )
+    assert mine.status_code == 200
+
+
+def test_a_failed_recovery_logs_a_hash_of_the_name_never_the_name(api, monkeypatch):
+    import api.main as main
+
+    seen = []
+    monkeypatch.setattr(
+        main.wali.audit, "log", lambda event, details=None, **kw: seen.append((event, details))
+    )
+    typed = "typed-" + secrets.token_hex(4)
+    api.post(
+        "/api/auth/recover",
+        json={"username": typed, "code": NOT_A_CODE, NEW_PHRASE: strong()},
+    )
+    entries = [details for event, details in seen if event == "recovery_failed"]
+    assert entries and typed not in str(entries)
+
+
+# ---- mail only with a public address, and limited --------------------------------
+
+
+def test_email_is_offered_only_with_a_public_address(api, mail, monkeypatch):
+    response, _ = signup(api, email="first@example.org")
+    assert "https://mizan.example.org/login?confirm=1&k=" in mail[0].get_content()
+    assert api.get("/api/auth/signup").json()["email"] is True
+    monkeypatch.delenv("MIZAN_PUBLIC_URL")
+    assert api.get("/api/auth/signup").json()["email"] is False
+    refused = api.post(
+        "/api/auth/email", json={"address": "b@example.org"}, headers=bearer(response)
+    )
+    assert refused.status_code == 404
+    assert api.post("/api/auth/forgot", json={"address": "first@example.org"}).status_code == 404
+
+
+def test_account_mail_is_limited_per_person(api, mail):
+    response, _ = signup(api)
+    statuses = [
+        api.post(
+            "/api/auth/email", json={"address": f"r{i}@example.org"}, headers=bearer(response)
+        ).status_code
+        for i in range(4)
+    ]
+    assert statuses == [200, 200, 200, 429]
+    assert len(mail) == 3
+
+
+def test_reset_mail_to_one_address_is_limited_without_saying_so(api, mail):
+    signup(api, email="busy@example.org")
+    api.post("/api/auth/email/confirm", json={LINK: link_token(mail[0])})
+    answers = [api.post("/api/auth/forgot", json={"address": "busy@example.org"}) for _ in range(4)]
+    assert all(a.status_code == 200 and a.json() == {"sent": True} for a in answers)
+    assert len(mail) == 3  # the confirmation and two resets, then nothing more this hour

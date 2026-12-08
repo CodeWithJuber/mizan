@@ -100,4 +100,4 @@ They stay in the server's `.env`.
 
 ## Who may sign up and the built-in limit
 
-`MIZAN_SIGNUP` (open | invite | closed, Security) sets who may create an account (`docs/accounts.md`). `MIZAN_BUDGET_BUILTIN` (on | off, Model) controls the $1 a day limit that applies to people who are not administrators while no daily limit is set (`docs/iqtisad.md`).
+`MIZAN_SIGNUP` (open | invite | closed, Security) sets who may create an account (`docs/accounts.md`). `MIZAN_BUDGET_BUILTIN` (on | off, Model) controls the $1 a day limit that applies to people who are not administrators while no daily limit is set (`docs/iqtisad.md`). `MIZAN_BUDGET_ALL_DAILY_USD` (float, Model, default 20) bounds what everyone who is not an administrator spends together in one UTC day: `0` lets nobody but administrators use a paid model, an empty value removes the ceiling, reset returns it to $20 (`docs/iqtisad.md`).

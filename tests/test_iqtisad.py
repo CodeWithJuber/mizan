@@ -25,6 +25,7 @@ def ledger(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     iqtisad._LEDGERS.clear()
     iqtisad._INFLIGHT.clear()
+    iqtisad._INFLIGHT_ALL.clear()
     return iqtisad.ledger()
 
 
@@ -496,3 +497,98 @@ def test_an_unpriced_hosted_model_follows_the_existing_unpriced_rule(ledger, as_
     assert refused.value.reason == "unpriced"
     monkeypatch.setenv("MIZAN_BUDGET_UNPRICED", "allow")
     assert iqtisad.admit("mystery-hosted-model", 100, request)
+
+
+# ── the server-wide daily ceiling for everyone who is not an administrator ──
+
+
+REQUEST = ("s", [{"role": "user", "content": "hi"}])
+
+
+def test_the_server_ceiling_is_a_setting_with_a_default(ledger, monkeypatch):
+    monkeypatch.delenv("MIZAN_BUDGET_ALL_DAILY_USD", raising=False)
+    assert iqtisad.everyone_daily_limit() == 20.0
+    for off in ("", "off", "OFF"):
+        monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", off)
+        assert iqtisad.everyone_daily_limit() is None
+    monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", "0")
+    assert iqtisad.everyone_daily_limit() == 0.0
+
+
+def test_the_server_ceiling_refuses_a_second_person_once_others_used_it(
+    ledger, as_user, monkeypatch
+):
+    monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", "0.05")
+    as_user("alice")
+    iqtisad.admit("test-model", 1000, REQUEST).settle({"input": 10, "output": 5000})
+    as_user("bob")
+    with pytest.raises(BudgetExhausted) as refused:
+        iqtisad.admit("test-model", 1000, REQUEST)
+    public = refused.value.public()
+    assert public["scope"] == "server" and public["limit_usd"] == 0.05
+    assert "everyone" in str(refused.value) and "administrator" in str(refused.value)
+    assert iqtisad.summary("bob", admin=False)["spent_usd"]["day"] == 0  # bob spent nothing
+    as_user("root", roles=("admin",))
+    assert iqtisad.admit("test-model", 100, REQUEST).max_tokens == 100  # admins are not limited
+
+
+def test_others_calls_in_flight_count_against_the_server_ceiling(ledger, as_user, monkeypatch):
+    monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", "0.05")
+    as_user("alice")
+    held = iqtisad.admit("test-model", 5000, REQUEST)  # reserves nearly all of it
+    as_user("bob")
+    with pytest.raises(BudgetExhausted):
+        iqtisad.admit("test-model", 1000, REQUEST)
+    held.release()
+    assert iqtisad.admit("test-model", 1000, REQUEST).max_tokens >= 1
+
+
+def test_a_zero_ceiling_lets_no_one_but_administrators_spend(ledger, as_user, monkeypatch):
+    monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", "0")
+    as_user("alice")
+    with pytest.raises(BudgetExhausted):
+        iqtisad.admit("test-model", 100, REQUEST)
+    as_user("root", roles=("admin",))
+    assert iqtisad.admit("test-model", 100, REQUEST)
+
+
+# ── the built-in day under an administrator's monthly-only limit ──
+
+
+def test_the_built_in_day_holds_when_an_admin_sets_only_a_monthly_limit(ledger, monkeypatch):
+    monkeypatch.setenv("MIZAN_BUDGET_BUILTIN", "on")
+    ledger.set_limits("alice", "admin", None, 30.0)
+    assert iqtisad.effective_limits("alice", admin=False) == {"day": 1.0, "month": 30.0}
+
+
+# ── Qwen3 serverless is a paid call like the others ──
+
+
+def test_the_qwen3_endpoint_is_admitted_and_settled(ledger, as_user, monkeypatch):
+    from api import qwen3_client
+    from providers import Qwen3ServerlessProvider
+
+    monkeypatch.setenv("MIZAN_PRICE_OVERRIDES", f"{PRICE},qwen3/qwen3-0.6b-quran:10/40")
+    monkeypatch.setenv("MIZAN_BUDGET_DAILY_USD", "0.01")
+    as_user()
+    asked = []
+
+    class Client:
+        def generate_sync(self, messages, **options):
+            asked.append(options)
+            return qwen3_client.Qwen3Result(
+                text="ok",
+                model="qwen3-0.6b-quran",
+                usage={"prompt_tokens": 10, "completion_tokens": 20},
+            )
+
+    monkeypatch.setattr(qwen3_client, "get_client", lambda config=None: Client())
+    provider = Qwen3ServerlessProvider(qwen3_client.Qwen3Config())
+    provider.create("qwen3-0.6b-quran", 4000, "s", [{"role": "user", "content": "hi"}])
+    assert asked[0]["max_tokens"] < 4000  # capped to what $0.01 can pay for
+    spent = iqtisad.summary("alice", admin=False)["spent_usd"]["day"]
+    assert spent == pytest.approx((10 * 10 + 20 * 40) / 1e6)
+    ledger.record("alice", *iqtisad.periods("alice")[:2], "x", (0, 0), 1.0, "test")
+    with pytest.raises(BudgetExhausted):
+        provider.create("qwen3-0.6b-quran", 4000, "s", [{"role": "user", "content": "hi"}])
+    assert len(asked) == 1  # the refused call never reached the endpoint
