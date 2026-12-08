@@ -170,9 +170,13 @@ recipient gave is dropped. The draft is kept for the person to edit
   message was handed over, the draft is `uncertain` and another send is
   `409 maybe_sent` until the person, having checked their Sent folder, sends with
   `"again": true`. A `sending` row older than 10 minutes reads `uncertain`.
-- **A Sakk receipt** (`inbox_send`, `docs/sakk.md`) for every attempt, holding the
-  draft and account ids, the outcome and HMAC digests of the recipient, the message
-  and its `In-Reply-To`: no address, subject or words.
+- **Sakk receipts** (`inbox_send`, `docs/sakk.md`), two per send: outcome `attempt`
+  just before SMTP is reached, then `sent`, `failed` or `uncertain`, each holding the
+  draft and account ids and HMAC digests of the recipient, the message and its
+  `In-Reply-To`: no address, subject or words. A crash after the server took the mail
+  still leaves the `attempt`. A receipt that cannot be written (an unwritable Sakk
+  store) is logged by its kind only and does not stop or undo the send, as for every
+  Sakk receipt.
 
 ## Reminders
 

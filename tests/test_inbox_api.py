@@ -341,13 +341,42 @@ def test_a_draft_is_sent_once_with_thread_headers_and_a_receipt(inbox):
     assert b"In-Reply-To: <m1@example.org>" in data and b"References: <m1@example.org>" in data
     assert b"Thursday at one works." in data
     receipts = sakk.store().receipts(inbox.alice.id, kind="inbox_send")
-    assert len(receipts) == 1
+    assert sorted(r["outcome"] for r in receipts) == ["attempt", "sent"]
     stored = json.dumps(receipts)
     assert "sender1@example.org" not in stored and "Thursday" not in stored
     edit_after = inbox.client.patch(
         f"/api/inbox/drafts/{draft['id']}", json={"body": "x"}, headers=inbox.headers["alice"]
     )
     assert edit_after.status_code == 409
+
+
+def test_a_send_is_recorded_before_it_leaves(inbox, monkeypatch):
+    """The attempt is in the person's Sakk chain before SMTP is reached, so a crash
+    after the server took the mail still leaves a receipt (M6b review, note 4)."""
+    from inbox import mail as inbox_mail
+    from security import sakk
+
+    draft = made_draft(inbox)
+    send, seen = inbox_mail.send, []
+
+    def watched(*args, **kwargs):
+        seen.extend(sakk.store().receipts(inbox.alice.id, kind="inbox_send"))
+        return send(*args, **kwargs)
+
+    monkeypatch.setattr(inbox_mail, "send", watched)
+    sent = inbox.client.post(
+        f"/api/inbox/drafts/{draft['id']}/send",
+        json={"confirm_to": draft["to"]},
+        headers=inbox.headers["alice"],
+    )
+    assert sent.status_code == 200, sent.text
+    [attempt] = seen
+    assert attempt["outcome"] == "attempt" and attempt["draft"] == draft["id"]
+    [last, first] = sakk.store().receipts(inbox.alice.id, kind="inbox_send")  # newest first
+    assert first["seq"] == attempt["seq"] and last["outcome"] == "sent"
+    assert last["prev"] == first["hash"]  # one chain, nothing between the two
+    assert last["message"] == first["message"] and last["to"] == first["to"]
+    assert sakk.store().verify(inbox.alice.id)["ok"]
 
 
 def test_an_api_key_cannot_send(inbox):

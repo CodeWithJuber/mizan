@@ -436,7 +436,9 @@ def _message(account: dict, found: dict) -> EmailMessage:
 
 
 def _receipt(owner: str, found: dict, message: EmailMessage, outcome: str) -> None:
-    """A Sakk receipt with digests only: never the recipient, subject or words."""
+    """A Sakk receipt with digests only: never the recipient, subject or words. A send
+    writes two: ``attempt`` before SMTP is reached (so a crash after the server took
+    the mail still leaves one), then its outcome, with the same digests."""
     from security import sakk
 
     try:
@@ -477,6 +479,7 @@ def _send(owner: str, draft_id: str, confirm_to: str, again: bool) -> dict:
     except InboxError:
         _finish(owner, claimed, "failed", "invalid_request")
         raise
+    _receipt(owner, claimed, message, "attempt")
     try:
         mail.send(_server(account), word, message)
     except InboxError as exc:
