@@ -519,14 +519,11 @@ def test_a_spent_budget_is_refused_like_the_chat(api, monkeypatch):
     assert out.status_code == 503 and out.json()["detail"]["code"] == "model_unavailable"
 
 
-def stub_sources(monkeypatch, verdict="supported"):
+def stub_sources(monkeypatch, verdict="supported", url="https://en.wikipedia.org/wiki/Paris"):
     from tadbir import ahl_dhikr
 
     asked: dict[str, list] = {"wikipedia": [], "ilm": []}
-    page = ahl_dhikr.Passage(
-        "Paris is the capital of France.", "Paris", "https://en.wikipedia.org/wiki/Paris",
-        "wikipedia",
-    )  # fmt: skip
+    page = ahl_dhikr.Passage("Paris is the capital of France.", "Paris", url, "wikipedia")
 
     async def wikipedia(question, language, deadline=None):
         asked["wikipedia"].append(question)
@@ -573,6 +570,22 @@ def test_cite_on_the_deen_asks_only_the_persons_own_ilm(api, monkeypatch):
     assert asked["wikipedia"] == [] and asked["ilm"] == [api.users["alice"].id]
     assert body["suggestion"] == "" and body["sources"] == []
     assert body["findings"]["ahl"]["deen"] is True
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["javascript:alert(1)", "//evil.example/paris", "data:text/html,x", "file:///etc/hosts", ""],
+)
+@pytest.mark.parametrize("verdict", ["supported", "contradicted"])
+def test_a_source_that_is_not_a_web_address_keeps_no_url(api, monkeypatch, url, verdict):
+    doc = new_doc(api)
+    stub_sources(monkeypatch, verdict=verdict, url=url)
+    body = assist(api, doc["id"], action="cite", selection="Paris is the capital of France.").json()
+    # The source is still reported (its verdict and what it said), with no address to open.
+    [source] = body["sources"]
+    assert source["verdict"] == verdict and source["quote"].startswith("Paris")
+    assert source["url"] == ""
+    assert body["suggestion"] == ""  # nothing is linked in the passage either
 
 
 def test_a_contradicted_claim_is_shown_and_not_linked(api, monkeypatch):

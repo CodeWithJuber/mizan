@@ -98,7 +98,9 @@ menu, which the keyboard reaches: **Rewrite**, **Shorten**, **Continue**, **Expl
 - **Find sources** (`cite`): no model call. **Ahl al-Dhikr** reads each claim of the
   passage against the person's own `ilm` and Wikipedia (no web search: a document's
   claims are asked only of sources MIZAN reads itself). A supported claim gets a link to
-  its source after it. A passage about the deen is read against the person's own `ilm`
+  its source after it. Only an `http` or `https` address with a host is ever a link: the
+  server sends any other source with no address, and the editor shows such a source,
+  with its verdict and words, as text. A passage about the deen is read against the person's own `ilm`
   only, never Wikipedia or the web. When `MIZAN_AHL_DHIKR` is off, the answer says that
   sources are not asked on this server.
 - **The answer is always a suggestion**: `{suggestion, findings, sources}`.

@@ -35,7 +35,13 @@ export function findingsView(findings: WritingFindings, sources: WritingSource[]
   } else if (findings.ahl && typeof findings.ahl === "object" && (findings.ahl as { off?: boolean }).off) {
     headlines.push("Sources are not asked on this server");
   }
-  return { headlines, lines, sources: sources.filter((source) => web(source.url)) };
+  // Every source is listed; only a web address becomes a link (`href`), anything
+  // else is shown as text.
+  return {
+    headlines,
+    lines,
+    sources: sources.map((source) => ({ ...source, href: typeof source.url === "string" && web(source.url) ? source.url : undefined })),
+  };
 }
 
 export function Findings({ findings, sources }: { findings: WritingFindings; sources: WritingSource[] }) {
@@ -75,9 +81,13 @@ export function Findings({ findings, sources }: { findings: WritingFindings; sou
               {view.sources.map((source, index) => (
                 <li key={`${source.url}-${index}`} dir="auto" className="break-words">
                   <span className="font-medium text-foreground">{source.verdict === "supported" ? "Supports" : "Says otherwise"}:</span>{" "}
-                  <a href={source.url} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 hover:text-foreground">
-                    {source.title || source.url}
-                  </a>
+                  {source.href ? (
+                    <a href={source.href} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2 hover:text-foreground">
+                      {source.title || source.href}
+                    </a>
+                  ) : (
+                    <span>{source.title || source.url || "A source with no web address"}</span>
+                  )}
                   {source.quote && <span> — “{source.quote}”</span>}
                 </li>
               ))}

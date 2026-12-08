@@ -110,7 +110,12 @@ def _link(title: str, url: str) -> str:
 
 
 def _web(url: str) -> bool:
-    return urlsplit(url).scheme in ("http", "https")
+    """An http(s) address with a host: the only kind a source may give the editor."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return parts.scheme in ("http", "https") and bool(parts.netloc)
 
 
 async def cite(selection: str, *, store: Any, user_id: str) -> dict:
@@ -138,11 +143,13 @@ async def cite(selection: str, *, store: Any, user_id: str) -> dict:
         passage = finding.passage
         if finding.verdict == "unknown" or passage is None:
             continue
+        # A source is still reported when its address is not the web's, but with
+        # no address: nothing else is ever handed to the editor as a link.
         sources.append(
             {
                 "claim": finding.claim,
                 "verdict": finding.verdict,
-                "url": passage.url,
+                "url": passage.url if _web(passage.url) else "",
                 "title": passage.title,
                 "quote": passage.text[:400],
                 "source": passage.source,
