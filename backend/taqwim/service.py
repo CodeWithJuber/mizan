@@ -190,12 +190,12 @@ def _caldav(row: dict, address: str) -> remote.CalDav:
 
 
 async def _read(
-    row: dict, start: date, end: date, zone: ZoneInfo, *, conditional: bool
+    row: dict, start: date, end: date, zone: ZoneInfo, *, conditional: bool, owner: str
 ) -> tuple[list[dict] | None, int, dict]:
     """(occurrences, or None when the feed did not change; left out; validators)."""
     address = _unsealed_address(row)
     if row["kind"] == "caldav":
-        found, skipped = await _caldav(row, address).events(start, end, zone)
+        found, skipped = await _caldav(row, address).events(start, end, zone, owner=owner)
         return [_keyed(item) for item in found], skipped, {}
     if conditional:
         fetched = await remote.fetch_ics(
@@ -205,7 +205,7 @@ async def _read(
         fetched = await remote.fetch_ics(address)
     if fetched.status == "not_modified":
         return None, int(row.get("skipped") or 0), {}
-    found, skipped = await reader.read_one(fetched.body, start, end, zone)
+    found, skipped = await reader.read_one(fetched.body, start, end, zone, owner=owner)
     validators = {"etag": fetched.etag, "last_modified": fetched.last_modified}
     return [_keyed(item) for item in found], skipped, validators
 
@@ -222,7 +222,7 @@ async def _refresh(owner: str, row: dict, *, force: bool = False) -> None:
     try:
         # A 304 keeps what was read for today's window only; another day reads it all.
         found, skipped, validators = await _read(
-            row, start, end, zone, conditional=row["anchor"] == anchor
+            row, start, end, zone, conditional=row["anchor"] == anchor, owner=owner
         )
     except (remote.FetchError, ics.IcsError) as exc:
         message = exc.message if isinstance(exc, remote.FetchError) else str(exc)
@@ -272,7 +272,7 @@ async def add_source(
     start, end = ics.window(today)
     try:
         found, skipped, validators = await _read(
-            row, start, end, person_zone(owner), conditional=False
+            row, start, end, person_zone(owner), conditional=False, owner=owner
         )
     except remote.FetchError as exc:
         raise CalendarError(exc.message) from None

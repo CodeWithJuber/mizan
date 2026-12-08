@@ -8,18 +8,22 @@ a feed itself. :func:`read_one` (an ICS feed) and :func:`read_many` (a CalDAV an
 one calendar per event) hand the bytes to a fresh interpreter (``python -m
 taqwim.reader``) that limits its own CPU time and address space before it reads
 anything and is killed when the wall clock runs out. The event loop only waits on a
-pipe, and at most :data:`PARALLEL` readers run at once.
+pipe. At most :data:`PARALLEL` readers run at once and one of them per person, so one
+person's feeds can never take every slot; waiting for a slot is bounded too.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import os
 import re
 import sys
 import weakref
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -30,17 +34,26 @@ CPU_SECONDS = 10
 WALL_SECONDS = 20.0
 MEMORY_BYTES = 1024 * 1024 * 1024
 MAX_EVENTS = 10_000  # of one read, all its calendars together
-PARALLEL = 2  # readers at once, per event loop
+PARALLEL = 2  # readers at once, per event loop; one of them per person
+QUEUE_SECONDS = 30.0  # the longest a read waits for its slot
 TOO_COSTLY = "This calendar is too large or too complex for MIZAN to read"
+BUSY = "MIZAN is reading other calendars just now; try again in a minute"
 
 _BACKEND = Path(__file__).resolve().parents[1]
-_EVENT = re.compile(rb"^BEGIN:VEVENT\r?$", re.IGNORECASE | re.MULTILINE)
-_FOLD = re.compile(rb"\r?\n[ \t]")
+# Line ends as icalendar reads them (CRLF, LF or a lone CR), trailing blanks allowed.
+_EVENT = re.compile(rb"(?:^|[\r\n])BEGIN:VEVENT[ \t]*(?=[\r\n]|$)", re.IGNORECASE)
+_FOLD = re.compile(rb"(?:\r\n|\r|\n)[ \t]")
 _FIELDS = {"uid": str, "start": str, "end": str, "all_day": bool, "title": str,
            "location": str, "notes": str}  # fmt: skip
-_gates: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = (
-    weakref.WeakKeyDictionary()
-)
+
+
+@dataclass
+class _Gates:
+    total: asyncio.Semaphore
+    people: dict[str, list] = field(default_factory=dict)  # owner -> [lock, users]
+
+
+_gates: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _Gates] = weakref.WeakKeyDictionary()
 
 
 def event_count(data: bytes) -> int:
@@ -48,12 +61,34 @@ def event_count(data: bytes) -> int:
     return len(_EVENT.findall(_FOLD.sub(b"", data)))
 
 
-def _gate() -> asyncio.Semaphore:
+def _gate() -> _Gates:
     loop = asyncio.get_running_loop()
-    gate = _gates.get(loop)
-    if gate is None:
-        gate = _gates[loop] = asyncio.Semaphore(PARALLEL)
-    return gate
+    gates = _gates.get(loop)
+    if gates is None:
+        gates = _gates[loop] = _Gates(asyncio.Semaphore(PARALLEL))
+    return gates
+
+
+@contextlib.asynccontextmanager
+async def _slot(owner: str) -> AsyncIterator[None]:
+    """Hold one of the PARALLEL slots, and the person's own one, waiting at most
+    QUEUE_SECONDS for both."""
+    gates = _gate()
+    person = gates.people.setdefault(owner, [asyncio.Lock(), 0])
+    person[1] += 1
+    try:
+        async with contextlib.AsyncExitStack() as held:
+            try:
+                async with asyncio.timeout(QUEUE_SECONDS):
+                    await held.enter_async_context(person[0])
+                    await held.enter_async_context(gates.total)
+            except TimeoutError:
+                raise ics.IcsError(BUSY) from None
+            yield
+    finally:
+        person[1] -= 1
+        if person[1] == 0:
+            gates.people.pop(owner, None)
 
 
 def _occurrence(row: object) -> ics.Occurrence:
@@ -82,7 +117,7 @@ def _answer(output: bytes, count: int) -> tuple[list[ics.Occurrence], int, list[
 
 
 async def _run(
-    calendars: list[bytes], start: date, end: date, zone: ZoneInfo
+    calendars: list[bytes], start: date, end: date, zone: ZoneInfo, owner: str
 ) -> tuple[list[ics.Occurrence], int, list[str]]:
     """(the occurrences of every calendar in time order, at most ``ics.MAX_OCCURRENCES``;
     events left out; for each calendar, why it is not an iCalendar, or "")."""
@@ -93,15 +128,15 @@ async def _run(
             f"This calendar has more than {MAX_EVENTS:,} events; MIZAN reads calendars up to "
             "that size"
         )
-    request = json.dumps(
-        {
-            "start": start.isoformat(),
-            "end": end.isoformat(),
-            "zone": zone.key or "UTC",
-            "calendars": [base64.b64encode(data).decode() for data in calendars],
-        }
-    ).encode()
-    async with _gate():
+    async with _slot(owner):
+        request = json.dumps(  # built only once a slot is held: no queue of copies
+            {
+                "start": start.isoformat(),
+                "end": end.isoformat(),
+                "zone": zone.key or "UTC",
+                "calendars": [base64.b64encode(data).decode() for data in calendars],
+            }
+        ).encode()
         # -E: no PYTHON* variable reaches it; the environment holds no secret either.
         process = await asyncio.create_subprocess_exec(
             sys.executable, "-E", "-B", "-m", "taqwim.reader", str(CPU_SECONDS),
@@ -126,21 +161,21 @@ async def _run(
 
 
 async def read_one(
-    data: bytes, start: date, end: date, zone: ZoneInfo
+    data: bytes, start: date, end: date, zone: ZoneInfo, *, owner: str = ""
 ) -> tuple[list[ics.Occurrence], int]:
     """One ICS feed, as :func:`ics.read` reads it; IcsError when it cannot be read."""
-    found, skipped, errors = await _run([data], start, end, zone)
+    found, skipped, errors = await _run([data], start, end, zone, owner)
     if errors[0]:
         raise ics.IcsError(errors[0])
     return found, skipped
 
 
 async def read_many(
-    calendars: list[bytes], start: date, end: date, zone: ZoneInfo
+    calendars: list[bytes], start: date, end: date, zone: ZoneInfo, *, owner: str = ""
 ) -> tuple[list[ics.Occurrence], int]:
     """Several calendars as one (a CalDAV answer): one that is not an iCalendar is
     counted with the events left out."""
-    found, skipped, errors = await _run(calendars, start, end, zone)
+    found, skipped, errors = await _run(calendars, start, end, zone, owner)
     return found, skipped + sum(1 for error in errors if error)
 
 

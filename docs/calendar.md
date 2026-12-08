@@ -52,7 +52,9 @@ and kept only if that read works, so an address that cannot be read is never sav
   Python process (`python -E -B -m taqwim.reader`, no environment but `PATH`) that
   limits itself to 10 s of CPU, 1 GiB of address space (Linux) and no file writes
   before it reads anything, and is killed after 20 s of wall time; the server only
-  waits on its pipe, at most 2 at once. Past a bound, the read fails with "too large
+  waits on its pipe (and parses a CalDAV answer's XML off the event loop). At most 2
+  readers run at once and one per person, so one person's feeds never take every slot;
+  a read that waits 30 s for its slot is refused with "try again in a minute". Past a bound, the read fails with "too large
   or too complex" and the source keeps the events it had. A read of more than 10,000
   events is refused before any process starts.
 - **One source never breaks the others:** a read that fails in a way MIZAN did not

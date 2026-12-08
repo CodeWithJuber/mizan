@@ -338,6 +338,35 @@ async def test_an_address_that_cannot_be_parsed_is_refused_without_echoing_it(ur
         await remote.fetch_ics(url)
 
 
+async def test_a_redirect_to_an_address_that_cannot_be_parsed_is_refused(monkeypatch, dns):
+    served(
+        monkeypatch,
+        lambda request: httpx2.Response(302, headers={"location": "https://0177.0.0.1/a.ics"}),
+    )
+    with pytest.raises(remote.FetchError) as refused:
+        await remote.fetch_ics("https://cal.example/feed.ics")
+    assert "0177" not in refused.value.message
+
+
+async def test_an_address_the_client_refuses_mid_call_is_a_plain_refusal():
+    async def call():
+        raise httpx2.InvalidURL("Invalid IPv4 address: '0177.0.0.1'")
+
+    with pytest.raises(remote.FetchError) as refused:
+        await remote._guarded(call)
+    assert "0177" not in refused.value.message
+
+
+async def test_caldav_refuses_an_encoding_no_one_knows(monkeypatch, dns):
+    user, password = credentials()
+    answer = multistatus(FEED).replace(b'encoding="utf-8"', b'encoding="x-nope"')
+    served(monkeypatch, lambda request: httpx2.Response(207, content=answer))
+    with pytest.raises(remote.FetchError):
+        await remote.CalDav("https://dav.example/cal/", user, password).events(
+            date(2026, 12, 1), date(2027, 2, 7), KARACHI
+        )
+
+
 @pytest.mark.parametrize("url", ["http://dav.example/cal/", "https://private.example/cal/"])
 async def test_caldav_is_https_to_a_public_address_only(monkeypatch, dns, url):
     user, password = credentials()

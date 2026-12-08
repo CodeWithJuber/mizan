@@ -135,6 +135,8 @@ async def _guarded(call: Any) -> Any:
         ) from None
     except (TimeoutError, httpx2.TimeoutException):
         raise FetchError(f"The calendar took longer than {SECONDS:g} s to answer") from None
+    except httpx2.InvalidURL:  # not an HTTPError: a redirect's Location the client cannot parse
+        raise FetchError("This calendar address is not a valid web address") from None
     except httpx2.HTTPError:
         raise FetchError("MIZAN could not reach the calendar address") from None
 
@@ -208,7 +210,7 @@ class CalDav:
         return result
 
     async def events(
-        self, start: date, end: date, zone: ZoneInfo
+        self, start: date, end: date, zone: ZoneInfo, *, owner: str = ""
     ) -> tuple[list[ics.Occurrence], int]:
         """The events of [start, end): a calendar-query REPORT with a time range."""
         body = _REPORT.format(start=f"{start:%Y%m%d}T000000Z", end=f"{end:%Y%m%d}T000000Z")
@@ -220,9 +222,10 @@ class CalDav:
         )
         if status not in (200, 207):
             raise FetchError(f"The calendar server answered {status}")
+        texts = await asyncio.to_thread(_calendar_data, data)  # up to 5 MB, off the loop
         # Read apart from the server (taqwim.reader); one that is not a calendar is counted.
         return await reader.read_many(
-            [text.encode() for text in _calendar_data(data)], start, end, zone
+            [text.encode() for text in texts], start, end, zone, owner=owner
         )
 
     async def add(self, uid: str, body: bytes) -> None:
@@ -276,6 +279,6 @@ def _calendar_data(data: bytes) -> list[str]:
     parser.buffer_text = True
     try:
         parser.Parse(data, True)
-    except (expat.ExpatError, ValueError):  # ValueError: an encoding expat cannot read
+    except (expat.ExpatError, ValueError, LookupError):  # an encoding expat cannot read
         raise FetchError(_UNREADABLE) from None
     return found

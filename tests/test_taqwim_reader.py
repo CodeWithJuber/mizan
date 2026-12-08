@@ -122,3 +122,51 @@ async def test_what_a_reader_cannot_read_is_said_without_echoing_it():
     with pytest.raises(ics.IcsError) as refused:
         await reader.read_one(b"<html>secret page</html>", *WINDOW, KARACHI)
     assert "not an iCalendar" in str(refused.value) and "secret" not in str(refused.value)
+
+
+async def test_one_person_reads_one_calendar_at_a_time_and_cannot_starve_others(monkeypatch):
+    monkeypatch.setattr(reader, "CPU_SECONDS", 2)
+    monkeypatch.setattr(reader, "PARALLEL", 2)
+    hostile = feed(*(f"UID:n{index}@x\n{NEVER}" for index in range(5)))
+    plain = feed("UID:a@x\nDTSTART:20261203T090000Z\nDURATION:PT1H\nSUMMARY:Dentist")
+    attacks = [
+        asyncio.create_task(reader.read_one(hostile, *WINDOW, KARACHI, owner="mallory"))
+        for _ in range(4)
+    ]
+    await asyncio.sleep(0.2)  # mallory's reads are queued first
+    started = time.monotonic()
+    found, _ = await reader.read_one(plain, *WINDOW, KARACHI, owner="alice")
+    assert [item.title for item in found] == ["Dentist"]
+    assert time.monotonic() - started < 1.5  # one of mallory's reads at a time, never both slots
+    for attack in attacks:
+        attack.cancel()
+    await asyncio.gather(*attacks, return_exceptions=True)
+
+
+async def test_waiting_for_a_reader_is_bounded(monkeypatch):
+    monkeypatch.setattr(reader, "CPU_SECONDS", 2)
+    monkeypatch.setattr(reader, "PARALLEL", 1)
+    monkeypatch.setattr(reader, "QUEUE_SECONDS", 0.3)
+    busy = asyncio.create_task(
+        reader.read_one(feed(f"UID:n@x\n{NEVER}"), *WINDOW, KARACHI, owner="mallory")
+    )
+    await asyncio.sleep(0.1)
+    started = time.monotonic()
+    with pytest.raises(ics.IcsError) as refused:
+        await reader.read_one(
+            feed("UID:a@x\nDTSTART:20261203T090000Z"), *WINDOW, KARACHI, owner="alice"
+        )
+    assert time.monotonic() - started < 1.5
+    assert "try again" in str(refused.value)
+    busy.cancel()
+    await asyncio.gather(busy, return_exceptions=True)
+    assert reader._gate().people == {}  # nothing kept for people no longer reading
+
+
+@pytest.mark.parametrize(
+    "line", [b"BEGIN:VEVENT\r\n", b"begin:vevent\n", b"BEGIN:VEVENT \r\n", b"BEGIN:VEVENT\r"]
+)
+def test_events_are_counted_however_their_lines_end(line):
+    assert reader.event_count(b"BEGIN:VCALENDAR\r\n" + line * 3 + b"END:VCALENDAR\r\n") == 3
+    folded = b"BEGIN:VCALENDAR\r\nBEGIN:VEV\r\n ENT\r\nSUMMARY:BEGIN:VEVENT\r\n"
+    assert reader.event_count(folded) == 1

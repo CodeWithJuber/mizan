@@ -141,7 +141,7 @@ async def test_a_caldav_write_happens_only_after_allow(agent, as_alice, monkeypa
         def __init__(self, url, username, password):
             self.url = url
 
-        async def events(self, start, end, zone):
+        async def events(self, start, end, zone, *, owner=""):
             return [], 0
 
         async def add(self, uid, body):

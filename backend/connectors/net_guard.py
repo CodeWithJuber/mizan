@@ -48,6 +48,9 @@ _LOOPBACK = {"localhost", "127.0.0.1", "::1"}
 
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")  # RFC 6052's well-known prefix
 _TRANSLATED = ipaddress.ip_network("::ffff:0:0:0/96")  # RFC 2765 IPv4-translated
+# Never public, whatever a Python version's is_global says: local-use NAT64 (RFC 8215)
+# and the deprecated IPv4-compatible form (::a.b.c.d, RFC 4291).
+_NEVER = (ipaddress.ip_network("64:ff9b:1::/48"), ipaddress.ip_network("::/96"))
 
 
 def _embedded_ipv4(
@@ -65,6 +68,8 @@ def _embedded_ipv4(
 
 
 def _global(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address) and any(ip in network for network in _NEVER):
+        return False
     inner = _embedded_ipv4(ip)
     return bool(ip.is_global and not ip.is_multicast and (inner is None or inner.is_global))
 

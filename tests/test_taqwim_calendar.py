@@ -158,7 +158,7 @@ def test_a_caldav_password_is_sealed_and_never_returned(api, monkeypatch):
         def __init__(self, url, username, secret):
             seen.append((url, username, secret))
 
-        async def events(self, start, end, zone):
+        async def events(self, start, end, zone, *, owner=""):
             return [], 0
 
     monkeypatch.setattr(remote, "CalDav", Server)

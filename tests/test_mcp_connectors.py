@@ -227,6 +227,8 @@ async def test_guard_blocks_private_ips():
         "64:ff9b::a9fe:a9fe",  # NAT64 to 169.254.169.254
         "::ffff:0:7f00:1",  # IPv4-translated (RFC 2765) 127.0.0.1
         "::ffff:7f00:1",  # IPv4-mapped 127.0.0.1
+        "64:ff9b:1::a00:7",  # local-use NAT64 (RFC 8215), never global
+        "::7f00:1",  # IPv4-compatible (deprecated) 127.0.0.1
     ],
 )
 async def test_guard_blocks_a_private_ipv4_inside_an_ipv6_address(address):
