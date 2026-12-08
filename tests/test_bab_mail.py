@@ -1,11 +1,13 @@
 """Bab email: MIZAN's own mailbox answers only proven, linked senders."""
 
 import asyncio
+import threading
+import time
 from email.message import EmailMessage
 
 import pytest
 
-from gateway import mail
+from gateway import mail, mime
 from gateway.mail import MailBot, MailConfig
 from gateway.store import BabStore
 
@@ -90,6 +92,23 @@ def test_only_the_receiving_servers_own_dmarc_pass_proves_a_sender():
         forged="mx.example.org; dmarc=pass header.from=gmail.com",
     )
     assert mail.authenticated_sender(mail.parse(forged), "mx.example.org") is None
+
+
+def test_a_repeated_or_cut_from_proves_no_one():
+    """The parse reads one From and cuts a long one: what it did not read could name
+    someone else, so such mail is never taken as the linked sender's."""
+    raw = mail_from()
+    line = b"From: owner@gmail.com\n"
+    assert line in raw
+    for twice in (line + b"From: other@gmail.com\n", b"From: other@gmail.com\n" + line):
+        message = mail.parse(raw.replace(line, twice))
+        assert mail.authenticated_sender(message, "mx.example.org") is None
+    # Past the field's limit the parse keeps only whole addresses: the first one here.
+    long = mail.parse(raw.replace(line, b"From: owner@gmail.com, " + b"x" * 6000 + b"\n"))
+    assert mail.authenticated_sender(long, "mx.example.org") is None
+    # A From that only looks long (a display name in words) is still read whole.
+    named = mail.parse(raw.replace(line, b"From: Owner Name <owner@gmail.com>\n"))
+    assert mail.authenticated_sender(named, "mx.example.org") == "owner@gmail.com"
 
 
 def test_the_users_own_words_leave_out_quotes_signatures_and_attached_mail():
@@ -221,3 +240,89 @@ def test_the_mailbox_reads_new_messages_by_uid_without_marking_them(monkeypatch)
     assert validity == "777" and highest == 9
     assert [(uid, len(body) > 0) for uid, body in messages] == [(7, False), (9, True)]
     assert ("select", "INBOX", True) in calls  # read-only: nothing is marked or moved
+
+
+# ── what a hostile message costs ──────────────────────────────────────────
+# Anyone can send MIZAN's mailbox a message. Python's email package is quadratic on
+# some shapes (tests/test_inbox_mail.py), and nothing can stop a pure-Python parse
+# once it has started: each shape must be cheap to answer or to ignore, at the 1 MB
+# the mailbox reads.
+
+M = mail.MAX_MESSAGE_BYTES
+PASS = b"Authentication-Results: mx.example.org; dmarc=pass header.from=gmail.com\r\n"
+PROVEN = PASS + b"From: owner@gmail.com\r\nSubject: Still read\r\nMessage-ID: <abc@gmail.com>\r\n"
+DEEP = b"".join(
+    b"--b\r\nContent-Type: multipart/mixed; boundary=b%d\r\n\r\n" % depth
+    for depth in range(1, 8000)
+)
+NESTED = b"".join(
+    b"--n%d\r\nContent-Type: multipart/mixed; boundary=n%d\r\n\r\n" % (depth, depth + 1)
+    for depth in range(8000)
+)
+HOSTILE = {
+    "quoted_from": PASS
+    + b"Subject: Still read\r\nFrom: "
+    + b'"a" ' * (M // 4 - 40)
+    + b"\r\n\r\nhi",
+    "long_references": PROVEN + b"References: " + b"<a@b> " * (M // 6 - 40) + b"\r\n\r\nhi",
+    "deep_multipart": (PROVEN + b"Content-Type: multipart/mixed; boundary=b\r\n\r\n" + DEEP)[:M],
+    "nested_multipart": (PROVEN + b"Content-Type: multipart/mixed; boundary=n0\r\n\r\n" + NESTED)[
+        :M
+    ],
+    "many_parts": (
+        PROVEN + b"Content-Type: multipart/mixed; boundary=b\r\n\r\n" + b"--b\r\n\r\n" * (M // 7)
+    )[:M],
+    "nested_messages": (PROVEN + b"Content-Type: message/rfc822\r\n\r\n" * (M // 32))[:M],
+}
+
+
+def answer_within(store, raw: bytes, seconds: float) -> tuple[FakeMailbox, list, float]:
+    """Handle ``raw`` on a daemon thread and give up after ``seconds``: an unbounded
+    parse fails the test at once instead of running for minutes."""
+    box, turns = FakeMailbox(), []
+    bot = make_bot(store, box, turns)
+    outcome: dict = {}
+
+    def handle() -> None:
+        started = time.monotonic()
+        try:
+            asyncio.run(bot.handle(raw))
+        except BaseException as error:  # handed to the test thread below
+            outcome["error"] = error
+        outcome["took"] = time.monotonic() - started
+
+    worker = threading.Thread(target=handle, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        pytest.fail(f"handling took more than {seconds} s")
+    if "error" in outcome:
+        raise outcome["error"]
+    return box, turns, outcome["took"]
+
+
+@pytest.mark.parametrize("shape", sorted(HOSTILE))
+def test_a_hostile_message_is_handled_in_bounded_time(store, shape):
+    store.redeem(store.new_code("owner-1", "email"), "email", "owner@gmail.com", "owner@gmail.com")
+    raw = HOSTILE[shape]
+    assert len(raw) <= M
+    box, turns, took = answer_within(store, raw, 2.0)
+    assert took < 2.0, (shape, took)
+    if shape == "quoted_from":  # a From cut to fit proves no one
+        assert turns == [] and box.sent == []
+        return
+    # The linked, proven sender is still answered, from the words that could be read.
+    assert len(turns) == 1 and len(box.sent) == 1, shape
+    assert box.sent[0]["To"] == "owner@gmail.com"
+
+
+def test_the_parse_opens_at_most_the_inboxs_number_of_parts():
+    parts = list(mail.parse(HOSTILE["many_parts"]).walk())
+    opened = [part for part in parts if part.get_content_type() != "application/octet-stream"]
+    assert len(opened) <= mime.MAX_PARTS + 1  # the rest are opaque: never read or opened
+    assert len(parts) < mime.MAX_PARTS + mime.FEED_CHARS  # feeding stops within one chunk
+    deep = mail.parse(HOSTILE["nested_messages"])
+    depth, part = 0, deep
+    while isinstance(part.get_payload(), list) and part.get_payload():
+        part, depth = part.get_payload()[0], depth + 1
+    assert depth <= mime.MAX_DEPTH + 1

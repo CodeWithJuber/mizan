@@ -1,5 +1,7 @@
 """Inbox mail: read-only fetching, bounds, what is kept of a message, and sending."""
 
+import email
+import email.policy
 import threading
 import time
 from email.message import EmailMessage
@@ -320,10 +322,9 @@ def ordinary_long_mail() -> bytes:
 
 
 def test_an_ordinary_long_message_keeps_its_fields():
-    from gateway.mail import parse as unbounded
-
     raw = ordinary_long_mail()
-    bounded, whole = mail.parse(raw), unbounded(raw)
+    bounded = mail.parse(raw)
+    whole = email.message_from_bytes(raw, policy=email.policy.default)  # unbounded
     assert len(str(whole["References"]).split()) == 300 and len(str(whole["References"])) > 16_000
     assert len(whole.get_all("To")[0].split(",")) == 300 and len(str(whole["To"])) > 13_000
     for name in ("From", "To", "Cc", "Subject", "Date", "Message-ID", "References"):

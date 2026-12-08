@@ -108,6 +108,15 @@ MIZAN gets its own mailbox and answers mail from the address each user links
   line before them) and the signature after `-- ` are left out. An attached
   message (`message/rfc822`) is fenced as quoted data, never as your request.
   HTML-only mail is read as its text. Messages over 1 MB are skipped.
+- **Read within bounds.** Anyone can send MIZAN's mailbox a message, and
+  Python's `email` parser takes minutes on some shapes of one (a `From` of
+  `"a" "a" …`, a long `References`, thousands of parts or deeply nested
+  ones). So the mailbox reads mail with the Inbox's bounded parser
+  (`backend/gateway/mime.py`, its limits in [Inbox](inbox.md)): a field cut
+  back to its last whole address, the first copy of a field read once, 16
+  levels of nesting and 256 parts. A message whose `From` came twice or was
+  cut to fit is not taken as anyone's: the part not read could name someone
+  else.
 - **The turn:** the same as the web chat's; the chat shows in MIZAN. The
   answer goes back as a reply in the same thread (`In-Reply-To`,
   `References`), marked `Auto-Submitted: auto-replied`.
