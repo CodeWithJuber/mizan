@@ -1,0 +1,187 @@
+# Inbox
+
+Each person's own mail, in Library → Inbox (`/library/inbox`). MIZAN reads up to three
+of the person's mail accounts **read-only**, sorts each message into one of four
+labels with its own classifier, and, when the person asks, summarises a message or
+drafts a reply with one model call that reads the mail as data. Nothing is ever sent
+unless the person presses Send and confirms the recipient. `backend/inbox/`, routes
+`/api/inbox/*` in `api/main.py`, page `frontend/src/pages/InboxPage.tsx`.
+
+This is not MIZAN's own mailbox (Bab's email channel, `docs/bab.md`): that one is
+MIZAN's address that linked people write to. The Inbox is the person's own mail,
+read on their behalf.
+
+## Accounts
+
+`POST /api/inbox/accounts` with `address`, `username` (the address when empty),
+`imap_host`, `imap_port`, `smtp_host`, `smtp_port` and `app_password`.
+
+- **At most 3** per person (`409 too_many_accounts`), one per address
+  (`409 account_exists`).
+- **TLS only.** IMAP on 993 (implicit TLS); SMTP on 465 (implicit TLS) or 587 with
+  STARTTLS, required before anything else is sent. Any other port is
+  `422 tls_required`. Certificates are verified against the server's name (the
+  system's default context, TLS 1.2 at least); a server on 587 that offers no
+  STARTTLS, or that sends anything after its greeting before the handshake (a
+  STARTTLS injection), is `502 tls_failed` before a credential is sent.
+- **Address pinning** (`inbox.net.vet`). The server name is resolved once per
+  operation; every address it gives must be public (`net_guard`'s rule, plus the
+  IPv4 hidden in IPv4-mapped, 6to4, NAT64 and IPv4-compatible IPv6). The connection
+  goes to that vetted address with the name kept for SNI and the certificate check.
+  Nothing looks the name up again, so a DNS rebind between the check and the
+  connection cannot reach a private or local host (`422 host_refused`). `MIZAN_DEV`
+  allows loopback only, for local test servers.
+- **The login is tried before saving**, IMAP and SMTP, within 20 seconds in all
+  (resolve, connect, handshake and login under one deadline). A refused login is
+  `422 auth_failed`, saying to use an app password or the provider's connector.
+- **The password** must be printable ASCII on one line (what IMAP `LOGIN` and SMTP
+  `AUTH` carry; a line break would inject a command). It is sealed with the
+  connectors key (`connectors.secrets`, `$MIZAN_DATA_DIR/connectors.key` or
+  `MIZAN_CONNECTORS_KEY`), never returned by any route and never logged. An
+  unreadable key is `503 secrets_unreadable`, never an empty password.
+- Gmail: `imap.gmail.com:993`, `smtp.gmail.com:465`, with a Google app password.
+  Outlook: `outlook.office365.com:993`, `smtp.office365.com:587`, with an app
+  password where the account allows one. Accounts that allow only OAuth can use the
+  Gmail or Outlook connector instead (`docs/connectors.md`).
+
+`DELETE /api/inbox/accounts/{id}` erases everything the account had: its sealed
+password, folder state, every message row (with its summary), draft, label and
+reminder, and the Muraqabah watchers of its reminders. The file is written with
+SQLite's `secure_delete` and vacuumed, so the removed rows do not stay in free
+pages. The mail on the person's server is not touched.
+
+## Reading mail
+
+`POST /api/inbox/accounts/{id}/refresh` reads now; `PUT /api/inbox/settings`
+`{"poll": true}` reads every 10 minutes (**off** until the person turns it on). One
+background loop in the app's lifespan polls the accounts that are due, only for
+enabled users; after a failure an account waits 10 minutes × 2^failures (at most
+2^5). One refresh per account runs at a time (`409 refresh_running`).
+
+- **Read-only IMAP.** Only `EXAMINE INBOX` (never `SELECT`), `UID SEARCH`,
+  `UID FETCH` of `RFC822.SIZE` and `BODY.PEEK[]` (`BODY.PEEK[HEADER.FIELDS …]` for a
+  message over 1 MB; never `BODY[]`, which would mark mail as read), and `LOGOUT`.
+  No `STORE`, `COPY`, `MOVE`, `EXPUNGE`, `APPEND` or `DELETE`; the server's `\Seen`
+  flags never change.
+- **The 50 newest** new messages per refresh (UIDs above the last one read; a new
+  `UIDVALIDITY` drops the old rows). A message over 1 MB is listed by its envelope
+  and marked `skipped`, never read.
+- **Bounded before it is buffered.** One deadline per operation (resolve, connect,
+  TLS, login, search and fetch together: 90 s for a refresh, 30 s to open one
+  message, 45 s to send), enforced on every read and by a watchdog that shuts the
+  socket. Every line, IMAP literal (checked against its declared size before a byte
+  of it is read), SMTP reply and whole session has a byte cap; the server's own size
+  numbers are never trusted.
+- Every failure is one typed error (`inbox/errors.py`: a code, a status, a sentence
+  that says what to do), never a 500 and never the server's own words.
+
+### What is kept, and what never is
+
+Kept per person in `$MIZAN_DATA_DIR/private/<sha256(owner)>/inbox.sqlite3`: the UID,
+`Message-ID`, `References`, sender, `Reply-To`, recipients, subject (300
+characters), date, a 500-character snippet of the writer's own words (quotes and
+signature left out), size, the triage label and its probability, a summary the
+person asked for, and whether they opened it in MIZAN.
+
+**Never kept:** the body. `GET /api/inbox/messages/{id}/body` reads it from the
+server with `BODY.PEEK[]` when the person opens it, returns the text, and keeps
+nothing; the page shows it as plain text only (React escapes it; no HTML from mail
+is ever rendered). Nothing from mail is written to a log (only error codes and
+exception type names), to memory (no Dhikr note, no recall) or to training data:
+every model call runs under `stateless.bind()` and `no_training("inbox")`.
+
+## Triage
+
+`inbox/triage.py`: a Tamyiz model (`core/tamyiz.py`, as Qasd) over parser evidence
+(automatic sender, mailing list, no-reply address, a reply, a question) and the
+subject and snippet, with four classes: **act** ("To do"), **reply**, **read_later**
+and **ignore**. Below P = ½ the label is shown as unsure. Seeds are hand-written in
+English, Hindi and Urdu (`inbox/data/`); the fit is cached with the others in
+`core/data/tamyiz.json` (`python -m core.tamyiz_cache`).
+
+`PATCH /api/inbox/messages/{id}` `{"triage": …}` sets the person's own label. While
+learning is on for them (`docs/consent.md`), the relabel is kept as the message's
+hashed feature vector (never its words) and counts twice against the seeds, so mail
+of the same form is read the same way from then on.
+
+## Summary and draft
+
+`POST /api/inbox/messages/{id}/summary` and `POST /api/inbox/messages/{id}/draft`
+(`{"instructions": …}`, optional) each make **one** model call (Lisan tasks
+`inbox_summary` and `inbox_draft`) through the person's default agent's model, on
+their budget (Iqtisad; `402 budget_exhausted`). The mail is passed through
+`amanah.guard(…, "email")`: an instruction written into it is neutralised and the
+rest fenced as `<<untrusted … from email>>`, read as data; the system prompt says so.
+**No tool is offered** to these calls, so nothing in a mail can make a model act.
+What an injected instruction wanted said is scrubbed from the answer
+(`amanah.scrub`), and the page says how many instructions were ignored.
+
+A draft replies to `Reply-To` (else `From`), with `Re:` and the thread's
+`In-Reply-To`/`References`. The person's own instructions sit outside the fence. A
+sentence of the draft that holds an address or link neither the instructions nor the
+recipient gave is dropped. The draft is kept for the person to edit
+(`PATCH /api/inbox/drafts/{id}`); nothing is sent.
+
+## Sending
+
+`POST /api/inbox/drafts/{id}/send` `{"confirm_to": "<the recipient>"}`:
+
+- **Only by the person's own click**: a signed-in session (a login token). An API
+  key, a watcher, a queued task or a channel message is `403 click_required`. No
+  agent tool, watcher or channel imports the Inbox; this route is its only door to
+  SMTP. The page asks first, naming the recipient and the account it goes from.
+- `confirm_to` must be the draft's recipient (`409 confirm_mismatch`).
+- **Once.** The draft is claimed atomically (draft → sending); a second send is
+  `409 already_sent` (or `send_in_progress`). If the connection ends after the
+  message was handed over, the draft is `uncertain` and another send is
+  `409 maybe_sent` until the person, having checked their Sent folder, sends with
+  `"again": true`. A `sending` row older than 10 minutes reads `uncertain`.
+- **A Sakk receipt** (`inbox_send`, `docs/sakk.md`) for every attempt, holding the
+  draft and account ids, the outcome and HMAC digests of the recipient, the message
+  and its `In-Reply-To`: no address, subject or words.
+
+## Reminders
+
+`POST /api/inbox/messages/{id}/remind` `{"when": "<ISO 8601>"}` (a time zone is
+assumed UTC when none is given; a past time is refused) adds a Muraqabah watcher with
+the trigger kind `once` (fires at that moment, then never again) and a `remind:` task,
+so it makes no model call. Its title and notice hold the subject only, with anything
+in it that instructs an AI neutralised; never the sender or the body. Removing the
+account removes its reminders' watchers.
+
+## Routes
+
+All `/api/inbox/*` routes need a signed-in person and act on their own store only: an
+id from someone else's store is `404 not_found`. Lists are paginated (`limit` ≤ 200,
+`offset`).
+
+| Route | What it does |
+|-------|--------------|
+| `GET /api/inbox/accounts` | Accounts, never their passwords |
+| `POST /api/inbox/accounts` | Add an account (login tried first) |
+| `DELETE /api/inbox/accounts/{id}` | Remove it and everything it had |
+| `POST /api/inbox/accounts/{id}/refresh` | Read the newest mail now |
+| `GET`/`PUT /api/inbox/settings` | Polling every 10 minutes on or off |
+| `GET /api/inbox/messages` | Messages, newest first (`account`, `triage`, `limit`, `offset`) |
+| `GET /api/inbox/messages/{id}` | One message as kept |
+| `GET /api/inbox/messages/{id}/body` | Its text, read now, kept nowhere |
+| `PATCH /api/inbox/messages/{id}` | Your own label |
+| `POST /api/inbox/messages/{id}/summary` | A summary (one model call) |
+| `POST /api/inbox/messages/{id}/draft` | A reply draft (one model call) |
+| `POST /api/inbox/messages/{id}/remind` | A one-time reminder |
+| `GET /api/inbox/drafts`, `GET /api/inbox/drafts/{id}` | Drafts with their status |
+| `PATCH`/`DELETE /api/inbox/drafts/{id}` | Edit or delete a draft |
+| `POST /api/inbox/drafts/{id}/send` | Send it, once, on your click |
+
+Routes that reach a mail server or a model share the chat's per-person limit
+(`MIZAN_CHAT_PER_MINUTE`, 429).
+
+## Tests
+
+`tests/test_inbox_net.py` (pinning, rebind, TLS, ports, STARTTLS, bounded reads,
+deadlines), `tests/test_inbox_mail.py` (read-only commands, the 50 newest, the 1 MB
+skip, never `BODY[]`), `tests/test_inbox_triage.py`, `tests/test_inbox_api.py`
+(owner checks, sealed credentials, erase, send once on a click with a receipt, mail
+as data, no logs, training or memory), against local TLS IMAP and SMTP servers in
+`tests/inbox_servers.py`; the page in `InboxPage.spec.tsx` and
+`features/inbox/logic.spec.ts`.

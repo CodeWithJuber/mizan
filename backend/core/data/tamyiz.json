@@ -15,6 +15,22 @@
   "labels": 2,
   "vocabulary": 133916
  },
+ "inbox": {
+  "sha256": "16c83b04236879a06842baba0d5c9b85d48e2e52875b5860cc829a1a0321eec8",
+  "alpha": 1.0,
+  "weights": [
+   7.694334892641056,
+   0.06186681303782569,
+   3.033215936714586
+  ],
+  "gamma": 0.0,
+  "ref": 127.16071818167848,
+  "loo_loss": 0.3512979985062393,
+  "loo_accuracy": 0.8943089430894309,
+  "examples": 123.0,
+  "labels": 4,
+  "vocabulary": 6373
+ },
  "lughah": {
   "sha256": "088f505cb5cfd076bc816002036aa9ef4e2fe64928b328cb83ef5c844abd1b89",
   "alpha": 0.3,

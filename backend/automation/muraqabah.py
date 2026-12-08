@@ -308,6 +308,15 @@ def validate_trigger(trigger: dict) -> dict:
             "url": url[:500],
             "hours": max(1, min(168, int(trigger.get("hours", 6)))),
         }
+    if kind == "once":
+        # One moment (the Inbox's "remind me"): an ISO time, UTC when it names no zone.
+        try:
+            moment = datetime.fromisoformat(str(trigger.get("at", "")).strip())
+        except ValueError:
+            raise ValueError("once needs a time (ISO 8601)") from None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        return {"kind": "once", "at": _utc(moment)}
     raise ValueError("trigger kind must be one of " + ", ".join(TRIGGERS))
 
 
@@ -318,6 +327,11 @@ def next_due(
     zone = place.zone if place else ZoneInfo("UTC")
     local = after.astimezone(zone)
     kind = trigger["kind"]
+    if kind == "once":
+        if last:  # it fired: never again
+            return None
+        moment = datetime.fromisoformat(trigger["at"])
+        return moment if moment > after else None
     if kind == "page":
         start = datetime.fromisoformat(last) if last else after
         return max(start + timedelta(hours=trigger["hours"]), after + timedelta(minutes=1))
@@ -359,6 +373,8 @@ def describe(trigger: dict) -> str:
             f" of month {', '.join(str(m) for m in trigger['months'])}" if trigger["months"] else ""
         )
         return f"on Hijri day {days}{months} at {trigger['time']}"
+    if kind == "once":
+        return f"once at {trigger['at'][:16].replace('T', ' ')} UTC"
     return f"when {trigger['url']} changes (checked every {trigger['hours']} h)"
 
 
@@ -449,6 +465,8 @@ class Store:
         due = next_due(trigger, self.place(owner), datetime.now(UTC))
         if due is None and trigger["kind"] == "prayer":
             raise ValueError("Set your city first: prayer times need it")
+        if due is None and trigger["kind"] == "once":
+            raise ValueError("That time has passed")
         watcher_id = uuid.uuid4().hex[:12]
         self._run(
             "INSERT INTO watchers (id, owner_id, title, trigger, task, priority, enabled, created, "
