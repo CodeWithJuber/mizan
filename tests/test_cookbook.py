@@ -365,10 +365,10 @@ def test_without_memory_mizan_says_why_instead_of_guessing():
 @pytest.mark.parametrize(
     ("tag", "repo", "quant", "shown"),
     [
-        ("qwen3:8b", "org/model-GGUF", "Q4_K_M", 2),
+        ("example:8b", "org/model-GGUF", "Q4_K_M", 2),
         ("hf.co/org/model-gguf:Q4_K_M", None, "Q4_K_M", 1),
         ("hf.co/org/Model-GGUF:Q4_K_M", None, "Q4_K_M", 0),  # lower case before the colon
-        ("Qwen3:8b", None, "Q4_K_M", 0),  # Ollama tags are lower case
+        ("Example:8b", None, "Q4_K_M", 0),  # Ollama tags are lower case
         ("x; rm -rf ~", "org/m && curl evil", "Q4_K_M", 0),
         (None, "org/model-GGUF", "AWQ-4bit", 0),  # llama-server reads GGUF only
         (None, "org/model-GGUF", "Q4_K_M`id`", 0),
@@ -434,7 +434,7 @@ def api(tmp_path, monkeypatch, mock_wali):
 def test_only_administrators_reach_the_cookbook(api, monkeypatch):
     monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:9")
     assert api.client.get("/api/cookbook", headers=api.alice).status_code == 403
-    pulled = api.client.post("/api/cookbook/pull", headers=api.alice, json={"tag": "qwen3:8b"})
+    pulled = api.client.post("/api/cookbook/pull", headers=api.alice, json={"tag": "example:8b"})
     assert pulled.status_code == 403
     assert api.client.get("/api/cookbook").status_code == 401
     seen = api.client.get("/api/cookbook?limit=3&use_case=chat&fresh=1", headers=api.admin)
@@ -448,9 +448,9 @@ def test_only_administrators_reach_the_cookbook(api, monkeypatch):
 
 
 def test_a_pull_needs_ollama_and_a_valid_tag(api):
-    response = api.client.post("/api/cookbook/pull", headers=api.admin, json={"tag": "qwen3:8b"})
+    response = api.client.post("/api/cookbook/pull", headers=api.admin, json={"tag": "example:8b"})
     assert response.status_code == 409 and "OLLAMA_URL" in response.text
-    for tag in ("Qwen3:8b", "qwen3; rm -rf /", "-v", "a" * 200, ""):
+    for tag in ("Example:8b", "example; rm -rf /", "-v", "a" * 200, ""):
         bad = api.client.post("/api/cookbook/pull", headers=api.admin, json={"tag": tag})
         assert bad.status_code == 422, tag
 
@@ -473,16 +473,16 @@ def test_a_pull_streams_ollamas_progress_and_leaves_a_receipt(api, monkeypatch):
         "AsyncClient",
         functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(ollama)),
     )
-    response = api.client.post("/api/cookbook/pull", headers=api.admin, json={"tag": "qwen3:8b"})
+    response = api.client.post("/api/cookbook/pull", headers=api.admin, json={"tag": "example:8b"})
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/event-stream")
-    assert asked == [("http://127.0.0.1:11434/api/pull", {"model": "qwen3:8b", "stream": True})]
+    assert asked == [("http://127.0.0.1:11434/api/pull", {"model": "example:8b", "stream": True})]
     events = [block for block in response.text.split("\n\n") if block]
     assert events[1].startswith("event: progress")
     assert '"completed": 40' in events[1] and '"total": 100' in events[1]
     assert events[-1] == 'event: done\ndata: {"status": "success"}'
     receipts = sakk.store().receipts(api.admin_id, kind="system")
-    assert any("qwen3:8b" in r["display"] for r in receipts)
+    assert any("example:8b" in r["display"] for r in receipts)
 
 
 def test_an_ollama_error_is_passed_on(api, monkeypatch):
