@@ -9531,6 +9531,8 @@ async def debug_compare(req: DebugCompareRequest, user: TokenPayload = Depends(r
             raise HTTPException(503, "Coding workspaces are not available") from exc
         workspace_context = selected_workspace_context
         workspace_context.authorize_owned_workspace(req.workspace_id, user.user_id)
+        # MIZAN's arm works in the project as a chat does: it waits for a job there.
+        workspace_context.refuse_if_claimed(user.user_id, req.workspace_id)
     agent_id = req.agent_id or next(iter(active_agents), None)
     if agent_id not in active_agents:
         raise HTTPException(503, "No agents available")
@@ -9555,8 +9557,12 @@ async def debug_compare(req: DebugCompareRequest, user: TokenPayload = Depends(r
         workspace_context.bind_workspace(req.workspace_id) if workspace_context else None
     )
     try:
-        with bind_approvals(approvals), bind_timezone(req.timezone):
-            run = await muqabala.compare(agent, req.prompt, context, history)
+        with contextlib.ExitStack() as busy:
+            if workspace_context:
+                # Counted in while it runs, so a job, delete or restore waits for it.
+                busy.enter_context(workspace_context.running_in(user.user_id, req.workspace_id))
+            with bind_approvals(approvals), bind_timezone(req.timezone):
+                run = await muqabala.compare(agent, req.prompt, context, history)
     finally:
         if workspace_context and workspace_binding is not None:
             workspace_context.reset_workspace(workspace_binding)

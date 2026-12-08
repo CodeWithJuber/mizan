@@ -77,6 +77,7 @@ When no trace is bound, recording does nothing. Ordinary chats pay nothing for i
 
 - `session_id` gives both arms that chat's earlier turns. Nothing is saved to the chat.
 - `permission_mode`: with `auto`, MIZAN runs the tools it chooses, such as sandboxed code and project edits. `plan` is read-only.
+- `workspace_id`: while a background job holds that project, the comparison answers 409 `project_claimed`. While the comparison runs, the project counts as busy, as it does for a chat ([automation.md](automation.md#on-a-coding-project)).
 - **Storage:** comparisons are kept per user in `$MIZAN_DATA_DIR/private/<user hash>/debug_runs.db`. Long text is trimmed to 6,000 characters. They are never saved to chat history and never become training data.
 
 ## Comparisons change nothing

@@ -222,6 +222,22 @@ async def test_a_fresh_copy_job_leaves_its_source_free_for_chats(data_dir):
         _chat_turn_in(chat, "alice", workspace)
 
 
+def test_a_claim_is_freed_even_when_it_ends_in_another_context(data_dir):
+    import contextvars
+
+    _store, workspace = _project()
+    claim = workspace_context.claimed("alice", workspace, "run the job")
+    contextvars.Context().run(claim.__enter__)
+    # Ended outside the context it began in, the claim's own marker cannot be reset
+    # there, and says so; the project is freed all the same, never locked until restart.
+    with pytest.raises(ValueError):
+        claim.__exit__(None, None, None)
+    assert not workspace_context.busy("alice", workspace)
+    workspace_context.refuse_if_claimed("alice", workspace)
+    with workspace_context.claimed("alice", workspace, "run the job"):
+        pass
+
+
 def test_two_chats_may_still_work_in_one_project(data_dir):
     _store, workspace = _project()
     with workspace_context.running_in("alice", workspace):
@@ -685,6 +701,67 @@ def test_a_web_chat_waits_while_a_job_holds_its_project_and_saves_nothing(api):
     assert refused.json()["detail"]["code"] == "project_claimed"
     saved = asyncio.run(api.main.memory.get_messages("chat-1"))
     assert saved == []
+
+
+def test_a_web_chat_a_job_overtakes_before_its_stream_ends_with_the_reason(api, monkeypatch):
+    import asyncio
+
+    workspace = WorkspaceStore(api.root.id).create("App")["id"]
+    ran = []
+
+    class Agent:
+        ai_model = "scripted"
+
+        async def execute(self, text, context):
+            ran.append(text)
+            return {"success": True, "result": "done", "usage": {}}
+
+    monkeypatch.setattr(api.main, "active_agents", {"a1": Agent()})
+    monkeypatch.setattr(
+        api.main, "chat_agent_for", AsyncMock(side_effect=lambda user, agent: agent)
+    )
+    # The job claims the project between the check before the stream and the stream.
+    monkeypatch.setattr(workspace_context, "refuse_if_claimed", lambda owner, project: None)
+    body = {"session_id": "chat-2", "content": "hello", "workspace_id": workspace}
+    with _job_holds(api.root.id, workspace):
+        streamed = api.client.post(
+            "/api/chat/stream",
+            json={**body, "request_id": "8c0b2a9e-0a52-4b8e-9d55-2f3c1f6f0a02"},
+            headers=api.headers(api.root),
+        )
+    assert streamed.status_code == 200, streamed.text
+    assert "event: error" in streamed.text and '"project_claimed"' in streamed.text
+    assert "background job" in streamed.text and ran == []
+    assert not workspace_context.busy(api.root.id, workspace)
+    saved = asyncio.run(api.main.memory.get_messages("chat-2"))
+    assert all(message["role"] != "assistant" for message in saved)
+
+
+def test_a_debug_comparison_waits_while_a_job_holds_its_project(api, monkeypatch):
+    from tadbir import muqabala
+
+    workspace = WorkspaceStore(api.root.id).create("App")["id"]
+    monkeypatch.setattr(api.main, "active_agents", {"a1": object()})
+    monkeypatch.setattr(
+        api.main, "chat_agent_for", AsyncMock(side_effect=lambda user, agent: agent)
+    )
+    seen = []
+
+    async def compare(agent, prompt, context, history):
+        seen.append(workspace_context.busy(api.root.id, workspace))
+        return {"id": "r1", "prompt": prompt}
+
+    monkeypatch.setattr(muqabala, "compare", compare)
+    monkeypatch.setattr(muqabala, "save", AsyncMock())
+    body = {"prompt": "fix it", "agent_id": "a1", "workspace_id": workspace}
+    with _job_holds(api.root.id, workspace):
+        refused = api.client.post("/api/debug/compare", json=body, headers=api.headers(api.root))
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"]["code"] == "project_claimed" and seen == []
+    ran = api.client.post("/api/debug/compare", json=body, headers=api.headers(api.root))
+    assert ran.status_code == 200, ran.text
+    # Counted in while it runs, so a job or a delete waits for the comparison too.
+    assert seen == [True] and not workspace_context.busy(api.root.id, workspace)
 
 
 async def test_a_slack_turn_waits_while_a_job_holds_its_project(api, monkeypatch):

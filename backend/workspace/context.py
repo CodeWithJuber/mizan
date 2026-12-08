@@ -96,7 +96,8 @@ def claimed(owner_id: str, workspace_id: str, action: str):
     try:
         yield
     finally:
-        _holding.reset(before)
+        # Freed first: a reset that fails (ended in another context) must not leave the
+        # project locked until a restart.
         with _running_lock:
             _running[key] -= 1
             if _running[key] <= 0:
@@ -104,6 +105,7 @@ def claimed(owner_id: str, workspace_id: str, action: str):
             _claims[key] -= 1
             if _claims[key] <= 0:
                 del _claims[key]
+        _holding.reset(before)
 
 
 def bind_chat_session(session_id: str | None):
