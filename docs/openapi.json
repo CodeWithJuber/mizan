@@ -10904,6 +10904,190 @@
     ]
    }
   },
+  "/api/cookbook": {
+   "get": {
+    "summary": "Cookbook View",
+    "description": "This server's memory and GPUs, the engine that judged them (llmfit when installed,\nelse MIZAN's estimate) and the models that fit, best run mode first. Administrators.",
+    "operationId": "cookbook_view_api_cookbook_get",
+    "parameters": [
+     {
+      "name": "use_case",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "pattern": "^(general|coding|reasoning|chat|multimodal|embedding)$"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Use Case"
+      }
+     },
+     {
+      "name": "fresh",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "boolean",
+       "default": false,
+       "title": "Fresh"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 200,
+       "minimum": 1,
+       "default": 50,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/cookbook/pull": {
+   "post": {
+    "summary": "Cookbook Pull",
+    "description": "Ask the configured Ollama to pull a model, streaming its progress as server-sent\nevents (progress, then done or error). The one thing the Cookbook does beyond\nshowing commands; administrators only, and a Sakk receipt names the tag.",
+    "operationId": "cookbook_pull_api_cookbook_pull_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CookbookPull"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response"
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/owned/learning": {
    "get": {
     "summary": "Owned Learning Status",
@@ -27184,7 +27368,7 @@
       "anyOf": [
        {
         "type": "string",
-        "pattern": "^(anthropic|openrouter|openai|xai|meta|ollama|ruh|ruh-remote|qwen3|mizan-hybrid|mizan-owned|mizan-minimind)$"
+        "pattern": "^(anthropic|openrouter|openai|xai|meta|ollama|llamacpp|vllm|lmstudio|ruh|ruh-remote|qwen3|mizan-hybrid|mizan-owned|mizan-minimind)$"
        },
        {
         "type": "null"
@@ -27271,7 +27455,7 @@
       "anyOf": [
        {
         "type": "string",
-        "pattern": "^(anthropic|openrouter|openai|xai|meta|ollama|ruh|ruh-remote|qwen3|mizan-hybrid|mizan-owned|mizan-minimind)$"
+        "pattern": "^(anthropic|openrouter|openai|xai|meta|ollama|llamacpp|vllm|lmstudio|ruh|ruh-remote|qwen3|mizan-hybrid|mizan-owned|mizan-minimind)$"
        },
        {
         "type": "null"
@@ -27344,7 +27528,7 @@
     "properties": {
      "provider": {
       "type": "string",
-      "pattern": "^(anthropic|openrouter|openai|xai|meta|ollama|ruh|ruh-remote|qwen3|mizan-hybrid|mizan-owned|mizan-minimind)$",
+      "pattern": "^(anthropic|openrouter|openai|xai|meta|ollama|llamacpp|vllm|lmstudio|ruh|ruh-remote|qwen3|mizan-hybrid|mizan-owned|mizan-minimind)$",
       "title": "Provider"
      },
      "model": {
@@ -28955,6 +29139,21 @@
      "context"
     ],
     "title": "ContextRequest"
+   },
+   "CookbookPull": {
+    "properties": {
+     "tag": {
+      "type": "string",
+      "maxLength": 182,
+      "pattern": "^[a-z0-9][a-z0-9._/-]{0,120}(:[A-Za-z0-9._-]{1,60})?$",
+      "title": "Tag"
+     }
+    },
+    "type": "object",
+    "required": [
+     "tag"
+    ],
+    "title": "CookbookPull"
    },
    "DaftarEdit": {
     "properties": {
@@ -31616,7 +31815,7 @@
     "properties": {
      "provider": {
       "type": "string",
-      "pattern": "^(anthropic|openrouter|openai|xai|meta|ollama|ruh|ruh-remote|qwen3|mizan-hybrid|mizan-owned|mizan-minimind)$",
+      "pattern": "^(anthropic|openrouter|openai|xai|meta|ollama|llamacpp|vllm|lmstudio|ruh|ruh-remote|qwen3|mizan-hybrid|mizan-owned|mizan-minimind)$",
       "title": "Provider"
      },
      "model": {

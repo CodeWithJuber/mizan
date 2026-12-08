@@ -32,6 +32,13 @@ backend/agent_skills/library/gemini-*/
   each file's SHA-256 (docs/agent-skills.md). Upstream ships no NOTICE file.
   gemini-api-cli/MIZAN_NOTE.md is MIZAN's own file.
 
+backend/cookbook/fit.py
+  The Cookbook's memory estimate is ported from llmfit
+  (https://github.com/AlexsJones/llmfit, llmfit-core/src/models.rs and fit.rs at
+  commit 95bfc5abfa21944cce647339c0ad2d3494980473). Copyright (c) 2026 Alex Jones.
+  MIT License (LICENSES/MIT.txt; the full notice is in
+  backend/cookbook/data/LICENSES.md). MIZAN's changes are under AGPL-3.0-only.
+
 nlp/artifacts/
   The sense-disambiguation models and their sense inventories. Apache License
   2.0, as each manifest.json declares (LICENSES/Apache-2.0.txt). They were
@@ -91,6 +98,11 @@ backend/tadbir/data/qamus/LICENSES.md
   Word lexicons computed from MASSIVE 1.1 (Copyright Amazon.com Inc. or its
   affiliates, CC BY 4.0) and, for Roman Hindi/Urdu, Aksharantar (AI4Bharat,
   IIT Madras; CC BY 4.0 and CC0 1.0). No utterance of either is included.
+
+backend/cookbook/data/LICENSES.md
+  The Cookbook's model catalogue: facts (sizes, attention shapes, licence ids,
+  GGUF repositories, download counts) filtered from llmfit's model list (Alex
+  Jones, MIT License), pinned by commit and SHA-256.
 
 backend/tadbir/data/gharib/LICENSES.md
   words.json.gz is adapted from wordfreq's data (Robyn Speer, 2022,

@@ -375,6 +375,14 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("LMSTUDIO_API_KEY", "Local models", "LM Studio API key", "secret",
             "Only when LM Studio's server requires authentication. Empty: no Authorization "
             "header is sent.", apply="provider"),
+    Setting("MIZAN_COOKBOOK_RAM_GB", "Local models", "Cookbook: RAM (GB)", "float",
+            "The memory the Cookbook plans with, instead of what it measures on this server "
+            "(for a model meant for another machine). Empty: measured.", "", minimum=0.5,
+            maximum=65536),
+    Setting("MIZAN_COOKBOOK_VRAM_GB", "Local models", "Cookbook: GPU memory (GB)", "float",
+            "The GPU memory the Cookbook plans with, instead of what nvidia-smi, rocm-smi or "
+            "macOS report. 0 plans for a machine with no GPU. Empty: measured.", "",
+            minimum=0, maximum=65536),
     Setting("MIZAN_BASE_API_KEY", "API keys", "Hybrid base model API key", "secret",
             "Key for the OpenAI-compatible base model endpoint.", apply="restart"),
     Setting("HF_TOKEN", "API keys", "Hugging Face token", "secret",

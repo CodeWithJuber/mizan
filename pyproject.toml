@@ -63,6 +63,7 @@ dependencies = [
     "opentelemetry-sdk>=1.45.2,<2",
     "opentelemetry-exporter-otlp-proto-http>=1.45.2,<2",
     "fsrs>=6.3.0,<7",
+    "psutil>=7.2.2,<8",
     # AG-UI 1.0 events and inputs (POST /api/agui, docs/agui.md); pinned by the owner's choice
     "ag-ui-protocol==1.0.0",
 ]
