@@ -17,11 +17,11 @@ import signal
 import stat
 import sys
 import time
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import httpx
+import psutil
 import pytest
 from fastapi.testclient import TestClient
 
@@ -71,13 +71,11 @@ async def test_a_probe_has_one_deadline_for_writing_and_exiting():
 def _running(pid: int) -> bool:
     """Running, as opposed to gone or a zombie left for init to reap."""
     try:
-        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-    except (FileNotFoundError, IndexError):
+        return psutil.Process(pid).status() not in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD)
+    except psutil.NoSuchProcess:
         return False
-    return state not in ("Z", "X")
 
 
-@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="reads /proc")
 async def test_a_probe_stopped_in_time_leaves_nothing_of_it_running(tmp_path):
     noted = tmp_path / "pid"
     starts_a_child = (
