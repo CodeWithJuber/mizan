@@ -26,8 +26,6 @@ is ever allowed by email.
 from __future__ import annotations
 
 import asyncio
-import email
-import email.policy
 import imaplib
 import logging
 import os
@@ -40,6 +38,7 @@ from email.message import EmailMessage
 from email.utils import getaddresses, make_msgid
 from html.parser import HTMLParser
 
+from . import mime
 from .store import BabStore
 
 logger = logging.getLogger("mizan.bab.mail")
@@ -92,9 +91,9 @@ class MailConfig:
 
 
 def parse(raw: bytes) -> EmailMessage:
-    message = email.message_from_bytes(raw, policy=email.policy.default)
-    assert isinstance(message, EmailMessage)
-    return message
+    """``raw`` read within the Inbox's limits (``mime.parse``): anyone can send this
+    mailbox a message, and an unbounded parse of one can take minutes."""
+    return mime.parse(raw)
 
 
 _DMARC = re.compile(r"\bdmarc\s*=\s*(\w+)[^;]*?\bheader\.from\s*=\s*\"?([^\s;\"]+)", re.I)
@@ -107,6 +106,8 @@ def authenticated_sender(message: EmailMessage, authserv: str) -> str | None:
     authserv-id counts: the receiving server adds its own above every header
     the sender wrote (RFC 8601 §5), so a copy forged by the sender is never
     the first one."""
+    if "from" in mime.unread(message):
+        return None  # a second From, or the end of a long one, could name someone else
     senders = getaddresses([str(value) for value in message.get_all("From", [])])
     if len(senders) != 1 or "@" not in senders[0][1]:
         return None

@@ -87,12 +87,13 @@ enabled users; after a failure an account waits 10 minutes × 2^failures (at mos
   socket. Every line, IMAP literal (checked against its declared size before a byte
   of it is read), SMTP reply and whole session has a byte cap; the server's own size
   numbers are never trusted.
-- **Bounded while it is parsed** (`inbox.mail.parse`). Python's `email` parser is
+- **Bounded while it is parsed** (`gateway.mime.parse`, which MIZAN's own
+  mailbox reads its mail with too: [Bab](bab.md#email)). Python's `email` parser is
   quadratic on some header shapes and slow on many or deeply nested parts: inside the
   1 MB cap, a `From` of `"a" "a" …` took 45 s at 200 KB, a `To` of a million
   characters 54 s, a `Content-Type` of many parameters over 90 s, 140,000 empty parts
   16 s. The deadline cannot stop a pure-Python parse, so the parser reads within
-  limits instead (`mail.py`, one named constant each): a field is cut back to its last
+  limits instead (`gateway/mime.py`, one named constant each): a field is cut back to its last
   whole address, id or parameter before any header grammar runs (32 KB; `To`/`Cc`/
   `Bcc` 16 KB; `From`/`Sender`/`Reply-To` 4 KB; `Content-Type`/`-Disposition`/
   `-Transfer-Encoding` 4 KB, 32 KB for all parts together); a header block keeps 200
