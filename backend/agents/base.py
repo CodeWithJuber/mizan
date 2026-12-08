@@ -87,6 +87,7 @@ from providers import (
     DEFAULT_CLAUDE_MODEL,
     REASONING_EFFORT,
     REQUESTED_EFFORT,
+    TOOLS_HELD,
     BaseLLMProvider,
     IncompleteToolCall,
     ProviderRefusal,
@@ -2020,6 +2021,7 @@ class BaseAgent:
         )
         tool_cutoffs = 0
         resumed_after_error = False
+        sent_tools: list[dict] = []  # the tools the last tool-carrying request offered
         self._lower_effort = False
         capability_nudged = False
         provider_retries = 0
@@ -2140,6 +2142,17 @@ class BaseAgent:
                 # Results kept by ref can be read on: offered only once there are some.
                 request_tools = [*request_tools, harness.READ_RESULT_SCHEMA]
             offered_names = {schema["name"] for schema in request_tools}
+            if request_tools:
+                sent_tools = request_tools
+            # A continuation or wrap-up may call nothing. Where the provider can be told
+            # so, the request keeps the tools of the turn before it; the others are sent
+            # none. Either way a tool the model asks for here is never run (below).
+            held_tools = (
+                sent_tools
+                if not request_tools and getattr(self.ai_client, "holds_tools", False)
+                else []
+            )
+            call_tools = held_tools or request_tools
             if (
                 request_tools
                 and siyaq.every()
@@ -2154,7 +2167,7 @@ class BaseAgent:
                 since_checkpoint = 0
             self._compact_run_messages(messages)
             max_tokens = self._fit_request_to_window(
-                system_prompt, messages, request_tools, max_tokens
+                system_prompt, messages, call_tools, max_tokens
             )
 
             # A failed stream may already have been accepted and billed. Never
@@ -2163,13 +2176,14 @@ class BaseAgent:
             response = None
             streamed_text = False
             text_before_call = accumulated_text
+            self._call_tools_held = bool(held_tools)
             try:
                 if stream:
                     final_holder: dict = {}
                     async for text_chunk in self._streaming_create(
                         system_prompt,
                         messages,
-                        request_tools,
+                        call_tools,
                         max_tokens,
                         temperature,
                         final_holder,
@@ -2183,7 +2197,7 @@ class BaseAgent:
                 else:
                     # Call the model via unified provider
                     response = await self._blocking_create(
-                        system_prompt, messages, request_tools, max_tokens, temperature
+                        system_prompt, messages, call_tools, max_tokens, temperature
                     )
             except IncompleteToolCall as cutoff:
                 # The call completed (not an uncertain failure): its tool input
@@ -2230,15 +2244,15 @@ class BaseAgent:
                 # the same request may be sent again. Anything ambiguous, or a
                 # call that already produced visible text, is never replayed.
                 delay = provider_retry_delay(provider_error, provider_retries)
-                shown = accumulated_text[len(text_before_call) :]
-                if delay is not None and shown and not resumed_after_error:
+                streamed = accumulated_text[len(text_before_call) :]
+                if delay is not None and streamed and not resumed_after_error:
                     # The provider said mid-answer that it stopped (an overload inside
                     # the stream). Nothing of this call ran, so what the person already
                     # read stays as history and the answer goes on from it: once a run.
                     resumed_after_error = True
-                    if shown.strip():
+                    if streamed.strip():
                         messages.append(
-                            {"role": "assistant", "content": [{"type": "text", "text": shown}]}
+                            {"role": "assistant", "content": [{"type": "text", "text": streamed}]}
                         )
                         messages.append({"role": "user", "content": _INTERRUPTED_PROMPT})
                     logger.warning(
@@ -2248,7 +2262,7 @@ class BaseAgent:
                     )
                     await asyncio.sleep(delay)
                     continue
-                if delay is None or provider_retries >= _MAX_PROVIDER_RETRIES or shown:
+                if delay is None or provider_retries >= _MAX_PROVIDER_RETRIES or streamed:
                     raise
                 provider_retries += 1
                 model_calls -= 1
@@ -2262,7 +2276,9 @@ class BaseAgent:
                 await asyncio.sleep(delay)
                 continue
             finally:
-                self._call_effort = None  # never carried past this call
+                # Neither is carried past this call.
+                self._call_effort = None
+                self._call_tools_held = False
 
             # Collect text output and tool calls from this turn. In streaming
             # mode the text was already yielded live above.
@@ -2940,6 +2956,7 @@ class BaseAgent:
         self._provider_attempt_started = True
         effort = self._effort_for_call()
         effort_token = REASONING_EFFORT.set(effort) if effort else None
+        on_hold = TOOLS_HELD.set(True) if getattr(self, "_call_tools_held", False) else None
         try:
             deadline = asyncio.timeout(provider_limits().total)
             try:
@@ -2967,6 +2984,8 @@ class BaseAgent:
         finally:
             if effort_token is not None:
                 REASONING_EFFORT.reset(effort_token)
+            if on_hold is not None:
+                TOOLS_HELD.reset(on_hold)
             self._record_provider_attempt(started, "create", outcome)
 
     def _effort_for_call(self) -> str | None:
@@ -3128,12 +3147,16 @@ class BaseAgent:
                 active_stream.clear()
             publish("done", final)
 
-        # The call's effort travels with the copied context into the provider thread.
+        # The call's effort, and whether its tools are on hold, travel with the copied
+        # context into the provider thread.
         effort = self._effort_for_call()
         effort_token = REASONING_EFFORT.set(effort) if effort else None
+        on_hold = TOOLS_HELD.set(True) if getattr(self, "_call_tools_held", False) else None
         runner_context = copy_context()
         if effort_token is not None:
             REASONING_EFFORT.reset(effort_token)
+        if on_hold is not None:
+            TOOLS_HELD.reset(on_hold)
         runner_future = loop.run_in_executor(None, runner_context.run, _runner)
         completed = False
         outcome = "failed"

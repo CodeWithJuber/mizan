@@ -42,6 +42,12 @@ logger = logging.getLogger("mizan.providers")
 # whole output limit and no answer text came back, one step above the run's effort for
 # the planning and verification calls of the reasoning sandwich (Anthropic only).
 REASONING_EFFORT: ContextVar[str | None] = ContextVar("mizan_reasoning_effort", default=None)
+# One call whose tools are on hold: the answer being continued (or wrapped up) may call
+# none, yet the request still carries the tools of the turn before it. A provider that
+# can say "call none" (``holds_tools``) is sent them with that choice; taking the tools
+# away instead changes the tool set mid-conversation, which costs Claude the thinking
+# kept so far and one more request.
+TOOLS_HELD: ContextVar[bool] = ContextVar("mizan_tools_held", default=False)
 # An agent's own Claude effort (its settings.effort), bound for one run; it stands in
 # for MIZAN_CHAT_EFFORT.
 AGENT_EFFORT: ContextVar[str | None] = ContextVar("mizan_agent_effort", default=None)
@@ -323,6 +329,8 @@ class BaseLLMProvider:
     """Base class for all LLM providers."""
 
     provider_name: str = "base"
+    # Whether a request can keep its tools while forbidding their use (``TOOLS_HELD``).
+    holds_tools: bool = False
 
     def create(
         self,
@@ -609,6 +617,7 @@ class AnthropicProvider(BaseLLMProvider):
     """Native Anthropic Claude API with tool_use support."""
 
     provider_name = "anthropic"
+    holds_tools = True
 
     def __init__(self, api_key: str):
         import anthropic
@@ -630,6 +639,8 @@ class AnthropicProvider(BaseLLMProvider):
             kwargs["tools"] = (
                 [{**tool, "eager_input_streaming": True} for tool in tools] if streaming else tools
             )
+            if TOOLS_HELD.get():
+                kwargs["tool_choice"] = {"type": "none"}
         # One call's own level (the low retry, the reasoning sandwich) is clamped like
         # the configured one: an older model never receives a level it rejects.
         effort = anthropic_effort(model, REASONING_EFFORT.get())
