@@ -19,6 +19,8 @@ import { RunTimeline } from "./RunTimeline";
 import { useLiveText } from "./liveStore";
 import { EmptyState } from "./EmptyState";
 import { RegressionDialog } from "./RegressionDialog";
+import { addToast } from "../../components/Toast";
+import { hasResearch, writingApi } from "../writing/api";
 
 /** The reply that is arriving right now. Only this re-renders on each chunk. */
 function LiveReply({ agentName, onNear }: { agentName: string; onNear: () => void }) {
@@ -105,6 +107,21 @@ export function ChatThread() {
   }, [actions, navigate]);
 
   const onRegression = useCallback((messageId: string) => setRegression(messageId), []);
+  const sessionId = state.sessionId;
+  const onSaveDocument = useCallback((messageId: string) => {
+    if (!sessionId) return;
+    writingApi.fromChat(sessionId, messageId).then(
+      (doc) =>
+        addToast({
+          type: "success",
+          title: "Saved as a document",
+          description: doc.title,
+          action: { label: "Open", onClick: () => navigate(`/library/writing/${encodeURIComponent(doc.id)}`) },
+        }),
+      (error: unknown) =>
+        addToast({ type: "error", title: "Not saved as a document", description: error instanceof Error ? error.message : "Network error" }),
+    );
+  }, [sessionId, navigate]);
 
   const { messages, streaming } = state;
   const regressionAt = regression ? messages.findIndex((message) => message.messageId === regression) : -1;
@@ -169,6 +186,7 @@ export function ChatThread() {
                 onRewind={message.role === "user" && message.checkpoint && !streaming ? onRewind : undefined}
                 onRetry={index === lastAssistant && !streaming && retryText ? () => void actions.sendMessage(retryText) : undefined}
                 onRegression={admin && message.role === "assistant" && message.messageId && !streaming ? onRegression : undefined}
+                onSaveDocument={message.role === "assistant" && message.messageId && !streaming && hasResearch(message.meta) ? onSaveDocument : undefined}
               />
             ))}
             {streaming && <LiveReply agentName={agentName} onNear={followIfNear} />}

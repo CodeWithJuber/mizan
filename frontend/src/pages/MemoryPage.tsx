@@ -30,17 +30,17 @@ export default function MemoryPage() {
   const [draft, setDraft] = useState(EMPTY);
   const [loadError, setLoadError] = useState("");
 
-  const load = async (search = query, filter = type) => {
+  const load = (search = query, filter = type) => {
     const typed: Record<string, string> = filter !== "all" ? { memory_type: filter } : {};
-    try {
-      const data = search.trim()
-        ? await api.post("/memory/query", { query: search, limit: 30, ...typed })
-        : await api.get(`/memory/list?${new URLSearchParams({ limit: "30", ...typed }).toString()}`);
-      setMemories(Array.isArray(data.results) ? (data.results as Memory[]) : []);
-      setLoadError("");
-    } catch (error) {
-      setLoadError((error as Error).message);
-    }
+    const request = search.trim()
+      ? api.post("/memory/query", { query: search, limit: 30, ...typed })
+      : api.get(`/memory/list?${new URLSearchParams({ limit: "30", ...typed }).toString()}`);
+    return request
+      .then((data) => {
+        setMemories(Array.isArray(data.results) ? (data.results as Memory[]) : []);
+        setLoadError("");
+      })
+      .catch((error) => setLoadError((error as Error).message));
   };
 
   useEffect(() => {

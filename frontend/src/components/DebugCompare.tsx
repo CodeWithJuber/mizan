@@ -3,7 +3,7 @@
  * side by side, with every step MIZAN took and what MIZAN found in each answer.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useState } from "react";
 import type { ApiClient } from "../types";
 import IsnadView from "./IsnadView";
 import { Markdown } from "./Markdown";
@@ -308,14 +308,15 @@ export default function DebugCompare({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [enabled, setEnabled] = useState<boolean | null>(null);
-  const loadHistory = useCallback(async () => {
-    try {
-      const data = await api.get("/debug/runs");
-      setHistory((data.runs as RunSummary[]) ?? []);
-    } catch {
-      setHistory([]);
-    }
-  }, [api]);
+  const loadHistory = useCallback(
+    () =>
+      api
+        .get("/debug/runs")
+        .then((data) => (data.runs as RunSummary[]) ?? [])
+        .catch(() => [])
+        .then(setHistory),
+    [api],
+  );
 
   const compare = useCallback(
     async (text: string) => {
@@ -340,23 +341,30 @@ export default function DebugCompare({
     [api, mode, loadHistory],
   );
 
-  useEffect(() => {
-    api
-      .get("/debug/status")
-      .then((data) => setEnabled(Boolean(data.enabled)))
-      .catch(() => setEnabled(false));
-    loadHistory();
-  }, [api, loadHistory]);
+  // A prompt sent from the chat runs once, when the status says debug mode is on. The chat
+  // sets it and then opens this page, so it is here before the status arrives.
+  const onStatus = useEffectEvent((on: boolean) => {
+    setEnabled(on);
+    if (!on || !initialPrompt) return;
+    setPrompt(initialPrompt);
+    onPromptUsed?.();
+    compare(initialPrompt);
+  });
 
   useEffect(() => {
-    if (initialPrompt && enabled) {
-      setPrompt(initialPrompt);
-      onPromptUsed?.();
-      compare(initialPrompt);
-    }
-    // Run once for a prompt sent from the chat.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialPrompt, enabled]);
+    let current = true;
+    api
+      .get("/debug/status")
+      .then((data) => Boolean(data.enabled))
+      .catch(() => false)
+      .then((on) => {
+        if (current) onStatus(on);
+      });
+    loadHistory();
+    return () => {
+      current = false;
+    };
+  }, [api, loadHistory]);
 
   const open = async (id: string) => {
     try {
