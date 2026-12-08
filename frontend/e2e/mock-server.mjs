@@ -179,6 +179,46 @@ const RESEARCH_ANSWER = [
   "*Installation rules for heat pumps in old houses* did not run: the run reached its cost cap.\n",
 ];
 
+// Local model servers (Settings → Models & providers): address and key per runtime.
+const localRuntime = {
+  LLAMACPP_URL: "", LLAMACPP_API_KEY: null, VLLM_URL: "", VLLM_API_KEY: null, LMSTUDIO_URL: "", LMSTUDIO_API_KEY: null,
+};
+
+function cookbook(useCase) {
+  const measured = (value) => ({ value, source: "probe", available: true, reason: null });
+  const models = [
+    {
+      name: "example-org/Example-8B-Instruct", params_b: 8.03, quant: "Q8_0", run_mode: "gpu", memory_required_gb: 8.9,
+      memory_available_gb: 21.6, context: 8192, license: "apache-2.0", ollama_tag: "example:8b", category: "general",
+      gguf_repo: "example-org/Example-8B-Instruct-GGUF",
+      commands: [
+        { runtime: "ollama", command: "ollama pull example:8b" },
+        { runtime: "llamacpp", command: "llama-server -hf example-org/Example-8B-Instruct-GGUF:Q8_0" },
+      ],
+    },
+    {
+      name: "example-org/Example-Coder-32B", params_b: 32.8, quant: "Q4_K_M", run_mode: "cpu_offload", memory_required_gb: 20.4,
+      memory_available_gb: 55.6, context: 8192, license: "apache-2.0", ollama_tag: null, category: "coding",
+      gguf_repo: "example-org/Example-Coder-32B-GGUF",
+      commands: [{ runtime: "llamacpp", command: "llama-server -hf example-org/Example-Coder-32B-GGUF:Q4_K_M" }],
+    },
+  ].filter((model) => !useCase || model.category === useCase);
+  return {
+    hardware: {
+      ram_gb: measured(62.7), available_ram_gb: measured(31.6), vram_gb: { value: 24, source: "override", available: true, reason: null },
+      cpu_cores: measured(16), cpu_physical_cores: measured(8), cpu_name: measured("Example CPU"),
+      gpus: [], unified_memory: false, backend: "gpu",
+      probes: [{ name: "nvidia-smi", ok: false, reason: "nvidia-smi is not installed" }, { name: "rocm-smi", ok: false, reason: "rocm-smi is not installed" }],
+      measured_at: Date.now() / 1000,
+    },
+    engine: "mizan", engine_version: "catalogue 95bfc5abfa21", engine_reason: "",
+    llmfit: { available: false, reason: "llmfit is not installed" },
+    catalogue: { source: "https://github.com/AlexsJones/llmfit", commit: "95bfc5abfa21944cce647339c0ad2d3494980473", sha256: "e671", licence: "MIT", count: 530 },
+    models,
+    pull: { available: true },
+  };
+}
+
 function json(res, status, body) {
   res.writeHead(status, { "Content-Type": "application/json" });
   res.end(JSON.stringify(body));
@@ -840,7 +880,14 @@ const server = http.createServer(async (req, res) => {
   if (path === "/api/auth/me") return json(res, 200, { user_id: "u1", username: "tester", roles: ["admin"], credential: "token", issued_at: null, expires_at: null });
   if (path === "/api/auth/logout") return json(res, 200, { ok: true });
   if (path === "/api/agents" || path.startsWith("/api/agents/")) return agentRoutes(req, res, path, method);
-  if (path === "/api/providers") return json(res, 200, { providers: [{ name: "anthropic", configured: true, display: "Anthropic" }], default_model: "claude-haiku-5-5" });
+  if (path === "/api/providers") return json(res, 200, { providers: [{ name: "anthropic", configured: true, display: "Anthropic", models: [] }], default_model: "claude-haiku-5-5" });
+  // A local model server's live list: only once its address is saved.
+  if (/^\/api\/providers\/(llamacpp|vllm|lmstudio)\/models$/.test(path)) {
+    const name = path.split("/")[3];
+    const on = Boolean(localRuntime[`${name.toUpperCase()}_URL`]);
+    const models = on ? [{ id: "local-model-a", name: "local-model-a" }, { id: "local-model-b", name: "local-model-b" }] : [];
+    return json(res, 200, { provider: name, models, total: models.length });
+  }
   if (/^\/api\/providers\/[^/]+\/models$/.test(path)) {
     return json(res, 200, { models: [{ id: "claude-haiku-5-5", name: "Claude Haiku 5.5" }, { id: "claude-opus-5-5", name: "Claude Opus 5.5" }], total: 2 });
   }
@@ -898,15 +945,50 @@ const server = http.createServer(async (req, res) => {
   }
   if (path === "/api/muraqabah/notices") return json(res, 200, { notices: [] });
   if (path === "/api/settings/runtime") {
+    if (method === "PUT") {
+      const { values = {} } = await readBody(req);
+      for (const [key, value] of Object.entries(values)) {
+        if (!(key in localRuntime)) continue;
+        if (key.endsWith("_URL") && value && !/^https?:\/\/[^\s@?#]+$/.test(String(value))) {
+          return json(res, 422, { detail: { message: "Some values are not valid", errors: { [key]: "Expected the server's address" } } });
+        }
+        localRuntime[key] = value === null ? (key.endsWith("_URL") ? "" : null) : String(value);
+      }
+    }
     return json(res, 200, {
-      groups: ["Chat"],
+      groups: ["Chat", "Local models"],
       settings: [{
         key: "MIZAN_CHAT_EFFORT", group: "Chat", label: "Reasoning effort", kind: "choice", description: "How hard the model thinks.",
         default: "medium", choices: ["low", "medium", "high"], minimum: null, maximum: null, apply: "live",
         source: "default", restart_pending: false, value: "medium", is_set: false,
-      }],
+      }, ...Object.entries(localRuntime).map(([key, value]) => {
+        const secret = !key.endsWith("_URL");
+        return {
+          key, group: "Local models", label: key, kind: secret ? "secret" : "url", description: "", default: "",
+          choices: [], minimum: null, maximum: null, apply: "provider", restart_pending: false,
+          source: value ? "admin" : "default", value: secret ? null : value, is_set: Boolean(value),
+        };
+      })],
       restart_required: [],
     });
+  }
+  // The Cookbook: this machine and the models that fit it; a pull streams Ollama's progress.
+  if (path === "/api/cookbook") return json(res, 200, cookbook(url.searchParams.get("use_case")));
+  if (path === "/api/cookbook/pull" && method === "POST") {
+    const { tag } = await readBody(req);
+    res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+    const steps = [
+      ["progress", { status: "pulling manifest" }],
+      ["progress", { status: "pulling layer", total: 4000, completed: 2000 }],
+      ["progress", { status: "pulling layer", total: 4000, completed: 4000 }],
+      ["progress", { status: "success" }],
+      ["done", { status: tag ? "success" : "incomplete" }],
+    ];
+    for (const [kind, data] of steps) {
+      await sleep(150);
+      res.write(`event: ${kind}\ndata: ${JSON.stringify(data)}\n\n`);
+    }
+    return res.end();
   }
   if (path === "/api/chat/sessions/list") {
     const q = (url.searchParams.get("q") || "").toLowerCase();
