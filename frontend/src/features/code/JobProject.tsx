@@ -21,6 +21,12 @@ export function jobProjectBody(choice: JobProject): { workspace_id?: string; fre
   return { workspace_id: choice.workspace_id, fresh_copy: choice.fresh_copy };
 }
 
+/** A saved job's new project (PATCH): null takes the project off, and a copy needs one. */
+export function jobProjectChange(choice: JobProject): { workspace_id: string | null; fresh_copy: boolean } {
+  if (!choice.workspace_id) return { workspace_id: null, fresh_copy: false };
+  return { workspace_id: choice.workspace_id, fresh_copy: choice.fresh_copy };
+}
+
 const field = "h-8 w-full rounded-lg border bg-background px-2 text-sm focus-ring";
 
 export function JobProjectFields({
@@ -67,6 +73,10 @@ export function JobProjectFields({
             }
           >
             <option value="">No project</option>
+            {value.workspace_id && !projects.some((project) => project.id === value.workspace_id) && (
+              // A saved job's project that was deleted since: shown, so it can be changed.
+              <option value={value.workspace_id}>A project that is no longer listed</option>
+            )}
             {projects.map((project) => (
               <option key={project.id} value={project.id}>
                 {project.name}
@@ -91,7 +101,7 @@ export function JobProjectFields({
           <p id={hintId} className="text-xs text-muted-foreground">
             {value.fresh_copy
               ? "Each run copies the project's files into a new project of yours, named for the job and the time, and works there. Copies count against your project limit."
-              : "The run works in the project itself, after a checkpoint you can restore. It does not run while a chat or another job is working there."}
+              : "The run works in the project itself, after a checkpoint you can restore. It does not start while a chat or another job is working there, and a chat in the project waits until it finishes."}
           </p>
         </div>
       )}

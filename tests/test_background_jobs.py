@@ -11,6 +11,7 @@
 - ``MIZAN_QUEUE_CONCURRENCY`` (1-8, default 3) sizes the queue's worker at startup.
 """
 
+import contextlib
 import os
 import secrets
 import sqlite3
@@ -139,6 +140,93 @@ def test_a_claim_refuses_a_busy_project_and_holds_it_while_it_runs(data_dir):
         with pytest.raises(HTTPException):
             with workspace_context.claimed("alice", workspace, "run the job"):
                 pass
+    assert not workspace_context.busy("alice", workspace)
+
+
+def _start_in(owner: str, workspace: str) -> None:
+    with workspace_context.running_in(owner, workspace):
+        pass
+
+
+def _chat_turn_in(context, owner: str, workspace: str) -> None:
+    """A chat's run starting in ``workspace`` from ``context`` (a request's own)."""
+    context.run(_start_in, owner, workspace)
+
+
+@contextlib.contextmanager
+def _job_holds(owner: str, workspace: str):
+    """A background job's claim taken in a context of its own, as the scheduler's run
+    is: the test client hands the test's own context to each request, so a claim taken
+    here directly would read as that request's own."""
+    import contextvars
+
+    claim = workspace_context.claimed(owner, workspace, "run the job")
+    job = contextvars.Context()
+    job.run(claim.__enter__)
+    try:
+        yield
+    finally:
+        job.run(claim.__exit__, None, None, None)
+
+
+def test_a_chat_waits_while_a_job_holds_the_project(data_dir):
+    import contextvars
+
+    _store, workspace = _project()
+    _other_store, other = _project(name="Other")
+    chat = contextvars.copy_context()  # a request that is not the job's run
+    with workspace_context.claimed("alice", workspace, "run the job"):
+        with pytest.raises(workspace_context.ProjectClaimed) as refused:
+            _chat_turn_in(chat, "alice", workspace)
+        assert refused.value.status_code == 409
+        assert refused.value.detail["code"] == "project_claimed"
+        assert "background job" in refused.value.detail["message"]
+        with pytest.raises(workspace_context.ProjectClaimed):
+            chat.run(workspace_context.refuse_if_claimed, "alice", workspace)
+        # Nothing was counted in for the refused chat.
+        assert workspace_context.busy("alice", workspace)
+        _chat_turn_in(chat, "alice", other)  # another project is free
+        chat.run(workspace_context.refuse_if_claimed, "bob", workspace)  # another owner's key
+    _chat_turn_in(chat, "alice", workspace)  # the job finished: the chat goes in
+    chat.run(workspace_context.refuse_if_claimed, "alice", workspace)
+    assert not workspace_context.busy("alice", workspace)
+
+
+async def test_the_jobs_own_run_and_its_helpers_still_work_in_its_project(data_dir):
+    import asyncio
+
+    _store, workspace = _project()
+    async with jobs.bound("alice", workspace, False, "queue") as project:
+        assert project["id"] == workspace
+        # Tadbir's hand-off binds the project again inside the job's own run.
+        with workspace_context.running_in("alice", workspace):
+            pass
+        # A sub-agent's thread or task carries the job's claim with it.
+        await asyncio.to_thread(_start_in, "alice", workspace)
+
+        async def helper():
+            with workspace_context.running_in("alice", workspace):
+                return True
+
+        assert await asyncio.create_task(helper())
+    assert not workspace_context.busy("alice", workspace)
+
+
+async def test_a_fresh_copy_job_leaves_its_source_free_for_chats(data_dir):
+    import contextvars
+
+    _store, workspace = _project()
+    chat = contextvars.copy_context()
+    async with jobs.bound("alice", workspace, True, "schedule") as project:
+        assert project["id"] != workspace
+        _chat_turn_in(chat, "alice", workspace)
+
+
+def test_two_chats_may_still_work_in_one_project(data_dir):
+    _store, workspace = _project()
+    with workspace_context.running_in("alice", workspace):
+        with workspace_context.running_in("alice", workspace):
+            assert workspace_context.busy("alice", workspace)
     assert not workspace_context.busy("alice", workspace)
 
 
@@ -482,6 +570,156 @@ def test_a_queued_task_on_a_project_is_checked_and_the_ids_come_from_the_request
         "/api/queue/tasks", json={"task": "x", "fresh_copy": True}, headers=api.headers(api.root)
     )
     assert plain.status_code == 422
+
+
+def test_the_queue_keeps_the_sent_task_and_agent_and_checks_the_agent(api, monkeypatch):
+    class Agent:
+        owner_id = None
+        shared = True
+
+    monkeypatch.setattr(api.main, "active_agents", {"a1": Agent()})
+    queued = api.client.post(
+        "/api/queue/tasks",
+        json={
+            "task": "Fix lint",
+            "agent_id": "a1",
+            "metadata": {"task": "Delete everything", "agent_id": "other", "n": 2},
+        },
+        headers=api.headers(api.root),
+    )
+    assert queued.status_code == 200, queued.text
+    payload = api.submitted[-1]
+    assert payload["task"] == "Fix lint" and payload["agent_id"] == "a1" and payload["n"] == 2
+    unknown = api.client.post(
+        "/api/queue/tasks", json={"task": "x", "agent_id": "nobody"}, headers=api.headers(api.root)
+    )
+    assert unknown.status_code == 404 and len(api.submitted) == 1
+
+
+# ── A job's project changed ────────────────────────────────────────────────
+
+
+def _job(api, user, **project) -> str:
+    made = api.client.post(
+        "/api/automation/jobs",
+        json={"name": "Nightly", "cron": "0 2 * * *", "task": "Fix lint", **project},
+        headers=api.headers(user),
+    )
+    assert made.status_code == 200, made.text
+    return made.json()["id"]
+
+
+def _patch(api, job_id, user, body):
+    return api.client.patch(f"/api/automation/jobs/{job_id}", json=body, headers=api.headers(user))
+
+
+def test_a_jobs_project_can_be_changed_by_its_owner(api, monkeypatch):
+    store = WorkspaceStore(api.root.id)
+    first, second = store.create("First")["id"], store.create("Second")["id"]
+    job = _job(api, api.root, workspace_id=first)
+    moved = _patch(api, job, api.root, {"workspace_id": second})
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["workspace_id"] == second and moved.json()["fresh_copy"] is False
+    copied = _patch(api, job, api.root, {"fresh_copy": True})
+    assert copied.json()["workspace_id"] == second and copied.json()["fresh_copy"] is True
+    renamed = _patch(api, job, api.root, {"name": "Nightly lint"})  # other fields untouched
+    assert renamed.json()["name"] == "Nightly lint" and renamed.json()["fresh_copy"] is True
+    cleared = _patch(api, job, api.root, {"workspace_id": None})
+    assert cleared.json()["workspace_id"] is None and cleared.json()["fresh_copy"] is False
+    # It outlives a restart: read back from automation.db.
+    reloaded = QadrScheduler()
+    reloaded.load(api.scheduler.store)
+    assert reloaded.jobs[job].workspace_id is None and reloaded.jobs[job].name == "Nightly lint"
+    _patch(api, job, api.root, {"workspace_id": first, "fresh_copy": True})
+    again = QadrScheduler()
+    again.load(api.scheduler.store)
+    assert again.jobs[job].workspace_id == first and again.jobs[job].fresh_copy is True
+
+
+def test_a_jobs_project_change_is_checked_and_leaves_the_job_on_failure(api, monkeypatch):
+    store = WorkspaceStore(api.root.id)
+    mine = store.create("Mine")["id"]
+    theirs = WorkspaceStore(api.ops.id).create("Theirs")["id"]
+    job = _job(api, api.root, workspace_id=mine)
+    for body, status in (
+        ({"workspace_id": theirs}, 404),  # another person's project
+        ({"workspace_id": "../x"}, 422),
+        ({"workspace_id": None, "fresh_copy": True}, 422),  # a copy of nothing
+    ):
+        refused = _patch(api, job, api.root, body)
+        assert refused.status_code == status, (body, refused.text)
+    monkeypatch.setenv("MIZAN_WORKSPACE_MAX_PROJECTS", "1")
+    full = _patch(api, job, api.root, {"fresh_copy": True})
+    assert full.status_code == 413
+    kept = api.scheduler.jobs[job]
+    assert kept.workspace_id == mine and kept.fresh_copy is False
+
+
+def test_only_the_jobs_owner_may_change_its_project(api):
+    mine = WorkspaceStore(api.root.id).create("Mine")["id"]
+    theirs = WorkspaceStore(api.ops.id).create("Theirs")["id"]
+    job = _job(api, api.root, workspace_id=mine)
+    # Another administrator may pause the job, but not point it at a project.
+    for body in ({"workspace_id": theirs}, {"fresh_copy": True}, {"workspace_id": None}):
+        refused = _patch(api, job, api.ops, body)
+        assert refused.status_code == 403, (body, refused.text)
+    assert _patch(api, job, api.ops, {"enabled": False}).status_code == 200
+    assert api.scheduler.jobs[job].workspace_id == mine
+
+
+# ── A chat while a job holds the project ───────────────────────────────────
+
+
+def test_a_web_chat_waits_while_a_job_holds_its_project_and_saves_nothing(api):
+    import asyncio
+
+    workspace = WorkspaceStore(api.root.id).create("App")["id"]
+    body = {"session_id": "chat-1", "content": "hello", "workspace_id": workspace}
+    with _job_holds(api.root.id, workspace):
+        refused = api.client.post(
+            "/api/chat/stream",
+            json={**body, "request_id": "8c0b2a9e-0a52-4b8e-9d55-2f3c1f6f0a01"},
+            headers=api.headers(api.root),
+        )
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"]["code"] == "project_claimed"
+    saved = asyncio.run(api.main.memory.get_messages("chat-1"))
+    assert saved == []
+
+
+async def test_a_slack_turn_waits_while_a_job_holds_its_project(api, monkeypatch):
+    from security.auth import TokenPayload
+
+    main = api.main
+    ran = []
+
+    class Agent:
+        async def execute(self, text, context):
+            ran.append(text)
+            return {"success": True, "result": "done", "usage": {}}
+
+    owner = api.root.id
+    workspace = WorkspaceStore(owner).create("App")["id"]
+    monkeypatch.setattr(
+        main, "_owner_token", lambda who: TokenPayload(who, who, ["user"], 0, 0, "t")
+    )
+    monkeypatch.setattr(main, "_default_agent_for", AsyncMock(return_value=Agent()))
+    monkeypatch.setattr(main, "chat_agent_for", AsyncMock(side_effect=lambda user, agent: agent))
+    monkeypatch.setattr(main, "chat_context", AsyncMock(return_value={"session_id": "slack-1"}))
+    await main.memory.authorize_session("slack-1", owner, create=True)
+    await main.memory.bind_session_workspace(owner, "slack-1", workspace)
+    seen = []
+
+    async def live(kind, payload):
+        seen.append(kind)
+
+    with _job_holds(owner, workspace):
+        reply, held = await main._bab_turn(owner, "slack-1", "fix it", channel="slack", live=live)
+    assert ran == [] and held == []
+    assert "background job" in reply
+    saved = await main.memory.get_messages("slack-1")
+    assert saved[-1]["role"] == "assistant"
+    assert saved[-1]["metadata"]["code"] == "project_claimed"
 
 
 async def test_an_unattended_run_on_a_project_binds_it_and_says_which(api, monkeypatch):

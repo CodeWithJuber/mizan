@@ -16,16 +16,48 @@ _chat_session: ContextVar[str | None] = ContextVar("workspace_chat_session", def
 # Projects a chat run is working in right now, so a delete or restore waits for it.
 _running: Counter[tuple[str, str]] = Counter()
 _running_lock = threading.Lock()
+# Projects a background job holds alone (``claimed``): no chat starts in one meanwhile.
+_claims: Counter[tuple[str, str]] = Counter()
+# The claims this run holds. A ContextVar, so the job's own nested bindings (Tadbir's
+# hand-off) and its sub-agents' tasks and threads carry it; a chat request does not.
+_holding: ContextVar[frozenset[tuple[str, str]]] = ContextVar(
+    "workspace_claims", default=frozenset()
+)
+
+PROJECT_CLAIMED = "A background job is working in this project. Send your message when it finishes."
+
+
+class ProjectClaimed(HTTPException):
+    """A chat refused while a background job holds the project (409 ``project_claimed``)."""
+
+    def __init__(self) -> None:
+        super().__init__(409, {"code": "project_claimed", "message": PROJECT_CLAIMED})
+
+
+def _claimed_elsewhere(key: tuple[str, str]) -> bool:
+    """Held by a job that is not this run (call under ``_running_lock``)."""
+    return _claims.get(key, 0) > 0 and key not in _holding.get()
+
+
+def refuse_if_claimed(owner_id: str, workspace_id: str) -> None:
+    """Before a chat starts in a project: refused while a background job holds it."""
+    with _running_lock:
+        if _claimed_elsewhere((owner_id, workspace_id)):
+            raise ProjectClaimed()
 
 
 @contextmanager
 def running_in(owner_id: str, workspace_id: str | None):
-    """Mark a project busy for the length of a run (nothing when no project is bound)."""
+    """Mark a project busy for the length of a run (nothing when no project is bound).
+    Refused (``ProjectClaimed``) while a background job holds the project, unless this
+    is that job's own run: two runs never edit one project's files at once."""
     if not workspace_id:
         yield
         return
     key = (owner_id, workspace_id)
     with _running_lock:
+        if _claimed_elsewhere(key):
+            raise ProjectClaimed()
         _running[key] += 1
     try:
         yield
@@ -50,7 +82,8 @@ def refuse_if_busy(owner_id: str, workspace_id: str, action: str) -> None:
 def claimed(owner_id: str, workspace_id: str, action: str):
     """Mark a project busy for a run that must start alone in it (a background job):
     refused at once, as a delete is, while another run works in it. Checked and marked
-    under one lock, so two jobs never both start in one project."""
+    under one lock, so two jobs never both start in one project, and while the job holds
+    it no chat starts there (``running_in`` refuses with ``ProjectClaimed``)."""
     key = (owner_id, workspace_id)
     with _running_lock:
         if _running.get(key, 0) > 0:
@@ -58,13 +91,19 @@ def claimed(owner_id: str, workspace_id: str, action: str):
                 409, f"A chat or job is working in this project; {action} when it finishes"
             )
         _running[key] += 1
+        _claims[key] += 1
+    before = _holding.set(_holding.get() | {key})
     try:
         yield
     finally:
+        _holding.reset(before)
         with _running_lock:
             _running[key] -= 1
             if _running[key] <= 0:
                 del _running[key]
+            _claims[key] -= 1
+            if _claims[key] <= 0:
+                del _claims[key]
 
 
 def bind_chat_session(session_id: str | None):

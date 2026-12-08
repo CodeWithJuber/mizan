@@ -38,7 +38,10 @@ checkpoint "Before a background job (queue)" first, so its changes can be undone
   project deleted since fails the task with "The job's project is no longer available
   (deleted, or not yours): not run", and nothing is touched.
 - Without `fresh_copy`, a project a chat or another job is working in fails the task
-  ("A chat or job is working in this project; run the job when it finishes").
+  ("A chat or job is working in this project; run the job when it finishes"). While
+  the task works there, it holds the project alone: a chat message to it is refused
+  with 409 `project_claimed` until the task ends
+  ([automation.md](automation.md#on-a-coding-project)).
 - With `fresh_copy`, the task works on a new project of the sender's, copied from the
   source as the run starts and named "<source> (job <UTC date-time>)". It counts against
   `MIZAN_WORKSPACE_MAX_PROJECTS`: refused when queued (413) if the sender is at the
@@ -46,6 +49,12 @@ checkpoint "Before a background job (queue)" first, so its changes can be undone
   described in [automation.md](automation.md#on-a-coding-project). A queued task's copy
   names no job, so it is deleted from the Code page, not with a job's old copies.
 - `metadata` never names a project or asks for a copy: those keys are dropped from it.
+  The payload is built from the rest of `metadata` first and the checked fields after,
+  so `metadata` can never replace `task`, `agent_id`, `owner_id`, `workspace_id` or
+  `fresh_copy`.
+- A named `agent_id` is checked when the task is queued: an agent that does not exist,
+  or that the sender may not see, answers 404 "Agent not found" and nothing is queued
+  (it no longer fails later in the worker as "No agent available").
 - The task's result carries `project`: `{id, name, fresh_copy}`, plus `copied_from` for
   a copy.
 

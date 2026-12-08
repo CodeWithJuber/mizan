@@ -947,7 +947,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
               description: "Deep research costs more. Confirm the cost in the Deep research option before sending.",
             });
           }
-          if (["chat_stream_active", "chat_capacity", "chat_capacity_reached", "research_unconfirmed"].includes(String(failed.code))) {
+          if (["chat_stream_active", "chat_capacity", "chat_capacity_reached", "research_unconfirmed", "project_claimed"].includes(String(failed.code))) {
             // This submitted request was rejected before model work; any active
             // run has its own identity and draft lifecycle.
             if (draft?.message.requestId) {

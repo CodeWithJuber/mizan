@@ -24,6 +24,7 @@ A scheduled job (and a [queued task](task-queue.md#a-task-on-a-coding-project)) 
 - **Owner checked twice.** When the job is saved, the project must be the owner's: every project lives under its owner's own root, so another person's id, even for an administrator, answers 404, and a malformed one 422. At each run it is checked again; a project deleted since (or no longer the owner's) fails that run with "The job's project is no longer available (deleted, or not yours): not run", before anything is touched. The job stays and runs again at its next time.
 - **Bound as a chat turn.** The run binds the project for the workspace tools (the model cannot switch it), marks it busy, applies the project's cap per run, and writes a checkpoint "Before a background job (schedule)" first, so the run's changes can be undone from the project's checkpoints.
 - **Busy.** Without `fresh_copy`, a project a chat or another job is working in refuses the run ("A chat or job is working in this project; run the job when it finishes"); it is never run beside it.
+- **A chat waits for the job.** While a job without `fresh_copy` works in a project, it holds that project alone: a chat message to the project, from the web chat, AG-UI, Slack or another channel, is refused before anything is saved (HTTP 409 `{"code": "project_claimed", "message": "A background job is working in this project. Send your message when it finishes."}`; on the web the message goes back into the composer; a channel answers those words in the thread and runs nothing). The job's own run, Tadbir's hand-off inside it and its sub-agents' tasks and threads are not refused: the claim is carried by the run's own context (`workspace/context.py`, `claimed`). A job on a fresh copy never holds its source, so chats there are not affected. If a job claims the project between the check and the start of the chat's run, the stream ends at once with that error and nothing runs.
 - **Fresh copy.** With `fresh_copy`, each run starts by copying the source's current files into a new project of the same owner, named "<source name> (job <UTC date-time>)" (the source's name shortened so the whole fits in 100 characters), and works only there; the source is never written. The copy:
   - has no `.git` (as the project's files never include it); `.env` files inside the project are copied as files and stay protected, and nothing outside the project is ever copied;
   - keeps the source's protected paths, rules, goal, defaults and cap per run, but not its GitHub link;
@@ -31,6 +32,12 @@ A scheduled job (and a [queued task](task-queue.md#a-task-on-a-coding-project)) 
   - counts against the owner's `MIZAN_WORKSPACE_MAX_PROJECTS`: a job asking for a copy is refused when saved (413) if the owner is at the limit, and a run fails if they reached it since. A copy whose run never started (the project could not be bound) is removed at once; every copy a run worked on is kept for you to review.
   - names the job that made it (`job` in the project's record; a copy of a copy names none), so a job's copies can be found together.
 - **The result** of a run on a project carries `project`: `{id, name, fresh_copy}`, plus `copied_from` for a copy.
+
+### Changing a job's project
+
+On the Schedules tab, a job of yours has **Change project**: a dialog with the same project picker and "Run on a fresh copy" switch as the form, set to the job's choice. A project deleted since shows as "A project that is no longer listed", so it can be changed or taken off. The change applies from the job's next run; a run already working keeps its project.
+
+The same as `PATCH /api/automation/jobs/{id}` with `workspace_id` (one of your projects, or `null` to take the project off, which also turns the copy off) and `fresh_copy` (only with a project). Only the job's owner may change its project: anyone else, an administrator included, gets 403, as projects are in their owner's own space (an administrator may still pause or rename it). The new choice is checked as when a job is saved (404 for a project that is not yours, 422 for a fresh copy with no project, 413 when a fresh copy would pass `MIZAN_WORKSPACE_MAX_PROJECTS`); a refused change leaves the job as it was, and the dialog shows the server's words. The audit log's `job_updated` names the new project. Copies made before the change still name the job, so **Delete old copies** keeps finding them.
 
 ### Deleting a job's old copies
 
@@ -57,7 +64,7 @@ Jobs and triggers are kept in `$MIZAN_DATA_DIR/automation.db` (SQLite, tables `j
 |---|---|
 | `GET /api/automation/jobs` | Your jobs (administrators: everyone's), with `owner_id`, `enabled`, `note`, `next_run` |
 | `POST /api/automation/jobs` | `name`, `cron` (5 fields; an invalid one answers 422), `task`, optional `agent_id`, optional `workspace_id` (one of your projects) and `fresh_copy` ([on a coding project](#on-a-coding-project)) |
-| `PATCH /api/automation/jobs/{id}` | Any of `name`, `cron`, `task`, `agent_id`, `enabled` |
+| `PATCH /api/automation/jobs/{id}` | Any of `name`, `cron`, `task`, `agent_id`, `enabled`, and, by the job's owner only, `workspace_id` (`null` takes it off) and `fresh_copy` ([Changing a job's project](#changing-a-jobs-project)) |
 | `DELETE /api/automation/jobs/{id}` | Remove it |
 | `GET /api/automation/jobs/{id}/copies` | The copies a fresh-copy job's runs made, newest first, and the one kept ([old copies](#deleting-a-jobs-old-copies)); owner only |
 | `DELETE /api/automation/jobs/{id}/copies` | Delete all but the newest; `{deleted, kept, busy, failed}`; owner only |
