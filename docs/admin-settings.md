@@ -33,6 +33,13 @@ groups (`backend/runtime_settings.py`) are:
 - API keys: Anthropic, OpenRouter, OpenAI, xAI (Grok, `XAI_API_KEY`), Meta (Muse
   Spark, `META_API_KEY`), Google (Gemini, `GEMINI_API_KEY`), the hybrid base model,
   Hugging Face, ARC
+- Local models: the addresses of the llama.cpp, vLLM and LM Studio servers you run
+  (`LLAMACPP_URL`, `VLLM_URL`, `LMSTUDIO_URL`; empty is off; loopback and private
+  addresses allowed, never a user name, password, query or fragment), their optional
+  keys (`LLAMACPP_API_KEY`, `VLLM_API_KEY`, `LMSTUDIO_API_KEY`, sealed), and the
+  memory the Cookbook plans with instead of what it measures
+  (`MIZAN_COOKBOOK_RAM_GB`, `MIZAN_COOKBOOK_VRAM_GB`, `0` for no GPU)
+  ([cookbook.md](cookbook.md))
 - Chat limits, including the tool schema window (`MIZAN_TOOL_CATALOG_LIMIT` 16,
   `MIZAN_TOOL_CATALOG_BYTES` 32768)
 - Learning & memory

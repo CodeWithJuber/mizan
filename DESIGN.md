@@ -93,7 +93,8 @@ exists so gold text passes on the light page); a visible `focus-visible` ring on
 interactive element; tap targets at least 24×24 px; a label on every input; alt text on
 images; keyboard reachable menus and dialogs; `aria-live="polite"` for run status (the
 run timeline, the composer) and toasts. axe runs in the Playwright specs for agents,
-coding, connectors, the smoke pages and Standup, on desktop and phone.
+coding, connectors, the smoke pages, Standup and the Cookbook (contrast included), on
+desktop and phone.
 
 ## References
 
