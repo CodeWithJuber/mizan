@@ -223,6 +223,18 @@ export function draftStatusWords(draft: Pick<Draft, "status">): string {
   }
 }
 
+/**
+ * A reply goes to the mail's Reply-To when it has one, and whoever wrote the mail chose
+ * that address: when it is not the sender's, the send confirmation says so.
+ */
+export function replyToNote(to: string, message: Pick<Message, "reply_to" | "sender_address">): string | null {
+  const replyTo = message.reply_to.trim();
+  const sender = message.sender_address.trim();
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  if (!replyTo || !sender || same(replyTo, sender) || !same(to.trim(), replyTo)) return null;
+  return `Replies go to ${replyTo}, not the sender ${sender}.`;
+}
+
 const pad = (n: number) => String(n).padStart(2, "0");
 
 /** A `datetime-local` value for tomorrow at 09:00, in the person's own time zone. */

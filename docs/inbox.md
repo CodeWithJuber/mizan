@@ -163,7 +163,9 @@ recipient gave is dropped. The draft is kept for the person to edit
 - **Only by the person's own click**: a signed-in session (a login token). An API
   key, a watcher, a queued task or a channel message is `403 click_required`. No
   agent tool, watcher or channel imports the Inbox; this route is its only door to
-  SMTP. The page asks first, naming the recipient and the account it goes from.
+  SMTP. The page asks first, naming the recipient and the account it goes from,
+  and, when the recipient is the mail's `Reply-To` rather than its sender, says so
+  ("Replies go to <reply-to>, not the sender <from>"): the writer chose that address.
 - `confirm_to` must be the draft's recipient (`409 confirm_mismatch`).
 - **Once.** The draft is claimed atomically (draft → sending); a second send is
   `409 already_sent` (or `send_in_progress`). If the connection ends after the

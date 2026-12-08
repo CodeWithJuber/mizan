@@ -1,8 +1,24 @@
 import { describe, expect, it } from "vitest";
 import {
   PRESETS, TRIAGES, accountState, canEdit, draftStatusWords, errorOf, fieldFor, percent, presetFor, remindAt,
-  tomorrowMorning, triageLabel, triageTone, triageWords,
+  replyToNote, tomorrowMorning, triageLabel, triageTone, triageWords,
 } from "./logic";
+
+describe("replyToNote", () => {
+  const sender = { reply_to: "", sender_address: "bilal@example.net" };
+  it("names both addresses when the reply goes to a Reply-To that is not the sender", () => {
+    const other = { ...sender, reply_to: "Billing@Pay.example.org" };
+    expect(replyToNote("billing@pay.example.org", other)).toBe(
+      "Replies go to Billing@Pay.example.org, not the sender bilal@example.net.",
+    );
+  });
+  it("says nothing when there is no Reply-To, it is the sender, or the reply goes elsewhere", () => {
+    expect(replyToNote("bilal@example.net", sender)).toBeNull();
+    expect(replyToNote("bilal@example.net", { ...sender, reply_to: "BILAL@example.net" })).toBeNull();
+    expect(replyToNote("bilal@example.net", { ...sender, reply_to: "x@pay.example.org" })).toBeNull();
+    expect(replyToNote("x@pay.example.org", { reply_to: "x@pay.example.org", sender_address: "" })).toBeNull();
+  });
+});
 
 describe("triage words", () => {
   it("names every label in words, never by colour alone", () => {

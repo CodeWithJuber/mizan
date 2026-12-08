@@ -18,7 +18,7 @@ import { addToast } from "../components/Toast";
 import { config } from "../config";
 import { authFetch } from "../utils/authFetch";
 import {
-  PRESETS, TRIAGES, accountState, canEdit, draftStatusWords, errorOf, fieldFor, percent, presetFor, remindAt,
+  PRESETS, TRIAGES, accountState, canEdit, draftStatusWords, errorOf, fieldFor, percent, presetFor, remindAt, replyToNote,
   shortDate, tomorrowMorning, triageLabel, triageTone, triageWords,
   type Account, type AmanahSummary, type Draft, type Message, type Preset, type Triage,
 } from "../features/inbox/logic";
@@ -268,7 +268,9 @@ function Accounts({ accounts, onChange }: { accounts: Account[]; onChange: () =>
 
 // ── one message ─────────────────────────────────────────────────────────────
 
-function DraftEditor({ draft, from, onChange }: { draft: Draft; from: string; onChange: (draft: Draft | null) => void }) {
+function DraftEditor({ draft, from, message, onChange }: {
+  draft: Draft; from: string; message: Message; onChange: (draft: Draft | null) => void;
+}) {
   const [subject, setSubject] = useState(draft.subject);
   const [body, setBody] = useState(draft.body);
   const [working, setWorking] = useState(false);
@@ -283,11 +285,15 @@ function DraftEditor({ draft, from, onChange }: { draft: Draft; from: string; on
 
   const send = async () => {
     const again = draft.status === "uncertain";
+    const elsewhere = replyToNote(draft.to, message);
     const ok = await confirmDialog({
       title: again ? "Send it again?" : "Send this reply?",
-      description: again
-        ? `Check your Sent folder first: it may have gone already. If it is not there, it goes to ${draft.to} from ${from}.`
-        : `It goes to ${draft.to} from ${from}, with the subject “${subject}”. A sent email cannot be taken back.`,
+      description: [
+        again
+          ? `Check your Sent folder first: it may have gone already. If it is not there, it goes to ${draft.to} from ${from}.`
+          : `It goes to ${draft.to} from ${from}, with the subject “${subject}”. A sent email cannot be taken back.`,
+        elsewhere,
+      ].filter(Boolean).join(" "),
       confirmLabel: `Send to ${draft.to}`,
     });
     if (!ok) return;
@@ -478,7 +484,7 @@ function MessageView({ message, from, onBack, onChange }: {
       {!message.skipped && (
         <section aria-labelledby="inbox-draft" className="space-y-2">
           <h3 id="inbox-draft" className="text-sm font-medium">Reply</h3>
-          {mine.map((item) => <DraftEditor key={`${item.id}-${item.updated}`} draft={item} from={from} onChange={draftChanged} />)}
+          {mine.map((item) => <DraftEditor key={`${item.id}-${item.updated}`} draft={item} from={from} message={message} onChange={draftChanged} />)}
           {drafted && <IgnoredNote amanah={drafted.amanah} removed={drafted.removed} />}
           <Label htmlFor="inbox-instructions">What should the reply say? (optional)</Label>
           <Textarea id="inbox-instructions" rows={2} maxLength={2000} value={instructions} onChange={(event) => setInstructions(event.target.value)} />

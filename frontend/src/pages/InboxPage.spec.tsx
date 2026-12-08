@@ -51,11 +51,11 @@ function show() {
   return render(<QueryClientProvider client={client}><InboxPage /></QueryClientProvider>);
 }
 
-function withMail(drafts: Draft[] = []) {
+function withMail(drafts: Draft[] = [], messages: Message[] = [message]) {
   routes = {
     "GET /inbox/accounts": { body: { accounts: [account] } },
     "GET /inbox/settings": { body: { poll: false } },
-    "GET /inbox/messages": { body: { messages: [message], total: 1 } },
+    "GET /inbox/messages": { body: { messages, total: messages.length } },
     "GET /inbox/drafts": { body: { drafts, total: drafts.length } },
   };
 }
@@ -144,6 +144,7 @@ describe("InboxPage", () => {
     expect(confirms[0]?.description).toContain("bilal@example.net");
     expect(confirms[0]?.description).toContain("amina@example.com");
     expect(confirms[0]?.confirmLabel).toBe("Send to bilal@example.net");
+    expect(confirms[0]?.description).not.toContain("Replies go to");
     expect(calls.some((call) => call.url.endsWith("/send"))).toBe(false);
 
     confirmAnswer = true;
@@ -153,6 +154,20 @@ describe("InboxPage", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]?.body).toEqual({ confirm_to: "bilal@example.net", again: false });
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+  });
+
+  it("says so before sending when the reply goes to the mail's Reply-To, not its sender", async () => {
+    const elsewhere = { ...message, reply_to: "billing@pay.example.org" };
+    withMail([{ ...draft, to: "billing@pay.example.org" }], [elsewhere]);
+    confirmAnswer = false;
+    show();
+    fireEvent.click(await screen.findByText("Meeting on Thursday"));
+    fireEvent.click(await screen.findByRole("button", { name: "Send" }));
+    await waitFor(() => expect(confirms).toHaveLength(1));
+    expect(confirms[0]?.description).toContain(
+      "Replies go to billing@pay.example.org, not the sender bilal@example.net.",
+    );
+    expect(confirms[0]?.confirmLabel).toBe("Send to billing@pay.example.org");
   });
 
   it("saves an edited draft before it is sent", async () => {
