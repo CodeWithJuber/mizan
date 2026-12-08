@@ -234,7 +234,9 @@ An upstream failure does not end the reply when it can be recovered safely:
   begun with an `error` event (`overloaded_error`, `api_error`,
   `rate_limit_error`); the SDK reports it with the stream's own status, 200, so
   MIZAN reads the error's type instead (`providers.provider_error_status`: 529,
-  500, 429). Before any text the same request is sent again, as for a 529.
+  500, 429). Before any text the same request is sent again, as for a 529,
+  even when a tool call's arguments had begun to arrive: no tool runs until a
+  response is complete, so nothing of the stopped call ran.
   After text, what the person already read is kept as history and the answer
   is continued once per run, from where it stopped (`_INTERRUPTED_PROMPT`);
   nothing of the interrupted call ran, so continuing repeats no action. A

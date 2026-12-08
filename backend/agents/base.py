@@ -2574,7 +2574,7 @@ class BaseAgent:
                     {"role": "user", "content": _CAPABILITY_NUDGE if denial else _EXECUTION_NUDGE}
                 )
                 accumulated_text = text_before_call
-                self._withdrawn_chars = len(new_text)
+                self._withdrawn_chars: int | None = len(new_text)
                 yield _RETRACT_MARKER
                 continue
 
@@ -2994,6 +2994,13 @@ class BaseAgent:
         if getattr(self, "_lower_effort", False):
             return "low"
         return cast(str | None, getattr(self, "_call_effort", None))
+
+    def _take_withdrawn(self) -> int | None:
+        """The length the loop gave for the draft it just withdrew, read once: a later
+        retract that names none withdraws the whole turn, never an earlier draft's length."""
+        count = getattr(self, "_withdrawn_chars", None)
+        self._withdrawn_chars = None
+        return count if isinstance(count, int) else None
 
     def _completion_metadata(self) -> dict:
         call = getattr(self, "_last_llm_call", None)
@@ -5236,7 +5243,7 @@ Match the requested depth and self-correct errors."""
                 # held for the PreCompletion checklist): the text of its last model call
                 # only. What of it already streamed is withdrawn from the live reply too:
                 # the transport drops this text, and the steps written before it stay.
-                taken = turn.withdraw(getattr(self, "_withdrawn_chars", None))
+                taken = turn.withdraw(self._take_withdrawn())
                 if stream_callback and taken:
                     await stream_callback("", chunk_type="retract", text=taken)
                 full_response = self._turn_text = turn.text
@@ -5818,7 +5825,7 @@ Match the requested depth and self-correct errors."""
                         qalb_reading=qalb_reading,
                     ):
                         if chunk == _RETRACT_MARKER:
-                            taken = corrected.withdraw(getattr(self, "_withdrawn_chars", None))
+                            taken = corrected.withdraw(self._take_withdrawn())
                             if stream_callback and taken:
                                 await stream_callback("", chunk_type="retract", text=taken)
                             corrected_response = corrected.text

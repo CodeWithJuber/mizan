@@ -469,6 +469,35 @@ class TestPreCompletion:
         assert agent._withdrawn_chars == len("Fixed.")
         assert kept == "I will fix a.py.Checked: fixed."
 
+    async def test_a_retract_without_its_own_length_never_reuses_an_earlier_one(self):
+        from agents.base import _RETRACT_MARKER
+
+        agent = make_test_agent()
+
+        async def think(task, context, stream=False, qalb_reading=None):
+            yield "Draft."
+            agent._withdrawn_chars = len("Draft.")
+            yield _RETRACT_MARKER
+            yield "Step one. "
+            yield "Draft!"  # as long as the first draft: a stale length would fit it
+            yield _RETRACT_MARKER  # names no length of its own
+            agent._last_llm_call = {"response": text_resp("Answer.")}
+            yield "Answer."
+
+        agent.think = think
+        frames: list[tuple[str, dict]] = []
+
+        async def stream(chunk="", **kwargs):
+            frames.append((chunk, kwargs))
+
+        assert await agent._model_turn("fix a.py", None, stream) == "Answer."
+        retracts = [
+            kwargs["text"] for _c, kwargs in frames if kwargs.get("chunk_type") == "retract"
+        ]
+        # The second retract withdraws the whole turn, as before the loop gave lengths,
+        # never only the earlier draft's length of it.
+        assert retracts == ["Draft.", "Step one. Draft!"]
+
     async def test_a_capability_nudge_retracts_its_draft_from_the_stream_too(self):
         agent = make_test_agent()
         agent.ai_client = RecordingProvider(
