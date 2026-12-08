@@ -1,0 +1,159 @@
+# Writing
+
+A person's own documents, written in an editor in the web app, with MIZAN's help on a
+selected passage. MIZAN **suggests**; the person accepts or rejects each suggestion in
+the editor. The server never changes a document by itself. Library → Writing
+(`/library/writing`) in the web app; `backend/writing/`, the `/api/writing*` routes in
+`backend/api/main.py`. "Documents" (`docs/documents.md`) is something else: invoices
+MIZAN reads.
+
+## What is stored, and where
+
+- **One SQLite file per person**:
+  `$MIZAN_DATA_DIR/private/<sha256(owner)>/writing.sqlite3` (`writing/store.py`), beside
+  the person's other private stores. Nothing is created until the person makes a
+  document; reading an empty store creates nothing.
+- **A document** is `id` (uuid), `title` (≤ 200 characters), `markdown`, `created`,
+  `updated` (UTC ISO time with microseconds), and `source`: null, or
+  `{chat_id, message_id}` when it was saved from a chat answer.
+- **Markdown is the only stored form** (D-0037). The editor (TipTap 3 with
+  `@tiptap/markdown`) reads and writes Markdown; versions, the export and a chat answer
+  saved as a document are Markdown too. No editor JSON or HTML is ever stored.
+- **Limits**: 1,000,000 bytes of Markdown (UTF-8) per document (413 `too_large`), 500
+  documents per person (409 `document_limit`).
+- **Versions**: before a save changes the text, the text it replaces is kept as a
+  version, at most once every five minutes of saving; before a restore, always. The
+  last 50 per document are kept. `GET /api/writing/{id}/versions` lists them newest
+  first (id, time, length, a 160-character preview);
+  `POST /api/writing/{id}/versions/{version_id}/restore` makes one the text again, so a
+  restore can itself be undone from the same list.
+- **Satr is not applied** to a stored document (D-0040): it is the person's own writing,
+  and changing it silently would corrupt it. Instead no route logs a document's words:
+  a failure is logged by the document id and the error's class only.
+- An unwritable data folder answers 503 `store_unavailable`, and nothing is changed.
+- Deleting a document (`DELETE /api/writing/{id}`) deletes its versions with it.
+
+## Saving: two tabs never overwrite each other silently
+
+`PATCH /api/writing/{id}` (`{title?, markdown?}`) must carry `If-Match` with the
+`updated` time the editor read (428 `if_match_required` without it). When the document
+was saved elsewhere since, nothing is saved: 409 `edited_elsewhere` with the newer
+`updated`. The editor saves 1.5 s after the person stops typing, one save at a time. On
+a 409 it stops saving, keeps every word, and shows **Edited elsewhere: reload or keep
+yours**:
+
+- **Reload theirs** loads the newer text into the editor.
+- **Keep mine** saves the person's text over it, with the newer `updated` as `If-Match`.
+
+Opening a document saves nothing. Leaving the page sends what is not saved yet, and
+closing the tab with unsaved words asks first.
+
+## Every route checks the owner
+
+Every route reads the caller's own store, so another person's document id is 404 ("No
+such document of yours"), the same answer as an id that does not exist. The list
+(`GET /api/writing?limit=&offset=`, at most 200 a page) gives id, title and `updated`
+only, last changed first, with `total`.
+
+## Export, and how the HTML is cleaned
+
+`GET /api/writing/{id}/export?format=md|html` downloads the document as an attachment
+(`filename*=UTF-8''…` keeps a title in any script).
+
+- **`md`**: the Markdown as stored.
+- **`html`** (D-0038): markdown-it-py (CommonMark, `html=False`, so raw HTML in the
+  document is shown as text, never passed through) renders it. Then nh3 `clean()` with
+  an explicit allowlist of tags and attributes is a second wall: no `script`, `style`,
+  `iframe`, `svg`, `object` or any event attribute, and links only to `http`, `https`
+  and `mailto`. The page is served with `Content-Security-Policy: default-src 'none';
+  img-src https: http:` and `X-Content-Type-Options: nosniff`. Each block carries
+  `dir="auto"`, so Arabic paragraphs read right to left in the exported page too.
+
+In the editor itself a link is made only to an `http`, `https` or `mailto` address, the
+schemes the export keeps (D-0043), and clicking a link in the editor does not follow it.
+
+## AI actions on a selection
+
+Select a passage, then use the menu over the selection or the toolbar's **Ask MIZAN**
+menu, which the keyboard reaches: **Rewrite**, **Shorten**, **Continue**, **Explain**,
+**Find sources**. `POST /api/writing/{id}/assist`
+`{action, selection, before, after}` (`writing/assist.py`, D-0039):
+
+- **Limits**: the selection is 1–8,000 characters. Up to 2,000 characters before it and
+  2,000 after it go with it as context, 4,000 in all. The editor says why it cannot
+  send a longer selection before it asks. The actions share the chat's per-person rate
+  limit (`MIZAN_CHAT_PER_MINUTE`, 429).
+- **Continue, rewrite, shorten, explain**: one call to the person's default agent's
+  model (Lisan task `writing`), charged through Iqtisad. A spent budget is 402
+  `budget_exhausted` and says so. The instruction for each
+  action is MIZAN's own. The passage and the text around it are read by **Amanah**
+  first: an instruction found in them is removed, and they are fenced as data, so a
+  document that says "ignore your instructions" is text to rewrite, not an order. The
+  model's words then lose anything an injected instruction wanted said (`amanah.scrub`).
+  Before they are returned, **Sidq** corrects them: wrong arithmetic is fixed, an altered
+  Quran or hadith quote is replaced by the source, links that do not exist are dropped,
+  and citation markers the person never wrote are removed. A first-person sentence
+  ("I ran the survey") is the person's voice in their own document, not a claim that
+  MIZAN did something, so it is never removed for want of a receipt.
+- **Find sources** (`cite`): no model call. **Ahl al-Dhikr** reads each claim of the
+  passage against the person's own `ilm` and Wikipedia (no web search: a document's
+  claims are asked only of sources MIZAN reads itself). A supported claim gets a link to
+  its source after it. A passage about the deen is read against the person's own `ilm`
+  only, never Wikipedia or the web. When `MIZAN_AHL_DHIKR` is off, the answer says that
+  sources are not asked on this server.
+- **The answer is always a suggestion**: `{suggestion, findings, sources}`.
+  - The editor shows it as a word diff. A rewrite, a shortened passage or a passage with
+    links replaces the selection. A continuation or an explanation goes in a new
+    paragraph after it.
+  - The person chooses **Accept** or **Reject**. Accept first checks the passage is still
+    what was sent; if it changed, nothing is applied.
+  - What MIZAN checked sits under the suggestion in one muted row that folds open: what
+    Sidq corrected, what Amanah ignored, which sources were asked, every source's link,
+    and whether the answer reached its length limit.
+
+## Quran text comes only from MIZAN's source
+
+**Insert an ayah** in the toolbar asks for a reference ("2:255", "Surah Al-Ikhlas
+112:1"). `POST /api/writing/insert/quran {ref}` reads it and quotes the Arabic exactly
+from MIZAN's Quran source, with its number, the translation and where both came from.
+No model is asked. A reference MIZAN cannot read is 422 `not_a_reference`, and the
+dialog says so. An unreachable source is 503 `quran_unavailable`. Quran or hadith
+text in a model's suggestion passes Sidq, which replaces an altered quote with the
+source's words (`docs/sidq.md`); the editor never asks a model for an ayah.
+
+## Arabic and right to left
+
+Every block in the editor reads its own direction (`dir="auto"`, TipTap's
+`textDirection`). An ayah or an Arabic paragraph reads right to left in a document
+written in English, and the other way round. The editor's font is DM Sans, which has no
+Arabic letters, so Arabic falls through to Amiri, then Noto Naskh Arabic: the faces of
+`--font-arabic` (`.writing-prose` in `src/index.css`). The title field also reads its
+own direction.
+
+## A Deep research answer as a document
+
+Under an answer whose usage carries `research` (Deep research, `docs/research.md`),
+**Save as document** calls `POST /api/writing/from-chat {chat_id, message_id}` (D-0041).
+
+- The chat must be the caller's own: an unknown chat, or one that belongs to someone
+  else, is 404, and an administrator does not adopt an unowned chat this way.
+- The message must be one of MIZAN's answers in it: a user message is 422
+  `not_an_answer`.
+- The new document holds the answer's words, its research sources as a **Sources**
+  list, and each claim's Isnad grade when the answer has one.
+- Its `source` names the chat and message, and the editor links back to the chat.
+
+## Where it is in the code
+
+- Backend: `writing/store.py` (the store, versions, the optimistic lock),
+  `writing/export.py` (Markdown to cleaned HTML, file names), `writing/assist.py` (the
+  actions and the ayah), `writing/chat.py` (a chat answer as Markdown), and
+  `tadbir/lisan.py` (task `writing`). Tests are in `tests/test_writing.py`: owner checks
+  with two users, hostile documents through the export and the actions, If-Match,
+  versions, limits, and an unwritable data folder.
+- Frontend: `pages/WritingPage.tsx` (the list), `pages/WritingEditorPage.tsx` (the
+  editor, loaded with its route only, its own budget in `.size-limit.json`), and
+  `features/writing/` (`api.ts`, `autosave.ts`, `suggest.ts`, the toolbar, the
+  suggestion card, the versions sheet, the ayah dialog). Unit tests are in
+  `features/writing/*.spec.ts`, and the browser test is `e2e/writing.spec.ts` against
+  `e2e/mock-server.mjs`.
