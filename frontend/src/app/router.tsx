@@ -33,6 +33,7 @@ const KnowledgePage = lazy(() => import("../pages/KnowledgePage"));
 const DocumentsPage = lazy(() => import("../pages/DocumentsPage"));
 const NotebookPage = lazy(() => import("../pages/NotebookPage"));
 const WatchersPage = lazy(() => import("../pages/WatchersPage"));
+const CalendarPage = lazy(() => import("../pages/CalendarPage"));
 const AutomationPage = lazy(() => import("../pages/AutomationPage"));
 const TasksPage = lazy(() => import("../pages/TasksPage"));
 const QueuePage = lazy(() => import("../pages/QueuePage"));
@@ -181,6 +182,7 @@ export const router = createBrowserRouter([
             title="Automations"
             tabs={[
               { to: "/automations/watchers", label: "Watchers" },
+              { to: "/automations/calendar", label: "Calendar" },
               { to: "/automations/schedules", label: "Schedules & webhooks" },
               { to: "/automations/tasks", label: "Tasks" },
               { to: "/automations/queue", label: "Queue" },
@@ -190,6 +192,7 @@ export const router = createBrowserRouter([
         children: [
           { index: true, element: <Navigate to="watchers" replace /> },
           { path: "watchers", ...page(<WithApi page={WatchersPage} />) },
+          { path: "calendar", element: <CalendarPage /> },
           { path: "schedules", ...page(<WithApi page={AutomationPage} />) },
           { path: "tasks", element: <TasksPage /> },
           { path: "queue", element: <QueuePage /> },

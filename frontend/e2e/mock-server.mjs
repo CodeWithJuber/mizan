@@ -863,6 +863,88 @@ async function documentsApi(req, res, path, method) {
   return json(res, 405, { detail: "Not here" });
 }
 
+// Calendar (docs/calendar.md): one ICS feed, MIZAN's own calendar and a to-do list, placed
+// relative to the range asked for so the week and the agenda both hold something. Prayer
+// holds in UTC (Karachi's times when the browser is in Asia/Karachi).
+const calendarState = { place: true };
+const freshTodos = () => [
+  { id: "t1", title: "Pay the electricity bill", notes: "", due: "2026-12-20", due_kind: "date", tz: "Asia/Karachi", done: false, remind: false, reminder_at: null, created: "2026-12-01T00:00:00Z", updated: "2026-12-01T00:00:00Z" },
+];
+let todos = freshTodos();
+let todoCount = 1;
+const plusDays = (date, n) => new Date(Date.parse(`${date}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+const HIJRI_MONTHS = ["Muharram", "Safar", "Rabi al-Awwal", "Rabi al-Thani", "Jumada al-Ula", "Jumada al-Akhirah", "Rajab", "Shaban", "Ramadan", "Shawwal", "Dhu al-Qadah", "Dhu al-Hijjah"];
+const calendarSource = { id: "s1", kind: "ics", name: "Family", host: "calendar.example.org", writable: false, events: 3, refreshed: "2026-12-08T09:00:00Z", error: null, skipped: 0, created: "2026-12-01T00:00:00Z" };
+function calendarDay(date, index) {
+  const friday = new Date(`${date}T00:00:00Z`).getUTCDay() === 5;
+  const at = (time) => `${date}T${time}:00Z`;
+  const prayers = calendarState.place
+    ? [
+        { name: "fajr", start: at("00:31"), end: at("00:56") },
+        friday ? { name: "jumuah", start: at("06:21"), end: at("08:11") } : { name: "dhuhr", start: at("06:46"), end: at("07:11") },
+        { name: "asr", start: at("09:55"), end: at("10:20") },
+        { name: "maghrib", start: at("12:15"), end: at("12:40") },
+        { name: "isha", start: at("13:35"), end: at("14:00") },
+      ]
+    : [];
+  const day = ((index + 6) % 30) + 1;
+  const month = HIJRI_MONTHS[5];
+  return { date, hijri: { day, month: 6, year: 1448, month_name: month, text: `${day} ${month} 1448 AH` }, prayers };
+}
+function calendarEvents(url) {
+  const from = (url.searchParams.get("from") || "2026-12-07").slice(0, 10);
+  const to = (url.searchParams.get("to") || plusDays(from, 7)).slice(0, 10);
+  const days = [];
+  for (let date = from, i = 0; date < to && i < 90; date = plusDays(date, 1), i += 1) days.push(calendarDay(date, i));
+  const base = { source: "Family", source_id: "s1", kind: "ics", location: "", notes: "" };
+  const events = [
+    { ...base, id: "e1", uid: "e1", title: "Team call", start: `${plusDays(from, 1)}T05:00:00Z`, end: `${plusDays(from, 1)}T06:00:00Z`, all_day: false, notes: "Agenda: the school run rota." },
+    { ...base, id: "e2", uid: "e2", title: "Dentist", start: `${plusDays(from, 1)}T05:30:00Z`, end: `${plusDays(from, 1)}T06:30:00Z`, all_day: false, location: "Clifton" },
+    { ...base, id: "e3", uid: "e3", title: "School holiday", start: plusDays(from, 2), end: plusDays(from, 5), all_day: true },
+    { id: "l1", uid: "l1@mizan", kind: "local", source: "MIZAN", source_id: "local", title: "Visit grandparents", start: `${plusDays(from, 3)}T10:00:00Z`, end: `${plusDays(from, 3)}T11:00:00Z`, all_day: false, location: "", notes: "" },
+  ];
+  return {
+    from: `${from}T00:00:00Z`, to: `${to}T00:00:00Z`, tz: url.searchParams.get("tz") || "UTC", events, sources: [calendarSource],
+    covered: { from: "2026-12-01", to: "2027-02-06" }, days,
+    place: calendarState.place ? { label: "Karachi", tz: "Asia/Karachi" } : null,
+    hijri_method: "Umm al-Qura (the calendar of Saudi Arabia), computed by hijridate. Where a month begins with a local sighting of the moon, the date may differ by a day.",
+  };
+}
+async function calendarApi(req, res, url, method) {
+  const path = url.pathname;
+  if (path === "/api/calendar/sources" && method === "GET") return json(res, 200, { sources: [calendarSource], limit: 5 });
+  if (path === "/api/calendar/events" && method === "GET") return json(res, 200, calendarEvents(url));
+  if (path === "/api/todos" && method === "GET") {
+    const done = url.searchParams.get("done");
+    const shown = todos.filter((t) => done === null || String(t.done) === done);
+    return json(res, 200, { todos: shown, total: shown.length, limit: 100, offset: 0 });
+  }
+  if (path === "/api/todos" && method === "POST") {
+    const body = await readBody(req);
+    if (!String(body.title || "").trim()) return json(res, 400, { detail: "Give the to-do a title" });
+    todoCount += 1;
+    const due = body.due || null;
+    const todo = {
+      id: `t${todoCount}`, title: body.title, notes: "", due, due_kind: due ? (due.length === 10 ? "date" : "time") : null, tz: body.tz || "UTC",
+      done: false, remind: Boolean(body.remind), reminder_at: body.remind ? `${due}T04:00:00Z` : null, created: "2026-12-08T09:00:00Z", updated: "2026-12-08T09:00:00Z",
+    };
+    todos.push(todo);
+    return json(res, 201, todo);
+  }
+  const match = path.match(/^\/api\/todos\/([^/]+)$/);
+  const todo = match && todos.find((t) => t.id === match[1]);
+  if (match && !todo) return json(res, 404, { detail: "No such to-do of yours" });
+  if (todo && method === "PATCH") {
+    Object.assign(todo, await readBody(req));
+    return json(res, 200, todo);
+  }
+  if (todo && method === "DELETE") {
+    todos = todos.filter((t) => t !== todo);
+    return json(res, 200, { removed: true });
+  }
+  return json(res, 405, { detail: "Not here" });
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
   const path = url.pathname;
@@ -906,6 +988,14 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { ok: true });
   }
   if (path === "/api/documents" || path.startsWith("/api/documents/")) return documentsApi(req, res, path, method);
+  if (path === "/api/e2e/calendar/reset" && method === "POST") {
+    const body = await readBody(req);
+    calendarState.place = body.place !== false;
+    todos = freshTodos();
+    todoCount = 1;
+    return json(res, 200, { ok: true });
+  }
+  if (path.startsWith("/api/calendar/") || path === "/api/todos" || path.startsWith("/api/todos/")) return calendarApi(req, res, url, method);
   if (path === "/api/standup" || path === "/api/admin/standup") return json(res, 200, standup(path === "/api/standup"));
   // Settings → Oversight: the shapes its sections read (an answer's record link opens it).
   if (path === "/api/runs") {
