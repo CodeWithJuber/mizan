@@ -146,6 +146,11 @@ failure (`persist_partial`, the WebSocket and REST error paths) never holds a wi
 draft. A run whose answer is held back (pasted injection, a counted form) streamed no
 draft, so there is nothing to withdraw. Task streams say `task_retract`.
 
+Only the draft goes: the text of the model call that wrote it. What the run showed in
+the steps before it ("I will fix a.py.", a step's narration) stays on screen and in the
+saved answer (`_TurnText` keeps what each call showed; `_withdrawn_chars` names the
+draft's length), and the next text starts a new paragraph (D-0083).
+
 `activate_skill` is also among the coding hand-off's tools now, so a skill's steps can
 guide work on a project.
 

@@ -830,7 +830,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
               <ChatMessageContent content={msg.content} onExploreWord={onExploreWord} />
             )}
             {msg.error && (
-              <p role="alert" className="mt-2 break-words rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-sm text-destructive">
+              <p role="alert" className="mt-2 break-words rounded-lg border border-destructive/40 bg-destructive/8 px-3 py-2 text-sm text-foreground">
                 {msg.error.message}
               </p>
             )}

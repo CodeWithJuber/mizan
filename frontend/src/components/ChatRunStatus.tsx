@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { phaseLabel, type ChatRecoveryState } from "../utils/chatRecovery.ts";
+import { STILL_WORKING, phaseLabel, type ChatRecoveryState } from "../utils/chatRecovery.ts";
 
 export function ChatRunStatus({ progress, recovery, onRefresh, onStop, storageUnavailable }: {
   progress: { startedAt: number; phase?: string } | null;
@@ -25,28 +25,27 @@ export function ChatRunStatus({ progress, recovery, onRefresh, onStop, storageUn
       <p>{phaseLabel(progress.phase)} · {Math.max(0, Math.floor((now - progress.startedAt) / 1000))}s since send</p>
       <p className="mt-1 text-xs text-muted-foreground">Elapsed time is measured in this browser. No completion estimate is available.</p>
     </> : recovery && <>
-      <p>{recovery.state === "checking" ? "Checking the saved reply and server run…"
-        : recovery.state === "active" ? `${phaseLabel(recovery.request?.phase)}. The server still has an active run.`
-          : recovery.state === "unknown" ? "The previous request's outcome is not confirmed."
+      <p>{recovery.state === "checking" ? "Checking whether the answer is saved…"
+        : recovery.state === "active" ? STILL_WORKING
+          : recovery.state === "unknown" ? "Not confirmed yet whether this answer finished. MIZAN checks again by itself."
             : recovery.state === "terminal" ? recovery.historySaved === false
-              ? "The local run ended, but its reply was not saved. The provider may still finish; this request will not be resent automatically."
-              : "The previous local run has ended. Saved messages are refreshed."
-              : "No active run was found. You can send a new message."}</p>
-      {recovery.state === "active" && recovery.request?.elapsed_ms != null && <p className="mt-1 text-xs text-muted-foreground">
-        Server elapsed time at the last check: {Math.floor(recovery.request.elapsed_ms / 1000)}s.
+              ? "The run ended, but its answer was not saved. Your message is not sent again by itself."
+              : "The run has ended. The saved answer is shown."
+              : "No run is going in this chat. You can send a new message."}</p>
+      {recovery.state === "active" && <p className="mt-1 text-xs text-muted-foreground">
+        {phaseLabel(recovery.request?.phase)}{recovery.request?.elapsed_ms != null
+          ? ` · ${Math.floor(recovery.request.elapsed_ms / 1000)}s on the server at the last check` : ""}.
       </p>}
       {blocked && <p className="mt-1 text-xs text-muted-foreground">
-        {recovery.message ?? "Received text remains in this conversation; local recovery copies depend on available browser storage. Sending is paused until this run is confirmed ended. The message will not be resent automatically."}
+        {recovery.message ?? "Sending is paused until this answer is saved or stopped. Your message is never sent twice."}
       </p>}
       {recovery.state === "unknown" && <p className="mt-1 text-xs text-muted-foreground">
-        A refresh may not resolve this outcome. You can use New chat to continue;
-        saved history is retained. Copy any text you need if local recovery storage is unavailable.
-        Nothing is copied or resent automatically.
+        You can also start a new chat; this one's saved messages stay.
       </p>}
       {blocked && <div className="mt-2 flex flex-wrap gap-2">
         <button type="button" onClick={onRefresh} disabled={recovery.state === "checking"}
           className="btn-secondary btn-sm">
-          Refresh run status
+          Check now
         </button>
         {recovery.state === "active" && onStop && <button type="button" onClick={onStop}
           className="btn-danger btn-sm">

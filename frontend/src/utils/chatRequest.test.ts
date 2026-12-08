@@ -46,7 +46,7 @@ function chatView() {
 const empty = chatView();
 let attempts = 0;
 await empty.run(async () => { attempts++; return stream(": heartbeat\n\n"); });
-check("empty SSE interruption creates a persistent assistant notice", empty.messages.length === 2 && empty.messages[1].error?.message.includes("Connection interrupted") === true);
+check("empty SSE interruption creates a persistent assistant notice", empty.messages.length === 2 && empty.messages[1].error?.message === "Connection lost.");
 check("empty interruption does not invent answer bytes", empty.messages[1].content === "");
 check("transport interruption clears loading without a user-stopped label", !empty.loading() && empty.messages[1].stopped !== true);
 check("transport failure is incomplete and unverified", empty.messages[1].meta?.completion_status === "incomplete" && empty.messages[1].meta?.task_verified === false);
@@ -60,7 +60,7 @@ check("partial interruption has one terminal error", partial.events.join(",") ==
 
 const rejected = chatView();
 await rejected.run(async () => { throw new TypeError("Failed to fetch"); });
-check("pre-stream fetch rejection is visible in chat", rejected.messages[1].error?.message === "Failed to fetch" && !rejected.loading());
+check("pre-stream fetch rejection is visible in chat, in plain words", rejected.messages[1].error?.message === "Could not reach MIZAN. Your message may not have arrived." && !rejected.loading());
 const http = chatView();
 await http.run(async () => new Response(JSON.stringify({ detail: "Service temporarily unavailable" }), { status: 503, headers: { "Content-Type": "application/json" } }));
 check("HTTP failure is visible without waiting for history", http.messages[1].error?.message === "Service temporarily unavailable");

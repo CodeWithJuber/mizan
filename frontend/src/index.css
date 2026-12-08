@@ -401,8 +401,10 @@
   @apply inline-flex items-center justify-center gap-1.5 bg-background border border-border text-foreground hover:bg-muted px-4 py-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:pointer-events-none cursor-pointer focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50;
 }
 
+/* Red text and a red outline on the surface, as the shadcn destructive button: red text on
+   its own red tint fails WCAG AA (DESIGN.md). */
 @utility btn-danger {
-  @apply inline-flex items-center justify-center gap-1.5 bg-destructive/10 hover:bg-destructive/20 text-destructive font-medium px-4 py-2 rounded-lg text-sm transition-colors disabled:opacity-50 disabled:pointer-events-none cursor-pointer focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-destructive/30;
+  @apply inline-flex items-center justify-center gap-1.5 bg-background border border-destructive/60 hover:border-destructive text-destructive font-medium px-4 py-2 rounded-lg text-sm transition-colors disabled:opacity-50 disabled:pointer-events-none cursor-pointer focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-destructive/30;
 }
 
 @utility btn-ghost {

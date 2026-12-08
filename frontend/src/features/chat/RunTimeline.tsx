@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { DiffView, type ApprovalDecision } from "../../components/AgentActivity";
 import {
-  type AgentActivity, type ApprovalRequest, type ToolCall, allowedLabel, toolLabel,
+  type AgentActivity, type ApprovalRequest, type ToolCall, allowedLabel, latestNote, toolLabel,
 } from "../../utils/agentActivity";
 import { phaseLabel } from "../../utils/chatRecovery.ts";
 import type { ThinkingTrace } from "../../types/ruh";
@@ -240,9 +240,9 @@ export function RunTimeline({ activity, trace, progress, awaitingText, onDecisio
       : asking.length
         ? "Waiting for your answer"
         : progress?.note
-        ?? (running ? `Using ${toolLabel(running)}` : steps.length && awaitingText
+        ?? (running ? `Using ${toolLabel(running)}` : latestNote(activity) ?? (steps.length && awaitingText
           ? `${PHASES[steps[steps.length - 1].phase] ?? "Thinking"}…`
-          : awaitingText ? `${phaseLabel(progress?.phase)}…` : "Writing…")
+          : awaitingText ? `${phaseLabel(progress?.phase)}…` : "Writing…"))
     : [
         trace?.duration_ms ? `Worked ${seconds(trace.duration_ms)}` : "Worked",
         stepCount ? `${stepCount} step${stepCount === 1 ? "" : "s"}` : "",

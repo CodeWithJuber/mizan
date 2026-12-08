@@ -420,6 +420,9 @@ SETTINGS: tuple[Setting, ...] = (
             "First progress timeout, non-streaming (s)", "int", "", "180", (), 1, 900),
     Setting("MIZAN_LLM_PROGRESS_SECONDS", "Chat limits", "Progress timeout (s)", "int",
             "Wait between meaningful progress.", "60", (), 1, 180),
+    Setting("MIZAN_LLM_THINKING_SECONDS", "Chat limits", "Silence while thinking (s)", "int",
+            "How long a Claude call may be silent while a thinking block is open; never past "
+            "the max model call.", "300", (), 1, 1800),
     Setting("MIZAN_LLM_MAX_CALL_SECONDS", "Chat limits", "Max model call (s)", "int",
             "", "600", (), 1, 1800),
     Setting("MIZAN_CHAT_RUN_SECONDS", "Chat limits", "Max chat run (s)", "int",

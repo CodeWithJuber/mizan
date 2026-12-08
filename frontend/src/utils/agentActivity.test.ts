@@ -1,5 +1,5 @@
 import {
-  emptyActivity, hasActivity, pendingApprovals, reduceActivity, toolLabel,
+  emptyActivity, hasActivity, latestNote, pendingApprovals, reduceActivity, toolLabel,
 } from "./agentActivity.ts";
 
 let checks = 0;
@@ -27,6 +27,13 @@ state = reduceActivity(state, { type: "skill", name: "web-app-builder" });
 state = reduceActivity(state, { type: "skill", name: "web-app-builder" });
 check("skills deduplicated", state.skills.length === 1);
 check("unknown events ignored", reduceActivity(state, { type: "chat_stream", chunk: "x" }) === state);
+let noted = reduceActivity(emptyActivity(), { type: "note", text: "  Reading the config next. " });
+noted = reduceActivity(noted, { type: "note", text: "" });
+check("a note the model wrote is kept, trimmed, empty ones dropped",
+  noted.notes?.length === 1 && latestNote(noted) === "Reading the config next.");
+for (let i = 0; i < 30; i++) noted = reduceActivity(noted, { type: "note", text: `n${i}` });
+check("only the last 20 notes are kept", noted.notes?.length === 20 && latestNote(noted) === "n29");
+check("activity saved before notes reads as none", latestNote(emptyActivity()) === undefined);
 check("labels are readable", toolLabel(state.tools[0]) === "Edit src/app.py");
 check("connector labels show server and tool", toolLabel({ callId: "x", name: "mcp__github__list_issues", input: {}, status: "done" }) === "github · list_issues");
 
