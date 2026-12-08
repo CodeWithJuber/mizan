@@ -72,6 +72,25 @@ enabled users; after a failure an account waits 10 minutes × 2^failures (at mos
   socket. Every line, IMAP literal (checked against its declared size before a byte
   of it is read), SMTP reply and whole session has a byte cap; the server's own size
   numbers are never trusted.
+- **Bounded while it is parsed** (`inbox.mail.parse`). Python's `email` parser is
+  quadratic on some header shapes and slow on many or deeply nested parts: inside the
+  1 MB cap, a `From` of `"a" "a" …` took 45 s at 200 KB, a `To` of a million
+  characters 54 s, a `Content-Type` of many parameters over 90 s, 140,000 empty parts
+  16 s. The deadline cannot stop a pure-Python parse, so the parser reads within
+  limits instead (`mail.py`, one named constant each): a field is cut back to its last
+  whole address, id or parameter before any header grammar runs (32 KB; `To`/`Cc`/
+  `Bcc` 16 KB; `From`/`Sender`/`Reply-To` 4 KB; `Content-Type`/`-Disposition`/
+  `-Transfer-Encoding` 4 KB, 32 KB for all parts together); a header block keeps 200
+  fields and 128 KB, and only the first copy of a field read once (`From`, `To`,
+  `Subject`, `References`, …), which is kept past those limits; a part nested deeper
+  than 16 is read as an opaque attachment; after the 256th part, or once the MIME
+  fields of all parts pass 32 KB, the rest of the message is not read. What a limit
+  cut is absent (an emptied field, a shorter list), and the message is still listed.
+  A real thread keeps everything (300 `References` ids, 300 named recipients, 40
+  relays, 30 attachments with long non-ASCII names:
+  `test_an_ordinary_long_message_keeps_its_fields`); the dearest message the limits
+  allow is listed in under 1 s and its text read in 0.5 s more, each hostile shape
+  alone in under 0.4 s.
 - Every failure is one typed error (`inbox/errors.py`: a code, a status, a sentence
   that says what to do), never a 500 and never the server's own words.
 
@@ -180,7 +199,8 @@ Routes that reach a mail server or a model share the chat's per-person limit
 
 `tests/test_inbox_net.py` (pinning, rebind, TLS, ports, STARTTLS, bounded reads,
 deadlines), `tests/test_inbox_mail.py` (read-only commands, the 50 newest, the 1 MB
-skip, never `BODY[]`), `tests/test_inbox_triage.py`, `tests/test_inbox_api.py`
+skip, never `BODY[]`, each hostile shape read within 2 s, a long real thread kept
+whole), `tests/test_inbox_triage.py`, `tests/test_inbox_api.py`
 (owner checks, sealed credentials, erase, send once on a click with a receipt, mail
 as data, no logs, training or memory), against local TLS IMAP and SMTP servers in
 `tests/inbox_servers.py`; the page in `InboxPage.spec.tsx` and

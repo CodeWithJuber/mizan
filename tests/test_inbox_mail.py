@@ -1,5 +1,6 @@
 """Inbox mail: read-only fetching, bounds, what is kept of a message, and sending."""
 
+import signal
 import time
 from email.message import EmailMessage
 
@@ -195,6 +196,145 @@ def test_html_only_mail_becomes_text_without_scripts():
 def test_hostile_mail_is_read_without_error(raw):
     kept = mail.summary_of(1, raw)
     assert set(kept) >= {"uid", "subject", "snippet", "sender", "date"}
+
+
+# ── what a hostile message costs to read ──────────────────────────────────
+# Python's email parser is quadratic on these shapes, and the Deadline cannot stop a
+# pure-Python parse: each must be cheap by construction, at the 1 MB the Inbox reads.
+
+M = mail.MAX_MESSAGE_BYTES
+SENDER = b"From: Sender <sender@example.org>\r\nSubject: Still listed\r\n"
+DEEP = b"".join(
+    b"--b\r\nContent-Type: multipart/mixed; boundary=b%d\r\n\r\n" % depth
+    for depth in range(1, 8000)
+)
+NESTED = b"".join(
+    b"--n%d\r\nContent-Type: multipart/mixed; boundary=n%d\r\n\r\n" % (depth, depth + 1)
+    for depth in range(8000)
+)
+HOSTILE = {
+    # The review's shapes (m6b review, finding 1), each at the 1 MB cap.
+    "quoted_from": b"Subject: Still listed\r\nFrom: " + b'"a" ' * (M // 4 - 16) + b"\r\n\r\nhi",
+    "angle_run": b"Subject: Still listed\r\nFrom: " + b"<" * (M - 64) + b"\r\n\r\nhi",
+    "long_references": SENDER + b"References: " + b"<a@b> " * (M // 6 - 16) + b"\r\n\r\nhi",
+    "nested_reply_to": SENDER + b"Reply-To: " + b"a@b,((" * (M // 6 - 16) + b"\r\n\r\nhi",
+    "deep_multipart": (SENDER + b"Content-Type: multipart/mixed; boundary=b\r\n\r\n" + DEEP)[:M],
+    "nested_multipart": (SENDER + b"Content-Type: multipart/mixed; boundary=n0\r\n\r\n" + NESTED)[
+        :M
+    ],
+    # Shapes of the same kind found while fixing it.
+    "many_from_fields": b"Subject: Still listed\r\n"
+    + (b"From: " + b'"a" ' * 1000 + b"\r\n") * (M // 4008)
+    + b"\r\nhi",
+    "many_parts": (
+        SENDER + b"Content-Type: multipart/mixed; boundary=b\r\n\r\n" + b"--b\r\n\r\n" * (M // 7)
+    )[:M],
+    "delivery_status": (
+        SENDER + b"Content-Type: message/delivery-status\r\n\r\n" + b"A: b\r\n\r\n" * (M // 8)
+    )[:M],
+    "parameters": SENDER + b"Content-Type: text/plain; " + b"a=b; " * (M // 5 - 24) + b"\r\n\r\nhi",
+    "huge_to": SENDER
+    + b"To: "
+    + b",".join(b"a%d@b.example" % n for n in range(70_000))[: M - 200]
+    + b"\r\n\r\nhi",
+}
+
+
+class TookTooLong(BaseException):
+    """Raised by the alarm: an unbounded parse fails the test at once, instead of
+    running for minutes (``summary_of`` keeps what it can read of ordinary errors)."""
+
+
+def read_within(raw: bytes, seconds: float) -> tuple[dict, str, float]:
+    def stop(*_args):
+        raise TookTooLong(f"reading took more than {seconds} s")
+
+    previous = signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    started = time.monotonic()
+    try:
+        kept = mail.summary_of(1, raw)
+        text = mail.text_of(raw)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+    return kept, text, time.monotonic() - started
+
+
+@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs SIGALRM")
+@pytest.mark.parametrize("shape", sorted(HOSTILE))
+def test_a_hostile_message_is_read_in_bounded_time(shape):
+    raw = HOSTILE[shape]
+    assert len(raw) <= M
+    kept, _text, took = read_within(raw, 2.0)
+    assert took < 2.0, (shape, took)
+    assert kept["uid"] == 1 and kept["subject"] == "Still listed", shape  # still listed
+    if shape not in {"quoted_from", "angle_run", "many_from_fields"}:
+        assert kept["sender_address"] == "sender@example.org", shape
+    if shape == "huge_to":  # a field that was cut still yields what it can
+        assert kept["to"].replace(" ", "").startswith("a0@b.example,a1@b.example,a2@b.example")
+
+
+def ordinary_long_mail() -> bytes:
+    """A real thread's shape: 300 References ids, 300 named recipients, 40 relays, and a
+    multipart body with 30 attachments whose names are long and not ASCII."""
+    ids = [f"<CAKf{n:04d}xQ8mZ3vYp7rT2wE9uB5nH6jL1kD4sA0gF@mail.gmail.com>" for n in range(300)]
+    people = [f'"First Last {n}" <first.last{n}@company.example>' for n in range(300)]
+    relays = [
+        f"Received: from relay{n}.example.net (relay{n}.example.net [203.0.113.{n}])\r\n"
+        f"\tby mx.example.org with ESMTPS id abc{n}; Tue, 01 Dec 2026 10:00:{n:02d} +0000\r\n"
+        for n in range(40)
+    ]
+    name = "%D8%AA%D9%82%D8%B1%D9%8A%D8%B1" * 12  # a long Arabic file name, RFC 2231
+    attachments = "".join(
+        f"--outer\r\nContent-Type: application/pdf; name*=utf-8''{name}{n}.pdf\r\n"
+        f"Content-Disposition: attachment; filename*=utf-8''{name}{n}.pdf\r\n"
+        f"Content-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n"
+        for n in range(30)
+    )
+    return (
+        "".join(relays)
+        + "From: Amina <amina@example.org>\r\n"
+        + "To: "
+        + ",\r\n ".join(people)
+        + "\r\nCc: "
+        + ",\r\n ".join(people[:150])
+        + "\r\nSubject: Re: The long thread\r\n"
+        + "Date: Tue, 01 Dec 2026 10:00:00 +0000\r\n"
+        + "Message-ID: <last.one@example.org>\r\n"
+        + "References: "
+        + "\r\n ".join(ids)
+        + "\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=outer\r\n\r\n"
+        + "--outer\r\nContent-Type: multipart/alternative; boundary=inner\r\n\r\n"
+        + "--inner\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nHello all, the report.\r\n"
+        + "--inner\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Hello all</p>\r\n"
+        + "--inner--\r\n"
+        + attachments
+        + "--outer--\r\n"
+    ).encode()
+
+
+def test_an_ordinary_long_message_keeps_its_fields():
+    from gateway.mail import parse as unbounded
+
+    raw = ordinary_long_mail()
+    bounded, whole = mail.parse(raw), unbounded(raw)
+    assert len(str(whole["References"]).split()) == 300 and len(str(whole["References"])) > 16_000
+    assert len(whole.get_all("To")[0].split(",")) == 300 and len(str(whole["To"])) > 13_000
+    for name in ("From", "To", "Cc", "Subject", "Date", "Message-ID", "References"):
+        assert str(bounded[name]) == str(whole[name]), name
+    assert len(bounded.get_all("Received")) == 40
+    parts = [(p.get_content_type(), p.get_filename()) for p in bounded.walk()]
+    assert parts == [(p.get_content_type(), p.get_filename()) for p in whole.walk()]
+    assert len(parts) == 34
+    kept = mail.summary_of(1, raw)
+    assert kept["references"] == " ".join(str(whole["References"]).split())[:2000]
+    assert kept["to"] == " ".join(str(whole["To"]).split())[:500]
+    assert kept["to"].startswith("First Last 0 <first.last0@company.example>")
+    assert kept["sender_address"] == "amina@example.org" and kept["snippet"] == (
+        "Hello all, the report."
+    )
+    assert mail.text_of(raw) == "Hello all, the report."
 
 
 @pytest.mark.parametrize("mode,port", [("tls", 465), ("starttls", 587)])
