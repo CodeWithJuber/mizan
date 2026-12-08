@@ -223,7 +223,7 @@ export const router = createBrowserRouter([
               { path: "vault", element: <Settings section="vault" /> },
               { path: "memory", element: <Settings section="memory" /> },
               { path: "about", element: <Developer tab="system" /> },
-              { path: "compare", element: <Panel><ComparePanel /></Panel> },
+              { path: "compare", element: <Panel><WithApi page={ComparePanel} /></Panel> },
               { path: "agi", element: <Developer tab="agi" /> },
               { path: "teach", element: <Developer tab="teach" /> },
               { path: "scanner", ...page(<WithApi page={ScannerPage} />) },

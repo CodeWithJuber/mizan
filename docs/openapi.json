@@ -21085,7 +21085,15 @@
       "content": {
        "application/json": {
         "schema": {
-         "$ref": "#/components/schemas/CompareResponse"
+         "anyOf": [
+          {
+           "$ref": "#/components/schemas/CompareResponse"
+          },
+          {
+           "$ref": "#/components/schemas/RevealResponse"
+          }
+         ],
+         "title": "Response Compare Api Compare Post"
         }
        }
       }
@@ -21118,7 +21126,7 @@
      "modes"
     ],
     "summary": "Reveal",
-    "description": "Reveal the model mapping; optionally run the LLM judge rubric.",
+    "description": "Reveal the model mapping, with your vote (a label or 'tie') on the first reveal\nonly; optionally run the LLM judge rubric.",
     "operationId": "reveal_api_compare__compare_id__reveal_post",
     "parameters": [
      {
@@ -21149,6 +21157,262 @@
         "schema": {
          "$ref": "#/components/schemas/RevealResponse"
         }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/compare/leaderboard": {
+   "get": {
+    "tags": [
+     "modes"
+    ],
+    "summary": "Compare Leaderboard",
+    "description": "The models ranked by your blind votes: Bradley–Terry strengths with ties (log π,\nsumming to 0) with 95 % bootstrap intervals, and each model's rounds, wins, losses\nand ties (docs/compare.md). No prompt or answer text.",
+    "operationId": "compare_leaderboard_api_compare_leaderboard_get",
+    "parameters": [
+     {
+      "name": "scope",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "enum": [
+        "me",
+        "all"
+       ],
+       "type": "string",
+       "description": "Your own votes, or (administrators) everyone's.",
+       "default": "me",
+       "title": "Scope"
+      },
+      "description": "Your own votes, or (administrators) everyone's."
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user (more for admin)",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/compare/votes": {
+   "get": {
+    "tags": [
+     "modes"
+    ],
+    "summary": "Compare Votes",
+    "description": "Your own votes, newest first: the models in label order, the winner (none for a\ntie) and when. No prompt or answer text.",
+    "operationId": "compare_votes_api_compare_votes_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 200,
+       "minimum": 1,
+       "default": 50,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 0,
+       "default": 0,
+       "title": "Offset"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "delete": {
+    "tags": [
+     "modes"
+    ],
+    "summary": "Delete Compare Votes",
+    "description": "Delete all your own votes; returns how many. Nobody else's votes change.",
+    "operationId": "delete_compare_votes_api_compare_votes_delete",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
        }
       }
      },
@@ -32910,14 +33174,15 @@
      "choice": {
       "anyOf": [
        {
-        "type": "string"
+        "type": "string",
+        "maxLength": 8
        },
        {
         "type": "null"
        }
       ],
       "title": "Choice",
-      "description": "User's pick, e.g. 'A'"
+      "description": "Your vote, a label such as 'A' or 'tie'; counted only with the first reveal"
      },
      "judge": {
       "type": "boolean",
@@ -32959,6 +33224,22 @@
        }
       ],
       "title": "User Choice"
+     },
+     "vote_recorded": {
+      "type": "boolean",
+      "title": "Vote Recorded",
+      "default": false
+     },
+     "reason": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Reason"
      },
      "judge": {
       "anyOf": [
