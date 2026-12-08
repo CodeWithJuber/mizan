@@ -272,6 +272,72 @@ async def test_caldav_refuses_xml_with_a_doctype(monkeypatch, dns):
         )
 
 
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16", "utf-16-be", "utf-32"])
+async def test_caldav_refuses_a_doctype_in_any_encoding(monkeypatch, dns, encoding):
+    user, password = credentials()
+    bomb = (
+        f'<?xml version="1.0" encoding="{encoding}"?>'
+        '<!DOCTYPE x [<!ENTITY a "aaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;">]>'
+        '<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:response>'
+        "<c:calendar-data>&b;</c:calendar-data></d:response></d:multistatus>"
+    ).encode(encoding)
+    served(monkeypatch, lambda request: httpx2.Response(207, content=bomb))
+    with pytest.raises(remote.FetchError) as refused:
+        await remote.CalDav("https://dav.example/cal/", user, password).events(
+            date(2026, 12, 1), date(2027, 2, 7), KARACHI
+        )
+    assert "could not be read" in refused.value.message
+
+
+async def test_caldav_reads_an_answer_in_another_encoding(monkeypatch, dns):
+    user, password = credentials()
+    answer = multistatus(FEED).decode().replace('encoding="utf-8"', 'encoding="utf-16"')
+    served(monkeypatch, lambda request: httpx2.Response(207, content=answer.encode("utf-16")))
+    found, skipped = await remote.CalDav("https://dav.example/cal/", user, password).events(
+        date(2026, 12, 1), date(2027, 2, 7), KARACHI
+    )
+    assert found and skipped == 0
+
+
+async def test_caldav_reads_its_events_apart_from_the_server(monkeypatch, dns):
+    from taqwim import reader
+
+    monkeypatch.setattr(reader, "CPU_SECONDS", 2)
+    user, password = credentials()
+    never = (
+        b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nBEGIN:VEVENT\r\nUID:n@x\r\n"
+        b"DTSTART:20261201T090000Z\r\nRRULE:FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30\r\n"
+        b"SUMMARY:Never\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+    )
+    served(monkeypatch, lambda request: httpx2.Response(207, content=multistatus(*[never] * 5)))
+    ticks = 0
+
+    async def tick() -> None:
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.05)
+            ticks += 1
+
+    ticker = asyncio.create_task(tick())
+    try:
+        with pytest.raises(ics.IcsError):
+            await remote.CalDav("https://dav.example/cal/", user, password).events(
+                date(2026, 12, 1), date(2027, 2, 7), KARACHI
+            )
+    finally:
+        ticker.cancel()
+    assert ticks >= 15  # the event loop was never held by the read
+
+
+@pytest.mark.parametrize("url", ["https://0177.0.0.1/feed.ics", "https://１２７.０.０.１/feed.ics"])
+async def test_an_address_that_cannot_be_parsed_is_refused_without_echoing_it(url):
+    with pytest.raises(remote.FetchError) as refused:
+        remote.https_url(url)
+    assert "127" not in refused.value.message and "0177" not in refused.value.message
+    with pytest.raises(remote.FetchError):
+        await remote.fetch_ics(url)
+
+
 @pytest.mark.parametrize("url", ["http://dav.example/cal/", "https://private.example/cal/"])
 async def test_caldav_is_https_to_a_public_address_only(monkeypatch, dns, url):
     user, password = credentials()

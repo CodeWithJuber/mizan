@@ -8,8 +8,10 @@ an all-day one keeps its dates (the end exclusive, as iCalendar has it).
 
 A feed is outside text and may be hostile: a series whose expansion would cost too
 much (``FREQ=SECONDLY``, a minute-by-minute rule, an hourly one begun decades ago)
-is left out before anything is expanded, and one source keeps at most
-:data:`MAX_OCCURRENCES` occurrences.
+is left out before anything is expanded, as is an event whose start or rule cannot be
+read, and one source keeps at most :data:`MAX_OCCURRENCES` occurrences. No estimate
+catches every costly rule, so the server reads a feed through :mod:`taqwim.reader`,
+in a process bounded in CPU, memory and time.
 """
 
 from __future__ import annotations
@@ -121,25 +123,37 @@ def series_cost(component: Any, start: date, end: date) -> tuple[int, int]:
 
 
 def _drop_costly(calendar: Any, start: date, end: date) -> int:
-    """Leave out every series too costly to expand (and its moved instances)."""
-    dropped: set[str] = set()
+    """Leave out every series too costly to expand (and its moved instances), and every
+    event whose start or rule cannot be read (icalendar reads a property only when it
+    is used, so a broken one raises here rather than when the file is parsed)."""
+    series: set[str] = set()  # a costly series goes with its moved instances (same UID)
+    broken: set[int] = set()  # a broken event goes alone
     total = 0
     for component in calendar.walk("VEVENT"):
-        occurrences, steps = series_cost(component, start, end)
+        uid = str(component.get("UID", ""))
+        try:
+            occurrences, steps = series_cost(component, start, end)
+        except Exception:  # noqa: BLE001 - outside text: any broken property is the same
+            broken.add(id(component))
+            continue
         if not occurrences:
             continue
-        uid = str(component.get("UID", ""))
         if occurrences > SERIES_OCCURRENCES or steps > SERIES_STEPS or total + steps > TOTAL_STEPS:
-            dropped.add(uid)
+            if uid:
+                series.add(uid)
+            else:
+                broken.add(id(component))
         else:
             total += steps
-    if dropped:
+    if series or broken:
         calendar.subcomponents = [
             item
             for item in calendar.subcomponents
-            if not (item.name == "VEVENT" and str(item.get("UID", "")) in dropped)
+            if not (
+                item.name == "VEVENT" and (id(item) in broken or str(item.get("UID", "")) in series)
+            )
         ]
-    return len(dropped)
+    return len(series) + len(broken)
 
 
 def _moment(value: date | datetime, zone: ZoneInfo) -> datetime:
@@ -185,8 +199,12 @@ def _occurrence(component: Any, zone: ZoneInfo) -> tuple[datetime, Occurrence] |
     )
 
 
-def read(data: bytes, start: date, end: date, zone: ZoneInfo) -> tuple[list[Occurrence], int]:
-    """(occurrences that start before ``end`` and end after ``start``, series left out)."""
+def timed(
+    data: bytes, start: date, end: date, zone: ZoneInfo
+) -> tuple[list[tuple[datetime, Occurrence]], int]:
+    """(each occurrence with its start, unsorted; events left out). An event that is
+    too costly or cannot be read is left out and counted; only a file that is not an
+    iCalendar at all is refused."""
     import icalendar
     import recurring_ical_events
 
@@ -201,7 +219,24 @@ def read(data: bytes, start: date, end: date, zone: ZoneInfo) -> tuple[list[Occu
         found = recurring_ical_events.of(calendar, skip_bad_series=True).between(start, end)
     except Exception as exc:  # noqa: BLE001 - a feed the library cannot expand
         raise IcsError("MIZAN could not read the events in this calendar") from exc
-    occurrences = [item for item in (_occurrence(c, zone) for c in found) if item is not None]
+    occurrences: list[tuple[datetime, Occurrence]] = []
+    for component in found:
+        try:
+            item = _occurrence(component, zone)
+        except Exception:  # noqa: BLE001 - one unreadable instance, not the whole feed
+            skipped += 1
+            continue
+        if item is not None:
+            occurrences.append(item)
+    return occurrences, skipped
+
+
+def read(data: bytes, start: date, end: date, zone: ZoneInfo) -> tuple[list[Occurrence], int]:
+    """(occurrences that start before ``end`` and end after ``start``, events left out).
+
+    This runs the expansion here, unbounded in time: the server reads a feed through
+    :mod:`taqwim.reader`, which runs it in a process of its own."""
+    occurrences, skipped = timed(data, start, end, zone)
     occurrences.sort(key=lambda pair: pair[0])
     return [occurrence for _when, occurrence in occurrences[:MAX_OCCURRENCES]], skipped
 

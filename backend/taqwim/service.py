@@ -28,7 +28,7 @@ from automation import muraqabah
 from connectors import secrets as sealed
 from tadbir import waqt
 
-from . import ics, remote, store
+from . import ics, reader, remote, store
 
 logger = logging.getLogger("mizan.taqwim")
 
@@ -37,6 +37,7 @@ REFRESH_SECONDS = 30 * 60
 MAX_DAYS = 90  # of one events request
 EVENT_DAYS = 14  # the longest event MIZAN adds
 NAME_CHARS = 80
+UNREADABLE = "MIZAN could not read this calendar"
 NOTES_CHARS = 4000
 REMINDER_HOUR = 9  # a to-do due on a day is recalled at 09:00 where the person is
 REMINDER_TITLE = "To-do due"
@@ -204,7 +205,7 @@ async def _read(
         fetched = await remote.fetch_ics(address)
     if fetched.status == "not_modified":
         return None, int(row.get("skipped") or 0), {}
-    found, skipped = await asyncio.to_thread(ics.read, fetched.body, start, end, zone)
+    found, skipped = await reader.read_one(fetched.body, start, end, zone)
     validators = {"etag": fetched.etag, "last_modified": fetched.last_modified}
     return [_keyed(item) for item in found], skipped, validators
 
@@ -226,6 +227,11 @@ async def _refresh(owner: str, row: dict, *, force: bool = False) -> None:
     except (remote.FetchError, ics.IcsError) as exc:
         message = exc.message if isinstance(exc, remote.FetchError) else str(exc)
         await asyncio.to_thread(store.mark, owner, row["id"], checked=_clock(), error=message)
+        return
+    except Exception as exc:  # noqa: BLE001 - one source must never break the others' events
+        # The type only: a message may hold the address, and a feed's address is its secret.
+        logger.error("Reading a calendar source failed: %s", type(exc).__name__)
+        await asyncio.to_thread(store.mark, owner, row["id"], checked=_clock(), error=UNREADABLE)
         return
     status: dict[str, Any] = {
         "checked": _clock(), "refreshed": store.now_text(), "error": "", "skipped": skipped,

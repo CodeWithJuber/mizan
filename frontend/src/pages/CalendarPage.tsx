@@ -480,7 +480,7 @@ function SourcesPanel({ onChanged }: { onChanged: () => void }) {
             </div>
             <div className="text-xs text-muted-foreground">
               {source.host} · {sourceWords(source)} · {source.events} events
-              {source.skipped > 0 && ` · ${source.skipped} repeating series too frequent to show`}
+              {source.skipped > 0 && ` · ${source.skipped} left out (repeating too often, or unreadable)`}
             </div>
             {source.error && <p className="text-xs text-destructive">Last read failed: {source.error}. Showing what was read before.</p>}
           </li>

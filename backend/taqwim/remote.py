@@ -18,27 +18,26 @@ address (a private feed's address is its secret), the password or the answer.
 from __future__ import annotations
 
 import asyncio
-import re
 from dataclasses import dataclass
 from datetime import date
 from typing import Any
 from urllib.parse import quote, urlsplit
-from xml.etree import ElementTree
+from xml.parsers import expat
 from zoneinfo import ZoneInfo
 
 import httpx2
 
 from connectors import net_guard
 
-from . import ics
+from . import ics, reader
 
 MAX_BYTES = 5 * 1024 * 1024
 SECONDS = 15.0
 MAX_REDIRECTS = 3
 USER_AGENT = "MIZAN-calendar/1"
 _REDIRECTS = {301, 302, 303, 307, 308}
-_CALDAV = "urn:ietf:params:xml:ns:caldav"
-_DOCTYPE = re.compile(rb"<!(?:DOCTYPE|ENTITY)", re.IGNORECASE)
+_CALENDAR_DATA = "urn:ietf:params:xml:ns:caldav calendar-data"
+_UNREADABLE = "The calendar server's answer could not be read"
 
 
 class FetchError(Exception):
@@ -69,6 +68,10 @@ def https_url(url: str) -> str:
         raise FetchError("Put the username and password in their own fields, not the address")
     if len(text) > 2000:
         raise FetchError("This calendar address is too long")
+    try:
+        httpx2.URL(text)  # what the client would refuse later, refused here and plainly
+    except httpx2.InvalidURL:
+        raise FetchError("This calendar address is not a valid web address") from None
     return text
 
 
@@ -217,18 +220,10 @@ class CalDav:
         )
         if status not in (200, 207):
             raise FetchError(f"The calendar server answered {status}")
-        found: list[ics.Occurrence] = []
-        skipped = 0
-        for text in _calendar_data(data):
-            try:
-                occurrences, left_out = ics.read(text.encode(), start, end, zone)
-            except ics.IcsError:
-                skipped += 1
-                continue
-            found.extend(occurrences)
-            skipped += left_out
-        found.sort(key=lambda item: item.start)
-        return found[: ics.MAX_OCCURRENCES], skipped
+        # Read apart from the server (taqwim.reader); one that is not a calendar is counted.
+        return await reader.read_many(
+            [text.encode() for text in _calendar_data(data)], start, end, zone
+        )
 
     async def add(self, uid: str, body: bytes) -> None:
         """Create one event; never replaces one (``If-None-Match: *``)."""
@@ -245,16 +240,42 @@ class CalDav:
 
 
 def _calendar_data(data: bytes) -> list[str]:
-    """Each ``calendar-data`` of a multistatus answer; XML with a DOCTYPE is refused
-    (no entity expansion is ever attempted)."""
-    if _DOCTYPE.search(data):
-        raise FetchError("The calendar server's answer could not be read")
+    """Each ``calendar-data`` of a multistatus answer. The parser itself refuses a
+    document type declaration, in whatever encoding the answer is written, so no
+    entity is ever declared, let alone expanded: what is read is never more than the
+    answer's own bytes."""
+    found: list[str] = []
+    text: list[str] | None = None
+
+    def refuse(*_args: Any) -> None:
+        raise FetchError(_UNREADABLE)
+
+    def opened(name: str, _attributes: Any) -> None:
+        nonlocal text
+        if name == _CALENDAR_DATA:
+            text = []
+
+    def closed(name: str) -> None:
+        nonlocal text
+        if name == _CALENDAR_DATA and text is not None:
+            if "".join(text).strip():
+                found.append("".join(text))
+            text = None
+
+    def characters(value: str) -> None:
+        if text is not None:
+            text.append(value)
+
+    parser = expat.ParserCreate(namespace_separator=" ")
+    parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
+    parser.StartDoctypeDeclHandler = refuse
+    parser.EntityDeclHandler = refuse
+    parser.StartElementHandler = opened
+    parser.EndElementHandler = closed
+    parser.CharacterDataHandler = characters
+    parser.buffer_text = True
     try:
-        root = ElementTree.fromstring(data)  # noqa: S314 - DOCTYPE/ENTITY refused above
-    except ElementTree.ParseError:
-        raise FetchError("The calendar server's answer could not be read") from None
-    return [
-        element.text
-        for element in root.iter(f"{{{_CALDAV}}}calendar-data")
-        if element.text and element.text.strip()
-    ]
+        parser.Parse(data, True)
+    except (expat.ExpatError, ValueError):  # ValueError: an encoding expat cannot read
+        raise FetchError(_UNREADABLE) from None
+    return found

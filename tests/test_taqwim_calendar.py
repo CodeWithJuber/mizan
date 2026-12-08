@@ -208,6 +208,50 @@ def test_a_source_that_cannot_be_read_is_not_saved(api, feeds):
     assert client.get("/api/calendar/sources", headers=headers["alice"]).json()["sources"] == []
 
 
+def test_a_feed_with_a_broken_event_is_added_with_the_rest(api, feeds):
+    client, headers, _alice, _bob = api
+    url = "https://cal.example/mixed.ics"
+    data = ics_feed(("a@x", soon(1), "Dentist")).replace(
+        b"END:VCALENDAR",
+        b"BEGIN:VEVENT\r\nUID:b@x\r\nDTSTART:garbage\r\nSUMMARY:Broken\r\nEND:VEVENT\r\n"
+        b"END:VCALENDAR",
+    )
+    feeds.answers[url] = [remote.Fetched("ok", data)]
+    added = client.post(
+        "/api/calendar/sources", json={"kind": "ics", "url": url}, headers=headers["alice"]
+    )
+    assert added.status_code == 201, added.text
+    assert added.json()["events"] == 1 and added.json()["skipped"] == 1
+
+
+async def test_one_source_failing_keeps_the_others_readable(data_dir, feeds, monkeypatch):
+    feeds.answers["https://cal.example/a.ics"] = [
+        remote.Fetched("ok", ics_feed(("a@x", soon(1), "Kept")))
+    ]
+    feeds.answers["https://cal.example/b.ics"] = [
+        remote.Fetched("ok", ics_feed(("b@x", soon(2), "Other")))
+    ]
+    clock = [1_000_000.0]
+    monkeypatch.setattr(service, "_clock", lambda: clock[0])
+    await service.add_source("alice", kind="ics", url="https://cal.example/a.ics")
+    broken = await service.add_source("alice", kind="ics", url="https://cal.example/b.ics")
+    read = service._read
+
+    async def failing(row, *args, **kwargs):
+        if row["id"] == broken["id"]:
+            raise RuntimeError("a fault MIZAN did not foresee")
+        return await read(row, *args, **kwargs)
+
+    monkeypatch.setattr(service, "_read", failing)
+    clock[0] += 31 * 60
+    start = datetime.now(UTC) - timedelta(days=1)
+    shown = await service.events("alice", start, start + timedelta(days=7), tz="UTC")
+    assert sorted(e["title"] for e in shown["events"]) == ["Kept", "Other"]  # kept as read
+    status = {item["id"]: item["error"] for item in shown["sources"]}
+    assert status[broken["id"]] == "MIZAN could not read this calendar"
+    assert "foresee" not in str(shown)
+
+
 def test_at_most_five_sources_each(api, feeds):
     client, headers, _alice, _bob = api
     for index in range(6):

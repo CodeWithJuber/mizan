@@ -31,14 +31,33 @@ and kept only if that read works, so an address that cannot be read is never sav
   refused, since the request carries the person's password.
 - **CalDAV** through MIZAN's own small client (`remote.CalDav`, D-0047), not the
   `caldav` package, whose HTTP session resolves names itself: `REPORT` calendar-query
-  with a time range at Depth 1, basic auth, XML with a `DOCTYPE` or entity refused.
+  with a time range at Depth 1, basic auth. The answer is read by expat with a
+  document type declaration refused by the parser itself, in whatever encoding the
+  answer is written, so no entity is ever declared or expanded.
+- **An address an HTTP client cannot parse** (`https://0177.0.0.1/`, fullwidth digits)
+  is refused as not a valid web address, without repeating it.
 - **The days read:** 7 days back to 60 days ahead of today (`ics.window`). Recurring
   events (RRULE, RDATE, EXDATE and moved instances) are expanded within that window by
   recurring-ical-events (LGPL-3.0-or-later, imported unmodified, listed in `NOTICE`,
   D-0048) after icalendar 7 parses the file. A series that would cost too much to
   expand (`FREQ=SECONDLY`, minute by minute, hourly since decades) is left out before
-  anything is expanded and counted beside the source; one source keeps at most 2,000
-  occurrences. A floating time (no zone) is read in the person's place's zone.
+  anything is expanded and counted beside the source, as is an event whose start or
+  rule cannot be read (`DTSTART:garbage`, an `INTERVAL` of twenty digits); one source
+  keeps at most 2,000 occurrences. A floating time (no zone) is read in the person's
+  place's zone.
+- **Read apart from the server** (`taqwim/reader.py`, D-0054): no estimate made before
+  expanding catches every costly rule (one no day satisfies, `BYMONTH=2;BYMONTHDAY=30`,
+  sends the expansion on to the year 9999: about 3 s of CPU per event, from a few
+  bytes). So a feed, and a CalDAV answer with all its events, is expanded by a fresh
+  Python process (`python -E -B -m taqwim.reader`, no environment but `PATH`) that
+  limits itself to 10 s of CPU, 1 GiB of address space (Linux) and no file writes
+  before it reads anything, and is killed after 20 s of wall time; the server only
+  waits on its pipe, at most 2 at once. Past a bound, the read fails with "too large
+  or too complex" and the source keeps the events it had. A read of more than 10,000
+  events is refused before any process starts.
+- **One source never breaks the others:** a read that fails in a way MIZAN did not
+  foresee keeps that source's events and shows "MIZAN could not read this calendar"
+  beside it (only the error's type is logged: a message may hold the address).
 - **When:** on demand, never by a background loop (D-0049). Reading the calendar
   (the page or `calendar_read`) reads a source again once 30 minutes have passed since
   it was last read, or when the day has changed. An ICS feed is asked with
@@ -52,7 +71,7 @@ One SQLite file per person, `$MIZAN_DATA_DIR/private/<sha256(owner)>/calendar.sq
 (`secure_delete` on):
 
 - the source's kind, name and **host** (the only part of the address ever shown or
-  returned), its last read, error and the number of series left out;
+  returned), its last read, error and the number of events left out;
 - the **address, sealed** with the connectors key (`connectors/secrets.py`): a private
   feed's address is its secret. A CalDAV username and password are sealed together and
   **never returned or logged**; errors never hold the address, the password or the

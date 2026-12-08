@@ -128,6 +128,19 @@ def test_a_series_too_costly_to_expand_is_left_out_and_the_rest_read_quickly():
     assert len([item for item in found if item.title == "Daily"]) == 68
 
 
+def test_a_broken_event_is_left_out_and_the_rest_read():
+    data = feed(
+        "UID:good@x\nDTSTART:20261203T090000Z\nDURATION:PT1H\nSUMMARY:Good",
+        "UID:start@x\nDTSTART:garbage\nSUMMARY:Bad start",
+        "UID:step@x\nDTSTART:20261203T090000Z\nRRULE:FREQ=DAILY;INTERVAL=99999999999999999999\n"
+        "SUMMARY:Bad step",
+        "UID:until@x\nDTSTART:20261203T090000Z\nRRULE:FREQ=DAILY;UNTIL=zzz\nSUMMARY:Bad until",
+    )
+    found, skipped = ics.read(data, date(2026, 12, 1), date(2027, 2, 7), KARACHI)
+    assert [item.title for item in found] == ["Good"]
+    assert skipped == 3
+
+
 def test_one_source_keeps_at_most_its_bound(monkeypatch):
     monkeypatch.setattr(ics, "MAX_OCCURRENCES", 5)
     data = feed("UID:d@x\nDTSTART:20261201T090000Z\nDURATION:PT1H\nRRULE:FREQ=DAILY\nSUMMARY:D")

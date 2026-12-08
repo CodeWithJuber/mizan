@@ -219,6 +219,25 @@ async def test_guard_blocks_private_ips():
         await net_guard.check_url("http://example.com/mcp", require_https=True)
 
 
+@pytest.mark.parametrize(
+    "address",
+    [
+        "64:ff9b::7f00:1",  # NAT64 (RFC 6052) to 127.0.0.1
+        "64:ff9b::a00:7",  # NAT64 to 10.0.0.7
+        "64:ff9b::a9fe:a9fe",  # NAT64 to 169.254.169.254
+        "::ffff:0:7f00:1",  # IPv4-translated (RFC 2765) 127.0.0.1
+        "::ffff:7f00:1",  # IPv4-mapped 127.0.0.1
+    ],
+)
+async def test_guard_blocks_a_private_ipv4_inside_an_ipv6_address(address):
+    with pytest.raises(net_guard.BlockedDestination):
+        await net_guard.check_url(f"https://[{address}]/x")
+
+
+def test_guard_allows_a_public_ipv4_inside_nat64():
+    assert net_guard._public("64:ff9b::808:808")  # 8.8.8.8 through a NAT64 gateway
+
+
 async def test_oauth_state_single_use_callback():
     broker = OAuthBroker()
     future = broker.open("state-1", "alice", "srv")
