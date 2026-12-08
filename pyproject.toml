@@ -31,7 +31,7 @@ classifiers = [
     "Framework :: FastAPI",
 ]
 dependencies = [
-    "fastapi>=0.162.0,<0.163",
+    "fastapi>=0.162.0,<0.166",
     "uvicorn[standard]>=0.54.0,<0.55",
     "websockets>=17.3,<18",
     "pydantic>=2.14.1,<3",
