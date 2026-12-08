@@ -194,6 +194,14 @@ DEFAULT_KEYS = {
     "permission_mode": re.compile(r"auto|auto_edits|ask|plan"),
 }
 _KEEP = object()  # set_settings: leave this part as it is
+# What a project's copy keeps of its source's own record: what guards and steers work
+# on it (never its GitHub link, its id or its dates).
+COPIED_SETTINGS = ("protected_paths", "rules", "goal", "defaults", "run_usd")
+
+
+def copy_value(value: Any) -> Any:
+    """A JSON value copied, so the copy's record never shares an object with its source."""
+    return json.loads(json.dumps(value))
 
 
 def project_rules(rules: Any) -> builtins.list[dict]:
@@ -610,20 +618,27 @@ class WorkspaceStore:
                     result.append(self._public(self._metadata(path)))
             return sorted(result, key=lambda item: item["updated_at"], reverse=True)
 
+    def check_quota(self) -> None:
+        """Refuse (413) when the user already keeps as many projects as they may; the
+        Scratch project never counts."""
+        with _LOCK:
+            projects = [item for item in self.list() if not item.get("reserved")]
+            quota = max_workspaces()
+            if len(projects) >= quota:
+                raise HTTPException(
+                    413,
+                    f"Workspace quota reached: {quota} projects. Delete one under "
+                    "Code → Projects to create another.",
+                )
+
     def create(self, name: str, *, reserved: bool = False) -> dict:
         """A new project. ``reserved`` is the one Scratch project MIZAN runs plain-chat
         code in: it never counts against the user's project quota."""
         if not name or len(name) > 100:
             raise HTTPException(422, "Project name must be 1..100 characters")
         with _LOCK:
-            projects = [item for item in self.list() if not item.get("reserved")]
-            quota = max_workspaces()
-            if not reserved and len(projects) >= quota:
-                raise HTTPException(
-                    413,
-                    f"Workspace quota reached: {quota} projects. Delete one under "
-                    "Code → Projects to create another.",
-                )
+            if not reserved:
+                self.check_quota()
             workspace_id = uuid.uuid4().hex
             path = self.root / workspace_id
             path.mkdir(mode=0o700)
@@ -636,6 +651,58 @@ class WorkspaceStore:
                 result["reserved"] = True
             self._atomic_json(path / "metadata.json", result)
             return result
+
+    def copy_project(self, workspace_id: str, name: str) -> dict:
+        """A new project of this same user holding a copy of ``workspace_id``'s files as
+        they are now (never git's folder), with its protected paths, rules, goal,
+        defaults and cap per run. It counts against the quota (413 at the limit, nothing
+        left behind). Its first checkpoint links the source's stored objects instead of
+        writing them again (they are content-addressed and never change)."""
+        with _LOCK:
+            source = self.project(workspace_id)
+            metadata = self._metadata(source)
+            current = self.files(workspace_id)
+            created = self.create(name)
+            copy = self.project(created["id"])
+            try:
+                self._replace_files(created["id"], current)
+                record = self._metadata(copy)
+                for key in COPIED_SETTINGS:
+                    if key in metadata:
+                        record[key] = copy_value(metadata[key])
+                record["copied_from"] = workspace_id
+                record["updated_at"] = now()
+                self._atomic_json(copy / "metadata.json", record)
+                self._linked_checkpoint(
+                    workspace_id, created["id"], current, f"Copied from {metadata['name']}"
+                )
+            except BaseException:
+                shutil.rmtree(copy, ignore_errors=True)
+                raise
+            return self._public(record)
+
+    def _linked_checkpoint(
+        self, source_id: str, workspace_id: str, files: dict[str, bytes], message: str
+    ) -> None:
+        """The copy's first checkpoint: each object hard-linked from the source's store
+        when it is there (same bytes, same digest), written anew otherwise."""
+        source = self._checkpoint_dir(source_id)
+        directory = self._checkpoint_dir(workspace_id)
+        for data in files.values():
+            digest = _sha(data)
+            stored = self._object_path(source, digest)
+            target = self._object_path(directory, digest)
+            if target.exists():
+                continue
+            if stored.is_file() and not stored.is_symlink():
+                target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                try:
+                    os.link(stored, target, follow_symlinks=False)
+                    continue
+                except OSError:
+                    pass  # another file system: the bytes are written below
+            self._put_object(directory, data)
+        self.checkpoint(workspace_id, message, kind="manual")
 
     @staticmethod
     def _atomic_json(path: Path, data: dict) -> None:

@@ -55,6 +55,7 @@ import runtime_settings_bootstrap  # noqa: F401
 from _version import __version__
 from agents.agent_settings import AgentSettingsPatch
 from agents.federation import AgentFederation
+from agents.harness_profiles import Registry as HarnessProfilesRegistry
 from agents.specialized import create_agent
 from api.chat_stream import (
     HEARTBEAT_SECONDS,
@@ -124,6 +125,7 @@ from skills.registry import SkillRegistry
 from task_queue.priorities import TaskPriority
 from task_queue.task_queue import MizanTaskQueue, QueuedTask
 from task_queue.worker import TaskWorker
+from task_queue.worker import concurrency as queue_concurrency
 from training_manager import training_manager
 
 logger = logging.getLogger("mizan.api")
@@ -294,7 +296,17 @@ async def lifespan(app: FastAPI):
         if not agent_id or agent_id not in active_agents:
             return {"error": "No agent available"}
         agent = active_agents[agent_id]
-        result = await _run_unattended(agent, task_text, payload.get("owner_id"), "queue")
+        # A project named here was checked as the owner's when queued; it is checked
+        # again as the run starts (workspace/jobs.py), and the task fails if it is gone.
+        workspace_id = payload.get("workspace_id")
+        result = await _run_unattended(
+            agent,
+            task_text,
+            payload.get("owner_id"),
+            "queue",
+            workspace_id=str(workspace_id) if workspace_id else None,
+            fresh_copy=bool(payload.get("fresh_copy")),
+        )
         await manager.broadcast(
             {
                 "type": "queue_task_complete",
@@ -305,7 +317,7 @@ async def lifespan(app: FastAPI):
         )
         return cast(dict, result)
 
-    task_worker = TaskWorker(task_queue, handle_queued_task, max_concurrent=3)
+    task_worker = TaskWorker(task_queue, handle_queued_task, max_concurrent=queue_concurrency())
     asyncio.create_task(task_worker.start())
     logger.info("[QUEUE] Task queue initialized, worker started")
 
@@ -643,6 +655,7 @@ _OPEN_API_PREFIXES = ("/api/public/",)
 _ADMIN_PREFIXES = (
     "/api/status",
     "/api/cookbook",
+    "/api/harness",
     "/api/integrations",
     "/api/nafs",
     "/api/settings",
@@ -1124,6 +1137,10 @@ class ScheduleJobRequest(BaseModel):
     cron: str = Field(..., min_length=1, max_length=100)
     task: str = Field(..., min_length=1, max_length=10000)
     agent_id: str | None = None
+    # One of your coding projects the job works on, checked as yours now and at each
+    # run; fresh_copy: each run works on a new copy of it (docs/automation.md).
+    workspace_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    fresh_copy: bool = False
 
 
 class JobUpdateRequest(BaseModel):
@@ -5591,11 +5608,22 @@ def _unattended_principal(owner_id: str | None) -> TokenPayload | None:
     return _owner_token(owner_id)
 
 
-async def _run_unattended(agent, task: str, owner_id: str | None, origin: str) -> dict:
+async def _run_unattended(
+    agent,
+    task: str,
+    owner_id: str | None,
+    origin: str,
+    *,
+    workspace_id: str | None = None,
+    fresh_copy: bool = False,
+) -> dict:
     """A run no one is watching (a schedule, a trigger, the queue): it acts as its
     owner, through that owner's own agent and gates, and every action that needs
-    a person is held for them instead of run."""
+    a person is held for them instead of run. With ``workspace_id`` it works on that
+    project of the owner's (or a fresh copy of it), bound as a chat turn binds one;
+    a project that is gone, not theirs or busy raises ``jobs.ProjectUnavailable``."""
     from security import approvals
+    from workspace import jobs
 
     user = _unattended_principal(owner_id)
     if user is None:
@@ -5608,21 +5636,36 @@ async def _run_unattended(agent, task: str, owner_id: str | None, origin: str) -
             approvals.unattended(user.user_id, f"unattended:{origin}", origin),
             await owner_consent(user.user_id),
         ):
-            return cast(dict, await own.execute(task))
+            if not workspace_id:
+                return cast(dict, await own.execute(task))
+            async with jobs.bound(user.user_id, workspace_id, fresh_copy, origin) as project:
+                result = cast(dict, await own.execute(task))
+            return {**result, "project": project}
     finally:
         reset_principal(binding)
 
 
-async def _automation_run(task: str, agent_id: str | None, owner_id: str | None, origin: str):
-    """A scheduled job's or a webhook trigger's run, as its owner."""
+async def _automation_run(
+    task: str, agent_id: str | None, owner_id: str | None, origin: str, **project
+):
+    """A scheduled job's or a webhook trigger's run, as its owner (on its project)."""
     aid = agent_id or (choose_agent_for_task(task) if active_agents else None)
     if aid and aid in active_agents:
-        return await _run_unattended(active_agents[aid], task, owner_id, origin)
+        return await _run_unattended(active_agents[aid], task, owner_id, origin, **project)
     return {"error": "No agent available"}
 
 
-async def _scheduled_run(task: str, agent_id: str | None, owner_id: str | None):
-    return await _automation_run(task, agent_id, owner_id, "schedule")
+async def _scheduled_run(
+    task: str,
+    agent_id: str | None,
+    owner_id: str | None,
+    *,
+    workspace_id: str | None = None,
+    fresh_copy: bool = False,
+):
+    return await _automation_run(
+        task, agent_id, owner_id, "schedule", workspace_id=workspace_id, fresh_copy=fresh_copy
+    )
 
 
 async def _triggered_run(task: str, agent_id: str | None, owner_id: str | None):
@@ -7300,6 +7343,79 @@ async def cookbook_pull(req: CookbookPull, user: TokenPayload = Depends(require_
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+# === HARNESS PROFILES PER MODEL (docs/harness.md, Profiles per model) ===
+
+
+class HarnessProfilesView(BaseModel):
+    profiles: list[dict[str, Any]]
+    readable: bool
+    error: str | None = None
+    # What an editor may offer: the harness toggles a profile may name, and the levels
+    # its effort and sandwich take.
+    settings: list[str] = Field(default_factory=list)
+    levels: list[str] = Field(default_factory=list)
+    # After a save that replaced an unreadable file: the name it was kept under.
+    backup: str | None = None
+
+
+class HarnessProfilesReplace(HarnessProfilesRegistry):
+    # Replace a file that could not be read; it is kept as a dated backup first.
+    replace_unreadable: bool = False
+
+
+def _harness_profiles_view(backup: str | None = None) -> HarnessProfilesView:
+    from typing import get_args
+
+    from agents import harness, harness_profiles
+
+    loaded = harness_profiles.load()
+    return HarnessProfilesView(
+        profiles=[harness_profiles.public(profile) for profile in loaded.profiles],
+        readable=loaded.error is None,
+        error=loaded.error,
+        settings=list(harness.SETTINGS),
+        levels=list(get_args(harness_profiles.Level)),
+        backup=backup,
+    )
+
+
+@app.get("/api/harness/profiles", response_model=HarnessProfilesView)
+async def harness_profiles_list(user: TokenPayload = Depends(require_auth)):
+    """Every harness profile in the order runs try them, each with its digest."""
+    _require_admin(user)
+    return _harness_profiles_view()
+
+
+@app.put("/api/harness/profiles", response_model=HarnessProfilesView)
+async def harness_profiles_replace(
+    req: HarnessProfilesReplace, user: TokenPayload = Depends(require_auth)
+):
+    """Replace every profile (the list is the order they are tried in). A file that
+    could not be read is replaced only with ``replace_unreadable``, after it is kept
+    as a dated backup; otherwise 409 ``profiles_unreadable`` and nothing changes."""
+    _require_admin(user)
+    from agents import harness_profiles
+
+    try:
+        backup = await asyncio.to_thread(
+            harness_profiles.save,
+            list(req.profiles),
+            user.username or user.user_id,
+            replace_unreadable=req.replace_unreadable,
+        )
+    except harness_profiles.Unreadable as exc:
+        message = (
+            f"{exc.reason}. Nothing was saved; fix the file, or send replace_unreadable "
+            "to replace it (it is kept as a dated backup)"
+        )
+        raise HTTPException(409, {"code": "profiles_unreadable", "message": message}) from None
+    except OSError as exc:
+        raise HTTPException(503, "The profiles could not be saved on this server") from exc
+    wali.audit.log(
+        "harness_profiles_updated",
+        {"count": len(req.profiles), "by": user.user_id, "kept_unreadable": backup},
+    )
+    return _harness_profiles_view(backup)
 
 
 # === OWN ARCHITECTURE AND EXPLICIT TEACHER SUPPORT ===
@@ -8708,6 +8824,94 @@ async def imtihan_run(req: ImtihanRunRequest, user: TokenPayload = Depends(requi
         raise HTTPException(409, str(exc)) from exc
 
 
+class ImtihanABRequest(BaseModel):
+    """Two harness profiles (saved names, or ``current``) on one model, MIZAN only."""
+
+    a: str = Field(..., min_length=1, max_length=64)
+    b: str = Field(..., min_length=1, max_length=64)
+    blocks: list[str] | None = Field(None, max_length=64)
+    repeats: int = Field(1, ge=1, le=5)
+    agent_id: str | None = Field(None, max_length=100)
+
+
+def _ab_blocks(blocks: list[str] | None) -> list[str] | None:
+    from imtihan import runner
+
+    known = {entry["block"] for entry in runner.catalog()}
+    if blocks and not set(blocks) <= known:
+        raise HTTPException(400, f"Unknown blocks: {sorted(set(blocks) - known)}")
+    return blocks or None
+
+
+@app.get("/api/imtihan/ab/estimate")
+async def imtihan_ab_estimate(
+    blocks: str = "",
+    repeats: int = Query(1, ge=1, le=5),
+    user: TokenPayload = Depends(require_auth),
+):
+    """How many MIZAN runs an A/B test makes and, from the latest run, what it may cost."""
+    from imtihan import ab
+
+    _require_admin(user)
+    chosen = _ab_blocks([part.strip() for part in blocks.split(",") if part.strip()])
+    try:
+        return await ab.estimate(blocks=chosen, repeats=repeats)
+    except RuntimeError as exc:  # a lite task that changed (LiteChanged)
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/imtihan/ab")
+async def imtihan_ab_start(req: ImtihanABRequest, user: TokenPayload = Depends(require_auth)):
+    """Start a harness A/B test in the background: each task under both profiles."""
+    from imtihan import ab
+
+    _require_admin(user)
+    chosen = _ab_blocks(req.blocks)
+    agent = active_agents.get(req.agent_id) if req.agent_id else _tadbir_coordinator()
+    if agent is None:
+        raise HTTPException(503, "No agents available")
+    try:
+        return ab.start(
+            agent, owner=user.user_id, a=req.a, b=req.b, blocks=chosen, repeats=req.repeats
+        )
+    except ValueError as exc:  # no profile of that name
+        raise HTTPException(422, str(exc)) from exc
+    except RuntimeError as exc:  # a test in progress, or a lite task that changed
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.get("/api/imtihan/ab/runs")
+async def imtihan_ab_runs(user: TokenPayload = Depends(require_auth)):
+    """Harness A/B tests, newest first (the last 20 are kept)."""
+    from imtihan import ab
+
+    _require_admin(user)
+    return {"runs": await ab.runs()}
+
+
+@app.get("/api/imtihan/ab/runs/{run_id}")
+async def imtihan_ab_run(run_id: str, user: TokenPayload = Depends(require_auth)):
+    """One harness A/B test: both arms, the pairs, the e-values and the decision."""
+    from imtihan import ab
+
+    _require_admin(user)
+    found = await ab.get(run_id)
+    if found is None:
+        raise HTTPException(404, "No such A/B test")
+    return found
+
+
+@app.post("/api/imtihan/ab/runs/{run_id}/cancel")
+async def imtihan_ab_cancel(run_id: str, user: TokenPayload = Depends(require_auth)):
+    """Stop a harness A/B test in progress."""
+    from imtihan import ab
+
+    _require_admin(user)
+    if not ab.cancel(run_id):
+        raise HTTPException(404, "No A/B test in progress with that id")
+    return {"cancelled": run_id}
+
+
 class IbrahTaskRequest(BaseModel):
     """A failed answer of yours, and what it should have done (imtihan/ibrah.py)."""
 
@@ -9274,11 +9478,24 @@ async def list_jobs(user: TokenPayload = Depends(require_auth)):
 
 @app.post("/api/automation/jobs")
 async def create_job(req: ScheduleJobRequest, user: TokenPayload = Depends(require_auth)):
-    """Create a scheduled job; it runs as you, and what needs you is held for you"""
+    """Create a scheduled job; it runs as you, and what needs you is held for you.
+    On one of your projects (``workspace_id``), checked now and at each run, or on a
+    fresh copy of it each run (``fresh_copy``, counted against your project quota)."""
+    from workspace import jobs
+
     _checked_cron(req.cron)
     if req.agent_id:
         _visible_agent(user, req.agent_id)
-    job = await scheduler.add_job(req.name, req.cron, req.task, req.agent_id, owner_id=user.user_id)
+    jobs.check_saved(user.user_id, req.workspace_id, req.fresh_copy)
+    job = await scheduler.add_job(
+        req.name,
+        req.cron,
+        req.task,
+        req.agent_id,
+        owner_id=user.user_id,
+        workspace_id=req.workspace_id,
+        fresh_copy=req.fresh_copy,
+    )
     wali.audit.log("job_created", {"name": req.name, "cron": req.cron, "owner": user.user_id})
     return job.to_dict()
 
@@ -10049,6 +10266,10 @@ class QueueTaskRequest(BaseModel):
     # The same key submitted again returns the same task: a retried request never
     # queues the work twice (docs/task-queue.md).
     idempotency_key: str | None = Field(default=None, min_length=1, max_length=200)
+    # One of your coding projects the task works on (checked now and when it runs),
+    # or a fresh copy of it (docs/task-queue.md).
+    workspace_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    fresh_copy: bool = False
 
 
 @app.post("/api/queue/tasks")
@@ -10056,16 +10277,28 @@ async def enqueue_task(
     req: QueueTaskRequest,
     user: TokenPayload | None = Depends(get_current_user),
 ):
-    """Add a task to the priority queue."""
+    """Add a task to the priority queue (on one of your projects, or a fresh copy)."""
+    from workspace import jobs
+
     priority = PRIORITY_MAP.get(req.priority.lower(), TaskPriority.TAHSINIYYAH)
-    # These keys name MIZAN's own document tasks, which run as the person they name:
-    # they are set only in code, never from a request.
-    metadata = {k: v for k, v in req.metadata.items() if k not in {"kind", "owner", "document"}}
+    if (req.workspace_id or req.fresh_copy) and user is None:
+        raise HTTPException(401, "Sign in to run a task on a project")
+    jobs.check_saved(user.user_id if user else "", req.workspace_id, req.fresh_copy)
+    # These keys name MIZAN's own document tasks, which run as the person they name,
+    # and the project a task works on: set only in code or from the checked fields,
+    # never from metadata.
+    metadata = {
+        k: v
+        for k, v in req.metadata.items()
+        if k not in {"kind", "owner", "document", "workspace_id", "fresh_copy"}
+    }
     payload = {
         "task": req.task,
         "agent_id": req.agent_id,
         **metadata,
         "owner_id": user.user_id if user else None,
+        "workspace_id": req.workspace_id,
+        "fresh_copy": bool(req.fresh_copy and req.workspace_id),
     }
     # An agent's task may act on the world: it runs once and is never retried by itself.
     key = f"{user.user_id if user else ''}:{req.idempotency_key}" if req.idempotency_key else None

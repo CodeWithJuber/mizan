@@ -35,6 +35,7 @@ Interactive version, with every component linked to its source: [`diagrams/runti
    - Each step that acts calls a tool through `_execute_tool_safe`.
    - Unfamiliar wording may be mapped by Lisan into MIZAN's steps, which MIZAN validates against each tool's schema before acting.
 5. **The tool gate** (`_execute_tool_safe` → `_execute_tool_checked`).
+   - A tool the run's harness profile, the agent's own settings or an enclosing run denies is refused first (`tool_denied`, `docs/harness.md`).
    - Izn permissions, the chat's approval mode (`backend/security/approvals.py`) and Amanah taint are checked.
    - Programs on a project or page run under **Hudud**'s write limits.
    - Code runs only in the isolated runner (`backend/workspace/execution.py`, no local shell).

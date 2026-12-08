@@ -11,9 +11,12 @@ import { RESTART_MESSAGE, isRestarting } from "../utils/restarting";
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  /** The server's `detail`: a message, or a validation error's list of fields. */
+  detail: unknown;
+  constructor(status: number, message: string, detail?: unknown) {
     super(message);
     this.status = status;
+    this.detail = detail;
   }
 }
 
@@ -47,7 +50,7 @@ async function handleResponse(res: Response): Promise<Record<string, unknown>> {
   }
   if (!res.ok) {
     const msg = apiErrorMessage(data) || (isRestarting(res) ? RESTART_MESSAGE : `Request failed (${res.status})`);
-    throw new ApiError(res.status, msg);
+    throw new ApiError(res.status, msg, data.detail);
   }
   return data;
 }

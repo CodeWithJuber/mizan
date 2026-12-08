@@ -56,6 +56,10 @@ class ScheduledJob:
     next_run: str | None = None
     run_count: int = 0
     created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    # The owner's project it runs on (checked at save and at each run), and whether
+    # each run works on a fresh copy of it (workspace/jobs.py).
+    workspace_id: str | None = None
+    fresh_copy: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -71,6 +75,8 @@ class ScheduledJob:
             "next_run": self.next_run,
             "run_count": self.run_count,
             "created_at": self.created_at,
+            "workspace_id": self.workspace_id,
+            "fresh_copy": self.fresh_copy,
         }
 
     def row(self) -> dict:
@@ -84,7 +90,8 @@ class QadrScheduler:
     """
     Cron-like task scheduler.
     Jobs execute through the full MIZAN agent pipeline, each as its owner:
-    the executor is called as ``executor(task, agent_id, owner_id)``.
+    the executor is called as ``executor(task, agent_id, owner_id)``, plus
+    ``workspace_id=`` and ``fresh_copy=`` for a job on a project.
     """
 
     def __init__(self):
@@ -116,6 +123,8 @@ class QadrScheduler:
                 last_run=row.get("last_run"),
                 run_count=int(row.get("run_count") or 0),
                 created_at=row["created_at"],
+                workspace_id=row.get("workspace_id") or None,
+                fresh_copy=bool(row.get("fresh_copy")) and bool(row.get("workspace_id")),
             )
             if job.owner_id is None and (job.enabled or job.note != NO_OWNER_NOTE):
                 job.enabled, job.note = False, NO_OWNER_NOTE
@@ -138,9 +147,18 @@ class QadrScheduler:
         return self.jobs.get(job_id)
 
     async def add_job(
-        self, name: str, cron: str, task: str, agent_id: str | None = None, *, owner_id: str
+        self,
+        name: str,
+        cron: str,
+        task: str,
+        agent_id: str | None = None,
+        *,
+        owner_id: str,
+        workspace_id: str | None = None,
+        fresh_copy: bool = False,
     ) -> ScheduledJob:
-        """Add a new scheduled job, run for ``owner_id``"""
+        """Add a new scheduled job, run for ``owner_id`` (on ``workspace_id``, the
+        owner's project the caller checked, or a fresh copy of it each run)."""
         if not owner_id:
             raise ValueError("A scheduled job needs an owner")
         job = ScheduledJob(
@@ -149,6 +167,8 @@ class QadrScheduler:
             task=task,
             agent_id=agent_id,
             owner_id=owner_id,
+            workspace_id=workspace_id or None,
+            fresh_copy=bool(fresh_copy and workspace_id),
         )
 
         # Calculate next run
@@ -222,8 +242,14 @@ class QadrScheduler:
                 continue
             logger.info(f"[QADR] Executing job: {job.name}")
             if self._executor:
+                # A job on a project names it; any other is called as it always was.
+                project = (
+                    {"workspace_id": job.workspace_id, "fresh_copy": job.fresh_copy}
+                    if job.workspace_id
+                    else {}
+                )
                 try:
-                    await self._executor(job.task, job.agent_id, job.owner_id)
+                    await self._executor(job.task, job.agent_id, job.owner_id, **project)
                 except Exception as e:
                     message = f"Job {job.name} failed: {e}"
                     logger.error(f"[QADR] {message}")

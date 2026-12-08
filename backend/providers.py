@@ -388,9 +388,16 @@ def requested_effort(level: str | None) -> Iterator[None]:
 
 
 def configured_effort() -> str:
-    """The run's base effort: the agent's own (``settings.effort``), else
+    """The run's base effort: the agent's own (``settings.effort``), else the harness
+    profile of the run's model (``agents.harness_profiles``), else
     ``MIZAN_CHAT_EFFORT``, else high."""
-    level = str(AGENT_EFFORT.get() or os.getenv("MIZAN_CHAT_EFFORT") or "high").strip().lower()
+    from agents.harness import profile_effort
+
+    level = (
+        str(AGENT_EFFORT.get() or profile_effort() or os.getenv("MIZAN_CHAT_EFFORT") or "high")
+        .strip()
+        .lower()
+    )
     return level if level in _EFFORT_LEVELS else "high"
 
 

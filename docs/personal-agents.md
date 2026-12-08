@@ -69,8 +69,8 @@ the server's own setting.
 | `max_run_usd` | more than 0 up to 1000, or `null` | The same, in US dollars as Iqtisad charges them. The person's daily and monthly limits still apply. |
 | `orchestration` | `mizan`, `hybrid`, `llm` or `null` | Who directs this agent's runs, instead of `MIZAN_ORCHESTRATION` ([tadbir.md](tadbir.md#modes)). Bound per run (`tadbir.engine.bind_mode`). Only an administrator may choose `llm` (403 otherwise): it turns MIZAN's recipes off, so the model would answer Quran and hadith requests itself. |
 | `permission_mode` | `auto`, `auto_edits`, `ask`, `plan` or `null` | The mode of a chat with this agent that sends none, instead of `MIZAN_DEFAULT_PERMISSION_MODE` ([agentic-coding.md](agentic-coding.md#permission-modes-izn-approvals)). |
-| `tools_allow` | tool names, `*` and `?` allowed | Only these tools are offered (connector tools are chosen by `connectors`). |
-| `tools_deny` | tool names, `*` and `?` allowed | Never offered, connector tools included. |
+| `tools_allow` | tool names, `*` and `?` allowed | Only these tools are offered (connector tools are chosen by `connectors`); a model's [harness profile](harness.md#profiles-per-model) may narrow the list, never widen it. |
+| `tools_deny` | tool names, `*` and `?` allowed | Never offered, connector tools included, and refused where it runs (`code: tool_denied`) when a Tadbir recipe, Majlis or a sub-agent calls it; a sub-agent or delegate keeps the denials of the run that started it. |
 | `connectors` | connector server names | Only these connectors' tools (`mcp__<server>__…`) are offered. |
 | `skills` | skill names | Only these Agent Skills are listed to `activate_skill` and may be loaded. |
 | `starter_prompts` | up to 12 lines | Suggestions the app shows for a new chat with the agent. |

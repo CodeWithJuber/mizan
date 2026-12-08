@@ -8,6 +8,8 @@
   project's cap stops a run at the agent's own wrap-up (``_run_limit_reached``).
 """
 
+import json
+from datetime import datetime
 from unittest.mock import MagicMock
 
 import pytest
@@ -133,10 +135,15 @@ def test_each_change_is_a_receipt_naming_its_fields_not_their_values(client):
     http.patch(base, json={"goal": "A prayer-times app"})
     history = http.get(f"{base}/settings/history")
     assert history.status_code == 200, history.text
-    changes = history.json()["changes"]
+    body = history.json()
+    assert set(body) == {"changes"}
+    changes = body["changes"]
     assert [change["fields"] for change in changes] == [["goal"], ["defaults", "run_usd"]]
-    assert all(change["at"] for change in changes)
-    text = history.text
+    assert all(set(change) == {"fields", "at"} for change in changes)
+    # `at` is the receipt's own time and nothing else; read as text it can hold "2.5"
+    # (12.534 seconds), so the values are looked for everywhere but there.
+    assert all(datetime.fromisoformat(change["at"]) for change in changes)
+    text = json.dumps([change["fields"] for change in changes])
     assert "secret-model-name" not in text and "2.5" not in text and "prayer" not in text
 
 

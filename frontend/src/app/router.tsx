@@ -48,6 +48,7 @@ const ProvidersPage = lazy(() => import("../pages/ProvidersPage"));
 const DeveloperPage = lazy(() => import("../pages/DeveloperPage"));
 const DebugPage = lazy(() => import("../pages/DebugPage"));
 const ComparePanel = lazy(() => import("../components/ComparePanel"));
+const HarnessProfiles = lazy(() => import("../components/HarnessProfiles"));
 const ScannerPage = lazy(() => import("../pages/ScannerPage"));
 const RuhModelPage = lazy(() => import("../pages/RuhModelPage"));
 const CookbookPage = lazy(() => import("../pages/CookbookPage"));
@@ -216,13 +217,14 @@ export const router = createBrowserRouter([
               { index: true, element: <Navigate to="system" replace /> },
               { path: "system", element: <Settings section="system" /> },
               { path: "providers", ...page(<WithApi page={ProvidersPage} />) },
+              { path: "harness", element: <Panel><WithApi page={HarnessProfiles} /></Panel> },
               { path: "keys", element: <Settings section="providers" /> },
               { path: "bots", element: <Settings section="channels" /> },
               { path: "security", element: <Settings section="security" /> },
               { path: "vault", element: <Settings section="vault" /> },
               { path: "memory", element: <Settings section="memory" /> },
               { path: "about", element: <Developer tab="system" /> },
-              { path: "compare", element: <Panel><ComparePanel /></Panel> },
+              { path: "compare", element: <Panel><WithApi page={ComparePanel} /></Panel> },
               { path: "agi", element: <Developer tab="agi" /> },
               { path: "teach", element: <Developer tab="teach" /> },
               { path: "scanner", ...page(<WithApi page={ScannerPage} />) },

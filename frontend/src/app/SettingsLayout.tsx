@@ -32,6 +32,7 @@ export const DEVELOPER_GROUPS: { label: string; items: Item[] }[] = [
     items: [
       { to: "/settings/developer/system", label: "System settings" },
       { to: "/settings/developer/providers", label: "Models & providers" },
+      { to: "/settings/developer/harness", label: "Harness profiles" },
       { to: "/settings/developer/keys", label: "API keys" },
       { to: "/settings/developer/bots", label: "Bot tokens" },
       { to: "/settings/developer/security", label: "Server security" },

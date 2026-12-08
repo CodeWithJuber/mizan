@@ -19,7 +19,7 @@ chat request {content, research: true, research_confirmed: true}
   _chat_turn -> agent.execute(question, context.research)
     research.plan      Lisan task research_plan (Wazn: the cheapest ready model)
     research.check     effort class and its limits, in code      -> angles
-    each angle, at most 3 at once, until the run's cost cap:
+    each angle, at most MIZAN_SUBAGENTS_MAX (default 3) at once, until the run's cost cap:
       _execute_tool_safe("subtask", {brief, profile: explore})    read-only sub-agent
       -> one "Research <objective>" step in the run timeline (working, done or failed)
     the lead: the reports as one fenced block, answered in words with no tools
@@ -73,13 +73,14 @@ can be listed without its page ever being read.
 The lead sees the reports as one block. Each report is neutralised and fenced by Amanah,
 so an instruction a page planted in a report taints the run, and the answer never
 repeats what it wanted said. Each report reaches the lead whole, up to 8,000 characters
-(`subtask`'s own cap). The lead answers in words with no tools, so it cannot read a
-report by reference.
+(`subtask`'s own cap), with its `{"summary", "findings"}` block. The lead answers in
+words with no tools, so it cannot read a report by reference.
 
 ## Costs and limits
 
 - **Spending limits:** every model call goes through Iqtisad: the plan, the sub-agents and the lead. Your daily and monthly limits apply.
-- **The run's own cap:** `DEEP_RESEARCH_MAX_COST_USD` (an admin setting, default $0.50) is counted from Iqtisad's settled cost of the plan and the sub-agents. Once a run reaches it, no further sub-agent starts. Up to 3 sub-agents already running still finish, so a run can end above the cap by what they spent. The lead answers from the reports it has, and the answer says which angles did not run and why (`research.stopped: "run_cap"`).
+- **Angles at once:** `MIZAN_SUBAGENTS_MAX` (an admin setting under Chat limits, 1–8, default 3), read when the run starts. The angles take their slots from the run's one pool of sub-agents, the same one `subtask` and `delegate_task` use (`docs/agentic-coding.md`, Sub-agents and hooks).
+- **The run's own cap:** `DEEP_RESEARCH_MAX_COST_USD` (an admin setting, default $0.50) is counted from Iqtisad's settled cost of the plan and the sub-agents. Once a run reaches it, no further sub-agent starts. Sub-agents already running (up to `MIZAN_SUBAGENTS_MAX`, default 3) still finish, so a run can end above the cap by what they spent. The lead answers from the reports it has, and the answer says which angles did not run and why (`research.stopped: "run_cap"`).
 - **If every angle fails:** the lead is not called. The run ends with `error_code: research_failed`, and the message names each angle by its objective.
 - **Spending limit reached:**
   - before the run could start, it ends with `error_code: budget_exhausted` (see Settings → Spending);
@@ -103,7 +104,7 @@ in the usual usage fields.
 ## The run record
 
 Katib records each sub-agent's tool steps in your run record with `by: "angle-N"` and
-`by_label: "<objective>"`, so three sub-agents running at once read apart. The replay
+`by_label: "<objective>"`, so sub-agents running at once read apart. The replay
 groups the steps under each sub-agent. The Standup shows a running sub-agent as working.
 
 ## `mizan` orchestration mode

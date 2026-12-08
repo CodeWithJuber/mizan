@@ -4,9 +4,9 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-388 routes in 71 areas.
+398 routes in 72 areas.
 
-Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [yaqin](#yaqin)
+Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [yaqin](#yaqin)
 
 ## admin
 
@@ -89,7 +89,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | Method | Path | Who | What it does |
 |---|---|---|---|
 | GET | `/api/automation/jobs` | admin | Your scheduled jobs (administrators: everyone's), each with its owner |
-| POST | `/api/automation/jobs` | admin | Create a scheduled job; it runs as you, and what needs you is held for you |
+| POST | `/api/automation/jobs` | admin | Create a scheduled job; it runs as you, and what needs you is held for you. On one of your projects (``workspace_id``), checked now and at each run, or on a fresh copy of it each run (``fresh_copy``, counted against your project quota). |
 | DELETE | `/api/automation/jobs/{job_id}` | admin | Remove one of your scheduled jobs |
 | PATCH | `/api/automation/jobs/{job_id}` | admin | Change or pause one of your jobs. An administrator saving a job that has no owner (made before jobs had owners) becomes its owner. |
 | GET | `/api/automation/webhooks` | admin | Your webhook triggers (administrators: everyone's); secrets are masked |
@@ -173,7 +173,10 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | Method | Path | Who | What it does |
 |---|---|---|---|
 | POST | `/api/compare` | user | Fan one prompt out to N models concurrently; blind labels only. |
-| POST | `/api/compare/{compare_id}/reveal` | user | Reveal the model mapping; optionally run the LLM judge rubric. |
+| GET | `/api/compare/leaderboard` | user (more for admin) | The models ranked by your blind votes: Bradley–Terry strengths with ties (log π, summing to 0) with 95 % bootstrap intervals, and each model's rounds, wins, losses and ties (docs/compare.md). No prompt or answer text. |
+| DELETE | `/api/compare/votes` | user | Delete all your own votes; returns how many. Nobody else's votes change. |
+| GET | `/api/compare/votes` | user | Your own votes, newest first: the models in label order, the winner (none for a tie) and when. No prompt or answer text. |
+| POST | `/api/compare/{compare_id}/reveal` | user | Reveal the model mapping, with your vote (a label or 'tie') on the first reveal only; optionally run the LLM judge rubric. |
 
 ## connectors
 
@@ -302,6 +305,13 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | DELETE | `/api/github/token` | user | Github forget token |
 | PUT | `/api/github/token` | user | Save your own GitHub token (checked with GitHub first, sealed at rest). MIZAN uses it on the server only, for pull requests you allow. |
 
+## harness
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/harness/profiles` | admin | Every harness profile in the order runs try them, each with its digest. |
+| PUT | `/api/harness/profiles` | admin | Replace every profile (the list is the order they are tried in). A file that could not be read is replaced only with ``replace_unreadable``, after it is kept as a dated backup; otherwise 409 ``profiles_unreadable`` and nothing changes. |
+
 ## health
 
 | Method | Path | Who | What it does |
@@ -318,6 +328,11 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 
 | Method | Path | Who | What it does |
 |---|---|---|---|
+| POST | `/api/imtihan/ab` | admin | Start a harness A/B test in the background: each task under both profiles. |
+| GET | `/api/imtihan/ab/estimate` | admin | How many MIZAN runs an A/B test makes and, from the latest run, what it may cost. |
+| GET | `/api/imtihan/ab/runs` | admin | Harness A/B tests, newest first (the last 20 are kept). |
+| GET | `/api/imtihan/ab/runs/{run_id}` | admin | One harness A/B test: both arms, the pairs, the e-values and the decision. |
+| POST | `/api/imtihan/ab/runs/{run_id}/cancel` | admin | Stop a harness A/B test in progress. |
 | GET | `/api/imtihan/arc3` | admin | Imtihan arc3 status |
 | POST | `/api/imtihan/arc3` | admin | MIZAN's explorer plays one official ARC-AGI-3 game (needs ARC_API_KEY). |
 | POST | `/api/imtihan/ibrah` | admin | Turn a failed answer in one of your chats into a regression task of the AGI test (Ibrah): the request before it, your expectation and the failure's kind are appended to ``$MIZAN_DATA_DIR/imtihan/ibrah.jsonl``. 503 when the data folder cannot be written. |
@@ -516,7 +531,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 |---|---|---|---|
 | GET | `/api/queue/status` | admin | Get overall queue status with counts and worker state. |
 | GET | `/api/queue/tasks` | admin | List tasks in the queue, optionally filtered by status. |
-| POST | `/api/queue/tasks` | admin | Add a task to the priority queue. |
+| POST | `/api/queue/tasks` | admin | Add a task to the priority queue (on one of your projects, or a fresh copy). |
 | DELETE | `/api/queue/tasks/{task_id}` | admin | Cancel a pending queued task. |
 | GET | `/api/queue/tasks/{task_id}` | admin | Get status and details of a specific queued task. |
 

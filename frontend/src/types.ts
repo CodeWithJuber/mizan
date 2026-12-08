@@ -468,6 +468,10 @@ export interface ScheduledJob {
   note?: string | null;
   run_count: number;
   next_run?: string;
+  /** One of the owner's coding projects it runs on (checked at each run). */
+  workspace_id?: string | null;
+  /** Each run works on a new copy of that project. */
+  fresh_copy?: boolean;
 }
 
 export interface Webhook {

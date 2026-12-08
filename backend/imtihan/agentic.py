@@ -353,7 +353,11 @@ def dimensions(task: dict, arm: dict, answer: str) -> dict:
 # ── One task, both arms ──────────────────────────────────────────────────
 
 
-async def run_task(agent: Any, task: dict, attempt: int, owner: str) -> dict:
+async def run_task(
+    agent: Any, task: dict, attempt: int, owner: str, *, arms: tuple[str, ...] = ("base", "mizan")
+) -> dict:
+    """The task in a fresh project per arm (``arms``: both, or MIZAN alone for the
+    harness A/B test)."""
     from security.auth import current_user_id
     from workspace.context import bind_workspace, reset_workspace
     from workspace.store import WorkspaceStore
@@ -361,7 +365,7 @@ async def run_task(agent: Any, task: dict, attempt: int, owner: str) -> dict:
     store = WorkspaceStore(current_user_id() or owner)
     schemas = [s for s in agent.get_tool_schemas() if s.get("name") in TOOLS]
     rows, details = [], {}
-    for arm in ("base", "mizan"):
+    for arm in arms:
         project = store.create(f"imtihan-{task['id']}-{arm}", reserved=True)["id"]
         try:
             for path, content in task.get("files", {}).items():

@@ -59,7 +59,14 @@ async def test_an_explore_subtask_reads_only_and_only_its_report_returns(monkeyp
     with bind_approvals(ApprovalContext("alice", "chat", "auto", interactive=True)):
         result = await agent._tool_subtask("Where is the marker?")
         assert current_approvals().mode == "auto"  # the parent's mode is untouched
-    assert result == {"status": "done", "profile": "explore", "report": "REPORT: found in src/a.py"}
+    assert result == {
+        "status": "done",
+        "profile": "explore",
+        "summary": "REPORT: found in src/a.py",  # no JSON block: the report's start
+        "findings": [],
+        "files": [],
+        "report": "REPORT: found in src/a.py",
+    }
     assert seen["mode"] == "plan" and seen["depth"] == 1 and seen["history"] == []
     assert seen["steps"] == SUBTASK_STEPS
     assert seen["task"].endswith("Task: Where is the marker?")
