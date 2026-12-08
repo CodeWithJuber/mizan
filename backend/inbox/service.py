@@ -160,12 +160,28 @@ def _backoff(failures: int) -> float:
     return POLL_SECONDS * (1 << min(max(failures, 1), BACKOFF_STEPS))
 
 
+def _gone(job: str) -> None:
+    """A job whose account the person removed while it ran ends here: nothing it read
+    is kept (``accounts.AccountGone``), and no one is shown an error for it."""
+    logger.info("[INBOX] the account was removed during a %s; nothing was kept", job)
+
+
 def _refresh(owner: str, found: dict) -> dict:
+    try:
+        return _read_new(owner, found)
+    except accounts.AccountGone:
+        _gone("refresh")
+        return {"added": 0, "skipped": 0, "account": None}
+
+
+def _read_new(owner: str, found: dict) -> dict:
     account_id = found["id"]
     try:
         word = _word(owner, account_id)
         uidvalidity, last_uid = accounts.folder_state(owner, account_id)
         fetched = mail.fetch_new(_server(found), word, uidvalidity=uidvalidity, last_uid=last_uid)
+    except accounts.AccountGone:
+        raise
     except InboxError as exc:
         failures = int(found.get("failures") or 0) + 1
         accounts.polled(
@@ -178,11 +194,11 @@ def _refresh(owner: str, found: dict) -> dict:
         label, p, _unsure = triage.classify(triage.text_of(item), learned)
         kept.append(dict(item, triage=label, triage_p=round(p, 4)))
     added = accounts.store_fetched(owner, account_id, fetched.uidvalidity, fetched.last_uid, kept)
-    accounts.polled(owner, account_id, error=None, next_poll=time.time() + POLL_SECONDS)
+    now = accounts.polled(owner, account_id, error=None, next_poll=time.time() + POLL_SECONDS)
     return {
         "added": added,
         "skipped": sum(1 for item in kept if item.get("skipped")),
-        "account": accounts.account(owner, account_id),
+        "account": now,
     }
 
 
@@ -259,8 +275,12 @@ def _body(owner: str, message_id: str) -> tuple[dict, str]:
 
 
 def _open(owner: str, message_id: str) -> dict:
-    _found, text = _body(owner, message_id)
-    return {"text": text, "message": accounts.update_message(owner, message_id, seen=1)}
+    found, text = _body(owner, message_id)
+    try:
+        return {"text": text, "message": accounts.update_message(owner, message_id, seen=1)}
+    except accounts.AccountGone:
+        _gone("read")
+        return {"text": text, "message": found}
 
 
 async def open_message(owner: str, message_id: str) -> dict:
@@ -298,7 +318,10 @@ async def summarize(owner: str, message_id: str, ask: Ask) -> dict:
         result = await assist.summarize(ask, found, body)
     except LisanUnavailable as exc:
         raise _model_error(exc) from None
-    await _run(accounts.update_message, owner, message_id, summary=result["summary"])
+    try:
+        await _run(accounts.update_message, owner, message_id, summary=result["summary"])
+    except accounts.AccountGone:
+        _gone("summary")
     return {"summary": result["summary"], "amanah": result["amanah"], "removed": result["removed"]}
 
 
@@ -327,15 +350,19 @@ async def draft(owner: str, message_id: str, instructions: str, ask: Ask) -> dic
         result = await assist.draft(ask, found, body, instructions, recipient)
     except LisanUnavailable as exc:
         raise _model_error(exc) from None
-    made = await _run(
-        accounts.add_draft,
-        owner,
-        found,
-        recipient,
-        reply_subject(found.get("subject") or ""),
-        result["body"],
-        _references(found),
-    )
+    try:
+        made = await _run(
+            accounts.add_draft,
+            owner,
+            found,
+            recipient,
+            reply_subject(found.get("subject") or ""),
+            result["body"],
+            _references(found),
+        )
+    except accounts.AccountGone:
+        _gone("draft")
+        made = None
     return {"draft": made, "removed": result["removed"], "amanah": result["amanah"]}
 
 
@@ -420,6 +447,15 @@ def _receipt(owner: str, found: dict, message: EmailMessage, outcome: str) -> No
     sakk.record(owner, "inbox_send", fields, f"inbox_send · {outcome}")
 
 
+def _finish(owner: str, claimed: dict, status: str, error: str | None = None) -> dict:
+    """Note how a send ended; when the account went meanwhile, the draft as claimed."""
+    try:
+        return accounts.finish_draft(owner, claimed["id"], status, error)
+    except accounts.AccountGone:
+        _gone("send")
+        return dict(claimed, status=status, error=error)
+
+
 def _send(owner: str, draft_id: str, confirm_to: str, again: bool) -> dict:
     found = accounts.draft(owner, draft_id)
     if confirm_to.strip().lower() != str(found["to"]).lower():
@@ -431,20 +467,20 @@ def _send(owner: str, draft_id: str, confirm_to: str, again: bool) -> dict:
     try:
         message = _message(account, claimed)
     except InboxError:
-        accounts.finish_draft(owner, draft_id, "failed", "invalid_request")
+        _finish(owner, claimed, "failed", "invalid_request")
         raise
     try:
         mail.send(_server(account), word, message)
     except InboxError as exc:
         outcome = "uncertain" if exc.code == "send_uncertain" else "failed"
-        accounts.finish_draft(owner, draft_id, outcome, exc.code)
+        _finish(owner, claimed, outcome, exc.code)
         _receipt(owner, claimed, message, outcome)
         raise
     except BaseException:
-        accounts.finish_draft(owner, draft_id, "failed", "server_error")
+        _finish(owner, claimed, "failed", "server_error")
         raise
     _receipt(owner, claimed, message, "sent")
-    return accounts.finish_draft(owner, draft_id, "sent")
+    return _finish(owner, claimed, "sent")
 
 
 async def send_draft(
@@ -473,18 +509,23 @@ def _remind(owner: str, message_id: str, when: str) -> dict:
         store = muraqabah.default_store()
     except OSError:
         raise InboxError("store_unavailable") from None
-    try:
-        watcher = store.add(
-            owner,
-            f"Email: {subject}",
-            {"kind": "once", "at": when},
-            f"{muraqabah.REMIND}The email “{subject}” in your Inbox.",
-            priority="always",
-        )
-    except ValueError as exc:
-        raise InboxError("invalid_request", str(exc)) from None
-    accounts.add_reminder(owner, found, watcher["id"])
-    return dict(watcher)
+
+    def make() -> dict:
+        try:
+            return dict(
+                store.add(
+                    owner,
+                    f"Email: {subject}",
+                    {"kind": "once", "at": when},
+                    f"{muraqabah.REMIND}The email “{subject}” in your Inbox.",
+                    priority="always",
+                )
+            )
+        except ValueError as exc:
+            raise InboxError("invalid_request", str(exc)) from None
+
+    # Made while the account is held, so a removal cannot miss the new watcher.
+    return accounts.add_reminder(owner, found, make)
 
 
 async def remind(owner: str, message_id: str, when: str) -> dict:

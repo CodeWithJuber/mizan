@@ -23,7 +23,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -117,6 +117,25 @@ def valid_id(value: str) -> bool:
     return len(value) == 32 and all(ch in "0123456789abcdef" for ch in value)
 
 
+class AccountGone(InboxError):
+    """The account was removed while a job for it was running (a refresh, a summary, a
+    draft): what the job would have written is not kept. A typed 404 if not caught."""
+
+    def __init__(self) -> None:
+        super().__init__("not_found")
+
+
+def _claim(conn: sqlite3.Connection, account_id: str) -> None:
+    """Hold the account for the rest of this transaction, or refuse: every write keyed
+    by an account starts here. The no-op UPDATE takes SQLite's write lock, so a removal
+    either finished before it (nothing matches: ``AccountGone``) or waits until this
+    transaction commits, and then removes what it wrote. It must be the transaction's
+    first statement: a read before it could deadlock against a writer."""
+    held = conn.execute("UPDATE accounts SET id = id WHERE id = ?", (account_id,)).rowcount
+    if not held:
+        raise AccountGone
+
+
 # ── settings ────────────────────────────────────────────────────────────────
 
 
@@ -174,7 +193,7 @@ def sealed_secret(owner: str, account_id: str) -> str:
     with connect(owner) as conn:
         row = conn.execute("SELECT secret FROM accounts WHERE id = ?", (account_id,)).fetchone()
     if row is None:
-        raise InboxError("not_found")
+        raise AccountGone
     return str(row["secret"])
 
 
@@ -210,8 +229,13 @@ def add_account(owner: str, fields: dict, secret: str) -> dict:
 
 def remove_account(owner: str, account_id: str) -> tuple[dict, list[str]]:
     """Delete an account and everything it had: (counts removed, its reminders' watcher ids)."""
-    account(owner, account_id)
+    if not valid_id(account_id):
+        raise InboxError("not_found")
     with _lock, connect(owner) as conn:
+        try:
+            _claim(conn, account_id)
+        except AccountGone:
+            raise InboxError("not_found") from None
         watchers = [
             row["watcher_id"]
             for row in conn.execute(
@@ -246,8 +270,10 @@ def folder_state(owner: str, account_id: str) -> tuple[str, int]:
     return (str(row["uidvalidity"]), int(row["last_uid"])) if row else ("", 0)
 
 
-def polled(owner: str, account_id: str, *, error: str | None, next_poll: float) -> None:
+def polled(owner: str, account_id: str, *, error: str | None, next_poll: float) -> dict:
+    """Note how a poll went; the account as it now is."""
     with connect(owner) as conn:
+        _claim(conn, account_id)
         if error is None:
             conn.execute(
                 "UPDATE accounts SET last_poll = ?, next_poll = ?, failures = 0, last_error = NULL "
@@ -260,6 +286,11 @@ def polled(owner: str, account_id: str, *, error: str | None, next_poll: float) 
                 "WHERE id = ?",
                 (next_poll, error, account_id),
             )
+        row = conn.execute(
+            f"SELECT {_ACCOUNT_FIELDS} FROM accounts WHERE id = ?",  # noqa: S608 - fixed names
+            (account_id,),
+        ).fetchone()
+    return _account(row)
 
 
 def due_accounts(owner: str, now: float) -> list[dict]:
@@ -321,6 +352,7 @@ def store_fetched(
     """Keep what a poll read (each message once) and where it stopped. New rows only."""
     added = 0
     with _lock, connect(owner) as conn:
+        _claim(conn, account_id)
         now = time.time()
         # A new UIDVALIDITY means the old UIDs name nothing now: those rows go.
         conn.execute(
@@ -386,10 +418,12 @@ def update_message(owner: str, message_id: str, **changes: Any) -> dict:
     if fields:
         assignments = ", ".join(f"{key} = ?" for key in fields)
         with connect(owner) as conn:
-            conn.execute(
+            changed = conn.execute(
                 f"UPDATE messages SET {assignments} WHERE id = ?",  # noqa: S608 - fixed names
                 (*fields.values(), message_id),
-            )
+            ).rowcount
+        if not changed:  # a message row goes only with its account (or a new UIDVALIDITY)
+            raise AccountGone
     return message(owner, message_id)
 
 
@@ -399,6 +433,7 @@ def update_message(owner: str, message_id: str, **changes: Any) -> dict:
 def relabel(owner: str, found: dict, label: str, vector: dict[int, float] | None) -> dict:
     """The person's own label; its hashed features kept when they let MIZAN learn."""
     with _lock, connect(owner) as conn:
+        _claim(conn, found["account"])
         conn.execute(
             "UPDATE messages SET triage = ?, triage_p = 1.0, labelled_by = 'you' WHERE id = ?",
             (label, found["id"]),
@@ -440,6 +475,7 @@ def add_draft(owner: str, found: dict, recipient: str, subject: str, body: str, 
     draft_id = _new_id()
     now = time.time()
     with connect(owner) as conn:
+        _claim(conn, found["account"])
         conn.execute(
             "INSERT INTO drafts (id, account_id, message, recipient, subject, body, in_reply_to, "
             "refs, status, created, updated) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
@@ -535,9 +571,15 @@ def finish_draft(owner: str, draft_id: str, status: str, error: str | None = Non
 # ── reminders ───────────────────────────────────────────────────────────────
 
 
-def add_reminder(owner: str, found: dict, watcher_id: str) -> None:
+def add_reminder(owner: str, found: dict, make: Callable[[], dict]) -> dict:
+    """Make a reminder's watcher (``make``) and keep it with its account, inside one
+    transaction that holds the account: a removal of the account waits for it and then
+    removes the watcher too, or came first and nothing is made."""
     with connect(owner) as conn:
+        _claim(conn, found["account"])
+        watcher = make()
         conn.execute(
             "INSERT INTO reminders (watcher_id, account_id, message, created) VALUES (?,?,?,?)",
-            (watcher_id, found["account"], found["id"], time.time()),
+            (watcher["id"], found["account"], found["id"], time.time()),
         )
+    return watcher

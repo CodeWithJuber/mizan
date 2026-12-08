@@ -526,6 +526,87 @@ def test_deleting_an_account_erases_everything_for_it(inbox):
         assert trace not in stored, trace
 
 
+TABLES = ("accounts", "folders", "messages", "drafts", "labels", "reminders")
+
+
+def kept_rows(user) -> dict[str, int]:
+    """How many rows each table of the person's own file holds."""
+    import contextlib
+    import sqlite3
+
+    from inbox import accounts
+
+    with contextlib.closing(sqlite3.connect(accounts.path_of(user.id))) as conn:
+        return {name: conn.execute(f"SELECT COUNT(*) FROM {name}").fetchone()[0] for name in TABLES}  # noqa: S608 - fixed names
+
+
+def test_writes_for_a_removed_account_keep_nothing(inbox):
+    """The review's repro (M6b, finding 2): a refresh, summary or draft still running
+    when its account is removed must not put back rows that nothing can delete."""
+    from inbox import accounts
+
+    owner = inbox.alice.id
+    account_id, by_subject = ready(inbox)
+    lunch = by_subject["Lunch on Thursday?"]
+    accounts.remove_account(owner, account_id)
+    with pytest.raises(accounts.AccountGone):
+        accounts.store_fetched(owner, account_id, lunch["uidvalidity"], 9, [dict(lunch, uid=9)])
+    with pytest.raises(accounts.AccountGone):
+        accounts.add_draft(owner, lunch, "sender1@example.org", "Re: Lunch", "Yes.", "")
+    for write in (
+        lambda: accounts.update_message(owner, lunch["id"], summary="A summary"),
+        lambda: accounts.relabel(owner, lunch, "act", {1: 1.0}),
+        lambda: accounts.add_reminder(owner, lunch, lambda: {"id": "f" * 32}),
+        lambda: accounts.polled(owner, account_id, error=None, next_poll=0.0),
+    ):
+        with pytest.raises(accounts.AccountGone):
+            write()
+    assert accounts.messages(owner) == ([], 0)
+    assert kept_rows(inbox.alice) == dict.fromkeys(TABLES, 0)
+
+
+@pytest.mark.parametrize("job", ["refresh", "summary", "draft", "open"])
+def test_a_job_running_when_its_account_is_removed_ends_quietly(inbox, monkeypatch, job):
+    from inbox import mail as inbox_mail
+    from inbox import service
+
+    owner, alice = inbox.alice.id, inbox.headers["alice"]
+    account_id, by_subject = ready(inbox)
+    lunch = by_subject["Lunch on Thursday?"]
+    inbox.imap.messages[3] = raw_mail(3, subject="Arrived while removing")
+    inbox.provider.reply = "Thank you, Thursday works for me."
+
+    def then_remove(work):
+        def run(*args, **kwargs):
+            done = work(*args, **kwargs)  # the job's slow part has finished; then:
+            service._remove_account(owner, account_id)
+            return done
+
+        return run
+
+    if job == "refresh":
+        monkeypatch.setattr(inbox_mail, "fetch_new", then_remove(inbox_mail.fetch_new))
+        response = inbox.client.post(f"/api/inbox/accounts/{account_id}/refresh", headers=alice)
+        assert response.status_code == 200 and response.json()["added"] == 0, response.text
+    elif job == "open":
+        monkeypatch.setattr(inbox_mail, "fetch_text", then_remove(inbox_mail.fetch_text))
+        response = inbox.client.get(f"/api/inbox/messages/{lunch['id']}/body", headers=alice)
+        assert response.status_code == 200 and "lunch" in response.json()["text"], response.text
+    else:
+        monkeypatch.setattr(inbox.provider, "create", then_remove(inbox.provider.create))
+        response = inbox.client.post(
+            f"/api/inbox/messages/{lunch['id']}/{job}", json={}, headers=alice
+        )
+        assert response.status_code == 200, response.text
+    assert inbox.client.get("/api/inbox/accounts", headers=alice).json()["accounts"] == []
+    assert inbox.client.get("/api/inbox/messages", headers=alice).json()["messages"] == []
+    assert inbox.client.get("/api/inbox/drafts", headers=alice).json()["drafts"] == []
+    assert kept_rows(inbox.alice) == dict.fromkeys(TABLES, 0)
+    stored = sqlite_bytes(inbox, inbox.alice)
+    for trace in (b"Lunch on Thursday", b"Arrived while removing", b"Thursday works"):
+        assert trace not in stored, (job, trace)
+
+
 # ── nothing from mail in logs, training or memory ─────────────────────────
 
 

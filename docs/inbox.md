@@ -50,6 +50,13 @@ reminder, and the Muraqabah watchers of its reminders. The file is written with
 SQLite's `secure_delete` and vacuumed, so the removed rows do not stay in free
 pages. The mail on the person's server is not touched.
 
+A refresh, summary, draft, open or send still running when its account is removed
+keeps nothing. Every write for an account first holds the account's row in its own
+SQLite transaction (`accounts._claim`): the removal either came first, and the write
+is refused (`AccountGone`), or waits for that transaction and then removes what it
+wrote. The job ends quietly, logged with no error shown: a refresh reports no new
+mail, a summary or an opened text is shown once and not kept, no draft is made.
+
 ## Reading mail
 
 `POST /api/inbox/accounts/{id}/refresh` reads now; `PUT /api/inbox/settings`
