@@ -190,6 +190,39 @@ async def test_a_due_watcher_fires_and_waits_out_the_salah_window(store):
     assert sent == ["**Witr**\n\npray witr"]
 
 
+async def test_a_one_time_reminder_fires_once_and_waits_out_salah(store):
+    # A to-do's reminder (docs/calendar.md): one moment, then never again.
+    store.set_place("amina", KARACHI)
+    day = datetime.now(KARACHI.zone).date() + timedelta(days=3)  # store.add reads the clock
+    isha = muraqabah.prayer_times(KARACHI, day)["isha"]
+    trigger = {"kind": "once", "at": (isha + timedelta(minutes=5)).isoformat()}
+    assert muraqabah.validate_trigger(trigger)["at"].endswith("+00:00")
+    with pytest.raises(ValueError, match="time zone"):
+        muraqabah.validate_trigger({"kind": "once", "at": "2026-10-30T20:00:00"})
+    with pytest.raises(ValueError):
+        muraqabah.validate_trigger({"kind": "once", "at": "soon"})
+    before = isha - timedelta(hours=3)
+    assert muraqabah.next_due(trigger, KARACHI, before) == isha + timedelta(minutes=5)
+    assert muraqabah.next_due(trigger, KARACHI, isha + timedelta(minutes=5)) is None
+    assert muraqabah.describe(muraqabah.validate_trigger(trigger)).startswith("once on ")
+    watcher = store.add("amina", "To-do due", trigger, "remind:Return the library book", "always")
+    sent = []
+
+    async def deliver(owner, text, meta):
+        sent.append(text)
+
+    async def never(*args):
+        raise AssertionError("a reminder needs no model and no page")
+
+    now = isha + timedelta(minutes=6)  # inside Isha's quiet window
+    counts = await muraqabah.tick(store, now, run_task=never, deliver=deliver, read_page=never)
+    assert counts["fired"] == 1 and counts["hold"] == 1 and sent == []
+    assert store.watcher("amina", watcher["id"])["next_due"] is None  # never fires again
+    later = isha + timedelta(minutes=30)
+    counts = await muraqabah.tick(store, later, run_task=never, deliver=deliver, read_page=never)
+    assert counts["fired"] == 0 and sent == ["**To-do due**\n\nReturn the library book"]
+
+
 async def test_a_watched_page_reports_only_a_change(store):
     watcher = store.add(
         "amina", "Masjid page", {"kind": "page", "url": "https://masjid.example/times"}, ""

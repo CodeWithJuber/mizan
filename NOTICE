@@ -134,6 +134,17 @@ ruh_model/benchmarks/data/morph_gold_qac_test.tsv
   (https://corpus.quran.com).
 
 
+Libraries under the LGPL
+------------------------
+
+recurring-ical-events and x-wr-timezone (Nicco Kunzmann and contributors,
+LGPL-3.0-or-later; https://github.com/niccokunzmann/python-recurring-ical-events,
+https://github.com/niccokunzmann/x-wr-timezone) expand a calendar's repeating
+events (backend/taqwim/ics.py). They are not part of this repository: pip
+installs them from PyPI (pyproject.toml), MIZAN imports them unmodified, and
+anyone may replace them with another version.
+
+
 Downloaded when MIZAN runs
 --------------------------
 

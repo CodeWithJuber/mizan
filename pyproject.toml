@@ -54,6 +54,11 @@ dependencies = [
     "mcp>=2.3.0,<3",
     "hijridate>=2.6.0,<3",
     "adhanpy>=1.0.5,<2",
+    # Calendars (taqwim/, docs/calendar.md): icalendar BSD-2-Clause; the other two
+    # LGPL-3.0-or-later, imported unmodified (NOTICE)
+    "icalendar>=7.3.2,<8",
+    "recurring-ical-events>=3.8.2,<4",
+    "x-wr-timezone>=2.0.1,<3",
     "tzdata>=2026.5",
     "jsonschema>=4.26.0,<5",
     "pywebpush>=2.5.0,<3",

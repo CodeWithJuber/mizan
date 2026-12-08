@@ -412,6 +412,8 @@ _UNTRUSTED = frozenset(
     {"web_search", "web_browse", "web_read", "http_get", "fetch_url", "recall_memory",
      "read_skill_file", "read_file", "browse", "search_web", "hf_preview", "hf_files",
      "hf_repos", "shahid_read", "shahid_submit",
+     # A calendar's events are written by whoever sends the person an invitation.
+     "calendar_read",
      # A sub-agent's or a delegated agent's report relays what it read (pages, files):
      # data to its parent.
      "subtask", "delegate_task"}

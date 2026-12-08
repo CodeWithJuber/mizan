@@ -4,9 +4,9 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-398 routes in 72 areas.
+408 routes in 74 areas.
 
-Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [yaqin](#yaqin)
+Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [calendar](#calendar) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [todos](#todos) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [yaqin](#yaqin)
 
 ## admin
 
@@ -127,6 +127,17 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | GET | `/api/bab/whatsapp` | user | Whether MIZAN is on WhatsApp, your linked number, and what Meta's terms allow for it: assistant (compelled markets) or ancillary (notices only). |
 | DELETE | `/api/bab/whatsapp/link` | user | Whatsapp unlink |
 | POST | `/api/bab/whatsapp/link` | user | A one-time code (10 minutes): send "link <code>" to MIZAN's WhatsApp number. |
+
+## calendar
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/calendar/events` | user | Your events of [from, to) (at most 90 days; a date alone is its midnight in ``tz``, else your place's zone), merged from every calendar, with each day's Hijri date and, where you set a place, its prayer times as quiet blocks. |
+| DELETE | `/api/calendar/events/{event_id}` | user | Remove an event from MIZAN's own calendar (a feed's events change at their source). |
+| GET | `/api/calendar/sources` | user | Your calendars (at most 5): name, host, kind and last read; never the address. |
+| POST | `/api/calendar/sources` | user | Add an ICS feed (read-only) or a CalDAV calendar: read once now, kept only if it can be read. The address and the CalDAV password are sealed. |
+| DELETE | `/api/calendar/sources/{source_id}` | user | Remove one of your calendars and erase the events read from it. |
+| POST | `/api/calendar/sources/{source_id}/refresh` | user | Read one of your calendars again now. |
 
 ## channels
 
@@ -656,6 +667,15 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 |---|---|---|---|
 | POST | `/api/tasks` | admin | Execute a task - single or parallel |
 | GET | `/api/tasks/history` | admin | Get task history |
+
+## todos
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/todos` | user | Your to-dos: open ones first, then by due date (none last). |
+| POST | `/api/todos` | user | Add a to-do. ``due`` is a date or a time with its offset; ``remind`` makes a Muraqabah reminder holding only the title (09:00 your time for a date). |
+| DELETE | `/api/todos/{todo_id}` | user | Delete a to-do of yours and its reminder. |
+| PATCH | `/api/todos/{todo_id}` | user | Change a to-do of yours; send ``due: null`` to clear its due date. |
 
 ## training
 
