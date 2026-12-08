@@ -295,6 +295,38 @@ _EXECUTION_REQUEST = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _RETRACT_MARKER = "\n[Retract]\n"
+
+
+class _TurnText:
+    """What one request's model loop has shown so far, kept piece by piece, so the draft
+    of its last model call can be withdrawn without the steps written before it."""
+
+    def __init__(self) -> None:
+        self.text = ""
+        self._pieces: list[tuple[int, int]] = []  # (characters the loop yielded, characters shown)
+
+    def add(self, yielded: str, shown: str) -> None:
+        self.text += shown
+        self._pieces.append((len(yielded), len(shown)))
+
+    def withdraw(self, yielded_chars: int | None) -> str:
+        """Take back the last ``yielded_chars`` the loop yielded (None: everything);
+        returns what was shown of them, which is what a transport drops."""
+        left = len(self.text) if yielded_chars is None else yielded_chars
+        shown = 0
+        while left > 0 and self._pieces:
+            yielded, seen = self._pieces.pop()
+            left -= yielded
+            shown += seen
+        if left or yielded_chars is None:
+            # Not at a piece boundary: all of it goes, never half of a withdrawn draft.
+            shown = len(self.text)
+            self._pieces.clear()
+        cut = len(self.text) - shown
+        taken, self.text = self.text[cut:], self.text[:cut]
+        return taken
+
+
 # A progress note is a sentence or two; anything longer is cut, never the answer.
 _NOTE_CHARS = 600
 
@@ -2504,7 +2536,8 @@ class BaseAgent:
                 messages.append(
                     {"role": "user", "content": _CAPABILITY_NUDGE if denial else _EXECUTION_NUDGE}
                 )
-                accumulated_text = ""
+                accumulated_text = text_before_call
+                self._withdrawn_chars = len(new_text)
                 yield _RETRACT_MARKER
                 continue
 
@@ -2523,7 +2556,10 @@ class BaseAgent:
                 logger.info("[FIKR] Final answer after a change; one checklist turn first")
                 messages.append({"role": "assistant", "content": assistant_turn_content(response)})
                 messages.append({"role": "user", "content": harness.PRECOMPLETION_PROMPT})
-                accumulated_text = ""
+                # Only this call's draft is withdrawn: what the run wrote before its
+                # tools stays in the reply, as the person already read it.
+                accumulated_text = text_before_call
+                self._withdrawn_chars = len(new_text)
                 raise_next = self._sandwich_effort("verify")  # the verification call
                 yield _RETRACT_MARKER
                 continue
@@ -5145,6 +5181,7 @@ Match the requested depth and self-correct errors."""
     ) -> str:
         """The model's ReAct loop for one request; returns the text it answered with.
         ``self._turn_text`` holds what streamed so far, for a failure partway."""
+        turn = _TurnText()
         full_response = self._turn_text = ""
         after_tool = False
         async for chunk in self.think(
@@ -5152,12 +5189,16 @@ Match the requested depth and self-correct errors."""
         ):
             if chunk == _RETRACT_MARKER:
                 # The loop withdrew a draft (a false capability denial, or a final answer
-                # held for the PreCompletion checklist). What of it already streamed is
-                # withdrawn from the live reply too: the transport drops this text.
-                if stream_callback and full_response:
-                    await stream_callback("", chunk_type="retract", text=full_response)
-                full_response = self._turn_text = ""
+                # held for the PreCompletion checklist): the text of its last model call
+                # only. What of it already streamed is withdrawn from the live reply too:
+                # the transport drops this text, and the steps written before it stay.
+                taken = turn.withdraw(getattr(self, "_withdrawn_chars", None))
+                if stream_callback and taken:
+                    await stream_callback("", chunk_type="retract", text=taken)
+                full_response = self._turn_text = turn.text
+                after_tool = bool(full_response)  # what follows starts its own paragraph
                 continue
+            yielded = chunk
             if after_tool and chunk and not chunk.startswith("\n[Tool:"):
                 # Words written after a tool ran start a new paragraph, not the end
                 # of the sentence before the tool ("…in `App.jsx`.Progress is…").
@@ -5178,8 +5219,8 @@ Match the requested depth and self-correct errors."""
                 if stream_callback:
                     await stream_callback("", chunk_type="tool_use", tool_name=tool_name)
             else:
-                full_response += chunk
-                self._turn_text = full_response
+                turn.add(yielded, chunk)
+                full_response = self._turn_text = turn.text
                 if stream_callback:
                     await stream_callback(chunk)
 
@@ -5722,6 +5763,7 @@ Match the requested depth and self-correct errors."""
                         recovery, f"Retrying with correction: {correction_plan.get('fix', '')}"
                     )
                     # Attempt corrected execution
+                    corrected = _TurnText()
                     corrected_response = ""
                     async for chunk in self.think(
                         f"[RETRY] Previous attempt failed with: {error_str[:200]}\n"
@@ -5732,11 +5774,10 @@ Match the requested depth and self-correct errors."""
                         qalb_reading=qalb_reading,
                     ):
                         if chunk == _RETRACT_MARKER:
-                            if stream_callback and corrected_response:
-                                await stream_callback(
-                                    "", chunk_type="retract", text=corrected_response
-                                )
-                            corrected_response = ""
+                            taken = corrected.withdraw(getattr(self, "_withdrawn_chars", None))
+                            if stream_callback and taken:
+                                await stream_callback("", chunk_type="retract", text=taken)
+                            corrected_response = corrected.text
                             continue
                         # Tool markers are UI events, not user-facing text — filter
                         # them exactly like the main path does.
@@ -5751,7 +5792,8 @@ Match the requested depth and self-correct errors."""
                                     "", chunk_type="tool_use", tool_name=tool_name
                                 )
                         else:
-                            corrected_response += chunk
+                            corrected.add(chunk, chunk)
+                            corrected_response = corrected.text
                             if stream_callback:
                                 await stream_callback(chunk)
 
