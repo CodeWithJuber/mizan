@@ -28,7 +28,7 @@ A scheduled job (and a [queued task](task-queue.md#a-task-on-a-coding-project)) 
   - has no `.git` (as the project's files never include it); `.env` files inside the project are copied as files and stay protected, and nothing outside the project is ever copied;
   - keeps the source's protected paths, rules, goal, defaults and cap per run, but not its GitHub link;
   - reuses the source's stored objects (its first checkpoint, "Copied from <source>", links the same content-addressed blobs);
-  - counts against the owner's `MIZAN_WORKSPACE_MAX_PROJECTS`: a job asking for a copy is refused when saved (413) if the owner is at the limit, and a run fails if they reached it since. Copies are not removed by MIZAN: delete the ones you no longer need on the Code page.
+  - counts against the owner's `MIZAN_WORKSPACE_MAX_PROJECTS`: a job asking for a copy is refused when saved (413) if the owner is at the limit, and a run fails if they reached it since. A copy whose run never started (the project could not be bound) is removed at once; every copy a run worked on is kept for you to review: delete the ones you no longer need on the Code page.
 - **The result** of a run on a project carries `project`: `{id, name, fresh_copy}`, plus `copied_from` for a copy.
 
 ## Kept across restarts

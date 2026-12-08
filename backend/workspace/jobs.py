@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import ExitStack, asynccontextmanager
 from datetime import UTC, datetime
 
@@ -70,6 +70,15 @@ def _unavailable(exc: HTTPException, what: str) -> ProjectUnavailable:
     return ProjectUnavailable(f"{what}: {exc.detail}")
 
 
+def _drop_unstarted(store: WorkspaceStore, target: str, started: Callable[[], bool]) -> None:
+    if started():
+        return
+    try:
+        store.remove(target)
+    except Exception:  # noqa: BLE001 - the run's own error is what the caller sees
+        logger.warning("A fresh copy %s whose job never started was not removed", target)
+
+
 @asynccontextmanager
 async def bound(
     owner_id: str, workspace_id: str, fresh_copy: bool, origin: str
@@ -83,6 +92,7 @@ async def bound(
     except HTTPException as exc:
         raise _unavailable(exc, "The job's project cannot be used") from None
     store = WorkspaceStore(owner_id)
+    started = False
     with ExitStack() as stack:
         if fresh_copy:
             try:
@@ -98,6 +108,9 @@ async def bound(
                 "fresh_copy": True,
                 "copied_from": workspace_id,
             }
+            # A copy whose run never started holds nothing to review: removed, so it
+            # does not take a place in the owner's quota. Once the run starts it is kept.
+            stack.callback(_drop_unstarted, store, target, lambda: started)
             stack.enter_context(running_in(owner_id, target))
         else:
             try:
@@ -120,4 +133,5 @@ async def bound(
             )
         except Exception:  # noqa: BLE001 - as a chat turn: reported, and the run goes on
             logger.warning("Checkpoint before a %s job failed for %s", origin, target)
+        started = True
         yield project

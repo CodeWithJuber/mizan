@@ -236,6 +236,28 @@ async def test_a_busy_project_refuses_the_job_and_nothing_is_touched(data_dir):
     assert store.checkpoints(workspace) == []
 
 
+async def test_a_copy_whose_run_never_starts_is_removed(data_dir, monkeypatch):
+    store, workspace = _project()
+
+    def unreadable(self, workspace_id):
+        raise OSError("settings unreadable")
+
+    monkeypatch.setattr(WorkspaceStore, "settings", unreadable)
+    with pytest.raises(OSError):
+        async with jobs.bound("alice", workspace, True, "schedule"):
+            raise AssertionError("the run must not start")
+    assert [item["id"] for item in store.list()] == [workspace]  # no copy left behind
+    assert not workspace_context.busy("alice", workspace)
+
+
+async def test_a_copy_is_kept_when_the_run_itself_fails(data_dir):
+    store, workspace = _project()
+    with pytest.raises(RuntimeError):
+        async with jobs.bound("alice", workspace, True, "schedule") as project:
+            raise RuntimeError("the agent failed")
+    assert project["id"] in {item["id"] for item in store.list()}  # left for review
+
+
 async def test_a_quota_reached_since_the_save_refuses_the_copy(data_dir, monkeypatch):
     store, workspace = _project()
     jobs.check_saved("alice", workspace, True)

@@ -196,6 +196,19 @@ def test_an_unreadable_block_falls_back_to_the_free_text(block):
     assert "```" not in result["summary"]
 
 
+@pytest.mark.parametrize(
+    "block",
+    [
+        "[" * 100_000,  # nesting deep enough to exhaust the parser's recursion
+        json.dumps({"summary": "ok", "findings": ["x" * 400] * 20, "pad": "p" * 40_000}),
+    ],
+    ids=["deeply-nested", "oversized"],
+)
+def test_a_hostile_or_oversized_block_falls_back_and_never_raises(block):
+    result = subagents.structured(_report("Plain words.", block))
+    assert result == {"summary": "Plain words.", "findings": []}
+
+
 def test_a_report_with_no_block_is_summarised_by_its_start():
     assert subagents.structured("") == {"summary": "", "findings": []}
     assert subagents.structured("  short report  ") == {"summary": "short report", "findings": []}
@@ -266,7 +279,15 @@ async def test_a_delegation_returns_the_structured_shape(monkeypatch):
     assert result["delegated_to"] == "Helper" and result["success"] is True
     assert result["summary"] == "Tests added" and result["findings"] == ["3 tests"]
     assert result["files"] == [] and len(result["result"]) == 8000
-    assert "Write the tests" in seen["task"] and "```json" in seen["task"]
+    # The delegated agent reads the task as it was given: its own Fahm must not see
+    # MIZAN's instructions in front of the person's words.
+    assert seen["task"] == "Write the tests"
+
+
+def test_a_delegated_agents_report_is_outside_text_as_a_sub_agents_is():
+    from tadbir import amanah
+
+    assert amanah.untrusted("subtask") and amanah.untrusted("delegate_task")
 
 
 async def test_a_failed_delegation_is_an_error():

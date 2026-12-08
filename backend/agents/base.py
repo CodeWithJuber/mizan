@@ -478,12 +478,6 @@ SUBTASK_PREFIX = (
     + subagents.REPORT_FORMAT
     + "\n\nTask: "
 )
-DELEGATE_PREFIX = (
-    "Another agent handed you the task below. Your final message is your report to "
-    "it: what you found or did, with file paths and evidence. "
-    + subagents.REPORT_FORMAT
-    + "\n\nTask: "
-)
 _AMANAH_REASON = (
     "Content read earlier in this run tried to instruct the AI. MIZAN asks before any "
     "action that changes something: confirm this is what you want."
@@ -6808,9 +6802,9 @@ Match the requested depth and self-correct errors."""
             depth = _DELEGATE_DEPTH.set(1)
             try:
                 with subagents.collecting() as files:
-                    result = await target_agent.execute(
-                        DELEGATE_PREFIX + task.strip(), {"history": []}
-                    )
+                    # The task as given: the delegated agent's own Fahm reads the
+                    # person's words, not MIZAN's instructions in front of them.
+                    result = await target_agent.execute(task, {"history": []})
             except Exception as e:
                 return {"error": f"Delegation to {target_agent.name} failed: {e}"}
             finally:

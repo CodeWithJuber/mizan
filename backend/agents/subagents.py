@@ -35,6 +35,9 @@ FINDING_CAP = 500
 FALLBACK_SUMMARY = 600
 FILES_MAX = 50
 PATH_CAP = 500
+# The largest block worth parsing: a full summary and 20 full findings fit with room to
+# spare, so a larger one is not the format asked for and is never handed to the parser.
+BLOCK_CAP = 16_000
 
 # What the child is asked for, in the words SCHEMA then checks.
 REPORT_FORMAT = (
@@ -97,10 +100,10 @@ def structured(text: str) -> dict:
     report's own words (without any JSON block) cut to 600 characters."""
     text = str(text or "")
     blocks = _BLOCK.findall(text)
-    if blocks:
+    if blocks and len(blocks[-1]) <= BLOCK_CAP:
         try:
             value = json.loads(blocks[-1])
-        except ValueError:
+        except (ValueError, RecursionError):  # a child's words are never trusted raw
             value = None
         if value is not None and not any(True for _ in _VALIDATOR.iter_errors(value)):
             return {"summary": value["summary"], "findings": list(value.get("findings") or [])}

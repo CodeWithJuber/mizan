@@ -390,11 +390,16 @@ What both share:
   delegate, and a delegated agent cannot delegate again or start sub-agents ("A
   delegated agent cannot delegate again; do this part yourself"). Its own run would
   otherwise take slots from a fresh pool of its own.
-- **A structured return.** The child is asked to end its report with a fenced JSON block
-  `{"summary": "…", "findings": ["…"]}`. MIZAN reads the last such block against a
-  schema: a summary of at most 1,000 characters, at most 20 findings of at most 500
-  characters each. A block that is missing or does not meet it gives the first 600
-  characters of the report as the summary and no findings.
+- **A structured return.** A `subtask` child is asked to end its report with a fenced JSON
+  block `{"summary": "…", "findings": ["…"]}`. A delegated agent gets the task exactly as
+  given, so its own Fahm reads those words and nothing of MIZAN's in front of them; its
+  reply is read the same way when it ends with such a block. MIZAN reads the last block
+  (at most 16,000 characters, never parsed raw beyond that) against a schema: a summary
+  of at most 1,000 characters, at most 20 findings of at most 500 characters each. A
+  block that is missing, too large, too deeply nested or does not meet it gives the first
+  600 characters of the report as the summary and no findings.
+- **Outside text.** Both reports relay what the child read, so Amanah scans and fences
+  them as data before the parent sees them, as it does a web page.
 - **`files` from what it did.** The paths the child run's own tool calls read or changed
   (`workspace_read/edit/write`, the paths `workspace_glob`/`workspace_grep` returned,
   `read_file`/`write_file`), noted as each call finishes in `_execute_tool_safe`. A
