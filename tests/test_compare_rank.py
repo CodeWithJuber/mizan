@@ -1,9 +1,11 @@
 """The Compare leaderboard's model (backend/compare/rank.py, docs/compare.md): Bradley–Terry
-with ties (Davidson 1970) fitted by minorisation–maximisation (Hunter 2004), with
-bootstrap percentile intervals over rounds."""
+with ties (Davidson 1970) fitted by Newton's method in (log π, log ν), with bootstrap
+percentile intervals over rounds."""
 
 import math
+import time
 
+import numpy as np
 import pytest
 
 from compare import rank
@@ -157,3 +159,60 @@ def test_only_ties_keep_the_tie_parameter_finite():
     assert board["pseudo_count"] is True
     rows = by_model(board)
     assert rows["model-a"]["score"] == pytest.approx(0, abs=1e-9)
+
+
+def test_only_ties_reach_the_fitted_tie_parameter_within_fifty_steps(monkeypatch):
+    """T ties between two models, with the pseudo-count's half win and half loss of each
+    against the virtual model: log L(nu) = T log nu - (T + 2) log(2 + nu), so nu = T.
+    A minorisation step closes only 2/(T + 2) of the gap to it; the fit must not crawl."""
+    monkeypatch.setattr(rank, "MAX_ITERATIONS", 50)
+    for count in (4, 50, 3000):
+        board = rank.leaderboard([tied("model-a", "model-b")] * count, resamples=0)
+        assert board["tie_param"] == pytest.approx(count, rel=1e-6)
+        assert [row["score"] for row in board["models"]] == [0, 0]
+
+
+def test_the_fit_is_the_same_from_any_start():
+    connected = (
+        np.array([[0.0, 6, 1], [2, 0, 3], [1, 1, 0]]),
+        np.array([[0.0, 4, 0], [4, 0, 1], [0, 1, 0]]),
+    )
+    only_wins = (  # model 0 never loses: the pseudo-count applies
+        np.array([[0.0, 30, 2], [0, 0, 1], [0, 1, 0]]),
+        np.array([[0.0, 30, 0], [30, 0, 0], [0, 0, 0]]),
+    )
+    one_sided = (  # found by fuzzing: a full Newton step from the wrong side leapt to
+        # where the likelihood is flat and stopped there (θ ±45.8 against ±2.37)
+        np.array([[0.0, 54], [0, 0]]),
+        np.array([[0.0, 2], [2, 0]]),
+    )
+    for wins, ties in (connected, only_wins, one_sided):
+        cold = rank._fit(wins, ties)
+        size = len(wins)
+        for start in (
+            np.array([1e3, 1e-3, 1.0])[:size],
+            np.array([1e-4, 1.0, 1e4])[:size],
+            np.exp(np.array([-5.316, 1.055, 0.0]))[:size],
+        ):
+            warm = rank._fit(wins, ties, start)
+            np.testing.assert_allclose(warm[0], cold[0], atol=1e-8)
+            assert warm[1] == pytest.approx(cold[1], rel=1e-8)
+            assert warm[2] == cold[2]
+
+
+def test_boards_where_the_likelihood_is_flat_still_rank_quickly():
+    """The independent review's slow inputs (24 s and 66 s with minorisation updates)."""
+    wins_and_ties = [won("model-a", "model-b")] * 30 + [tied("model-a", "model-b")] * 30
+    names = [f"model-{n:02d}" for n in range(60)]
+    many_ties = [tied(names[k % 60], names[(7 * k + 1) % 60]) for k in range(3000)]
+    many_ties = [r for r in many_ties if r["models"][0] != r["models"][1]]
+    started = time.perf_counter()
+    first, second = rank.leaderboard(wins_and_ties), rank.leaderboard(many_ties)
+    assert time.perf_counter() - started < 10
+    rows = by_model(first)
+    assert rows["model-a"]["score"] > rows["model-b"]["score"]
+    for board in (first, second):
+        assert math.isfinite(board["tie_param"])
+        for row in board["models"]:
+            assert all(math.isfinite(row[key]) for key in ("score", "low", "high"))
+            assert row["low"] <= row["high"]

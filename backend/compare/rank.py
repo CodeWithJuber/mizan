@@ -10,17 +10,23 @@ models i and j with strengths π_i, π_j and a tie parameter ν ≥ 0,
 
     P(i beats j) = π_i / D,   P(tie) = ν √(π_i π_j) / D,   D = π_i + π_j + ν √(π_i π_j).
 
-It is fitted by maximum likelihood with minorisation–maximisation updates in the manner
-of Hunter (2004, Ann. Stat. 32:384): −log D is minorised by its tangent and √(π_i π_j)
-bounded by the arithmetic mean, which separates the strengths:
+It is fitted by maximum likelihood with Newton's method in θ = log π and λ = log ν. In
+those coordinates the log-likelihood is concave: each log D is a log-sum-exp of three
+affine terms (θ_i, θ_j, λ + (θ_i + θ_j)/2), so its Hessian is minus the sum over pairs of
+n_ij times the covariance of those terms' gradients under (P(i wins), P(j wins), P(tie)).
+One strength is held at its place (the virtual model's, or the first model's), so the
+maximum is unique wherever it is finite. Far from the maximum log D is nearly linear and
+its curvature says little, so no step moves any value by more than 2 (a factor e² in π
+or ν; a simple trust region), the gradient's direction stands in where Newton's does not
+rise (a numerically singular Hessian), and each step is halved until it raises the
+likelihood enough (Armijo): the fit converges from any start. It stops when no value
+moves by more than 1e-10 (in log, so of itself), or after 100 steps.
 
-    π_i ← W_i / Σ_j n_ij (1 + ν/2 · √(π_j / π_i)) / D_ij
-    ν   ← T / Σ_{i<j} n_ij √(π_i π_j) / D_ij
-
-where W_i is i's wins plus half its ties, n_ij the comparisons of i and j, and T all
-ties. No step lowers the likelihood. It stops when no value moves by more than 1e-9 of
-itself, or after 10,000 iterations. Strengths are reported as log π, with the geometric
-mean of π at 1 (the log scores sum to zero).
+Minorisation–maximisation updates (Hunter 2004, Ann. Stat. 32:384) were used first and
+were replaced: their step for ν closes only about 2/(T + 2) of the gap when most of the
+T + 2 comparisons are ties, so a board of ties took thousands of steps per fit and
+stopped short of the maximum. Strengths are reported as log π, with the geometric mean
+of π at 1 (the log scores sum to zero).
 
 A model with no win and no tie has no finite strength; it is left out and listed as
 unrated with its counts. When the rest still has no finite fit (some model never beat,
@@ -42,8 +48,13 @@ import numpy as np
 
 SEED = 1952
 RESAMPLES = 200
-MAX_ITERATIONS = 10_000
-TOLERANCE = 1e-9
+MAX_ITERATIONS = 100
+TOLERANCE = 1e-10
+# Armijo's sufficient-increase fraction and the most halvings of one step.
+ARMIJO = 1e-4
+HALVINGS = 60
+# The longest step in any of log π or log ν.
+STEP_CAP = 2.0
 # Wins and losses each model is given against the virtual average model when needed.
 PSEUDO = 0.5
 
@@ -123,6 +134,79 @@ def _needs_pseudo_count(wins: np.ndarray) -> bool:
     return not (_reaches_all(edges) and _reaches_all(edges.T))
 
 
+class _Pairs:
+    """The pairs that met, with each one's wins both ways and ties, and the Davidson
+    log-likelihood with its gradient and Hessian in (θ, λ)."""
+
+    def __init__(self, wins: np.ndarray, ties: np.ndarray) -> None:
+        first, second = np.triu_indices(len(wins), 1)
+        games = wins[first, second] + wins[second, first] + ties[first, second]
+        met = games > 0
+        self.size = len(wins)
+        self.first, self.second, self.games = first[met], second[met], games[met]
+        self.won = wins[first, second][met]
+        self.lost = wins[second, first][met]
+        self.tied = ties[first, second][met]
+        self.free_tie = bool(self.tied.sum() > 0)
+
+    def _terms(self, theta: np.ndarray, lam: float):
+        a, b = theta[self.first], theta[self.second]
+        if not self.free_tie:
+            log_d = np.logaddexp(a, b)
+            return a, b, None, log_d
+        c = lam + (a + b) / 2
+        return a, b, c, np.logaddexp(np.logaddexp(a, b), c)
+
+    def loglik(self, theta: np.ndarray, lam: float) -> float:
+        a, b, c, log_d = self._terms(theta, lam)
+        value = self.won * a + self.lost * b - self.games * log_d
+        if c is not None:
+            value = value + self.tied * c
+        return float(value.sum())
+
+    def gradient_hessian(self, theta: np.ndarray, lam: float) -> tuple[np.ndarray, np.ndarray]:
+        """Over θ_0…θ_{m−1} and λ (last). −log D's Hessian is the covariance of the three
+        terms' gradients (e_i, e_j, (e_i + e_j)/2 + e_λ) under (p_i, p_j, q)."""
+        a, b, c, log_d = self._terms(theta, lam)
+        p_i, p_j = np.exp(a - log_d), np.exp(b - log_d)
+        q = np.exp(c - log_d) if c is not None else np.zeros_like(p_i)
+        mean_i, mean_j = p_i + q / 2, p_j + q / 2
+        n, last = self.games, self.size
+        first, second = self.first, self.second
+        gradient = np.zeros(last + 1)
+        np.add.at(gradient, first, self.won + self.tied / 2 - n * mean_i)
+        np.add.at(gradient, second, self.lost + self.tied / 2 - n * mean_j)
+        gradient[last] = float((self.tied - n * q).sum())
+        hessian = np.zeros((last + 1, last + 1))
+        tie_col = np.full_like(first, last)
+        for rows, cols, cov in (
+            (first, first, p_i + q / 4 - mean_i**2),
+            (second, second, p_j + q / 4 - mean_j**2),
+            (first, second, q / 4 - mean_i * mean_j),
+            (second, first, q / 4 - mean_i * mean_j),
+            (first, tie_col, q / 2 - mean_i * q),
+            (tie_col, first, q / 2 - mean_i * q),
+            (second, tie_col, q / 2 - mean_j * q),
+            (tie_col, second, q / 2 - mean_j * q),
+        ):
+            np.add.at(hessian, (rows, cols), -n * cov)
+        hessian[last, last] = -float((n * (q - q * q)).sum())
+        return gradient, hessian
+
+
+def _ascent_step(hessian: np.ndarray, gradient: np.ndarray) -> np.ndarray:
+    """Newton's step −H⁻¹g, or the gradient where that does not rise (H numerically
+    singular), shortened to STEP_CAP in its longest coordinate."""
+    try:
+        step = np.linalg.solve(-hessian, gradient)
+    except np.linalg.LinAlgError:
+        step = np.linalg.lstsq(-hessian, gradient, rcond=None)[0]
+    if not (np.all(np.isfinite(step)) and float(gradient @ step) > 0):
+        step = gradient
+    longest = float(np.max(np.abs(step)))
+    return step * (STEP_CAP / longest) if longest > STEP_CAP else step
+
+
 def _fit(
     wins: np.ndarray, ties: np.ndarray, start: np.ndarray | None = None
 ) -> tuple[np.ndarray, float, bool]:
@@ -134,34 +218,39 @@ def _fit(
         ties = np.pad(ties, ((0, 1), (0, 1)))
         wins[:size, size] = PSEUDO
         wins[size, :size] = PSEUDO
-    games = wins + wins.T + ties
-    scores = wins.sum(axis=1) + ties.sum(axis=1) / 2
-    all_ties = float(np.triu(ties, 1).sum())
-    strengths = np.ones(len(wins))
+    pairs = _Pairs(wins, ties)
+    # The held strength: the virtual average model at 1, or else the first model.
+    held = size if pseudo else 0
+    theta = np.zeros(len(wins))
     if start is not None:
-        strengths[:size] = start
-    tie_param = 1.0 if all_ties > 0 else 0.0
+        theta[:size] = np.log(start)
+    theta -= theta[held]
+    lam = 0.0
+    free = [k for k in range(len(wins)) if k != held]
+    if pairs.free_tie:
+        free.append(len(wins))  # λ
+    current = pairs.loglik(theta, lam)
     for _ in range(MAX_ITERATIONS):
-        spread = np.sqrt(np.outer(strengths, strengths))
-        joint = strengths[:, None] + strengths[None, :] + tie_param * spread
-        lean = np.sqrt(strengths[None, :] / strengths[:, None])
-        updated = scores / (games * (1 + tie_param / 2 * lean) / joint).sum(axis=1)
-        if pseudo:
-            updated[size] = 1.0  # the virtual average model keeps its strength
+        gradient, hessian = pairs.gradient_hessian(theta, lam)
+        step = np.zeros(len(wins) + 1)
+        step[free] = _ascent_step(hessian[np.ix_(free, free)], gradient[free])
+        rise = float(gradient @ step)
+        if not (np.all(np.isfinite(step)) and rise > 0):
+            break  # the gradient is zero: at the maximum
+        scale = 1.0
+        for _ in range(HALVINGS):
+            trial_theta, trial_lam = theta + scale * step[:-1], lam + scale * step[-1]
+            trial = pairs.loglik(trial_theta, trial_lam)
+            if np.isfinite(trial) and trial >= current + ARMIJO * scale * rise:
+                break
+            scale /= 2
         else:
-            updated /= np.exp(np.log(updated).mean())
-        next_tie = 0.0
-        if all_ties > 0:
-            spread = np.sqrt(np.outer(updated, updated))
-            joint = updated[:, None] + updated[None, :] + tie_param * spread
-            next_tie = all_ties / float(np.triu(games * spread / joint, 1).sum())
-        change = float(np.max(np.abs(updated - strengths) / strengths))
-        if tie_param > 0:
-            change = max(change, abs(next_tie - tie_param) / tie_param)
-        strengths, tie_param = updated, next_tie
-        if change < TOLERANCE:
+            break  # no step raises the likelihood: at the maximum
+        theta, lam, current = trial_theta, trial_lam, trial
+        if scale * float(np.max(np.abs(step))) < TOLERANCE:
             break
-    logs = np.log(strengths[:size])
+    logs = theta[:size]
+    tie_param = float(np.exp(lam)) if pairs.free_tie else 0.0
     return logs - logs.mean(), tie_param, pseudo
 
 
