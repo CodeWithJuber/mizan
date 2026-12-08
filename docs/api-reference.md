@@ -4,7 +4,7 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-439 routes in 76 areas.
+449 routes in 76 areas.
 
 Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [calendar](#calendar) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [inbox](#inbox) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [todos](#todos) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [writing](#writing) · [yaqin](#yaqin)
 
@@ -17,6 +17,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | POST | `/api/admin/escalations/{case_id}/answer` | admin | Answer a case once, with advice; for a held action, also deny it (never allow). |
 | GET | `/api/admin/held/checks` | admin | Dual control: other people's held actions that need an administrator's decision (``MIZAN_DUAL_CONTROL_TOOLS``), with their exact parameters. |
 | POST | `/api/admin/held/{held_id}` | admin | Dual control: an administrator's decision on someone else's held action. It runs once, as its owner, only when the owner has allowed it too. |
+| POST | `/api/admin/invites` | admin | One invite code for invite-only sign-up: shown once, kept as a SHA-256, single use, valid for seven days (administrators). |
 | GET | `/api/admin/pause` | admin | Waqf: every pause in force (administrators). |
 | POST | `/api/admin/pause` | admin | Waqf: pause everything, one person's runs, one agent or every unattended run. Runs stop before their next step; only a person resumes them. |
 | POST | `/api/admin/pause/repair` | admin | Replace an unreadable pause list with one pause of everything (audited); resume it once checked. Refused while the list reads fine. |
@@ -79,10 +80,19 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | Method | Path | Who | What it does |
 |---|---|---|---|
 | POST | `/api/auth/api-key` | user | Create an API key for the authenticated user |
+| DELETE | `/api/auth/email` | user | Remove email |
+| POST | `/api/auth/email` | user | Add an address for password reset; it counts once the person opens the link. |
+| POST | `/api/auth/email/confirm` | public | Confirm email |
+| POST | `/api/auth/forgot` | public | Send a reset link to a confirmed address. The answer is the same for every address. |
 | POST | `/api/auth/login` | public | Authenticate and get JWT token |
 | POST | `/api/auth/logout` | user | End this token now (it stays revoked across restarts); with ``everywhere``, every token the account was given before now. |
 | GET | `/api/auth/me` | user | Who this credential belongs to, its roles, when the token expires, and the server's default permission mode for chats. |
-| POST | `/api/auth/register` | public | Register a new user aged 16 or older (docs/consent.md): chats with an Islamic assistant reveal religious belief, a special category of personal data, and a younger child needs a parent's consent. |
+| POST | `/api/auth/password` | user | Change your password; every other session of yours ends, this one continues. |
+| POST | `/api/auth/recover` | public | Choose a new password with one of the eight recovery codes; each works once. The answer is the same whether the name exists or not. |
+| POST | `/api/auth/recovery-codes` | user | Make a new set of eight codes; the old set stops working. Shown once. |
+| POST | `/api/auth/register` | public | Register a new user aged 16 or older (docs/consent.md): chats with an Islamic assistant reveal religious belief, a special category of personal data, and a younger child needs a parent's consent. Eight one-time recovery codes come back once (docs/accounts.md). |
+| POST | `/api/auth/reset` | public | Reset password |
+| GET | `/api/auth/signup` | public | What the sign-in page needs to draw the right form (public, reads settings only). |
 
 ## automation
 

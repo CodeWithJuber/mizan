@@ -96,3 +96,8 @@ Infrastructure secrets and paths are deliberately not editable here:
 - the runner URL and token
 
 They stay in the server's `.env`.
+
+
+## Who may sign up and the built-in limit
+
+`MIZAN_SIGNUP` (open | invite | closed, Security) sets who may create an account (`docs/accounts.md`). `MIZAN_BUDGET_BUILTIN` (on | off, Model) controls the $1 a day limit that applies to people who are not administrators while no daily limit is set (`docs/iqtisad.md`).

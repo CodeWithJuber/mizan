@@ -302,6 +302,22 @@ class MizanAuth:
             self._save_users()
         return user
 
+    def set_password(self, user_id: str, new_password: str) -> bool:
+        """Replace a person's password (the caller checked the rule and who asked)."""
+        with self._lock:
+            user = self._users.get(user_id)
+            if user is None:
+                return False
+            user.password_hash = hash_password(new_password)
+            self._save_users()
+        return True
+
+    def find_by_username(self, username: str) -> UserRecord | None:
+        for user in self._users.values():
+            if user.username == username and user.enabled:
+                return user
+        return None
+
     def authenticate(self, username: str, password: str) -> UserRecord | None:
         """Authenticate user with username and password"""
         for user in self._users.values():

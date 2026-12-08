@@ -113,10 +113,12 @@ from reasoning.planner import TafakkurPlanner
 from security.auth import (
     MizanAuth,
     TokenPayload,
+    UserRecord,
     bind_principal,
     current_user_id,
     reset_principal,
     set_request_roles,
+    verify_password,
 )
 from security.izn import IznPermission
 from security.validation import InputValidator
@@ -655,6 +657,11 @@ _PUBLIC_API = {
     "/api/health",
     "/api/auth/login",
     "/api/auth/register",
+    "/api/auth/signup",
+    "/api/auth/recover",
+    "/api/auth/forgot",
+    "/api/auth/reset",
+    "/api/auth/email/confirm",
     "/api/v1/root-analyze",
     "/api/v1/tokenize",
     "/api/v1/q28-features",
@@ -1142,6 +1149,10 @@ MINIMUM_AGE = 16  # the owner's decision of 30 Oct 2026 (docs/consent.md)
 
 
 class RegisterRequest(LoginRequest):
+    invite: str = Field("", max_length=100, description="One-time invite code (invite mode).")
+    email: str = Field(
+        "", max_length=254, description="Optional, only where the server can send mail."
+    )
     age_16_or_older: bool = Field(
         False, description=f"The person confirms they are {MINIMUM_AGE} or older."
     )
@@ -1350,15 +1361,100 @@ async def login(req: LoginRequest, request: Request):
     return {"token": token, "user_id": user.id, "username": user.username, "roles": user.roles}
 
 
+# Sign-ups per client address (a forged forwarded address cannot be spread across
+# names, but a person can make a few accounts, not thousands): 5 a minute by default.
+_signup_attempts = RateLimiter(per_minute=5, burst=5)
+# Recovery, reset and forgot-password answers: counted like failed sign-ins.
+_recovery_failures = RateLimiter(per_minute=5, burst=5)
+
+
+def _signup_mode() -> str:
+    mode = os.getenv("MIZAN_SIGNUP", "open").strip().lower()
+    return mode if mode in {"open", "invite", "closed"} else "open"
+
+
+def _client_key(request: Request, prefix: str) -> str:
+    return f"{prefix}:{request.client.host if request.client else 'unknown'}"
+
+
+def _limited(limiter: RateLimiter, key: str, message: str) -> None:
+    if not limiter.check(key):
+        raise HTTPException(429, message, headers=_rate_headers(limiter, key))
+
+
+def _plain_error(status: int, sentence: str) -> HTTPException:
+    return HTTPException(status, sentence)
+
+
+class SignupInfo(BaseModel):
+    mode: str
+    email: bool
+    min_length: int
+
+
+@app.get("/api/auth/signup", response_model=SignupInfo)
+async def signup_info():
+    """What the sign-in page needs to draw the right form (public, reads settings only)."""
+    from security import accounts
+
+    return SignupInfo(
+        mode=_signup_mode(),
+        email=accounts.mail_config() is not None,
+        min_length=accounts.MIN_PASSWORD_LENGTH,
+    )
+
+
+def _send_email_link(address: str, kind: str, token: str) -> bool:
+    from security import accounts
+
+    base = (accounts.mail_config().public_url if accounts.mail_config() else "") or ""
+    link = f"{base}/login?{kind}=1&k={token}"
+    if kind == "confirm":
+        subject, text = (
+            "Confirm your email for MIZAN",
+            (
+                "Open this link to confirm this address. If you did not ask for it, ignore this "
+                f"message.\n\n{link}\n"
+            ),
+        )
+    else:
+        subject, text = (
+            "Reset your MIZAN password",
+            (
+                "Open this link within 30 minutes to choose a new password. If you did not ask "
+                f"for it, ignore this message; your password is unchanged.\n\n{link}\n"
+            ),
+        )
+    return bool(accounts.send_mail(address, subject, text))
+
+
 @app.post("/api/auth/register")
-async def register(req: RegisterRequest):
+async def register(req: RegisterRequest, request: Request):
     """Register a new user aged 16 or older (docs/consent.md): chats with an
     Islamic assistant reveal religious belief, a special category of personal
-    data, and a younger child needs a parent's consent."""
+    data, and a younger child needs a parent's consent. Eight one-time recovery
+    codes come back once (docs/accounts.md)."""
+    from security import accounts
+
+    mode = _signup_mode()
+    if mode == "closed":
+        raise _plain_error(
+            403, "Sign-up is closed on this server. Ask an administrator for an account."
+        )
+    _limited(
+        _signup_attempts,
+        _client_key(request, "signup"),
+        "Too many sign-ups from here; try again later",
+    )
     if not req.age_16_or_older:
         raise HTTPException(
             422, f"MIZAN is for people aged {MINIMUM_AGE} or older; confirm your age to sign up"
         )
+    problem = accounts.check_password(req.password)
+    if problem:
+        raise HTTPException(422, problem)
+    if mode == "invite" and not accounts.store().use_invite(req.invite.strip()):
+        raise _plain_error(403, "Sign-up needs a valid invite code, and each code works once.")
     # Check if username already exists
     for u in auth._users.values():
         if u.username == req.username:
@@ -1366,11 +1462,218 @@ async def register(req: RegisterRequest):
 
     user = auth.create_user(req.username, req.password, roles=["user"])
     token = auth.create_token(user)
+    codes = accounts.store().new_recovery_codes(user.id)
+    email_pending = False
+    if req.email.strip() and accounts.mail_config() is not None:
+        link = accounts.store().set_email(user.id, req.email)
+        email_pending = await asyncio.to_thread(
+            _send_email_link, req.email.strip(), "confirm", link
+        )
     wali.audit.log(
         "user_registered",
         {"username": req.username, "user_id": user.id, "age_attested": MINIMUM_AGE},
     )
-    return {"token": token, "user_id": user.id, "username": user.username}
+    return {
+        "token": token,
+        "user_id": user.id,
+        "username": user.username,
+        "recovery_codes": codes,
+        "email_pending": email_pending,
+    }
+
+
+class RecoverRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=100)
+    code: str = Field(..., min_length=1, max_length=40)
+    new_password: str = Field(..., min_length=1, max_length=200)
+
+
+_RECOVERY_REFUSED = "That did not work. Check the name and the code, or ask for a new one."
+
+
+@app.post("/api/auth/recover")
+async def recover(req: RecoverRequest, request: Request):
+    """Choose a new password with one of the eight recovery codes; each works once.
+    The answer is the same whether the name exists or not."""
+    from security import accounts
+
+    keys = (_client_key(request, "recover"), f"recover-user:{req.username.casefold()}")
+    for key in keys:
+        if _recovery_failures.peek(key) < 1:
+            raise HTTPException(
+                429, "Too many tries; wait a while", headers=_rate_headers(_recovery_failures, key)
+            )
+    problem = accounts.check_password(req.new_password)
+    if problem:  # said before a code is spent, and says nothing about the name
+        raise HTTPException(422, problem)
+    user = auth.find_by_username(req.username)
+    valid = bool(user) and accounts.store().use_recovery_code(user.id, req.code)  # type: ignore[union-attr]
+    if not valid:
+        for key in keys:
+            _recovery_failures.check(key)
+        wali.audit.log("recovery_failed", {"username": req.username}, severity="warning")
+        raise HTTPException(400, _RECOVERY_REFUSED)
+    auth.set_password(user.id, req.new_password)  # type: ignore[union-attr]
+    auth.revoke_all(user.id)  # type: ignore[union-attr]
+    wali.audit.log("password_recovered", {"user_id": user.id})  # type: ignore[union-attr]
+    return {"recovered": True}
+
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=200)
+    new_password: str = Field(..., min_length=1, max_length=200)
+
+
+def _check_current(user: TokenPayload, password: str, request: Request) -> UserRecord:
+    record = auth.get_user(user.user_id)
+    key = f"pw:{user.user_id}"
+    if _login_failures.peek(key) < 1:
+        raise HTTPException(
+            429,
+            "Too many wrong passwords; wait a minute",
+            headers=_rate_headers(_login_failures, key),
+        )
+    if record is None or not verify_password(password, record.password_hash):
+        _login_failures.check(key)
+        wali.audit.log("password_check_failed", {"user_id": user.user_id}, severity="warning")
+        raise HTTPException(403, "That is not your current password.")
+    return record
+
+
+@app.post("/api/auth/password")
+async def change_password(
+    req: PasswordChange, request: Request, user: TokenPayload = Depends(require_auth)
+):
+    """Change your password; every other session of yours ends, this one continues."""
+    from security import accounts
+
+    if user.jti.startswith("apikey_"):
+        raise HTTPException(400, "Sign in with your password to change it")
+    record = _check_current(user, req.current_password, request)
+    problem = accounts.check_password(req.new_password)
+    if problem:
+        raise HTTPException(422, problem)
+    auth.set_password(record.id, req.new_password)
+    auth.revoke_all(record.id)
+    wali.audit.log("password_changed", {"user_id": record.id})
+    return {"changed": True, "token": auth.create_token(record)}
+
+
+class PasswordOnly(BaseModel):
+    password: str = Field(..., min_length=1, max_length=200)
+
+
+@app.post("/api/auth/recovery-codes")
+async def new_recovery_codes(
+    req: PasswordOnly, request: Request, user: TokenPayload = Depends(require_auth)
+):
+    """Make a new set of eight codes; the old set stops working. Shown once."""
+    from security import accounts
+
+    record = _check_current(user, req.password, request)
+    codes = accounts.store().new_recovery_codes(record.id)
+    wali.audit.log("recovery_codes_renewed", {"user_id": record.id})
+    return {"recovery_codes": codes}
+
+
+class EmailRequest(BaseModel):
+    address: str = Field(..., min_length=3, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _need_mail() -> None:
+    from security import accounts
+
+    if accounts.mail_config() is None:
+        raise HTTPException(404, "This server cannot send email.")
+
+
+@app.post("/api/auth/email")
+async def add_email(req: EmailRequest, user: TokenPayload = Depends(require_auth)):
+    """Add an address for password reset; it counts once the person opens the link."""
+    from security import accounts
+
+    _need_mail()
+    link = accounts.store().set_email(user.user_id, req.address)
+    sent = await asyncio.to_thread(_send_email_link, req.address, "confirm", link)
+    wali.audit.log("email_added", {"user_id": user.user_id})
+    return {"sent": sent}
+
+
+@app.delete("/api/auth/email")
+async def remove_email(user: TokenPayload = Depends(require_auth)):
+    from security import accounts
+
+    accounts.store().remove_email(user.user_id)
+    wali.audit.log("email_removed", {"user_id": user.user_id})
+    return {"removed": True}
+
+
+class TokenBody(BaseModel):
+    token: str = Field(..., min_length=8, max_length=100)
+
+
+@app.post("/api/auth/email/confirm")
+async def confirm_email(req: TokenBody, request: Request):
+    from security import accounts
+
+    _limited(_recovery_failures, _client_key(request, "confirm"), "Too many tries; wait a while")
+    owner = accounts.store().use_link(req.token, "confirm")
+    if owner is None:
+        raise HTTPException(400, "That link has expired or was already used.")
+    accounts.store().confirm_email(owner)
+    wali.audit.log("email_confirmed", {"user_id": owner})
+    return {"confirmed": True}
+
+
+class ForgotRequest(BaseModel):
+    address: str = Field(..., min_length=3, max_length=254)
+
+
+@app.post("/api/auth/forgot")
+async def forgot_password(req: ForgotRequest, request: Request):
+    """Send a reset link to a confirmed address. The answer is the same for every address."""
+    from security import accounts
+
+    _need_mail()
+    _limited(_recovery_failures, _client_key(request, "forgot"), "Too many tries; wait a while")
+    owner = accounts.store().user_for_confirmed_address(req.address)
+    if owner:
+        one_time = accounts.store().new_link(owner, "reset", accounts.RESET_TTL)
+        await asyncio.to_thread(_send_email_link, req.address.strip(), "reset", one_time)
+        wali.audit.log("reset_link_sent", {"user_id": owner})
+    return {"sent": True}
+
+
+class ResetRequest(TokenBody):
+    new_password: str = Field(..., min_length=1, max_length=200)
+
+
+@app.post("/api/auth/reset")
+async def reset_password(req: ResetRequest, request: Request):
+    from security import accounts
+
+    _limited(_recovery_failures, _client_key(request, "reset"), "Too many tries; wait a while")
+    problem = accounts.check_password(req.new_password)
+    if problem:
+        raise HTTPException(422, problem)
+    owner = accounts.store().use_link(req.token, "reset")
+    if owner is None:
+        raise HTTPException(400, "That link has expired or was already used.")
+    auth.set_password(owner, req.new_password)
+    auth.revoke_all(owner)
+    wali.audit.log("password_reset", {"user_id": owner})
+    return {"reset": True}
+
+
+@app.post("/api/admin/invites")
+async def make_invite(user: TokenPayload = Depends(require_auth)):
+    """One invite code for invite-only sign-up: shown once, kept as a SHA-256, single use,
+    valid for seven days (administrators)."""
+    from security import accounts
+
+    _require_admin(user)
+    wali.audit.log("invite_made", {"by": user.user_id})
+    return {"code": accounts.store().new_invite(), "valid_days": 7}
 
 
 @app.get("/api/auth/me")
@@ -2673,7 +2976,7 @@ def _budget_message(budget: dict) -> str:
 
 
 def _renews_in_words(stamp: str) -> str:
-    """"on 28 Oct at 00:00" from an ISO time in the person's own zone."""
+    """ "on 28 Oct at 00:00" from an ISO time in the person's own zone."""
     from datetime import datetime
 
     try:
