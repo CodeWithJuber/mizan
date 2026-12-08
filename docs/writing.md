@@ -98,14 +98,24 @@ menu, which the keyboard reaches: **Rewrite**, **Shorten**, **Continue**, **Expl
   and citation markers the person never wrote are removed. A first-person sentence
   ("I ran the survey") is the person's voice in their own document, not a claim that
   MIZAN did something, so it is never removed for want of a receipt.
-- **Find sources** (`cite`): no model call. **Ahl al-Dhikr** reads each claim of the
-  passage against the person's own `ilm` and Wikipedia (no web search: a document's
-  claims are asked only of sources MIZAN reads itself). A supported claim gets a link to
-  its source after it. Only an `http` or `https` address with a host is ever a link: the
-  server sends any other source with no address, and the editor shows such a source,
-  with its verdict and words, as text. A passage about the deen is read against the person's own `ilm`
-  only, never Wikipedia or the web. When `MIZAN_AHL_DHIKR` is off, the answer says that
-  sources are not asked on this server.
+- **Find sources** (`cite`): no model call. **Ahl al-Dhikr** (`docs/ahl-dhikr.md`)
+  reads each claim of the passage against MIZAN's sources:
+  - **What it asks.** The person's own `ilm` first, then Wikipedia, whose search is
+    given the passage's first 300 characters. There is no web search: `cite` passes
+    Ahl al-Dhikr no web searcher (`web=None`), while a chat answer's claims are also
+    asked of a web search. A passage about the deen is read against the person's own
+    `ilm` only, never Wikipedia or the web. When `MIZAN_AHL_DHIKR` is off, the answer
+    says that sources are not asked on this server.
+  - **What it gives back.** A supported claim gets a link to its source after it.
+    Only an `http` or `https` address with a host is ever a link: the server sends any
+    other source with no address, and the editor shows such a source, with its verdict
+    and words, as text.
+  - **What it keeps.** Claims a source settled join the person's `ilm`, the store a
+    chat's settled claims go to, and are read again when a later chat answer or
+    passage makes the same claim. Deleting the document does not remove them, and
+    neither does erasing a chat (Mahw finds `ilm` entries by a chat's own requests).
+    Daftar does not list them. With learning off (`learning: off`, Library → Memory →
+    What MIZAN may learn), nothing is kept.
 - **The answer is always a suggestion**: `{suggestion, findings, sources}`.
   - The editor shows it as a word diff. A rewrite, a shortened passage or a passage with
     links replaces the selection. A continuation or an explanation goes in a new
@@ -147,6 +157,10 @@ Under an answer whose usage carries `research` (Deep research, `docs/research.md
 - The new document holds the answer's words, its research sources as a **Sources**
   list, and each claim's Isnad grade when the answer has one.
 - Its `source` names the chat and message, and the editor links back to the chat.
+- The document is the person's own copy. Erasing the chat (Mahw, `DELETE
+  /api/chat/{id}`) does not erase it or search it for traces, and its `source` keeps
+  the chat's id, so the link back then leads to a chat that no longer exists. Deleting
+  the document (`DELETE /api/writing/{id}`) removes it and its versions.
 
 ## Where it is in the code
 
