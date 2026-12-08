@@ -210,6 +210,29 @@ All three are OpenAI-compatible endpoints (`providers.COMPATIBLE_ENDPOINTS`):
   Gemini skills' scripts need a key the person brings
   ([agent-skills.md](agent-skills.md#googles-gemini-skills-vendored-pinned)).
 
+## Providers: local model servers (llama.cpp, vLLM, LM Studio)
+
+Three more OpenAI-compatible endpoints, run by the administrator on their own
+machines. Each is set by its address alone; the key is optional
+([cookbook.md](cookbook.md#local-model-servers)):
+
+| Provider | Id | Address | Key (only if the server was started with one) |
+|---|---|---|---|
+| llama.cpp | `llamacpp` | `LLAMACPP_URL` (e.g. `http://127.0.0.1:9931`) | `LLAMACPP_API_KEY` |
+| vLLM | `vllm` | `VLLM_URL` (e.g. `http://127.0.0.1:8000`) | `VLLM_API_KEY` |
+| LM Studio | `lmstudio` | `LMSTUDIO_URL` (e.g. `http://localhost:1234/v1`) | `LMSTUDIO_API_KEY` |
+
+- Off until the address is set; then listed in the providers' status, the agent
+  picker and `GET /api/settings`. Settings → Developer → Providers → **Local model
+  servers** sets the address and key and shows the models each serves now.
+- No key: no `Authorization` header is sent. MIZAN never starts these servers.
+- Models listed live from `GET {address}/v1/models`, kept 30 seconds; the default
+  is the first listed. `LLM_PROVIDER=auto` picks them only after every hosted key.
+- Free under spending limits (priced as `local/<model>`), and a weaker tier for
+  project edits, like Ollama.
+- Which models fit this server, and the commands to start them: Settings →
+  Developer → **Cookbook** ([cookbook.md](cookbook.md)).
+
 ## What became a setting
 
 | Was | Now |

@@ -13,6 +13,7 @@ import type {
 } from "../types";
 import { SkeletonCard } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
+import { LocalRuntimes } from "../features/cookbook/LocalRuntimes";
 
 const PROVIDER_ICONS: Record<string, string> = {
   anthropic: "A",
@@ -22,6 +23,9 @@ const PROVIDER_ICONS: Record<string, string> = {
   xai: "X",
   meta: "M",
   gemini: "G",
+  llamacpp: "C",
+  vllm: "V",
+  lmstudio: "S",
 };
 
 const PROVIDER_COLORS: Record<string, string> = {
@@ -43,7 +47,7 @@ const PROVIDER_ACCENT: Record<string, string> = {
 };
 
 // Their model lists come live from the provider through /providers/<name>/models.
-const DYNAMIC_PROVIDERS = new Set(["openrouter", "ollama", "xai", "meta", "gemini"]);
+const DYNAMIC_PROVIDERS = new Set(["openrouter", "ollama", "xai", "meta", "gemini", "llamacpp", "vllm", "lmstudio"]);
 const MODEL_PAGE_SIZE = 50;
 
 export default function ProvidersPage({ api }: PageProps) {
@@ -512,6 +516,8 @@ export default function ProvidersPage({ api }: PageProps) {
             );
           })}
         </div>
+
+        <LocalRuntimes onChange={() => void fetchStatus()} />
 
         {/* Setup Guide */}
         <div className="card">
