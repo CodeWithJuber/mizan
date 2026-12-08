@@ -950,7 +950,7 @@ async def require_auth(
 
 # ===== PYDANTIC MODELS (with validation) =====
 
-AGENT_PROVIDER_PATTERN = r"^(anthropic|openrouter|openai|xai|meta|ollama|ruh|ruh-remote|qwen3|mizan-hybrid|mizan-owned|mizan-minimind)$"
+AGENT_PROVIDER_PATTERN = r"^(anthropic|openrouter|openai|xai|meta|ollama|llamacpp|vllm|lmstudio|ruh|ruh-remote|qwen3|mizan-hybrid|mizan-owned|mizan-minimind)$"
 
 
 AGENT_TYPE_PATTERN = (
@@ -7707,9 +7707,15 @@ async def get_settings(user: TokenPayload | None = Depends(get_current_user)):
 
     # Build providers list
     providers = []
-    from providers import COMPATIBLE_ENDPOINTS, compatible_key
+    from providers import COMPATIBLE_ENDPOINTS, compatible_configured, compatible_key
 
-    for name in ["anthropic", "openrouter", "openai", *COMPATIBLE_ENDPOINTS, "ollama"]:
+    # A local runtime (llama.cpp, vLLM, LM Studio) is listed only once its URL is set.
+    listed = [
+        name
+        for name, endpoint in COMPATIBLE_ENDPOINTS.items()
+        if not endpoint.get("keyless") or compatible_configured(name)
+    ]
+    for name in ["anthropic", "openrouter", "openai", *listed, "ollama"]:
         if name in COMPATIBLE_ENDPOINTS:
             key_set = bool(compatible_key(name))
         else:

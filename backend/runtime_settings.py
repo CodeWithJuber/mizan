@@ -26,6 +26,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 Kind = Literal["text", "int", "float", "bool", "choice", "secret", "url"]
 Apply = Literal["live", "provider", "restart"]
@@ -61,8 +62,12 @@ _PROVIDERS = (
     "xai",
     "meta",
     "gemini",
+    "llamacpp",
+    "vllm",
+    "lmstudio",
 )
 _BOOL = ("true", "false")
+_LOCAL_RUNTIME_URLS = frozenset({"LLAMACPP_URL", "VLLM_URL", "LMSTUDIO_URL"})
 
 SETTINGS: tuple[Setting, ...] = (
     # ── Orchestration ──
@@ -313,7 +318,7 @@ SETTINGS: tuple[Setting, ...] = (
     # ── Model ──
     Setting("LLM_PROVIDER", "Model", "Provider", "choice",
             "auto picks Anthropic, then OpenRouter, OpenAI, xAI, Meta and Google (Gemini) from "
-            "the configured keys.",
+            "the configured keys, then llama.cpp, vLLM and LM Studio when their URL is set.",
             "auto", _PROVIDERS, apply="provider"),
     Setting("DEFAULT_MODEL", "Model", "Default model", "text",
             "Model ID for agents, e.g. claude-opus-5-5 or anthropic/claude-opus-5.5 on "
@@ -349,6 +354,27 @@ SETTINGS: tuple[Setting, ...] = (
             "A Gemini API key from Google AI Studio. Gemini models are listed live from "
             "generativelanguage.googleapis.com. Kept on the server: the code sandbox never "
             "gets it.", apply="provider"),
+    # ── Local runtimes: OpenAI-compatible servers the administrator runs (docs/cookbook.md).
+    # Empty URL: off. A key only when the server was started with --api-key.
+    Setting("LLAMACPP_URL", "Local models", "llama.cpp server URL", "url",
+            "Where llama.cpp's llama-server listens, e.g. http://127.0.0.1:9931 (its "
+            "--host and --port); /v1 is added when missing. Loopback and private addresses "
+            "are allowed. Empty: off. MIZAN never starts the server.", "", apply="provider"),
+    Setting("LLAMACPP_API_KEY", "Local models", "llama.cpp API key", "secret",
+            "Only when llama-server was started with --api-key. Empty: no Authorization "
+            "header is sent.", apply="provider"),
+    Setting("VLLM_URL", "Local models", "vLLM server URL", "url",
+            "Where vllm serve listens, e.g. http://127.0.0.1:8000; /v1 is added when missing. "
+            "Empty: off. MIZAN never starts the server.", "", apply="provider"),
+    Setting("VLLM_API_KEY", "Local models", "vLLM API key", "secret",
+            "Only when vllm serve was started with --api-key (or VLLM_API_KEY). Empty: no "
+            "Authorization header is sent.", apply="provider"),
+    Setting("LMSTUDIO_URL", "Local models", "LM Studio server URL", "url",
+            "LM Studio's local server, e.g. http://localhost:1234/v1. Empty: off. MIZAN "
+            "never starts the server.", "", apply="provider"),
+    Setting("LMSTUDIO_API_KEY", "Local models", "LM Studio API key", "secret",
+            "Only when LM Studio's server requires authentication. Empty: no Authorization "
+            "header is sent.", apply="provider"),
     Setting("MIZAN_BASE_API_KEY", "API keys", "Hybrid base model API key", "secret",
             "Key for the OpenAI-compatible base model endpoint.", apply="restart"),
     Setting("HF_TOKEN", "API keys", "Hugging Face token", "secret",
@@ -598,6 +624,16 @@ def normalize(setting: Setting, value: Any) -> str:
         return str(number)
     if setting.kind == "url" and not re.fullmatch(r"https?://[^\s/$.?#][^\s]*", text):
         raise ValueError("Expected an http(s) URL")
+    if setting.key in _LOCAL_RUNTIME_URLS:
+        try:
+            parts = urlsplit(text)
+            parts.port  # noqa: B018 - raises ValueError for a port that is not a number
+        except ValueError:
+            raise ValueError("Expected the server's address, e.g. http://127.0.0.1:8000") from None
+        if "@" in parts.netloc or parts.query or parts.fragment or not parts.hostname:
+            raise ValueError(
+                "Give the server's address only; its key goes in its own API key setting"
+            )
     if (
         setting.kind == "text"
         and setting.key == "DEFAULT_MODEL"
