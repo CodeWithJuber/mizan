@@ -134,8 +134,9 @@ runs them.
 **Pull to Ollama** (`POST /api/cookbook/pull`, `{"tag": "…"}`) asks the Ollama server at
 `OLLAMA_URL` to pull that tag, and streams its progress as server-sent events
 (`progress`, then `done` or `error`). The tag must match an Ollama tag's pattern and
-goes into the HTTP request's body, never into a command. MIZAN reads Ollama's answer as
-bytes and splits its lines itself: a line over 8 KB stops the pull with an error (Ollama's
+goes into the HTTP request's body, never into a command. MIZAN asks for an uncompressed
+answer and stops at a compressed one (expanded, a small answer could be far larger), reads
+it as bytes and splits its lines itself: a line over 8 KB stops the pull with an error (Ollama's
 progress lines are far shorter, and nothing longer is held in memory), and every read
 must come within 4 hours of the first, so a pull that never ends is stopped with "Stopped
 waiting". Each pull is a Sakk receipt in

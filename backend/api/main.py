@@ -7307,7 +7307,10 @@ async def cookbook_pull(req: CookbookPull, user: TokenPayload = Depends(require_
             async with (
                 httpx.AsyncClient(timeout=timeout) as client,
                 client.stream(
-                    "POST", f"{base}/api/pull", json={"model": req.tag, "stream": True}
+                    "POST",
+                    f"{base}/api/pull",
+                    json={"model": req.tag, "stream": True},
+                    headers={"Accept-Encoding": "identity"},
                 ) as response,
             ):
                 if response.status_code != 200:
@@ -7315,8 +7318,14 @@ async def cookbook_pull(req: CookbookPull, user: TokenPayload = Depends(require_
                         "error", {"message": f"Ollama answered {response.status_code}"}
                     )
                     return
-                # Bytes split by MIZAN, at most 8 KB a line, every read before one deadline:
-                # a client's own line reader would hold a line with no end in memory.
+                encoding = response.headers.get("content-encoding", "").strip().lower()
+                if encoding not in ("", "identity"):
+                    # Expanded, a small compressed answer could be far past any bound.
+                    yield _sse_frame("error", {"message": "Ollama answered compressed; stopped"})
+                    return
+                # Bytes split by MIZAN (identity: nothing is expanded), at most 8 KB a line,
+                # every read before one deadline: a client's own line reader would hold a
+                # line with no end in memory.
                 async for line in pull.lines(response.aiter_bytes(), seconds=pull.PULL_SECONDS):
                     try:
                         item = json.loads(line)

@@ -630,6 +630,31 @@ def test_a_pull_stops_at_a_line_too_long_to_be_ollamas_without_reading_on(api, m
     assert len(sent) < 50  # stopped near 8 KB, not after the whole body
 
 
+def test_a_pull_asks_for_and_reads_only_uncompressed_bytes(api, monkeypatch):
+    # A compressed body would be expanded before the 8 KB bound could see it.
+    import gzip
+
+    asked = []
+
+    def compressed(request):
+        asked.append(request.headers.get("accept-encoding"))
+        return httpx.Response(
+            200,
+            headers={"Content-Encoding": "gzip"},
+            content=gzip.compress(b'{"status": "success"}\n'),
+        )
+
+    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:11434")
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(compressed)),
+    )
+    response = api.client.post("/api/cookbook/pull", headers=api.admin, json={"tag": "example:8b"})
+    assert asked == ["identity"]
+    assert response.text.startswith("event: error") and "compressed" in response.text
+
+
 def test_a_pull_has_one_deadline_however_steady_the_progress(api, monkeypatch):
     monkeypatch.setattr(pull, "PULL_SECONDS", 0.3)
     sent = []
