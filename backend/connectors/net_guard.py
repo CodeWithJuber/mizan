@@ -46,10 +46,36 @@ def dev_mode() -> bool:
 _LOOPBACK = {"localhost", "127.0.0.1", "::1"}
 
 
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")  # RFC 6052's well-known prefix
+_TRANSLATED = ipaddress.ip_network("::ffff:0:0:0/96")  # RFC 2765 IPv4-translated
+# Never public, whatever a Python version's is_global says: local-use NAT64 (RFC 8215)
+# and the deprecated IPv4-compatible form (::a.b.c.d, RFC 4291).
+_NEVER = (ipaddress.ip_network("64:ff9b:1::/48"), ipaddress.ip_network("::/96"))
+
+
+def _embedded_ipv4(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> ipaddress.IPv4Address | None:
+    """The IPv4 address an IPv6 one carries to (mapped, NAT64 or translated), if any:
+    on a network that routes them, ``64:ff9b::a00:7`` reaches 10.0.0.7."""
+    if not isinstance(ip, ipaddress.IPv6Address):
+        return None
+    if ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    if ip in _NAT64 or ip in _TRANSLATED:
+        return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return None
+
+
+def _global(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address) and any(ip in network for network in _NEVER):
+        return False
+    inner = _embedded_ipv4(ip)
+    return bool(ip.is_global and not ip.is_multicast and (inner is None or inner.is_global))
+
+
 def _public(address: str) -> bool:
-    ip = ipaddress.ip_address(address)
-    mapped = getattr(ip, "ipv4_mapped", None)
-    return bool(ip.is_global and not ip.is_multicast and not (mapped and not mapped.is_global))
+    return _global(ipaddress.ip_address(address))
 
 
 # The same rule for other modules that reach outside (the Inbox's mail servers).
@@ -206,16 +232,7 @@ async def pinned_destination(url: str) -> tuple[httpx.URL, str, str]:
         parsed.host, port, family=socket.AF_UNSPEC, type=socket.SOCK_STREAM
     )
     ips = [ipaddress.ip_address(item[4][0]) for item in addresses]
-    if not ips or any(
-        not ip.is_global
-        or ip.is_multicast
-        or (
-            isinstance(ip, ipaddress.IPv6Address)
-            and ip.ipv4_mapped is not None
-            and not ip.ipv4_mapped.is_global
-        )
-        for ip in ips
-    ):
+    if not ips or not all(_global(ip) for ip in ips):
         raise ValueError("URL resolves to a non-public address")
     host_header = parsed.netloc.decode("ascii")
     # Connect to the validated literal, eliminating the second DNS lookup/rebinding gap.

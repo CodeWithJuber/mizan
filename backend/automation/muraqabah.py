@@ -309,7 +309,8 @@ def validate_trigger(trigger: dict) -> dict:
             "hours": max(1, min(168, int(trigger.get("hours", 6)))),
         }
     if kind == "once":
-        # One moment (the Inbox's "remind me"): an ISO time, UTC when it names no zone.
+        # One moment (the Inbox's "remind me", a to-do's reminder from taqwim/service.py):
+        # an ISO time, UTC when it names no zone.
         try:
             moment = datetime.fromisoformat(str(trigger.get("at", "")).strip())
         except ValueError:
@@ -331,7 +332,7 @@ def next_due(
         if last:  # it fired: never again
             return None
         moment = datetime.fromisoformat(trigger["at"])
-        return moment if moment > after else None
+        return moment.astimezone(UTC) if moment > after else None
     if kind == "page":
         start = datetime.fromisoformat(last) if last else after
         return max(start + timedelta(hours=trigger["hours"]), after + timedelta(minutes=1))
@@ -497,9 +498,11 @@ class Store:
             validate_trigger(changes["trigger"]) if changes.get("trigger") else current["trigger"]
         )
         if fields or changes.get("trigger") or changes.get("enabled"):
-            due = next_due(
-                trigger, self.place(owner), datetime.now(UTC), current.get("last_fired") or ""
-            )
+            # A `once` given a moment anew (a to-do's due time moved) is a new reminder: the
+            # firing of the old moment does not count. A moment already past stays past.
+            renewed = changes.get("trigger") and trigger["kind"] == "once"
+            last = "" if renewed else current.get("last_fired") or ""
+            due = next_due(trigger, self.place(owner), datetime.now(UTC), last)
             fields["next_due"] = _utc(due) if due else None
         fields["trigger"] = json.dumps(trigger)
         if "enabled" in fields:
