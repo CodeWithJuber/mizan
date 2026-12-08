@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { authFetch } from "../utils/authFetch";
 import { config } from "../config";
-import { canDiscardRecoveredDraft, recoverChatRun, recoveryBlocksSend, type ChatRecoveryState } from "../utils/chatRecovery.ts";
+import { CHECK_FAILED, canDiscardRecoveredDraft, recoverChatRun, recoveryBlocksSend, recoveryRetryDelay, type ChatRecoveryState } from "../utils/chatRecovery.ts";
 
 export function useChatRecovery(options: {
   sessionId: string;
@@ -15,6 +15,9 @@ export function useChatRecovery(options: {
   optionsRef.current = options;
   const sequence = useRef(0);
   const controller = useRef<AbortController | null>(null);
+  // Checks of this run that confirmed nothing, in a row, and when its checking began.
+  const unconfirmed = useRef(0);
+  const since = useRef(0);
   const previousScope = useRef({ sessionId: options.sessionId, authRevision: options.authRevision });
   const update = useCallback((next: ChatRecoveryState | null) => { stateRef.current = next; setState(next); }, []);
   const reset = useCallback(() => {
@@ -47,7 +50,7 @@ export function useChatRecovery(options: {
     const deadline = setTimeout(() => {
       if (!current()) return;
       update({ sessionId, requestId: target, originRequestId: origin, state: "unknown",
-        message: "The status check timed out. The model request was not retried; refresh to check again." });
+        message: "The check took too long. MIZAN checks again by itself; your message is never sent twice." });
       sequence.current++;
       abort.abort();
     }, 15_000);
@@ -58,6 +61,7 @@ export function useChatRecovery(options: {
         readHistory: () => current() ? optionsRef.current.readHistory(sessionId) : Promise.resolve(false),
       });
       if (!current()) return;
+      if (result.state !== "unknown") unconfirmed.current = 0;
       update({ sessionId, requestId: result.request?.request_id ?? target, originRequestId: origin, request: result.request,
         state: result.state, historySaved: result.history_saved, checkedAt: Date.now() });
       // A local run can end without saving its reply. Keep the browser draft
@@ -66,19 +70,50 @@ export function useChatRecovery(options: {
         optionsRef.current.onResolved(sessionId, result.request!.request_id);
     } catch (error) {
       if (current()) update({ sessionId, requestId: target, originRequestId: origin, state: "unknown",
-        message: error instanceof Error ? error.message : "Run status is unavailable. Refresh to check again." });
+        message: error instanceof Error && !(error instanceof TypeError) ? error.message : CHECK_FAILED });
     } finally { clearTimeout(deadline); }
   }, [update]);
 
-  // Poll only a confirmed active run. Unknown outcomes stay visible for manual
-  // refresh; failed GETs never unlock Send or cause another POST.
+  // A confirmed active run is read every 5 s. An unconfirmed outcome (the check failed,
+  // or the server could not say) is read again after 2, 4, 8, 16, then every 30 s, for
+  // as long as a run could still be going. Every one is a GET: none unlocks Send or
+  // sends the message again.
   useEffect(() => {
-    if (state?.state !== "active") return;
-    const timer = setTimeout(() => void refresh(), 5000);
+    if (state?.state === "active") {
+      const timer = setTimeout(() => void refresh(), 5000);
+      return () => clearTimeout(timer);
+    }
+    if (state?.state !== "unknown") return;
+    const delay = recoveryRetryDelay(unconfirmed.current, Date.now() - since.current);
+    if (delay === null) return;
+    const timer = setTimeout(() => { unconfirmed.current++; void refresh(); }, delay);
     return () => clearTimeout(timer);
   }, [state, refresh]);
 
+  // A phone that locks or loses its network stops these timers. When the person is
+  // back (the page is shown, the network returns, the page is restored), check at once.
+  useEffect(() => {
+    const comeBack = () => {
+      if (document.visibilityState === "hidden") return;
+      const current = stateRef.current;
+      if (!current || current.sessionId !== optionsRef.current.sessionId) return;
+      if (current.state !== "unknown" && current.state !== "active") return;
+      unconfirmed.current = 0;
+      void refresh();
+    };
+    document.addEventListener("visibilitychange", comeBack);
+    window.addEventListener("online", comeBack);
+    window.addEventListener("pageshow", comeBack);
+    return () => {
+      document.removeEventListener("visibilitychange", comeBack);
+      window.removeEventListener("online", comeBack);
+      window.removeEventListener("pageshow", comeBack);
+    };
+  }, [refresh]);
+
   const begin = useCallback((requestId?: string, originRequestId?: string, sessionId?: string) => {
+    unconfirmed.current = 0;
+    since.current = Date.now();
     void refresh(requestId, originRequestId, sessionId);
   }, [refresh]);
   const isBlocked = useCallback(() => recoveryBlocksSend(stateRef.current, optionsRef.current.sessionId), []);

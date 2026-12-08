@@ -108,6 +108,10 @@ async function agentRoutes(req, res, path, method) {
 const sessions = new Map();
 const approvals = new Map();
 const active = new Map();
+// Runs whose stream was cut mid-answer while the run went on (a phone that locked or
+// lost its network): each chat's run is active until it is saved, then terminal.
+const cut = new Map();
+const CUT_ANSWER = "The answer went on after the connection dropped, and it was saved in full.";
 let nextId = 1;
 // The chat of an interrupted run: its request was saved before a restart cut the run off.
 sessions.set("chat-cut", {
@@ -479,6 +483,21 @@ async function stream(req, res) {
   const slow = /slow/i.test(content);
   const needsApproval = /approve/i.test(content);
   send("status", { status: "accepted" });
+  if (/drop the line/i.test(content)) {
+    // The first words reach the page, then the stream ends without its last event (a
+    // dropped socket behind the dev proxy stays open: the page's 45 s watchdog, covered
+    // by chatSse.spec.ts); the run itself finishes a second later and saves its answer.
+    send("stream", { chunk: "The answer went on", message_id: "m-" + rid });
+    const record = { rid, saved: false };
+    cut.set(sid, record);
+    setTimeout(() => res.end(), 100);
+    setTimeout(() => {
+      chat.messages.push({ id: nextId++, role: "assistant", content: CUT_ANSWER, created_at: new Date().toISOString(), metadata: { request_id: rid, message_id: "m-" + rid } });
+      record.saved = true;
+    }, 1000);
+    active.delete(sid);
+    return;
+  }
   if (/todo app|dark mode|approved plan/i.test(content) || body.fix) {
     const { project, turn, text } = await codingTurn(body, chat, send, run);
     for (const chunk of text.match(/[^\n]+\n*|\n+/g) ?? [text]) {
@@ -1309,7 +1328,15 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { session_id: sid, always: [...allowed].map((tool) => ({ tool, created: new Date().toISOString() })) });
   }
   match = /^\/api\/chat\/([^/]+)\/run-state$/.exec(path);
-  if (match) return json(res, 200, { state: "idle", request: null, history_saved: null });
+  if (match) {
+    const sid = decodeURIComponent(match[1]);
+    const record = cut.get(sid);
+    if (!record) return json(res, 200, { state: "idle", request: null, history_saved: null });
+    const request = { session_id: sid, request_id: record.rid, message_id: "m-" + record.rid, status: record.saved ? "complete" : "running", phase: record.saved ? "delivery" : "agent_execution", elapsed_ms: 900 };
+    return json(res, 200, record.saved
+      ? { state: "terminal", request, history_saved: true }
+      : { state: "active", request, history_saved: null });
+  }
   match = /^\/api\/chat\/([^/]+)\/stop$/.exec(path);
   if (match && method === "POST") {
     const run = active.get(decodeURIComponent(match[1]));

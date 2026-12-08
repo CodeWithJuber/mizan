@@ -68,6 +68,19 @@ export function parseRunState(value: unknown, sessionId: string): ChatRunState {
   return { state, request, history_saved };
 }
 
+/** Said of a run the server still has, whose stream this page no longer does. */
+export const STILL_WORKING = "MIZAN is still working; the answer appears here when it is saved.";
+/** A run cannot outlast MIZAN's default limit for one answer, so nothing is checked
+ *  by itself for longer than this. */
+export const RECOVERY_WINDOW_MS = 30 * 60_000;
+
+/** How long to wait before checking an unconfirmed answer again: 2, 4, 8, 16, then 30 s
+ *  each time; null once the window has passed (the person can still check by hand). */
+export function recoveryRetryDelay(attempt: number, elapsedMs: number): number | null {
+  if (elapsedMs >= RECOVERY_WINDOW_MS) return null;
+  return Math.min(30_000, 2000 * 2 ** Math.min(Math.max(attempt, 0), 4));
+}
+
 export function recoveryBlocksSend(state: ChatRecoveryState | null, sessionId: string): boolean {
   return state?.sessionId === sessionId && ["checking", "active", "unknown"].includes(state.state);
 }
@@ -97,6 +110,8 @@ export function chatFailureNeedsRecovery(event: Record<string, unknown>): boolea
   ].includes(code);
 }
 
+export const CHECK_FAILED = "Could not check on this answer. MIZAN checks again by itself; your message is never sent twice.";
+
 /** All recovery operations are GETs. An uncertain POST is never repeated. */
 export async function recoverChatRun(options: {
   sessionId: string;
@@ -104,7 +119,7 @@ export async function recoverChatRun(options: {
   readHistory: () => Promise<boolean>;
 }): Promise<ChatRunState> {
   const response = await options.readState();
-  if (!response.ok) throw new Error("Run status is unavailable. Refresh to check again.");
+  if (!response.ok) throw new Error(CHECK_FAILED);
   const state = parseRunState(await response.json(), options.sessionId);
   const historyRead = await options.readHistory();
   if (!historyRead && state.state !== "active")
