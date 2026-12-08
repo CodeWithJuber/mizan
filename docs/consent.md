@@ -46,7 +46,7 @@ A choice applies from the person's next message.
 
 `memory/stateless.py` holds three gates, read wherever MIZAN learns or captures:
 
-- `learns()` is false in an evaluation and under `learning: off` (`no_learning`). `AdaptiveStateStore.put`, memory reinforcement on recall, task records, Tafakkur and the knowledge graph all check it.
+- `learns()` is false in an evaluation and under `learning: off` (`no_learning`). `AdaptiveStateStore.put` (its `get` and `put` copy, so a caller changing what it read changes nothing), memory reinforcement on recall, task records, Tafakkur and the knowledge graph all check it.
 - `trains()` is true only under the person's yes (`allow_training`) and never in an evaluation or a WhatsApp run. With no choice bound, nothing is captured. The two places a chat's words become candidates check it (`agents/base.py`, `agents/khalifah.py`).
 - `barred_from_training()` is what no yes can lift: an evaluation, or a channel whose terms forbid training (WhatsApp). The training store (`learner/ruh_learner.py`) refuses these itself.
 
