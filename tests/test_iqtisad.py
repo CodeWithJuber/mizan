@@ -330,7 +330,9 @@ def test_the_budget_message_says_when_it_renews():
         }
     )
     assert payload["code"] == "budget_exhausted"
-    assert "$2.00" in payload["message"] and "2026-10-28T00:00:00+05:30" in payload["message"]
+    # Plain words, no raw timestamp (PR C changed this from the ISO string), and a pointer to Spending.
+    assert "$2.00" in payload["message"] and "28 Oct" in payload["message"]
+    assert "T00:00" not in payload["message"] and "Settings" in payload["message"]
     assert payload["budget"]["period"] == "day"
 
 
@@ -440,3 +442,57 @@ async def test_an_exhausted_budget_ends_the_run_with_its_own_code(ledger, monkey
         reset_principal(binding)
     assert result["success"] is False and result["error_code"] == "budget_exhausted"
     assert result["budget"]["period"] == "day"
+
+
+def test_a_non_admin_gets_one_dollar_a_day_when_no_limit_is_set(ledger, monkeypatch):
+    monkeypatch.delenv("MIZAN_BUDGET_BUILTIN", raising=False)  # the built-in default applies
+    assert iqtisad.effective_limits("alice", admin=False)["day"] == 1.0
+    assert iqtisad.effective_limits("alice", admin=False)["month"] is None
+    assert iqtisad.effective_limits("root", admin=True)["day"] is None
+
+
+def test_an_administrators_amount_replaces_the_built_in_limit(ledger, monkeypatch):
+    monkeypatch.delenv("MIZAN_BUDGET_BUILTIN", raising=False)
+    monkeypatch.setenv("MIZAN_BUDGET_DAILY_USD", "5")
+    assert iqtisad.effective_limits("alice", admin=False)["day"] == 5.0
+    monkeypatch.setenv("MIZAN_BUDGET_DAILY_USD", "0")
+    assert iqtisad.effective_limits("alice", admin=False)["day"] == 0.0
+
+
+def test_the_built_in_limit_can_be_switched_off_on_purpose(ledger, monkeypatch):
+    monkeypatch.setenv("MIZAN_BUDGET_BUILTIN", "off")
+    assert iqtisad.effective_limits("alice", admin=False)["day"] is None
+
+
+def test_the_built_in_limit_stops_a_non_admin_at_one_dollar(ledger, as_user, monkeypatch):
+    monkeypatch.delenv("MIZAN_BUDGET_BUILTIN", raising=False)
+    as_user()
+    request = ("s", [{"role": "user", "content": "hi"}])
+    refused = 0
+    for _ in range(400):
+        try:
+            iqtisad.admit("test-model", 4000, request).settle({"input": 10, "output": 4000})
+        except BudgetExhausted as exc:
+            refused += 1
+            assert exc.limit == 1.0
+            break
+    assert refused == 1
+    assert iqtisad.summary("alice", admin=False)["spent_usd"]["day"] <= 1.0 + 1e-9
+
+
+def test_a_free_local_model_is_not_locked_out_by_the_built_in_limit(ledger, as_user, monkeypatch):
+    monkeypatch.delenv("MIZAN_BUDGET_BUILTIN", raising=False)
+    as_user()
+    ticket = iqtisad.admit("local/llama", 100, ("s", [{"role": "user", "content": "hi"}]))
+    assert ticket.max_tokens == 100
+
+
+def test_an_unpriced_hosted_model_follows_the_existing_unpriced_rule(ledger, as_user, monkeypatch):
+    monkeypatch.delenv("MIZAN_BUDGET_BUILTIN", raising=False)
+    as_user()
+    request = ("s", [{"role": "user", "content": "hi"}])
+    with pytest.raises(BudgetExhausted) as refused:
+        iqtisad.admit("mystery-hosted-model", 100, request)
+    assert refused.value.reason == "unpriced"
+    monkeypatch.setenv("MIZAN_BUDGET_UNPRICED", "allow")
+    assert iqtisad.admit("mystery-hosted-model", 100, request)

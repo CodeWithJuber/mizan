@@ -303,7 +303,12 @@ SETTINGS: tuple[Setting, ...] = (
             "Hard limit on what each user's model calls may cost per local day. Every call is "
             "checked before it is sent and its answer length capped to what is left, so no "
             "call can overspend. Administrators are not limited unless you set a limit for "
-            "them; users can lower their own. Empty: no limit.", "", minimum=0),
+            "them; users can lower their own. Empty: the built-in limit of $1 a day applies "
+            "to everyone who is not an administrator (switch it off below).", "", minimum=0),
+    Setting("MIZAN_BUDGET_BUILTIN", "Model", "Built-in $1 a day limit", "choice",
+            "While no daily limit above is set, people who are not administrators may spend "
+            "$1 a day from this server's model key. off removes that limit on purpose (the "
+            "server then has no daily limit for them).", "on", ("on", "off")),
     Setting("MIZAN_BUDGET_MONTHLY_USD", "Model", "Monthly spending limit per user (USD)",
             "float",
             "Hard limit on what each user's model calls may cost per calendar month, checked "

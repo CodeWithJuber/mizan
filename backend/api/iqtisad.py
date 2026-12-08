@@ -413,6 +413,17 @@ def _money(name: str) -> float | None:
     return value if math.isfinite(value) and value >= 0 else None
 
 
+BUILT_IN_DAILY_USD = 1.0  # a person with no limit set may spend this much a day (D-0002 of PR C)
+
+
+def _built_in_day() -> float | None:
+    """The default daily limit of a non-admin when no amount is set; an
+    administrator switches it off on purpose with MIZAN_BUDGET_BUILTIN=off."""
+    if os.getenv("MIZAN_BUDGET_BUILTIN", "on").strip().lower() == "off":
+        return None
+    return BUILT_IN_DAILY_USD
+
+
 def effective_limits(owner: str, *, admin: bool) -> dict[str, float | None]:
     """The tightest of: the server default (non-admins) or the admin's limit
     for this user, and the user's own lower limit."""
@@ -427,6 +438,8 @@ def effective_limits(owner: str, *, admin: bool) -> dict[str, float | None]:
             base = saved["admin"][period]
         else:
             base = None if admin or not owner else _money(setting)
+            if base is None and period == "day" and not admin and owner:
+                base = _built_in_day()
         own = saved.get("self", {}).get(period)
         present = [value for value in (base, own) if value is not None]
         result[period] = min(present) if present else None

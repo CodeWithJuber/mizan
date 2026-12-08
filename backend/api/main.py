@@ -2664,12 +2664,23 @@ def _budget_message(budget: dict) -> str:
     word = "daily" if budget.get("period") == "day" else "monthly"
     limit = budget.get("limit_usd")
     amount = f" of ${float(limit):.2f}" if isinstance(limit, (int, float)) else ""
-    renews = str(budget.get("resets_at") or "")[:25]
+    renews = _renews_in_words(str(budget.get("resets_at") or ""))
     return (
         f"Your {word} model budget{amount} is used up, so MIZAN did not send this to the "
-        f"model. It renews at {renews}. MIZAN's own tools (Quran, hadith, calculations, "
-        "dates) still work without the model."
+        f"model. It renews {renews}. See Settings → Spending for what was used. MIZAN's own "
+        "tools (Quran, hadith, calculations, dates) still work without the model."
     )
+
+
+def _renews_in_words(stamp: str) -> str:
+    """"on 28 Oct at 00:00" from an ISO time in the person's own zone."""
+    from datetime import datetime
+
+    try:
+        moment = datetime.fromisoformat(stamp)
+    except ValueError:
+        return "later"
+    return f"on {moment.day} {moment.strftime('%b')} at {moment:%H:%M}"
 
 
 def chat_provider_attempts(agent) -> dict:

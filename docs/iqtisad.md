@@ -90,3 +90,14 @@ If the data directory cannot be written and a limit applies, no paid call runs (
 - `PUT /api/iqtisad/limits`: body `{"daily_usd": number | null, "monthly_usd": number | null}`, sets your own limits.
 - `GET /api/iqtisad/all` (administrators): this month's spend for every user.
 - `PUT /api/iqtisad/limits/{user_id}` (administrators): sets one user's limits.
+
+
+## The built-in limit
+
+A person who is not an administrator and has no limit set by one may spend **$1 a day**
+from the server's model key (`MIZAN_BUDGET_BUILTIN`, Settings → Developer → System
+settings, `on` by default). Setting `MIZAN_BUDGET_DAILY_USD` (or a per-person limit)
+replaces it, `0` means nothing may be spent, and `off` removes the built-in limit
+on purpose. Free local models (priced 0) are not blocked; a hosted model with no price
+follows `MIZAN_BUDGET_UNPRICED` as before. When the limit is reached the chat says in
+plain words when it renews and points to Settings → Spending.
