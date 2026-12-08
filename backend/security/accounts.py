@@ -37,7 +37,10 @@ def _common_passwords() -> frozenset[str]:
     return _common
 
 
-def check_password(password: str) -> str | None:
+MIN_NAME_LENGTH = 4  # a shorter name is too common a piece of text to forbid
+
+
+def check_password(password: str, username: str = "") -> str | None:
     """A plain sentence naming the problem, or None when the password is acceptable.
     Used at sign-up and on change, never at login (older short passwords still sign in)."""
     if len(password) < MIN_PASSWORD_LENGTH:
@@ -46,6 +49,9 @@ def check_password(password: str) -> str | None:
         return "That password is too simple. Mix letters, digits or words."
     if password.casefold() in _common_passwords():
         return "That password is one of the most common ones. Choose one that is harder to guess."
+    name = username.strip().casefold()
+    if len(name) >= MIN_NAME_LENGTH and name in password.casefold():
+        return "Your password should not contain your own name. Choose a different one."
     return None
 
 
@@ -150,6 +156,15 @@ class AccountStore:
             )
         return code
 
+    def invite_valid(self, code: str) -> bool:
+        """Whether the code could be used now; nothing is spent."""
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT 1 FROM invites WHERE hash=? AND used_by IS NULL AND expires>?",
+                (digest(code), time.time()),
+            ).fetchone()
+        return row is not None
+
     def use_invite(self, code: str, user_id: str = "pending") -> bool:
         with self._lock, self._connect() as db:
             cursor = db.execute(
@@ -210,6 +225,15 @@ class AccountStore:
                 (digest(token), user_id, kind, time.time() + ttl),
             )
         return token
+
+    def peek_link(self, token: str, kind: str) -> str | None:
+        """The user a link was made for, without spending it."""
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT user_id FROM links WHERE hash=? AND kind=? AND used=0 AND expires>?",
+                (digest(token), kind, time.time()),
+            ).fetchone()
+        return str(row[0]) if row else None
 
     def use_link(self, token: str, kind: str) -> str | None:
         """The user the link was made for, once; None when unknown, used or expired."""

@@ -1450,15 +1450,21 @@ async def register(req: RegisterRequest, request: Request):
         raise HTTPException(
             422, f"MIZAN is for people aged {MINIMUM_AGE} or older; confirm your age to sign up"
         )
-    problem = accounts.check_password(req.password)
+    problem = accounts.check_password(req.password, req.username)
     if problem:
         raise HTTPException(422, problem)
-    if mode == "invite" and not accounts.store().use_invite(req.invite.strip()):
-        raise _plain_error(403, "Sign-up needs a valid invite code, and each code works once.")
-    # Check if username already exists
+    invite_refused = _plain_error(
+        403, "Sign-up needs a valid invite code, and each code works once."
+    )
+    # The invite is judged first (a name is never revealed to someone without one) but
+    # spent only after every other check passes, so a failed sign-up keeps it.
+    if mode == "invite" and not accounts.store().invite_valid(req.invite.strip()):
+        raise invite_refused
     for u in auth._users.values():
         if u.username == req.username:
             raise HTTPException(409, "Username already exists")
+    if mode == "invite" and not accounts.store().use_invite(req.invite.strip()):
+        raise invite_refused
 
     user = auth.create_user(req.username, req.password, roles=["user"])
     token = auth.create_token(user)
@@ -1503,7 +1509,7 @@ async def recover(req: RecoverRequest, request: Request):
             raise HTTPException(
                 429, "Too many tries; wait a while", headers=_rate_headers(_recovery_failures, key)
             )
-    problem = accounts.check_password(req.new_password)
+    problem = accounts.check_password(req.new_password, req.username)
     if problem:  # said before a code is spent, and says nothing about the name
         raise HTTPException(422, problem)
     user = auth.find_by_username(req.username)
@@ -1550,7 +1556,7 @@ async def change_password(
     if user.jti.startswith("apikey_"):
         raise HTTPException(400, "Sign in with your password to change it")
     record = _check_current(user, req.current_password, request)
-    problem = accounts.check_password(req.new_password)
+    problem = accounts.check_password(req.new_password, record.username)
     if problem:
         raise HTTPException(422, problem)
     auth.set_password(record.id, req.new_password)
@@ -1653,7 +1659,11 @@ async def reset_password(req: ResetRequest, request: Request):
     from security import accounts
 
     _limited(_recovery_failures, _client_key(request, "reset"), "Too many tries; wait a while")
-    problem = accounts.check_password(req.new_password)
+    pending = accounts.store().peek_link(req.token, "reset")
+    pending_user = auth.get_user(pending) if pending else None
+    problem = accounts.check_password(
+        req.new_password, pending_user.username if pending_user else ""
+    )
     if problem:
         raise HTTPException(422, problem)
     owner = accounts.store().use_link(req.token, "reset")
@@ -1674,6 +1684,132 @@ async def make_invite(user: TokenPayload = Depends(require_auth)):
     _require_admin(user)
     wali.audit.log("invite_made", {"by": user.user_id})
     return {"code": accounts.store().new_invite(), "valid_days": 7}
+
+
+class AccountDeletion(BaseModel):
+    password: str = Field(..., min_length=1, max_length=200)
+
+
+async def _delete_user_agents(user_id: str) -> int:
+    """The person's own agents: the live ones as ``DELETE /api/agents/{id}`` does, then
+    any saved profile that never loaded, and their default-agent choice."""
+    from memory import mahw
+
+    ids = [
+        aid for aid, agent in active_agents.items() if getattr(agent, "owner_id", None) == user_id
+    ]
+    for agent_id in ids:
+        del active_agents[agent_id]
+        balancer.agents.pop(agent_id, None)
+        shura.members.pop(agent_id, None)
+        for key in [key for key in _user_agents if key[1] == agent_id]:
+            copy = _user_agents.pop(key)
+            _user_teams.get(key[0], {}).pop(copy.id, None)
+    removed = mahw._run(memory.db_path, "DELETE FROM agent_profiles WHERE owner_id = ?", (user_id,))
+    mahw._run(
+        memory.db_path, "DELETE FROM preferences WHERE key = ?", (_default_agent_key(user_id),)
+    )
+    _user_teams.pop(user_id, None)
+    return int(max(len(ids), removed))
+
+
+def _drop_live_state(user_id: str) -> None:
+    """In-memory copies of a person's state, dropped as their account goes."""
+    _private_memories.pop(str(_private_dir(user_id)), None)
+    for key in [key for key in _user_agents if key[0] == user_id]:
+        _user_agents.pop(key, None)
+    for key in [key for key in _stream_runs if key[0] == user_id]:
+        _stream_runs.pop(key, None)
+
+
+def _forget_session(user_id: str, session_id: str) -> None:
+    active_sessions.pop(session_id, None)
+    _stream_runs.pop((user_id, session_id), None)
+
+
+def _has_active_run(user_id: str) -> bool:
+    if any(key[0] == user_id for key in _stream_sessions):
+        return True
+    if any(
+        key[0] == user_id and lease.producer is not None and not lease.producer.done()
+        for key, lease in _stream_runs.items()
+    ):
+        return True
+    return any(t.status == "running" for t in task_queue.owned_by(user_id))
+
+
+@app.delete("/api/auth/account")
+async def delete_account(
+    req: AccountDeletion, request: Request, user: TokenPayload = Depends(require_auth)
+):
+    """Delete your account: your password again, then everything of yours (every store
+    in ``docs/accounts.md``), then the account. Data goes first; when a step fails the
+    account stays, the answer is 503 naming the steps, and asking again finishes."""
+    from security import erasure
+
+    if user.jti.startswith("apikey_"):
+        raise HTTPException(400, "Sign in with your password to delete your account")
+    record = _check_current(user, req.password, request)
+    if "admin" in record.roles and not any(
+        other.id != record.id and other.enabled and "admin" in other.roles
+        for other in auth._users.values()
+    ):
+        raise HTTPException(
+            409,
+            "You are the only administrator. Make someone else an administrator first, "
+            "then delete your account.",
+        )
+    if _has_active_run(record.id):
+        raise HTTPException(
+            409,
+            "One of your chats or tasks is still running. Stop it or wait for it to finish, "
+            "then delete your account.",
+        )
+    wali.audit.log("account_deletion_started", {"user_id": record.id})
+    try:
+        removed, failed = await erasure.run(
+            erasure.Targets(
+                user_id=record.id,
+                memory=memory,
+                private=await _own_memory(user),
+                scheduler=scheduler,
+                triggers=trigger_manager,
+                task_queue=task_queue,
+                delete_agents=_delete_user_agents,
+                drop_live=_drop_live_state,
+                forget_session=_forget_session,
+            )
+        )
+    except erasure.Refused:
+        raise HTTPException(409, "Your account is already being deleted.") from None
+    if failed:
+        wali.audit.log(
+            "account_deletion_incomplete",
+            {"user_id": record.id, "steps": failed},
+            severity="warning",
+        )
+        raise HTTPException(
+            503,
+            "Could not erase: "
+            + ", ".join(failed)
+            + ". Your account is kept so you can sign in and try again; nothing was lost.",
+        )
+    erasure.record(record.id, removed)
+    auth.delete_user(record.id)
+    wali.audit.log(
+        "account_deleted", {"user_id": record.id, "stores": sum(1 for n in removed.values() if n)}
+    )
+    return {"deleted": True, "removed": {k: v for k, v in removed.items() if v}}
+
+
+@app.get("/api/admin/account-deletions")
+async def account_deletions(limit: int = 100, user: TokenPayload = Depends(require_auth)):
+    """What each deleted account's deletion removed, per store: no name, no id, no content."""
+    from security import erasure
+
+    if not user.has_role("admin"):
+        raise HTTPException(403, "Administrator role required")
+    return {"deletions": await asyncio.to_thread(erasure.deletions, limit)}
 
 
 @app.get("/api/auth/me")

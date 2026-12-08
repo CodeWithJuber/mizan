@@ -106,6 +106,23 @@ def pauses() -> list[dict]:
         return [dict(item) for item in _read()]
 
 
+def forget_owner(owner: str) -> int:
+    """Drop the pauses that name a person (their own, or of one of their agents), as
+    their account is deleted; how many."""
+    with _lock:
+        current = _read()
+        if any(p.get("id") == "unreadable" for p in current):
+            raise ValueError("The pause list cannot be read; an administrator repairs it first")
+        mine = [
+            p
+            for p in current
+            if p.get("target") == owner or str(p.get("target", "")).startswith(f"{owner}|")
+        ]
+        if mine:
+            _write([p for p in current if p not in mine])
+        return len(mine)
+
+
 def pause(scope: str, target: str, reason: str, by: str, *, auto: bool = False) -> dict:
     if scope not in SCOPES:
         raise ValueError(f"scope is one of {', '.join(SCOPES)}")

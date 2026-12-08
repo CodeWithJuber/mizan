@@ -312,6 +312,20 @@ class MizanAuth:
             self._save_users()
         return True
 
+    def delete_user(self, user_id: str) -> bool:
+        """Remove the account and its API keys, and end every token it was given."""
+        with self._lock:
+            user = self._users.pop(user_id, None)
+            if user is None:
+                return False
+            for key in user.api_keys:
+                self._api_keys.pop(key, None)
+            for key in [k for k, owner in self._api_keys.items() if owner == user_id]:
+                self._api_keys.pop(key, None)
+            self._save_users()
+        self.revoke_all(user_id)
+        return True
+
     def find_by_username(self, username: str) -> UserRecord | None:
         for user in self._users.values():
             if user.username == username and user.enabled:

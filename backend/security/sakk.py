@@ -176,6 +176,14 @@ class Sakk:
         self._keys[owner] = key
         return key
 
+    def retire_key(self, owner: str) -> int:
+        """Delete the owner's digest key (the chain stays, so signed checkpoints keep
+        verifying): nothing can link its digests to any content again."""
+        with self._lock, self._connect() as conn:
+            removed = conn.execute("DELETE FROM keys WHERE owner = ?", (owner,)).rowcount
+        self._keys.pop(owner, None)
+        return int(removed)
+
     def mac(self, owner: str, value: Any) -> str:
         return hmac.new(self._owner_key(owner), canonical(value), hashlib.sha256).hexdigest()
 

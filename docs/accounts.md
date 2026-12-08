@@ -5,12 +5,17 @@ the `/api/auth/*` routes in `backend/api/main.py`.
 
 ## Password rule
 
-At least 10 characters, not only digits, not one repeated character, and not on a small
-bundled list of common passwords (`backend/security/data/common-passwords.txt`: SecLists'
-10k most common, MIT, entries of 10+ characters, source in `COMMON-PASSWORDS.md`). The
-rule applies at sign-up, on change, on recovery and on reset; sign-in still accepts older,
-shorter passwords. A bundled list was chosen over a strength library to add no dependency;
-it is short on purpose, so the length rule does most of the work.
+At least 10 characters, not only digits, not one repeated character, not on the bundled
+list of common passwords (`backend/security/data/common-passwords.txt`: 9,126 entries from
+SecLists' `100k-most-used-passwords-NCSC.txt`, MIT, entries of 10+ characters, lower-cased;
+source, licence and SHA-256 in `COMMON-PASSWORDS.md`), and not containing the person's own
+username (4 or more characters, any case). The rule applies at sign-up, on change, on
+recovery and on reset; sign-in still accepts older, shorter passwords. A bundled list was
+chosen over a strength library to add no dependency and send nothing off the server.
+
+An invite code is judged first (so a name is never revealed to someone without one) but
+spent only when every other check has passed: a sign-up that fails on a taken name or a weak
+password keeps the code.
 
 ## Sign-up
 
@@ -36,3 +41,77 @@ forgot are rate-limited like failed sign-ins. Every event is audit-logged withou
 
 `POST /api/auth/password`: the current and the new password; every other session of the
 person ends, the answer carries a fresh token for this one.
+
+## Delete my account
+
+`DELETE /api/auth/account` with `{"password": ...}`: the person's password again (a wrong one
+is 403 and counts against the sign-in failure limit; an API key cannot delete an account),
+then everything of theirs, then the account. Refused with 409 and a plain sentence while one
+of their chats or queued tasks is running, and for the last administrator. Data goes first and
+the account last: when a step fails the others still run, the account stays so the person
+can sign in and try again, and the answer is 503 naming the steps that failed (never content).
+Every step is safe to repeat, so asking again finishes the job. Afterwards every token and API
+key of theirs is refused, and a new sign-up with the same name gets a new account id and
+inherits nothing: every store below is keyed by the account id (or a hash of it), never by the
+username, which `tests/test_account_deletion.py` proves by seeding all of them.
+
+### What deleting your account erases
+
+The list is `erasure.STEPS` in `backend/security/erasure.py`, in this order; each has a case
+in `tests/test_account_deletion.py` that creates data for two people, deletes one, and
+checks the other's is untouched.
+
+1. **watchers**: each watcher, its notices and the messages they posted (Muraqabah's own
+   erase), then the person's place and attention posteriors.
+2. **chats**: every chat through Mahw (messages, summary, receipts, reviews, artifacts of the
+   chat, held actions, notes, learned wording, learner rows, plan file), each with its Mahw
+   receipt.
+3. **chat records**: choices (`chat_preferences`: learning, training, the rest), run request
+   receipts, chat rows.
+4. **artifacts**: the person's artifacts and their versions.
+5. **agents**: their personal agents (live and saved) and their default-agent choice.
+6. **projects**: each project as the Code page deletes one (its sandbox session stopped
+   first), then the person's whole workspace folder.
+7. **connectors**: each connector signed out where the server allows (best effort), its
+   connection closed, then the sealed configuration file.
+8. **channels and devices**: Bab links, link codes, Slack threads and web-push devices.
+9. **jobs and webhooks**: scheduled jobs and webhook triggers, from the scheduler and its table.
+10. **queue**: queued and finished tasks they made, with payload and result.
+11. **held actions**: held actions and "Always" grants.
+12. **escalations**: cases they opened.
+13. **spending**: spend rows, limits and their time zone.
+14. **compare votes**: their blind-compare votes.
+15. **media**: their images.
+16. **github token**: the saved GitHub token.
+17. **learning notes**: Sijill's live learning notes.
+18. **pauses**: Waqf pauses that name them.
+19. **private folder**: `private/<sha256(owner)>/`, which holds their own memory database (notes,
+    task records, wisdom, knowledge graph, learned state), Daftar, Azm, Katib run records,
+    the Tadrib and learning stores, episodes, Writing, Inbox (mail accounts), Calendar and
+    to-dos, documents, the learner and debug runs.
+20. **recovery codes and email**: recovery codes, the sealed address, confirmation and reset links.
+21. **erase receipts**: their Mahw receipts (the step before only wrote them for chats).
+22. **receipt chain**: see below.
+
+Then the account record, its API keys and its tokens.
+
+Not erased, and why: the security audit log (events such as sign-ins, kept as a record of
+the server's use, holding ids and no content); an administrator's own notes and knowledge in
+the shared store that administrators use (rows there carry no owner, so they cannot be told
+apart); the mail MIZAN already sent (reset links, notices) and copies pushed to Telegram or
+another service; what a connector's remote service holds; spans a telemetry endpoint received.
+
+### The receipt chain (D-0084)
+
+Sakk's chain holds HMAC digests and no content, and signed Merkle checkpoints cover every
+chain's head, so deleting rows would break checkpoints already published. The chain is kept
+under a tombstone: one last `account_erased` receipt is appended, then the person's digest key
+is deleted, so nothing can link the digests to any content again.
+
+### The record of the deletion
+
+Each completed deletion leaves one content-free record in `mahw.db` (`kind: account`): when,
+and how many items each store above held. It carries no name and no account id (its owner
+column is a hash). Administrators read them at `GET /api/admin/account-deletions`. One audit
+event, `account_deleted` (or `account_deletion_incomplete`), names the account id and
+no secret.

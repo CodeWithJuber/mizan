@@ -120,6 +120,53 @@ def test_invite_mode_needs_a_single_use_code_kept_as_a_hash(api, monkeypatch):
     assert signup(api, invite="not-a-code")[0].status_code == 403
 
 
+def test_an_invite_is_not_spent_when_the_sign_up_then_fails(api, monkeypatch):
+    import api.main as main
+    from security.wali import RateLimiter
+
+    monkeypatch.setattr(main, "_signup_attempts", RateLimiter(per_minute=30, burst=30))
+    monkeypatch.setenv("MIZAN_SIGNUP", "invite")
+    admin = main.auth.create_user(name(), strong(), roles=["admin"])
+    headers = {"Authorization": f"Bearer {main.auth.create_token(admin)}"}
+    code = api.post("/api/admin/invites", headers=headers).json()["code"]
+    taken, _ = signup(api, invite=api.post("/api/admin/invites", headers=headers).json()["code"])
+    assert taken.status_code == 200
+    taken_name = taken.json()["username"]
+
+    again = api.post(
+        "/api/auth/register",
+        json={
+            "username": taken_name,
+            "password": strong(),
+            "age_16_or_older": True,
+            "invite": code,
+        },
+    )
+    assert again.status_code == 409  # the name is taken
+    weak = signup(api, phrase="tiny", invite=code)[0]
+    assert weak.status_code == 422  # the password is weak
+    assert signup(api, invite=code)[0].status_code == 200  # the same code still works, once
+
+
+def test_a_name_taken_does_not_reveal_itself_without_a_valid_invite(api, monkeypatch):
+    import api.main as main
+    from security.wali import RateLimiter
+
+    monkeypatch.setattr(main, "_signup_attempts", RateLimiter(per_minute=30, burst=30))
+    first, _ = signup(api)
+    monkeypatch.setenv("MIZAN_SIGNUP", "invite")
+    response = api.post(
+        "/api/auth/register",
+        json={
+            "username": first.json()["username"],
+            "password": strong(),
+            "age_16_or_older": True,
+            "invite": "not-a-code",
+        },
+    )
+    assert response.status_code == 403  # the invite is judged first
+
+
 def test_a_non_admin_cannot_make_invites(api):
     response, _ = signup(api)
     assert api.post("/api/admin/invites", headers=bearer(response)).status_code == 403
@@ -311,3 +358,48 @@ def test_a_reset_link_expires_after_thirty_minutes(api, mail, monkeypatch):
         api.post("/api/auth/reset", json={"token": token, "new_password": strong()}).status_code
         == 400
     )
+
+
+# ---- the common-password list and the name rule ------------------------------
+
+
+def test_the_common_password_list_is_the_large_one():
+    common = accounts._common_passwords()
+    assert len(common) > 5000
+    assert all(len(word) >= 10 and word == word.lower() for word in common)
+    assert accounts.check_password("qwerty1234") is not None  # still refused by length or list
+
+
+def test_a_password_containing_the_username_is_refused_in_any_case():
+    user = "amina" + secrets.token_hex(2)
+    assert accounts.check_password(f"x{user.upper()}-{secrets.token_hex(4)}", user) is not None
+    assert accounts.check_password(f"{secrets.token_hex(6)}-{user}", user) is not None
+    assert accounts.check_password(strong(), user) is None
+    # A name under 4 characters is too common a piece of text to forbid.
+    assert accounts.check_password(f"abc-{secrets.token_hex(6)}-Zq9", "abc") is None
+
+
+def test_signup_and_change_and_recovery_apply_the_name_rule(api):
+    user = "farid" + secrets.token_hex(2)
+    refused = signup(api, username=user, phrase=f"{user}-{secrets.token_hex(4)}")[0]
+    assert refused.status_code == 422
+    ok, body = signup(api, username=user)
+    assert ok.status_code == 200
+    changed = api.post(
+        "/api/auth/password",
+        json={
+            "current_password": body["password"],
+            "new_password": f"{user.upper()}-{secrets.token_hex(4)}",
+        },
+        headers=bearer(ok),
+    )
+    assert changed.status_code == 422
+    recovered = api.post(
+        "/api/auth/recover",
+        json={
+            "username": user,
+            "code": ok.json()["recovery_codes"][0],
+            "new_password": f"{secrets.token_hex(4)}-{user}",
+        },
+    )
+    assert recovered.status_code == 422

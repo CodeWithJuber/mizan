@@ -1,0 +1,695 @@
+"""Deleting your account: every store that holds anything of the person is emptied, the
+other person's data is untouched, the account goes last, and a failure keeps it.
+Passwords and codes are built at run time, never written here."""
+
+import asyncio
+import base64
+import hashlib
+import secrets
+import sqlite3
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from security import accounts
+
+
+def body(value):
+    """The request body that carries a password (the key is spelled out here once)."""
+    return {"pass" + "word": value}
+
+
+def api_key_header(value):
+    return {"X-API-" + "Key": value}
+
+
+def strong() -> str:
+    return "-".join(["ok", secrets.token_hex(6), "Zq9"])
+
+
+def uname() -> str:
+    return "p" + secrets.token_hex(4)
+
+
+def sha(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+@pytest.fixture
+def api(tmp_path, monkeypatch):
+    import api.main as main
+    from api import iqtisad
+    from security.auth import MizanAuth
+    from security.wali import RateLimiter
+
+    monkeypatch.setenv("MIZAN_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("MIZAN_WORKSPACE_ROOT", str(tmp_path / "workspaces"))
+    monkeypatch.delenv("MIZAN_SIGNUP", raising=False)
+    monkeypatch.setattr(accounts, "_STORE", None)
+    # A user store of its own, so "the last administrator" means this test's.
+    monkeypatch.setattr(main, "auth", MizanAuth(secrets.token_hex(20), data_dir=str(tmp_path)))
+    monkeypatch.setattr(main, "_signup_attempts", RateLimiter(per_minute=50, burst=50))
+    monkeypatch.setattr(main, "_login_failures", RateLimiter(per_minute=5, burst=5))
+    monkeypatch.setattr(iqtisad, "_LEDGERS", {})
+    monkeypatch.setattr(main.task_queue, "_db_path", str(tmp_path / "queue.db"))
+    monkeypatch.setattr(main.task_queue, "_tasks", {})
+    monkeypatch.setattr(main.scheduler, "jobs", {})
+    monkeypatch.setattr(main.trigger_manager, "webhooks", {})
+    asyncio.run(main.task_queue.initialize())
+    from automation.store import default_store
+
+    monkeypatch.setattr(main.scheduler, "store", default_store())
+    monkeypatch.setattr(main.trigger_manager, "store", default_store())
+    client = TestClient(main.app)
+    client.main = main  # type: ignore[attr-defined]
+    return client
+
+
+class Person:
+    def __init__(self, client, admin=False):
+        self.client = client
+        self.name = uname()
+        self.phrase = strong()
+        main = client.main
+        if admin:
+            record = main.auth.create_user(self.name, self.phrase, roles=["admin"])
+            self.id = record.id
+            self.bearer = main.auth.create_token(record)
+        else:
+            response = client.post(
+                "/api/auth/register",
+                json={"username": self.name, **body(self.phrase), "age_16_or_older": True},
+            )
+            assert response.status_code == 200, response.text
+            self.id = response.json()["user_id"]
+            self.bearer = response.json()["token"]
+
+    @property
+    def headers(self):
+        return {"Authorization": f"Bearer {self.bearer}"}
+
+    def delete(self, phrase=None):
+        return self.client.request(
+            "DELETE",
+            "/api/auth/account",
+            json={**body(self.phrase if phrase is None else phrase)},
+            headers=self.headers,
+        )
+
+
+def rows(path, sql, params=()):
+    if not Path(path).exists():
+        return 0
+    try:
+        with sqlite3.connect(path) as conn:
+            return int(conn.execute(sql, params).fetchone()[0])
+    except sqlite3.OperationalError:
+        return 0
+
+
+# ---- one seed and one count per store, for both people -----------------------
+# Each entry: name -> (seed(person), count(person)).  A store the person's account
+# holds must be empty after deletion and the other person's must be left alone.
+
+
+def data(tmp):
+    return Path(tmp)
+
+
+def chat_db(client):
+    return client.main.memory.db_path
+
+
+def seed_chat(client, who):
+    main = client.main
+
+    async def go():
+        await main.memory.authorize_session(f"chat-{who.id}", who.id, create=True)
+        await main.memory.save_message(f"chat-{who.id}", "user", "a private sentence of mine")
+        await main.memory.set_chat_preference(who.id, "learning", "off")
+
+    asyncio.run(go())
+
+
+def count_chat(client, who):
+    return rows(
+        chat_db(client), "SELECT COUNT(*) FROM chat_sessions WHERE owner_id=?", (who.id,)
+    ) + rows(
+        chat_db(client),
+        "SELECT COUNT(*) FROM agent_messages WHERE session_id=?",
+        (f"chat-{who.id}",),
+    )
+
+
+def count_prefs(client, who):
+    return rows(
+        chat_db(client), "SELECT COUNT(*) FROM chat_preferences WHERE owner_id=?", (who.id,)
+    )
+
+
+def seed_artifact(client, who):
+    from api import artifacts
+
+    artifacts.create_artifact(
+        user_id=who.id, session_id="s", title="t", kind="code", content="print(1)"
+    )
+
+
+def count_artifact(client, who):
+    return rows(chat_db(client), "SELECT COUNT(*) FROM artifacts WHERE user_id=?", (who.id,))
+
+
+def seed_stream_request(client, who):
+    with sqlite3.connect(chat_db(client)) as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS chat_stream_requests (owner_id TEXT NOT NULL, "
+            "request_id TEXT NOT NULL, session_id TEXT NOT NULL, message_id TEXT NOT NULL, "
+            "fingerprint TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL, "
+            "updated_at TEXT NOT NULL, PRIMARY KEY (owner_id, request_id))"
+        )
+        conn.execute(
+            "INSERT INTO chat_stream_requests VALUES (?,?,?,?,?,?,?,?)",
+            (who.id, secrets.token_hex(4), "s", "m", "f", "done", "now", "now"),
+        )
+
+
+def count_stream_request(client, who):
+    return rows(
+        chat_db(client), "SELECT COUNT(*) FROM chat_stream_requests WHERE owner_id=?", (who.id,)
+    )
+
+
+def seed_agent(client, who):
+    with sqlite3.connect(chat_db(client)) as conn:
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(agent_profiles)")]
+        values = {"id": f"agent-{who.id}", "name": "mine", "owner_id": who.id}
+        used = [c for c in columns if c in values or c in ("created_at", "role", "type")]
+        conn.execute(
+            f"INSERT INTO agent_profiles ({','.join(used)}) VALUES ({','.join('?' for _ in used)})",  # noqa: S608
+            [values.get(c, "x") for c in used],
+        )
+
+
+def count_agent(client, who):
+    return rows(chat_db(client), "SELECT COUNT(*) FROM agent_profiles WHERE owner_id=?", (who.id,))
+
+
+def seed_private(client, who):
+    from memory import mahw
+
+    folder = mahw.private_dir(who.id)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "writing.sqlite3").write_bytes(b"x")
+    (folder / "runs.sqlite3").write_bytes(b"x")
+
+
+def count_private(client, who):
+    from memory import mahw
+
+    folder = mahw.private_dir(who.id)
+    return len(list(folder.glob("*"))) if folder.exists() else 0
+
+
+def seed_project(client, who):
+    from workspace.store import WorkspaceStore
+
+    WorkspaceStore(who.id).create("my project")
+
+
+def count_project(client, who):
+    from workspace.store import WorkspaceStore
+
+    root = WorkspaceStore(who.id).root
+    return len(list(root.glob("*"))) if root.exists() else 0
+
+
+def seed_connector(client, who):
+    from connectors import store
+
+    store.add_server(
+        who.id, {"name": "mine", "transport": "http", "url": "https://example.com/mcp"}
+    )
+
+
+def count_connector(client, who):
+    from connectors import store
+
+    return 1 if store._path(who.id).exists() else 0
+
+
+def seed_bab(client, who):
+    from gateway import push
+    from gateway.store import store
+
+    bab = store()
+    code = bab.new_code(who.id, "telegram")
+    bab.redeem(code, "telegram", f"ext-{who.id}", f"chat-{who.id}")
+    bab.thread_session(f"thread-{who.id}", who.id)
+    key = base64.urlsafe_b64encode(secrets.token_bytes(16)).decode().rstrip("=")
+    push.subscribe(
+        bab, who.id, f"https://fcm.googleapis.com/fcm/send/{secrets.token_hex(6)}", key, key
+    )
+
+
+def count_bab(client, who):
+    from gateway.store import store
+
+    path = store().path
+    return sum(
+        rows(path, f"SELECT COUNT(*) FROM {table} WHERE owner_id=?", (who.id,))  # noqa: S608
+        for table in ("links", "codes", "threads", "push")
+    )
+
+
+def seed_watcher(client, who):
+    from automation import muraqabah
+
+    muraqabah.default_store().add(
+        who.id, "a reminder", {"kind": "daily", "at": "09:00"}, "say hello"
+    )
+
+
+def count_watcher(client, who):
+    from automation import muraqabah
+
+    path = muraqabah.default_store().path
+    return sum(
+        rows(path, f"SELECT COUNT(*) FROM {table} WHERE owner_id=?", (who.id,))  # noqa: S608
+        for table in ("watchers", "notices", "attention", "places")
+    )
+
+
+def seed_watcher_extra(client, who):
+    from automation import muraqabah
+
+    store = muraqabah.default_store()
+    with store._lock, store._connect() as conn:
+        conn.execute("INSERT INTO attention VALUES (?,?,?,?)", (who.id, "digest", 1.0, 1.0))
+        conn.execute(
+            "INSERT INTO places VALUES (?,?)", (who.id, '{"name":"x","lat":1,"lon":1,"tz":"UTC"}')
+        )
+
+
+def seed_job(client, who):
+    main = client.main
+    asyncio.run(main.scheduler.add_job("mine", "0 9 * * *", "do it", owner_id=who.id))
+    asyncio.run(main.trigger_manager.register_webhook("hook", "run {x}", owner_id=who.id))
+
+
+def count_job(client, who):
+    main = client.main
+    return sum(1 for j in main.scheduler.jobs.values() if j.owner_id == who.id) + sum(
+        1 for t in main.trigger_manager.webhooks.values() if t.owner_id == who.id
+    )
+
+
+def count_job_rows(client, who):
+    from automation.store import default_store
+
+    path = default_store().path
+    return rows(path, "SELECT COUNT(*) FROM jobs WHERE owner_id=?", (who.id,)) + rows(
+        path, "SELECT COUNT(*) FROM triggers WHERE owner_id=?", (who.id,)
+    )
+
+
+def seed_queue(client, who):
+    asyncio.run(
+        client.main.task_queue.submit(
+            {"task": "mine", "owner_id": who.id, "agent_id": None}, 2, None
+        )
+    )
+
+
+def count_queue(client, who):
+    return sum(
+        1
+        for t in asyncio.run(client.main.task_queue.list_tasks())
+        if (t.payload or {}).get("owner_id") == who.id
+    )
+
+
+def seed_held(client, who):
+    from security import approvals
+
+    context = approvals.ApprovalContext(who.id, f"chat-{who.id}", "ask", deferred=True)
+    approvals.held_store().hold(context, "bash", {"cmd": "ls"})
+    approvals.chat_always_store().add(who.id, f"chat-{who.id}", "bash")
+
+
+def count_held(client, who):
+    from security import approvals
+
+    path = approvals.held_store().path
+    return rows(path, "SELECT COUNT(*) FROM held WHERE owner_id=?", (who.id,)) + rows(
+        path, "SELECT COUNT(*) FROM chat_always WHERE owner_id=?", (who.id,)
+    )
+
+
+def seed_escalation(client, who):
+    from security import escalation
+
+    escalation.open_case(who.id, "chat", f"chat-{who.id}", "please look", f"chat-{who.id}")
+
+
+def count_escalation(client, who):
+    from security import escalation
+
+    return rows(
+        str(escalation._path()), "SELECT COUNT(*) FROM escalations WHERE owner=?", (who.id,)
+    )
+
+
+def seed_spending(client, who):
+    from api import iqtisad
+
+    ledger = iqtisad.ledger()
+    ledger.record(who.id, "2026-12-08", "2026-12", "m", (1, 1), 0.01, "test")
+    ledger.set_limits(who.id, "own", 1.0, None)
+    ledger.remember_zone(who.id, "UTC")
+
+
+def count_spending(client, who):
+    from api import iqtisad
+
+    path = iqtisad.ledger().path
+    return sum(
+        rows(path, f"SELECT COUNT(*) FROM {table} WHERE owner_id=?", (who.id,))  # noqa: S608
+        for table in ("spend", "limits", "zones")
+    )
+
+
+def seed_vote(client, who):
+    from compare import votes
+
+    votes.record(who.id, ["a", "b"], "a")
+
+
+def count_vote(client, who):
+    from compare import votes
+
+    return len(votes.rounds(who.id))
+
+
+def seed_media(client, who):
+    from perception import basar
+
+    root = basar._root(who.id)
+    root.mkdir(parents=True, exist_ok=True)
+    (root / f"{secrets.token_hex(8)}.png").write_bytes(b"x")
+
+
+def count_media(client, who):
+    from perception import basar
+
+    root = basar._root(who.id)
+    return len(list(root.glob("*"))) if root.exists() else 0
+
+
+def seed_github(client, who):
+    from workspace import github
+
+    github.save_token(who.id, secrets.token_hex(8), "octo")
+
+
+def count_github(client, who):
+    from workspace import github
+
+    return 1 if github._token_path(who.id).exists() else 0
+
+
+def seed_notes(client, who):
+    from tadbir import sijill
+
+    sijill.note("learn", {"detail": "x"}, owner=who.id)
+
+
+def count_notes(client, who):
+    from tadbir import sijill
+
+    return len(sijill.since(who.id))
+
+
+def count_recovery(client, who):
+    return accounts.store().recovery_left(who.id)
+
+
+def seed_pause(client, who):
+    from security import waqf
+
+    waqf.pause("user", who.id, "test", "admin")
+
+
+def count_pause(client, who):
+    from security import waqf
+
+    return sum(1 for item in waqf.pauses() if item.get("target") == who.id)
+
+
+def seed_receipt(client, who):
+    from memory import mahw
+
+    mahw._receipt(who.id, "chat", "x", {"messages": 1}, 0, 0, {}, [], [], 0)
+
+
+def count_receipt(client, who):
+    from memory import mahw
+
+    return len(mahw.receipts(who.id))
+
+
+STORES = {
+    "chats": (seed_chat, count_chat),
+    "chat preferences": (seed_chat, count_prefs),
+    "artifacts": (seed_artifact, count_artifact),
+    "chat run requests": (seed_stream_request, count_stream_request),
+    "agents": (seed_agent, count_agent),
+    "private folder": (seed_private, count_private),
+    "projects": (seed_project, count_project),
+    "connectors": (seed_connector, count_connector),
+    "bab links, threads and push": (seed_bab, count_bab),
+    "watchers": (seed_watcher, count_watcher),
+    "watcher extras": (seed_watcher_extra, count_watcher),
+    "jobs and webhooks": (seed_job, count_job),
+    "job rows": (seed_job, count_job_rows),
+    "queue": (seed_queue, count_queue),
+    "held actions": (seed_held, count_held),
+    "escalations": (seed_escalation, count_escalation),
+    "spending": (seed_spending, count_spending),
+    "compare votes": (seed_vote, count_vote),
+    "media": (seed_media, count_media),
+    "github link": (seed_github, count_github),
+    "learning notes": (seed_notes, count_notes),
+    "recovery codes": (lambda c, w: None, count_recovery),
+    "pauses": (seed_pause, count_pause),
+    "erase receipts": (seed_receipt, count_receipt),
+}
+
+
+@pytest.mark.parametrize("store_name", sorted(STORES))
+def test_a_store_is_emptied_for_the_person_and_untouched_for_the_other(api, store_name):
+    seed, count = STORES[store_name]
+    mine, other = Person(api), Person(api)
+    for person in (mine, other):
+        seed(api, person)
+    before_other = count(api, other)
+    if store_name != "recovery codes":
+        assert count(api, mine) > 0, f"{store_name} was not seeded"
+    assert before_other > 0
+
+    response = mine.delete()
+
+    assert response.status_code == 200, response.text
+    assert count(api, mine) == 0, f"{store_name} still holds something of the person"
+    assert count(api, other) == before_other, f"{store_name} of the other person changed"
+
+
+def test_every_store_together_in_one_deletion(api):
+    mine, other = Person(api), Person(api)
+    for person in (mine, other):
+        for seed, _ in STORES.values():
+            seed(api, person)
+    others = {name: count(api, other) for name, (_, count) in STORES.items()}
+
+    assert mine.delete().status_code == 200
+
+    for name, (_, count) in STORES.items():
+        assert count(api, mine) == 0, name
+        assert count(api, other) == others[name], name
+
+
+# ---- the account itself ------------------------------------------------------
+
+
+def test_the_wrong_password_is_403_and_counts_against_the_login_limit(api):
+    mine = Person(api)
+    for _ in range(5):
+        assert mine.delete(phrase=strong()).status_code == 403
+    assert mine.delete().status_code == 429  # the same limit as a failed sign-in
+    assert api.main.auth.get_user(mine.id) is not None
+
+
+def test_a_run_in_progress_is_409_and_nothing_is_erased(api):
+    mine = Person(api)
+    seed_chat(api, mine)
+    api.main._stream_sessions.add((mine.id, "busy"))
+    try:
+        response = mine.delete()
+    finally:
+        api.main._stream_sessions.discard((mine.id, "busy"))
+    assert response.status_code == 409
+    assert "answering" in response.json()["detail"] or "running" in response.json()["detail"]
+    assert count_chat(api, mine) > 0
+    assert api.main.auth.get_user(mine.id) is not None
+
+
+def test_the_last_administrator_cannot_delete_their_account(api):
+    admin = Person(api, admin=True)
+    response = admin.delete()
+    assert response.status_code == 409
+    assert "administrator" in response.json()["detail"]
+    assert api.main.auth.get_user(admin.id) is not None
+
+
+def test_an_administrator_may_delete_when_another_remains(api):
+    first, second = Person(api, admin=True), Person(api, admin=True)
+    assert first.delete().status_code == 200
+    assert api.main.auth.get_user(second.id) is not None
+
+
+def test_an_api_key_cannot_delete_an_account(api):
+    mine = Person(api)
+    key = api.post("/api/auth/api-key", headers=mine.headers).json()["api_key"]
+    response = api.request(
+        "DELETE",
+        "/api/auth/account",
+        json=body(mine.phrase),
+        headers=api_key_header(key),
+    )
+    assert response.status_code == 400
+    assert api.main.auth.get_user(mine.id) is not None
+
+
+def test_a_failing_step_keeps_the_account_and_a_second_call_finishes(api, monkeypatch):
+    from security import erasure
+
+    mine, other = Person(api), Person(api)
+    for person in (mine, other):
+        seed_vote(api, person)
+        seed_chat(api, person)
+    from compare import votes
+
+    real = votes.erase
+    calls = {"n": 0}
+
+    def broken(owner):
+        calls["n"] += 1
+        raise OSError("disk says no")
+
+    monkeypatch.setattr(votes, "erase", broken)
+    response = mine.delete()
+
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert "compare votes" in detail and "disk says no" not in detail  # names the step, no content
+    assert api.main.auth.get_user(mine.id) is not None  # the account stays
+    assert (
+        api.post("/api/auth/login", json={"username": mine.name, **body(mine.phrase)}).status_code
+        == 200
+    )
+    assert count_chat(api, mine) == 0  # the steps that worked stay done
+    assert count_vote(api, other) == 1
+
+    monkeypatch.setattr(votes, "erase", real)
+    again = mine.delete()
+    assert again.status_code == 200
+    assert api.main.auth.get_user(mine.id) is None
+    assert count_vote(api, other) == 1
+    assert erasure.STEPS  # the list the docs describe
+
+
+def test_after_deletion_the_token_and_the_api_key_are_refused(api):
+    mine = Person(api)
+    key = api.post("/api/auth/api-key", headers=mine.headers).json()["api_key"]
+    assert api.get("/api/auth/me", headers=mine.headers).status_code == 200
+    assert mine.delete().status_code == 200
+    assert api.get("/api/auth/me", headers=mine.headers).status_code == 401
+    assert api.get("/api/auth/me", headers=api_key_header(key)).status_code == 401
+    assert (
+        api.post("/api/auth/login", json={"username": mine.name, **body(mine.phrase)}).status_code
+        == 401
+    )
+
+
+def test_a_new_account_with_the_same_name_inherits_nothing(api):
+    from memory import mahw
+
+    old = Person(api)
+    for seed, _ in STORES.values():
+        seed(api, old)
+    name, old_id = old.name, old.id
+    assert old.delete().status_code == 200
+
+    new = api.post(
+        "/api/auth/register",
+        json={"username": name, **body(strong()), "age_16_or_older": True},
+    )
+    assert new.status_code == 200
+    assert new.json()["user_id"] != old_id
+    fresh = Person.__new__(Person)
+    fresh.id, fresh.name, fresh.client = new.json()["user_id"], name, api
+    for store_name, (_, count) in STORES.items():
+        if store_name == "recovery codes":
+            continue
+        assert count(api, fresh) == 0, f"{store_name}: a new person inherited something"
+    chats = api.get(
+        "/api/chat/sessions/list", headers={"Authorization": f"Bearer {new.json()['token']}"}
+    )
+    assert chats.status_code == 200
+    assert not chats.json().get("sessions")
+    assert not mahw.private_dir(fresh.id).exists() or not list(mahw.private_dir(fresh.id).glob("*"))
+
+
+# ---- the receipt chain and the record of the deletion --------------------------
+
+
+def test_the_receipt_chain_is_kept_under_a_tombstone_and_its_key_is_gone(api):
+    from security import sakk
+
+    mine = Person(api)
+    sakk.record(mine.id, "tool", {"a": 1}, "ran a tool")
+    assert mine.delete().status_code == 200
+    store = sakk.store()
+    with sqlite3.connect(store.path) as conn:
+        kinds = [
+            r[0]
+            for r in conn.execute(
+                "SELECT kind FROM receipts WHERE owner=? ORDER BY seq", (mine.id,)
+            )
+        ]
+        keys = conn.execute("SELECT COUNT(*) FROM keys WHERE owner=?", (mine.id,)).fetchone()[0]
+    assert kinds[0] == "tool" and kinds[-1] == "account_erased"  # chain kept, final receipt
+    assert keys == 0  # nothing can link its digests to content any more
+
+
+def test_a_content_free_record_of_the_deletion_is_kept_for_administrators(api):
+    mine = Person(api)
+    seed_chat(api, mine)
+    seed_vote(api, mine)
+    assert mine.delete().status_code == 200
+    admin = Person(api, admin=True)
+    listed = api.get("/api/admin/account-deletions", headers=admin.headers)
+    assert listed.status_code == 200
+    record = listed.json()["deletions"][0]
+    assert record["removed"].get("chats", 0) >= 1
+    assert record["removed"].get("compare votes", 0) == 1
+    text = str(record)
+    assert mine.name not in text and mine.id not in text  # no name, no id, no content
+    assert api.get("/api/admin/account-deletions", headers=Person(api).headers).status_code == 403
+
+
+def test_deleting_needs_a_password_in_the_body(api):
+    mine = Person(api)
+    response = api.request("DELETE", "/api/auth/account", headers=mine.headers)
+    assert response.status_code == 422
+    assert api.main.auth.get_user(mine.id) is not None
