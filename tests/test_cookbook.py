@@ -169,6 +169,17 @@ def test_overrides_win_and_say_so(monkeypatch):
     assert described["backend"] == "cuda"
 
 
+def test_gpu_memory_set_with_no_gpu_found_does_not_say_cpu(monkeypatch):
+    # Planning for another machine's GPU: the models are judged for a GPU, so the page
+    # must not say they run on the CPU; which kind of GPU is not known.
+    monkeypatch.delenv("MIZAN_COOKBOOK_RAM_GB", raising=False)
+    monkeypatch.setenv("MIZAN_COOKBOOK_VRAM_GB", "24")
+    measured = {"ram_gb": 64.0, "available_ram_gb": 32.0, "probes": [], "gpus": []}
+    described = hardware.describe(measured, 0.0)
+    assert described["backend"] == "gpu"
+    assert hardware.budget(described) == (32.0, 24.0, False)
+
+
 async def test_measurements_are_kept_five_minutes_unless_fresh(monkeypatch):
     measured = AsyncMock(
         return_value={"ram_gb": 8.0, "available_ram_gb": 6.0, "probes": [], "gpus": []}

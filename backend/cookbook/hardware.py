@@ -264,8 +264,9 @@ def describe(measured: dict[str, Any], measured_at: float) -> dict[str, Any]:
         vram = _field(None, reason=f"no GPU found ({reasons})" if reasons else "no GPU found")
     vendor = str(gpus[0]["vendor"]) if gpus else ""
     backend = {"nvidia": "cuda", "amd": "rocm", "apple": "metal"}.get(vendor, "cpu")
-    if vram_override is not None and vram_override == 0:
-        backend = "cpu"
+    if vram_override is not None:
+        # Planning for another machine: a GPU of unknown kind, or none at 0.
+        backend = "cpu" if vram_override == 0 else (backend if gpus else "gpu")
     cores = measured.get("cpu_cores")
     return {
         "ram_gb": ram,
