@@ -132,6 +132,25 @@ async def test_a_new_url_is_read_afresh_not_from_the_old_servers_cache(clean):
     assert [m["id"] for m in models] == ["second-fixture"]
 
 
+async def test_a_local_list_is_kept_seconds_not_an_hour(clean):
+    # A model loaded or unloaded in LM Studio shows up on the next read after a short
+    # wait, while a hosted provider's list is still kept an hour.
+    clean.setenv("LMSTUDIO_URL", "http://127.0.0.1:1234")
+    served = ["first-fixture"]
+    transport = httpx.MockTransport(lambda request: listing(*served))
+    now = [1_000_000.0]
+    clean.setattr(providers.time, "time", lambda: now[0])
+    await providers.fetch_compatible_models("lmstudio", transport=transport)
+    served[0] = "second-fixture"
+    now[0] += providers.LOCAL_MODELS_SECONDS - 1
+    models = await providers.fetch_compatible_models("lmstudio", transport=transport)
+    assert [m["id"] for m in models] == ["first-fixture"]
+    now[0] += 2
+    models = await providers.fetch_compatible_models("lmstudio", transport=transport)
+    assert [m["id"] for m in models] == ["second-fixture"]
+    assert providers.LOCAL_MODELS_SECONDS < providers.LIVE_MODELS_SECONDS
+
+
 def test_auto_picks_a_local_runtime_after_every_hosted_key_in_order(clean):
     clean.setenv("LMSTUDIO_URL", "http://127.0.0.1:1234")
     assert providers.create_provider().provider_name == "lmstudio"

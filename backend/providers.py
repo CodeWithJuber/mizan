@@ -1532,6 +1532,9 @@ _LIVE_MODELS: dict[str, tuple[float, list[dict]]] = {}
 # The base URL each cached list was read from: a local runtime's URL can change.
 _LIVE_BASES: dict[str, str] = {}
 LIVE_MODELS_SECONDS = 3600
+# A local runtime's list changes whenever its administrator loads or unloads a model,
+# and asking a server on their own machine costs nothing: kept seconds, not an hour.
+LOCAL_MODELS_SECONDS = 30
 
 
 def compatible_key(provider: str) -> str:
@@ -1632,7 +1635,8 @@ async def fetch_compatible_models(provider: str, *, transport: Any = None) -> li
     cached = _LIVE_MODELS.get(provider)
     if _LIVE_BASES.get(provider, base_url) != base_url:
         cached = None  # read from another address: not this server's list
-    if cached and time.time() - cached[0] < LIVE_MODELS_SECONDS:
+    kept = LOCAL_MODELS_SECONDS if endpoint.get("keyless") else LIVE_MODELS_SECONDS
+    if cached and time.time() - cached[0] < kept:
         return list(cached[1])
     # A local runtime started without a key gets no Authorization header at all.
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
