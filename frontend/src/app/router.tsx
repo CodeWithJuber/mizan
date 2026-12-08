@@ -3,7 +3,7 @@
  * visit opens first, starts downloading as soon as the shell runs.
  */
 import { lazy, Suspense, type ReactNode } from "react";
-import { createBrowserRouter, Link, Navigate, Outlet, useNavigate } from "react-router-dom";
+import { createBrowserRouter, Link, Navigate, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useApi } from "../hooks/useApi";
 import { useSocketStatus } from "../realtime/socket";
 import { addTerminalLine } from "../realtime/terminal";
@@ -14,7 +14,7 @@ import { RouteError } from "./ErrorBoundary";
 import { SectionLayout } from "./SectionLayout";
 import { SettingsLayout } from "./SettingsLayout";
 import { PageFallback } from "./PageFallback";
-import { takeLegacyTab } from "./legacyTabs";
+import { chatForNoticeLink, takeLegacyTab } from "./legacyTabs";
 import type { DeveloperTab } from "../pages/DeveloperPage";
 import type { SettingsSection } from "../pages/SettingsPage";
 
@@ -120,7 +120,8 @@ function Welcome() {
 
 /** "/" lands where an old visit left off, else in the chat. */
 function Home() {
-  return <Navigate to={takeLegacyTab() ?? "/chat"} replace />;
+  const { search } = useLocation();
+  return <Navigate to={chatForNoticeLink(search) ?? takeLegacyTab() ?? "/chat"} replace />;
 }
 
 const page = (element: ReactNode) => ({ element });

@@ -46,3 +46,9 @@ export function takeLegacyTab(): string | null {
     return null;
   }
 }
+
+/** Notices sent before chats had URLs link to "/?session=<id>"; they still open that chat. */
+export function chatForNoticeLink(search: string): string | null {
+  const id = new URLSearchParams(search).get("session");
+  return id ? `/chat/${encodeURIComponent(id)}` : null;
+}

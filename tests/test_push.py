@@ -72,14 +72,14 @@ async def test_a_notice_reaches_each_device_and_gone_ones_are_removed(store, mon
     push.subscribe(store, "alice", "https://fcm.googleapis.com/fcm/send/live", P256DH, AUTH)
     push.subscribe(store, "alice", "https://fcm.googleapis.com/fcm/send/gone", P256DH, AUTH)
 
-    counts = await push.notify(store, "alice", "MIZAN", "Asr in 10 minutes", "/?session=m")
+    counts = await push.notify(store, "alice", "MIZAN", "Asr in 10 minutes", "/chat/m")
     assert counts == {"sent": 1, "gone": 1, "failed": 0}
     assert [s["endpoint"] for s in push.subscriptions(store, "alice")] == [
         "https://fcm.googleapis.com/fcm/send/live"
     ]
     payload = sent[0][1]
     assert payload["body"] == "MIZAN has a new notice"  # the lock screen shows no content
-    assert payload["url"] == "/?session=m" and sent[0][2]["sub"].startswith("mailto:")
+    assert payload["url"] == "/chat/m" and sent[0][2]["sub"].startswith("mailto:")
 
     await push.notify(store, "alice", "MIZAN", "Asr in 10 minutes", preview=True)
     assert sent[-1][1]["body"] == "Asr in 10 minutes"

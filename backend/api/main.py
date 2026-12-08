@@ -6382,7 +6382,7 @@ async def _bab_notify(owner_id: str, text: str, metadata: dict) -> None:
             owner_id,
             "MIZAN",
             text,
-            f"/?session={muraqabah_session(owner_id)}",
+            f"/chat/{muraqabah_session(owner_id)}",
             preview=preview,
             tag="muraqabah",
         )
