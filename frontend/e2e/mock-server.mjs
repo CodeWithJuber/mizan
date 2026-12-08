@@ -823,6 +823,120 @@ async function documentsApi(req, res, path, method) {
   return json(res, 405, { detail: "Not here" });
 }
 
+// Writing (docs/writing.md): documents in memory. A save needs If-Match with the `updated`
+// it read (409 edited_elsewhere otherwise) and keeps the text it replaces as a version (the
+// server keeps one every few minutes). Assist answers by rule: no model here.
+const writingId = (n) => String(n).padStart(32, "w");
+let writingClock = 0;
+const writingNow = () => new Date(Date.UTC(2026, 11, 8, 9, 0, 0) + ++writingClock * 1000).toISOString();
+let writingDocs = [];
+let writingCount = 0;
+function writingDoc(title, markdown) {
+  writingCount += 1;
+  const now = writingNow();
+  return { id: writingId(writingCount), title, markdown, created: now, updated: now, source: null, versions: [] };
+}
+/** The starting document; the browser tests reset to it (POST /api/e2e/writing/reset). */
+function resetWriting() {
+  writingCount = 0;
+  writingDocs = [writingDoc("Field notes", "# Field notes\n\nThe results was good.\n")];
+}
+resetWriting();
+// 112:1 as MIZAN's Quran source gives it (the same text the backend tests quote).
+const AYAH_112_1 = "قُلْ هُوَ ٱللَّهُ أَحَدٌ";
+const shownDoc = ({ versions: _versions, ...doc }) => doc;
+const keepVersion = (doc) => doc.versions.unshift({ id: randomUUID().replaceAll("-", ""), created: doc.updated, markdown: doc.markdown });
+
+async function writingRoutes(req, res, url) {
+  const path = url.pathname;
+  const method = req.method;
+  if (path === "/api/writing" && method === "GET") {
+    const rows = [...writingDocs].sort((a, b) => b.updated.localeCompare(a.updated));
+    return json(res, 200, { documents: rows.map(({ id, title, updated }) => ({ id, title, updated })), total: rows.length, limit: 50, offset: 0 });
+  }
+  if (path === "/api/writing" && method === "POST") {
+    const body = await readBody(req);
+    const doc = writingDoc(String(body.title || ""), String(body.markdown || ""));
+    writingDocs.push(doc);
+    return json(res, 200, shownDoc(doc));
+  }
+  if (path === "/api/writing/from-chat" && method === "POST") {
+    const body = await readBody(req);
+    const chat = sessions.get(body.chat_id);
+    const answer = chat?.messages.find((m) => m.metadata?.message_id === body.message_id);
+    if (!answer) return json(res, 404, { detail: "No such message in that chat" });
+    const question = chat.messages.find((m) => m.role === "user")?.content ?? "";
+    const sources = (answer.metadata.usage?.research?.sources ?? []).map((s) => `- [${s.title || s.url}](${s.url})`);
+    const doc = writingDoc(question.slice(0, 80), `${answer.content}\n\n## Sources\n\n${sources.join("\n")}\n`);
+    doc.source = { chat_id: body.chat_id, message_id: body.message_id };
+    writingDocs.push(doc);
+    return json(res, 200, shownDoc(doc));
+  }
+  if (path === "/api/writing/insert/quran" && method === "POST") {
+    const { ref } = await readBody(req);
+    if (!/\b112\s*:\s*1\b/.test(String(ref))) {
+      return json(res, 422, { detail: { code: "not_a_reference", message: "Name a surah and ayah, such as 2:255 or Surah Al-Ikhlas 112:1" } });
+    }
+    const markdown = `**Al-Ikhlas 112:1** · الإخلاص\n\n> ${AYAH_112_1} ﴿1﴾\n\n_Arabic from MIZAN's Quran source._`;
+    return json(res, 200, { markdown, reference: "Al-Ikhlas 112:1" });
+  }
+  const match = /^\/api\/writing\/([^/]+)(?:\/(versions|export|assist)|\/versions\/([^/]+)\/restore)?$/.exec(path);
+  const doc = match && writingDocs.find((d) => d.id === match[1]);
+  if (!doc) return json(res, 404, { detail: "No such document of yours" });
+  const [, , part, versionId] = match;
+  if (!part && !versionId && method === "GET") return json(res, 200, shownDoc(doc));
+  if (!part && !versionId && method === "DELETE") {
+    writingDocs.splice(writingDocs.indexOf(doc), 1);
+    return json(res, 200, { removed: true });
+  }
+  if (!part && !versionId && method === "PATCH") {
+    const body = await readBody(req);
+    const expected = String(req.headers["if-match"] || "").replace(/^W\//, "").replaceAll('"', "");
+    if (!expected) return json(res, 428, { detail: { code: "if_match_required", message: "Send If-Match with the document's updated time" } });
+    if (expected !== doc.updated) {
+      return json(res, 409, {
+        detail: { code: "edited_elsewhere", message: "This document was changed elsewhere since you opened it", updated: doc.updated },
+        error: { code: "conflict", status: 409, message: "The request is not valid" },
+      });
+    }
+    if (typeof body.markdown === "string" && body.markdown !== doc.markdown) {
+      keepVersion(doc);
+      doc.markdown = body.markdown;
+    }
+    if (typeof body.title === "string") doc.title = body.title;
+    doc.updated = writingNow();
+    return json(res, 200, shownDoc(doc));
+  }
+  if (part === "versions" && method === "GET") {
+    const versions = doc.versions.map((v) => ({ id: v.id, created: v.created, chars: v.markdown.length, preview: v.markdown.split(/\s+/).join(" ").trim().slice(0, 160) }));
+    return json(res, 200, { versions });
+  }
+  if (versionId && method === "POST") {
+    const version = doc.versions.find((v) => v.id === versionId);
+    if (!version) return json(res, 404, { detail: "No such document or version of yours" });
+    keepVersion(doc);
+    doc.markdown = version.markdown;
+    doc.updated = writingNow();
+    return json(res, 200, shownDoc(doc));
+  }
+  if (part === "export" && method === "GET") {
+    const html = url.searchParams.get("format") === "html";
+    const name = `${doc.title || "document"}.${html ? "html" : "md"}`;
+    res.writeHead(200, {
+      "Content-Type": html ? "text/html; charset=utf-8" : "text/markdown; charset=utf-8",
+      "Content-Disposition": `attachment; filename="${name.replace(/[^\x20-\x7e]|"/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+    });
+    return res.end(html ? `<!doctype html><title>${doc.title}</title><pre>${doc.markdown}</pre>` : doc.markdown);
+  }
+  if (part === "assist" && method === "POST") {
+    const body = await readBody(req);
+    if (body.action === "rewrite") return json(res, 200, { suggestion: String(body.selection).replace(/\bwas\b/, "were"), findings: {}, sources: [] });
+    if (body.action === "cite") return json(res, 200, { suggestion: "", findings: { ahl: { off: true } }, sources: [] });
+    return json(res, 200, { suggestion: "More words follow here.", findings: {}, sources: [] });
+  }
+  return json(res, 405, { detail: "Not here" });
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
   const path = url.pathname;
@@ -859,6 +973,21 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { ok: true });
   }
   if (path === "/api/documents" || path.startsWith("/api/documents/")) return documentsApi(req, res, path, method);
+  if (path === "/api/e2e/writing/reset" && method === "POST") {
+    resetWriting();
+    return json(res, 200, { ok: true });
+  }
+  // Another tab saves the document: the open editor's next save is refused (edited elsewhere).
+  const touched = /^\/api\/e2e\/writing\/([^/]+)\/touch$/.exec(path);
+  if (touched && method === "POST") {
+    const doc = writingDocs.find((d) => d.id === touched[1]);
+    if (!doc) return json(res, 404, { detail: "No such document" });
+    keepVersion(doc);
+    doc.markdown += "\nA line written in another tab.\n";
+    doc.updated = writingNow();
+    return json(res, 200, { updated: doc.updated });
+  }
+  if (path === "/api/writing" || path.startsWith("/api/writing/")) return writingRoutes(req, res, url);
   if (path === "/api/standup" || path === "/api/admin/standup") return json(res, 200, standup(path === "/api/standup"));
   // Settings → Oversight: the shapes its sections read (an answer's record link opens it).
   if (path === "/api/runs") {
