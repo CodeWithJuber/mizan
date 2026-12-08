@@ -278,7 +278,9 @@ def test_a_hostile_message_is_read_in_bounded_time(shape):
 def ordinary_long_mail() -> bytes:
     """A real thread's shape: 300 References ids, 300 named recipients, 40 relays, and a
     multipart body with 30 attachments whose names are long and not ASCII."""
-    ids = [f"<CAKf{n:04d}xQ8mZ3vYp7rT2wE9uB5nH6jL1kD4sA0gF@mail.gmail.com>" for n in range(300)]
+    ids = [
+        f"<reply.{n:04d}.in.the.long.thread.about.the.report@mail.example.org>" for n in range(300)
+    ]
     people = [f'"First Last {n}" <first.last{n}@company.example>' for n in range(300)]
     relays = [
         f"Received: from relay{n}.example.net (relay{n}.example.net [203.0.113.{n}])\r\n"
