@@ -158,7 +158,7 @@ This section separates what the repository demonstrates from what it does not.
 | Human approval | Allow/deny/always in the live chat; held actions for unattended runs, decided once against a SHA-256 fingerprint | [`backend/security/approvals.py`](backend/security/approvals.py), `/api/chat/approvals/{id}`, `/api/chat/held/{id}` | In-process futures: run one uvicorn worker |
 | Memory | SQLite memory (Dhikr), Daftar ledger, FSRS strength, Masalik pathways, knowledge graph; Chroma when `MIZAN_VECTOR_URL` is set | [`backend/memory/`](backend/memory) | Local and per-user; vector recall is optional |
 | Evaluation | Imtihan suite with base-vs-MIZAN arms, rule scorers, Wilson intervals, faculty profile, human panel | [`backend/imtihan/`](backend/imtihan), [`tests/test_imtihan.py`](tests/test_imtihan.py) | The human baseline exists only once panel members answer |
-| Providers | Anthropic, OpenAI, OpenRouter, xAI, Meta, Google (Gemini), Ollama, the local Ruh model | [`backend/providers.py`](backend/providers.py), [`backend/providers_ruh.py`](backend/providers_ruh.py) | Tests do not prove live calls to every provider |
+| Providers | Anthropic, OpenAI, OpenRouter, xAI, Meta, Google (Gemini), Ollama, llama.cpp, vLLM, LM Studio, the local Ruh model | [`backend/providers.py`](backend/providers.py), [`backend/providers_ruh.py`](backend/providers_ruh.py) | Tests do not prove live calls to every provider |
 | mizan.nlp | 48 per-lemma scikit-learn classifiers, 5.4 MB artifact with a validated manifest | [`nlp/`](nlp), [`nlp/artifacts/default/manifest.json`](nlp/artifacts/default/manifest.json), [`tests/test_nlp.py`](tests/test_nlp.py) | Accuracy 0.8150, macro-F1 0.6380 on a whole-surah holdout (n=627); off unless `MIZAN_NLP_NATIVE_WSD=1` |
 
 ### Test and build proof
@@ -275,6 +275,7 @@ Set one provider in `.env` ([`backend/providers.py`](backend/providers.py) is au
 | OpenRouter | `OPENROUTER_API_KEY` | OpenAI-compatible endpoint |
 | xAI, Meta, Google (Gemini) | `XAI_API_KEY`, `META_API_KEY`, `GEMINI_API_KEY` | OpenAI-compatible endpoints, models listed live ([docs/personal-agents.md](docs/personal-agents.md)) |
 | Ollama | `OLLAMA_URL` | Local or operator-hosted server |
+| llama.cpp, vLLM, LM Studio | `LLAMACPP_URL`, `VLLM_URL`, `LMSTUDIO_URL` (a key only if the server needs one) | Servers you run; MIZAN connects to the address and never starts them. Settings → Developer → Cookbook shows which models fit your machine ([docs/cookbook.md](docs/cookbook.md)) |
 
 **Inkling 2 Mini on your own machine.** Thinking Machines'
 [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini) (released 20 Nov

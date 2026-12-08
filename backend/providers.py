@@ -28,6 +28,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
+from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import load_dotenv
 
@@ -181,6 +182,21 @@ def _has_reasoning(message) -> bool:
     )
 
 
+def _without_authorization(request: Any) -> None:
+    request.headers.pop("Authorization", None)
+
+
+def _keyless_http_client(transport: Any = None) -> Any:
+    """The SDK's HTTP client minus the Authorization header, for a local runtime
+    started without a key (MIZAN sends it no placeholder credential)."""
+    from openai import DefaultHttpxClient
+
+    options: dict[str, Any] = {"event_hooks": {"request": [_without_authorization]}}
+    if transport is not None:
+        options["transport"] = transport
+    return DefaultHttpxClient(**options)
+
+
 def _sdk_request_options(timeout_type) -> dict[str, Any]:
     """Bound SDK I/O waits and retries; a healthy stream can run longer.
 
@@ -203,10 +219,17 @@ def _sdk_request_options(timeout_type) -> dict[str, Any]:
     }
 
 
-def _admit(model: str, max_tokens: int, request: Any, **options: Any):
-    """Admit one paid call against the current user's budget (Iqtisad)."""
+def _admit(model: str, max_tokens: int, request: Any, *, local: bool = False, **options: Any):
+    """Admit one paid call against the current user's budget (Iqtisad).
+
+    Only a local runtime's own calls (``local``) are priced as ``local/`` models, at
+    zero: the same name chosen for any other provider's model is priced as an unknown
+    model, never free.
+    """
     from api import iqtisad
 
+    if not local and model.strip().lower().startswith("local/"):
+        model = f"remote/{model}"
     return iqtisad.admit(model, max_tokens, request, **options)
 
 
@@ -651,10 +674,16 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         default_headers: dict | None = None,
         provider_name: str = "openai",
         price_prefix: str = "",
+        keyless: bool = False,
     ):
         from openai import OpenAI, Timeout
 
         kwargs: dict[str, Any] = {"api_key": api_key, **_sdk_request_options(Timeout)}
+        if keyless and not api_key:
+            # The SDK refuses an empty key; a local runtime started without one gets
+            # a placeholder that the client's request hook removes before sending.
+            kwargs["api_key"] = "unused"
+            kwargs["http_client"] = _keyless_http_client()
         if base_url:
             kwargs["base_url"] = base_url
         if default_headers:
@@ -665,8 +694,15 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         # (x-ai/grok-…): a call is admitted and charged as that id.
         self.price_prefix = price_prefix
 
+    def _local(self) -> bool:
+        return getattr(self, "price_prefix", "") == "local"
+
     def _priced(self, model: str) -> str:
         prefix = getattr(self, "price_prefix", "")
+        if prefix == "local" and model:
+            # A local runtime's model is free, whatever it is called: vLLM serves
+            # Hugging Face ids (org/name) that must not be priced as OpenRouter's.
+            return f"local/{model}"
         if prefix and model and "/" not in model:
             return f"{prefix}/{model}"
         return model
@@ -887,6 +923,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             max_tokens,
             (system, messages, tools),
             fallbacks=self._fallbacks(model, tools),
+            local=self._local(),
         )
         kwargs["max_tokens"] = ticket.max_tokens
         kwargs.update(_answer_reasoning_options(self.provider_name, model, ticket.max_tokens))
@@ -1003,6 +1040,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             max_tokens,
             (system, messages, tools),
             fallbacks=self._fallbacks(model, tools),
+            local=self._local(),
         )
         return wrapper
 
@@ -1480,9 +1518,45 @@ COMPATIBLE_ENDPOINTS: dict[str, dict[str, Any]] = {
         "fallback_model": "",
         "reasoning_effort": True,
     },
+    # Servers the administrator runs on their own machines (docs/cookbook.md): off until
+    # their URL is set, a key only when the server was started with one (keyless), models
+    # listed live, free like Ollama ("local/" prices at 0). MIZAN never starts them.
+    "llamacpp": {
+        "display": "llama.cpp (Local)",
+        "url_setting": "LLAMACPP_URL",
+        "keys": ("LLAMACPP_API_KEY",),
+        "keyless": True,
+        "price_prefix": "local",
+        "fallback_model": "",
+    },
+    "vllm": {
+        "display": "vLLM (Local)",
+        "url_setting": "VLLM_URL",
+        "keys": ("VLLM_API_KEY",),
+        "keyless": True,
+        "price_prefix": "local",
+        "fallback_model": "",
+    },
+    "lmstudio": {
+        "display": "LM Studio (Local)",
+        "url_setting": "LMSTUDIO_URL",
+        "keys": ("LMSTUDIO_API_KEY",),
+        "keyless": True,
+        "price_prefix": "local",
+        "fallback_model": "",
+    },
 }
+LOCAL_RUNTIMES = tuple(name for name, e in COMPATIBLE_ENDPOINTS.items() if e.get("keyless"))
 _LIVE_MODELS: dict[str, tuple[float, list[dict]]] = {}
+# The base URL each cached list was read from: a local runtime's URL can change.
+_LIVE_BASES: dict[str, str] = {}
 LIVE_MODELS_SECONDS = 3600
+# A local runtime's list changes whenever its administrator loads or unloads a model,
+# and asking a server on their own machine costs nothing: kept seconds, not an hour.
+LOCAL_MODELS_SECONDS = 30
+# A local server answers at once or not at all: an address that drops packets must not
+# hold the settings page as long as a hosted API may take.
+LOCAL_MODELS_TIMEOUT = 5
 
 
 def compatible_key(provider: str) -> str:
@@ -1494,10 +1568,58 @@ def compatible_key(provider: str) -> str:
     return ""
 
 
+def local_base_url(raw: str) -> str:
+    """A local runtime's OpenAI base URL from the address the administrator gave.
+
+    http(s) with a host; loopback and private addresses are allowed, as for OLLAMA_URL,
+    because these servers run on the administrator's own machines. "" for anything
+    else, including credentials, a query or a fragment in the URL (a key belongs in its
+    sealed key setting). ``/v1`` is added when the path does not end in it.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    try:
+        parts = urlsplit(text)
+        parts.port  # noqa: B018 - raises ValueError for a port that is not a number
+    except ValueError:
+        return ""
+    if (
+        parts.scheme not in {"http", "https"}
+        or not parts.hostname
+        or "@" in parts.netloc
+        or parts.query
+        or parts.fragment
+    ):
+        return ""
+    path = parts.path.rstrip("/")
+    if not path.endswith("/v1"):
+        path = f"{path}/v1"
+    return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+
+
+def compatible_base_url(provider: str) -> str:
+    """Where an OpenAI-compatible provider is reached ("" when a local one is off)."""
+    endpoint = COMPATIBLE_ENDPOINTS.get(provider, {})
+    setting = endpoint.get("url_setting")
+    if setting:
+        return local_base_url(os.getenv(str(setting), ""))
+    return str(endpoint.get("base_url") or "")
+
+
+def compatible_configured(provider: str) -> bool:
+    """A hosted provider needs its key; a local runtime needs only its URL."""
+    if COMPATIBLE_ENDPOINTS.get(provider, {}).get("keyless"):
+        return bool(compatible_base_url(provider))
+    return bool(compatible_key(provider))
+
+
 def compatible_models(provider: str) -> list[dict]:
     """The provider's models as last read live (empty before the first read)."""
     cached = _LIVE_MODELS.get(provider)
-    return list(cached[1]) if cached else []
+    if not cached or _LIVE_BASES.get(provider, "") not in {"", compatible_base_url(provider)}:
+        return []
+    return list(cached[1])
 
 
 def compatible_default(provider: str) -> str:
@@ -1511,7 +1633,8 @@ def compatible_default(provider: str) -> str:
     endpoint = COMPATIBLE_ENDPOINTS.get(provider, {})
     live = compatible_models(provider)
     fallback = str(endpoint.get("fallback_model") or "")
-    if fallback:
+    if fallback or endpoint.get("keyless"):
+        # A local runtime serves what its administrator loaded: the first model it lists.
         return str(live[0]["id"]) if live else fallback
     prefix = str(endpoint.get("price_prefix") or "")
     chat = [
@@ -1528,17 +1651,21 @@ async def fetch_compatible_models(provider: str, *, transport: Any = None) -> li
 
     endpoint = COMPATIBLE_ENDPOINTS.get(provider)
     api_key = compatible_key(provider)
-    if endpoint is None or not api_key:
+    base_url = compatible_base_url(provider)
+    if endpoint is None or not base_url or not (api_key or endpoint.get("keyless")):
         return []
     cached = _LIVE_MODELS.get(provider)
-    if cached and time.time() - cached[0] < LIVE_MODELS_SECONDS:
+    if _LIVE_BASES.get(provider, base_url) != base_url:
+        cached = None  # read from another address: not this server's list
+    kept = LOCAL_MODELS_SECONDS if endpoint.get("keyless") else LIVE_MODELS_SECONDS
+    if cached and time.time() - cached[0] < kept:
         return list(cached[1])
+    # A local runtime started without a key gets no Authorization header at all.
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     try:
-        async with httpx.AsyncClient(timeout=15, transport=transport) as client:
-            response = await client.get(
-                f"{endpoint['base_url']}/models",
-                headers={"Authorization": f"Bearer {api_key}"},
-            )
+        wait = LOCAL_MODELS_TIMEOUT if endpoint.get("keyless") else 15
+        async with httpx.AsyncClient(timeout=wait, transport=transport) as client:
+            response = await client.get(f"{base_url}/models", headers=headers)
         response.raise_for_status()
         rows = response.json().get("data") or response.json().get("models") or []
     except Exception as exc:  # noqa: BLE001 - a listing must not fail the settings page
@@ -1563,6 +1690,7 @@ async def fetch_compatible_models(provider: str, *, transport: Any = None) -> li
             }
         )
     _LIVE_MODELS[provider] = (time.time(), models)
+    _LIVE_BASES[provider] = base_url
     return list(models)
 
 
@@ -1638,6 +1766,8 @@ def create_provider(
             provider = "meta"
         elif compatible_key("gemini"):
             provider = "gemini"
+        elif local := next((name for name in LOCAL_RUNTIMES if compatible_configured(name)), ""):
+            provider = local  # a local runtime whose URL is set: llama.cpp, vLLM, LM Studio
         else:
             provider = "anthropic"  # fallback
 
@@ -1696,14 +1826,15 @@ def create_provider(
     elif provider in COMPATIBLE_ENDPOINTS:
         endpoint = COMPATIBLE_ENDPOINTS[provider]
         api_key = compatible_key(provider)
-        if not api_key:
-            logger.warning("%s not set", endpoint["keys"][0])
+        if not compatible_configured(provider):
+            logger.warning("%s not set", endpoint.get("url_setting") or endpoint["keys"][0])
             return None
         return OpenAICompatibleProvider(
             api_key=api_key,
-            base_url=endpoint["base_url"],
+            base_url=compatible_base_url(provider),
             provider_name=provider,
             price_prefix=endpoint["price_prefix"],
+            keyless=bool(endpoint.get("keyless")),
         )
 
     elif provider == "ollama":
@@ -1995,8 +2126,8 @@ def note_overflow(model: str) -> float:
 
 
 # Providers whose models are a weaker tier than the frontier hosted models: local
-# models (Ollama, MIZAN's own). Their project edits get a fuzzy fallback.
-WEAK_TIER_PROVIDERS = frozenset({"ollama", "ruh", "mizan-owned"})
+# models (Ollama, the local runtimes, MIZAN's own). Their project edits get a fuzzy fallback.
+WEAK_TIER_PROVIDERS = frozenset({"ollama", "ruh", "mizan-owned", *LOCAL_RUNTIMES})
 
 
 def weak_tier(provider: Any) -> bool:
@@ -2167,16 +2298,20 @@ def get_provider_status() -> dict:
     )
 
     # xAI (Grok), Meta (Muse Spark), Google (Gemini): OpenAI-compatible, models listed live.
+    # The local runtimes (llama.cpp, vLLM, LM Studio) are listed only once their URL is set.
     for name, endpoint in COMPATIBLE_ENDPOINTS.items():
+        if endpoint.get("keyless") and not compatible_configured(name):
+            continue
         providers.append(
             {
                 "name": name,
                 "display": endpoint["display"],
-                "configured": bool(compatible_key(name)),
-                "base_url": endpoint["base_url"],
+                "configured": compatible_configured(name),
+                "base_url": compatible_base_url(name),
                 "models": compatible_models(name),
                 "models_live": True,
                 "default_model": compatible_default(name),
+                **({"local": True} if endpoint.get("keyless") else {}),
             }
         )
 
@@ -2450,8 +2585,11 @@ async def check_provider_health(provider_name: str) -> dict:
             return {"provider": "openai", "healthy": False, "error": str(e)}
 
     elif provider_name in COMPATIBLE_ENDPOINTS:
-        if not compatible_key(provider_name):
-            return {"provider": provider_name, "healthy": False, "error": "No API key"}
+        if not compatible_configured(provider_name):
+            missing = (
+                "No URL" if COMPATIBLE_ENDPOINTS[provider_name].get("keyless") else "No API key"
+            )
+            return {"provider": provider_name, "healthy": False, "error": missing}
         _LIVE_MODELS.pop(provider_name, None)
         models = await fetch_compatible_models(provider_name)
         return {"provider": provider_name, "healthy": bool(models), "models": len(models)}

@@ -18,7 +18,7 @@ import sys
 import time
 import unicodedata
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
@@ -654,6 +654,7 @@ _PUBLIC_API_PREFIXES = ("/api/workspaces/preview/",)
 _OPEN_API_PREFIXES = ("/api/public/",)
 _ADMIN_PREFIXES = (
     "/api/status",
+    "/api/cookbook",
     "/api/harness",
     "/api/integrations",
     "/api/nafs",
@@ -963,7 +964,7 @@ async def require_auth(
 
 # ===== PYDANTIC MODELS (with validation) =====
 
-AGENT_PROVIDER_PATTERN = r"^(anthropic|openrouter|openai|xai|meta|ollama|ruh|ruh-remote|qwen3|mizan-hybrid|mizan-owned|mizan-minimind)$"
+AGENT_PROVIDER_PATTERN = r"^(anthropic|openrouter|openai|xai|meta|ollama|llamacpp|vllm|lmstudio|ruh|ruh-remote|qwen3|mizan-hybrid|mizan-owned|mizan-minimind)$"
 
 
 AGENT_TYPE_PATTERN = (
@@ -7246,6 +7247,126 @@ async def runtime_settings_update(
     return {**view, "applied": change.applied, "notes": notes}
 
 
+# === COOKBOOK: which local models this server can run (docs/cookbook.md) ===
+
+_COOKBOOK_USE_CASES = r"^(general|coding|reasoning|chat|multimodal|embedding)$"
+
+
+@app.get("/api/cookbook")
+async def cookbook_view(
+    use_case: str | None = Query(default=None, pattern=_COOKBOOK_USE_CASES),
+    fresh: bool = Query(default=False),
+    limit: int = Query(default=50, ge=1, le=200),
+    user: TokenPayload = Depends(require_auth),
+):
+    """This server's memory and GPUs, the engine that judged them (llmfit when installed,
+    else MIZAN's estimate) and the models that fit, best run mode first. Administrators."""
+    _require_admin(user)
+    from cookbook.recommend import cookbook
+
+    result = await cookbook(use_case, fresh, limit)
+    return {**result, "pull": {"available": bool(os.getenv("OLLAMA_URL", "").strip())}}
+
+
+class CookbookPull(BaseModel):
+    # An Ollama model tag (cookbook.recommend.OLLAMA_TAG); it goes into an HTTP body only.
+    tag: str = Field(
+        ..., max_length=182, pattern=r"^[a-z0-9][a-z0-9._/-]{0,120}(:[A-Za-z0-9._-]{1,60})?$"
+    )
+
+
+@app.post("/api/cookbook/pull", response_class=StreamingResponse)
+async def cookbook_pull(req: CookbookPull, user: TokenPayload = Depends(require_auth)):
+    """Ask the configured Ollama to pull a model, streaming its progress as server-sent
+    events (progress, then done or error). The one thing the Cookbook does beyond
+    showing commands; administrators only, and a Sakk receipt names the tag."""
+    import re
+
+    import httpx
+
+    _require_admin(user)
+    base = os.getenv("OLLAMA_URL", "").strip().rstrip("/")
+    if not base or not re.fullmatch(r"https?://[^\s/$.?#][^\s]*", base):
+        raise HTTPException(409, "Set OLLAMA_URL to the Ollama server first")
+
+    from api.qwen3 import _sse_frame
+    from cookbook import pull
+    from security import sakk
+
+    sakk.record(
+        user.user_id,
+        "system",
+        {"action": "ollama_pull", "tag": req.tag},
+        f"Ollama pull · {req.tag}",
+    )
+
+    async def progress() -> AsyncIterator[str]:
+        outcome = "incomplete"
+        try:
+            timeout = httpx.Timeout(30.0, read=600.0)
+            async with (
+                httpx.AsyncClient(timeout=timeout) as client,
+                client.stream(
+                    "POST",
+                    f"{base}/api/pull",
+                    json={"model": req.tag, "stream": True},
+                    headers={"Accept-Encoding": "identity"},
+                ) as response,
+            ):
+                if response.status_code != 200:
+                    yield _sse_frame(
+                        "error", {"message": f"Ollama answered {response.status_code}"}
+                    )
+                    return
+                encoding = response.headers.get("content-encoding", "").strip().lower()
+                if encoding not in ("", "identity"):
+                    # Expanded, a small compressed answer could be far past any bound.
+                    yield _sse_frame("error", {"message": "Ollama answered compressed; stopped"})
+                    return
+                # Bytes split by MIZAN (identity: nothing is expanded), at most 8 KB a line,
+                # every read before one deadline: a client's own line reader would hold a
+                # line with no end in memory.
+                async for line in pull.lines(response.aiter_bytes(), seconds=pull.PULL_SECONDS):
+                    try:
+                        item = json.loads(line)
+                    except (ValueError, RecursionError):
+                        continue
+                    if not isinstance(item, dict):
+                        continue
+                    if item.get("error"):
+                        yield _sse_frame("error", {"message": str(item["error"])[:300]})
+                        return
+                    step: dict[str, Any] = {"status": str(item.get("status") or "")[:200]}
+                    for key in ("total", "completed"):
+                        if isinstance(item.get(key), int):
+                            step[key] = item[key]
+                    if step["status"] == "success":
+                        outcome = "success"
+                    yield _sse_frame("progress", step)
+        except pull.LineTooLong:
+            yield _sse_frame(
+                "error",
+                {"message": f"Ollama sent a line over {pull.LINE_BYTES // 1024} KB; stopped"},
+            )
+            return
+        except TimeoutError:
+            hours = pull.PULL_SECONDS / 3600
+            yield _sse_frame("error", {"message": f"Stopped waiting after {hours:g} h"})
+            return
+        except httpx.HTTPError as exc:
+            yield _sse_frame(
+                "error", {"message": f"Ollama could not be reached ({type(exc).__name__})"}
+            )
+            return
+        yield _sse_frame("done", {"status": outcome})
+
+    return StreamingResponse(
+        progress(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 # === HARNESS PROFILES PER MODEL (docs/harness.md, Profiles per model) ===
 
 
@@ -7825,9 +7946,15 @@ async def get_settings(user: TokenPayload | None = Depends(get_current_user)):
 
     # Build providers list
     providers = []
-    from providers import COMPATIBLE_ENDPOINTS, compatible_key
+    from providers import COMPATIBLE_ENDPOINTS, compatible_configured, compatible_key
 
-    for name in ["anthropic", "openrouter", "openai", *COMPATIBLE_ENDPOINTS, "ollama"]:
+    # A local runtime (llama.cpp, vLLM, LM Studio) is listed only once its URL is set.
+    listed = [
+        name
+        for name, endpoint in COMPATIBLE_ENDPOINTS.items()
+        if not endpoint.get("keyless") or compatible_configured(name)
+    ]
+    for name in ["anthropic", "openrouter", "openai", *listed, "ollama"]:
         if name in COMPATIBLE_ENDPOINTS:
             key_set = bool(compatible_key(name))
         else:

@@ -54,6 +54,7 @@ export const DEVELOPER_GROUPS: { label: string; items: Item[] }[] = [
   {
     label: "Models & senses",
     items: [
+      { to: "/settings/developer/cookbook", label: "Cookbook" },
       { to: "/settings/developer/ruh", label: "Ruh model" },
       { to: "/settings/developer/perception", label: "Perception" },
     ],
