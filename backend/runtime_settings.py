@@ -173,6 +173,10 @@ SETTINGS: tuple[Setting, ...] = (
             "How many AGI test tasks run at the same time (each runs both arms). Chats are "
             "never queued behind a run: every run of an agent works on its own copy.",
             "4", minimum=1, maximum=8),
+    Setting("MIZAN_QUEUE_CONCURRENCY", "Model", "Queued tasks at once", "int",
+            "How many background tasks of the task queue run at the same time (each one a "
+            "full agent run, some on a coding project). Read when MIZAN starts.",
+            "3", minimum=1, maximum=8, apply="restart"),
     Setting("MIZAN_WORKSPACE_MAX_PROJECTS", "Model", "Projects per user", "int",
             "How many coding projects each user may keep. The Scratch project MIZAN runs "
             "chat code in and AGI test projects never count.",
@@ -386,6 +390,10 @@ SETTINGS: tuple[Setting, ...] = (
             "", "600", (), 1, 1800),
     Setting("MIZAN_CHAT_RUN_SECONDS", "Chat limits", "Max chat run (s)", "int",
             "Context, queue and agent execution together.", "1800", (), 30, 7200),
+    Setting("MIZAN_SUBAGENTS_MAX", "Chat limits", "Sub-agents at once", "int",
+            "How many sub-agents one run may have working at the same time: subtask and "
+            "delegate_task together, and Deep research's angles. Read when a run starts.",
+            "3", (), 1, 8),
     # ── Learning & memory ──
     Setting("MIZAN_OWNED_LEARNING_AUTORUN", "Learning & memory", "Automatic own-model training",
             "bool", "Train when a human-approved bundle appears; never uses raw chats.", "true",

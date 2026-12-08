@@ -9,6 +9,7 @@ a database that is briefly unavailable is waited out with backoff.
 import asyncio
 import contextlib
 import logging
+import os
 from collections.abc import Awaitable, Callable
 
 from task_queue.task_queue import MizanTaskQueue, QueuedTask, lease_seconds, task_seconds
@@ -16,6 +17,16 @@ from task_queue.task_queue import MizanTaskQueue, QueuedTask, lease_seconds, tas
 logger = logging.getLogger("mizan.queue.worker")
 
 MAX_LOOP_BACKOFF = 30.0
+CONCURRENCY_LIMIT = 8
+
+
+def concurrency() -> int:
+    """Tasks the worker runs at once: ``MIZAN_QUEUE_CONCURRENCY`` (3), 1-8, read at startup."""
+    try:
+        value = int(os.getenv("MIZAN_QUEUE_CONCURRENCY", "3"))
+    except ValueError:
+        return 3
+    return max(1, min(CONCURRENCY_LIMIT, value))
 
 
 class TaskWorker:

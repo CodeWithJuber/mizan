@@ -225,9 +225,12 @@ described above.
 Watchers, schedules, triggers, queued tasks and messages from the outside
 channels (Telegram, email, WhatsApp: [Bab](bab.md)) run while no one can
 answer a prompt in the middle of the run. They act as their owner (the
-watcher's owner, the queued task's sender, the linked account's user, or for
-schedules and triggers the first administrator) through that owner's own
-gates. Every action that needs a person is **held** instead of run:
+watcher's owner, the queued task's sender, the linked account's user, or the
+schedule's or trigger's owner) through that owner's own gates. A queued task
+or a scheduled job may work on one of its owner's coding projects, or on a
+fresh copy of it, bound as a chat turn binds one
+([automation.md](automation.md#on-a-coding-project)). Every action that needs
+a person is **held** instead of run:
 
 - What goes ahead: reading, private project edits, and programs in MIZAN's
   isolated sandbox (`workspace_run`, and ForgeKit's `workspace_verify`, which
@@ -365,14 +368,48 @@ there is none the check says "not run".
 
 **`subtask`** (offered through `mizan_discover_tools`, never in every request) starts a
 sub-agent: a fresh MIZAN run with no chat history for one self-contained part of the
-work. Only its final report comes back (`{status, profile, report}`), so what it read
-does not fill the conversation. `profile: "explore"` (the default) runs in plan mode:
-it can only read, so it is a read itself (no prompt, allowed in plan mode, run beside
-other reads). `"worker"` keeps the chat's permission mode, rules and grants, and asks
-like any change. A sub-agent cannot start sub-agents, at most 3 of one run's run at
-once, each gets 25 steps, it shares the run's Iqtisad count (and the agent's
-`max_run_tokens`/`max_run_usd`) and is cancelled with it. Ported from the Harness
-Engineering reference harness; Majlis still routes whole parts to other agents.
+work. Only its final report comes back, so what it read does not fill the conversation.
+`profile: "explore"` (the default) runs in plan mode: it can only read, so it is a read
+itself (no prompt, allowed in plan mode, run beside other reads). `"worker"` keeps the
+chat's permission mode, rules and grants, and asks like any change. Each gets 25 steps,
+shares the run's Iqtisad count (and the agent's `max_run_tokens`/`max_run_usd`) and is
+cancelled with it. Ported from the Harness Engineering reference harness; Majlis still
+routes whole parts to other agents.
+
+**`delegate_task`** hands a task to another agent of the team (by role: code, browser,
+research, communication, general). It never picks the agent itself, and a delegation
+cycle is still refused.
+
+What both share:
+
+- **One pool per run.** `MIZAN_SUBAGENTS_MAX` (Settings → Developer → System settings,
+  Chat limits; 1–8, default 3) is read when a run starts. Sub-agents and delegations of
+  that run take a slot from the same pool, so mixing the two never runs more than the
+  setting at once. Deep research's angles are `subtask`s and count too.
+- **Depth 1.** No sub-agent starts another: a `subtask` child cannot start sub-agents or
+  delegate, and a delegated agent cannot delegate again or start sub-agents ("A
+  delegated agent cannot delegate again; do this part yourself"). Its own run would
+  otherwise take slots from a fresh pool of its own.
+- **A structured return.** A `subtask` child is asked to end its report with a fenced JSON
+  block `{"summary": "…", "findings": ["…"]}`. A delegated agent gets the task exactly as
+  given, so its own Fahm reads those words and nothing of MIZAN's in front of them; its
+  reply is read the same way when it ends with such a block. MIZAN reads the last block
+  (at most 16,000 characters, never parsed raw beyond that) against a schema: a summary
+  of at most 1,000 characters, at most 20 findings of at most 500 characters each. A
+  block that is missing, too large, too deeply nested or does not meet it gives the first
+  600 characters of the report as the summary and no findings.
+- **Outside text.** Both reports relay what the child read, so Amanah scans and fences
+  them as data before the parent sees them, as it does a web page.
+- **`files` from what it did.** The paths the child run's own tool calls read or changed
+  (`workspace_read/edit/write`, the paths `workspace_glob`/`workspace_grep` returned,
+  `read_file`/`write_file`), noted as each call finishes in `_execute_tool_safe`. A
+  failed call adds nothing; a path the report names but no call touched is never listed.
+  At most 50, each once, in the order first touched.
+
+| Tool | Returns |
+|---|---|
+| `subtask` | `{status, profile, summary, findings, files, report}` (`report` the whole text, ≤ 8,000 characters; `stopped`/`error_code` when a budget stopped it) |
+| `delegate_task` | `{delegated_to, success, summary, findings, files, result}` (`result` ≤ 8,000 characters) |
 
 **Plugin hooks** (`core/hooks.py`, registered by plugins) now act in every run:
 

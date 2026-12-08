@@ -8,6 +8,13 @@ import type { PageProps, ScheduledJob, Webhook } from "../types";
 import { SkeletonCard } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
 import { confirmDialog } from "@/components/ui/confirm";
+import {
+  JobProjectFields,
+  NO_JOB_PROJECT,
+  jobProjectBody,
+  type JobProject,
+} from "../features/code/JobProject";
+import { useProjects } from "../features/code/projects";
 
 const WEEKDAYS = [
   "Sunday",
@@ -108,6 +115,11 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
     task: "",
     agent_id: "",
   });
+  const [jobProject, setJobProject] = useState<JobProject>(NO_JOB_PROJECT);
+  const { data: projectList } = useProjects();
+  const projectNames = new Map(
+    (projectList?.workspaces ?? []).map((project) => [project.id, project.name]),
+  );
   const [newWebhook, setNewWebhook] = useState({
     name: "",
     task_template: "",
@@ -177,6 +189,7 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
 
   const resetJobForm = () => {
     setNewJob({ name: "", cron: "0 9 * * *", task: "", agent_id: "" });
+    setJobProject(NO_JOB_PROJECT);
     setCronIsCustom(false);
     setCronError(null);
   };
@@ -186,7 +199,7 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
     setCronError(err);
     if (err) return;
     try {
-      await api.post("/automation/jobs", newJob);
+      await api.post("/automation/jobs", { ...newJob, ...jobProjectBody(jobProject) });
       addToast({ type: "success", title: "Job created" });
       addTerminalLine?.(`Job created: ${newJob.name}`, "gold");
       setShowAddJob(false);
@@ -412,6 +425,14 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
                 <div className="detail-panel font-mono text-xs text-muted-foreground wrap-break-word">
                   Task: {job.task}
                 </div>
+                {job.workspace_id && (
+                  <div className="text-2xs text-muted-foreground mt-1">
+                    {job.fresh_copy ? "On a fresh copy of " : "On "}
+                    {projectList
+                      ? (projectNames.get(job.workspace_id) ?? "a project that is no longer listed")
+                      : "a project"}
+                  </div>
+                )}
                 {job.note && (
                   <div className="text-2xs text-muted-foreground mt-1">{job.note}</div>
                 )}
@@ -539,7 +560,10 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
           className="modal-overlay"
           onClick={async () => {
             const dirty =
-              newJob.name.trim() || newJob.task.trim() || newJob.agent_id;
+              newJob.name.trim() ||
+              newJob.task.trim() ||
+              newJob.agent_id ||
+              jobProject.workspace_id;
             if (
               !dirty ||
               await confirmDialog({ title: "Discard this unfinished job?", confirmLabel: "Discard" })
@@ -683,6 +707,14 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
                   }
                 />
               )}
+            </div>
+
+            <div className="form-group">
+              <JobProjectFields
+                idPrefix="job"
+                value={jobProject}
+                onChange={setJobProject}
+              />
             </div>
 
             <div className="modal-footer">

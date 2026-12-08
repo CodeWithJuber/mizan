@@ -8,7 +8,7 @@ angle read by a read-only sub-agent, and the lead answers from their reports.
   a plan that cannot be read becomes one angle, the question itself.
 - Each angle is one ``subtask`` (profile ``explore``: plan mode, reads only) through
   ``_execute_tool_safe``, so Katib records it, Sakk signs it and Satr covers it. At most
-  ``SUBTASK_PARALLEL`` run at once, and none starts once the run has spent
+  ``MIZAN_SUBAGENTS_MAX`` (default 3) run at once, and none starts once the run has spent
   ``DEEP_RESEARCH_MAX_COST_USD`` (Iqtisad's settled cost of this run).
 - Every brief has four parts (the research method): the objective (wide first, then
   narrow), the output format (one finding per line with its link, quote and date), the
@@ -352,7 +352,7 @@ def _spent() -> tuple[float, int]:
 
 async def gather(agent: Any, question: str, *, cap: int | None = None) -> Gathered:
     """Plan, check, run every angle as a read-only sub-agent, and collect the reports."""
-    from agents.base import SUBTASK_PARALLEL
+    from agents import subagents
     from agents.events import emit as emit_event
     from api import iqtisad
     from tadbir import amanah
@@ -375,7 +375,8 @@ async def gather(agent: Any, question: str, *, cap: int | None = None) -> Gather
     except Exception:  # noqa: BLE001 - English when the language cannot be read
         language = "en"
     limit = run_cap()
-    slots = asyncio.Semaphore(SUBTASK_PARALLEL)
+    # The setting as it is now; each subtask also takes a slot of the run's own pool.
+    slots = asyncio.Semaphore(subagents.max_parallel())
     stopped: list[str] = []
 
     async def run_one(index: int, angle: Angle) -> dict:

@@ -46,6 +46,27 @@ def refuse_if_busy(owner_id: str, workspace_id: str, action: str) -> None:
         raise HTTPException(409, f"A chat is working in this project; {action} when it finishes")
 
 
+@contextmanager
+def claimed(owner_id: str, workspace_id: str, action: str):
+    """Mark a project busy for a run that must start alone in it (a background job):
+    refused at once, as a delete is, while another run works in it. Checked and marked
+    under one lock, so two jobs never both start in one project."""
+    key = (owner_id, workspace_id)
+    with _running_lock:
+        if _running.get(key, 0) > 0:
+            raise HTTPException(
+                409, f"A chat or job is working in this project; {action} when it finishes"
+            )
+        _running[key] += 1
+    try:
+        yield
+    finally:
+        with _running_lock:
+            _running[key] -= 1
+            if _running[key] <= 0:
+                del _running[key]
+
+
 def bind_chat_session(session_id: str | None):
     return _chat_session.set(session_id)
 

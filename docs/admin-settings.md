@@ -8,7 +8,8 @@ groups (`backend/runtime_settings.py`) are:
   Tajdid, Tadqiq and its audit rate, Athar's replay of verified runs), spending limits and Deep
   research's cost cap per run (`DEEP_RESEARCH_MAX_COST_USD`, $0.50: [research.md](research.md)), Lisan's
   models, provider and default model, chat effort and output limits, owned-model-only mode, projects
-  per user. `MIZAN_REPLAY` (`on` by default, `off` in tests) lets a request repeated in the same
+  per user, background tasks of the queue at once (`MIZAN_QUEUE_CONCURRENCY`, 1–8, default 3, read
+  when MIZAN starts: [task-queue.md](task-queue.md)). `MIZAN_REPLAY` (`on` by default, `off` in tests) lets a request repeated in the same
   form be answered by running the tool steps of earlier verified runs again, with no model call,
   only when every argument has a known source and the evidence clears its bar; an irreversible
   step is never replayed ([automatic-learning.md](automatic-learning.md#athar-replay-of-verified-runs))
@@ -37,7 +38,9 @@ groups (`backend/runtime_settings.py`) are:
   Spark, `META_API_KEY`), Google (Gemini, `GEMINI_API_KEY`), the hybrid base model,
   Hugging Face, ARC
 - Chat limits, including the tool schema window (`MIZAN_TOOL_CATALOG_LIMIT` 16,
-  `MIZAN_TOOL_CATALOG_BYTES` 32768)
+  `MIZAN_TOOL_CATALOG_BYTES` 32768) and the sub-agents one run may have working at once
+  (`MIZAN_SUBAGENTS_MAX`, 1–8, default 3: `subtask` and `delegate_task` together, and Deep
+  research's angles; read when a run starts, [agentic-coding.md](agentic-coding.md#sub-agents-and-hooks))
 - Learning & memory
 - NLP & hybrid
 - Connectors & coding: public URL, local MCP servers, private connector hosts,
