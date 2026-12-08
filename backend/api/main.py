@@ -7343,6 +7343,8 @@ async def cookbook_pull(req: CookbookPull, user: TokenPayload = Depends(require_
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
 # === HARNESS PROFILES PER MODEL (docs/harness.md, Profiles per model) ===
 
 
