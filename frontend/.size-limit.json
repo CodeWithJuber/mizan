@@ -4,6 +4,6 @@
   { "name": "Code page (project list, split view, workspace)", "path": "dist/assets/CodePage-*.js", "gzip": true, "limit": "35 kB" },
   { "name": "Merge review (loaded when a change is opened)", "path": "dist/assets/MergeEditor-*.js", "gzip": true, "limit": "12 kB" },
   { "name": "Writing list (Library → Writing)", "path": "dist/assets/WritingPage-*.js", "gzip": true, "limit": "4 kB" },
-  { "name": "Writing editor (TipTap, loaded with its route only)", "path": "dist/assets/WritingEditorPage-*.js", "gzip": true, "limit": "175 kB" },
+  { "name": "Writing editor (TipTap, loaded with its route only)", "path": "dist/assets/WritingEditorPage-*.js", "gzip": true, "limit": "180 kB" },
   { "name": "Styles", "path": "dist/assets/index-*.css", "gzip": true, "limit": "40 kB" }
 ]

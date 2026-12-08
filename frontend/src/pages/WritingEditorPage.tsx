@@ -10,8 +10,6 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
-import StarterKit from "@tiptap/starter-kit";
-import { Markdown } from "@tiptap/markdown";
 import { ArrowLeft, Download, History, MessageSquareText, Trash2 } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { confirmDialog } from "@/components/ui/confirm";
@@ -21,18 +19,13 @@ import { addToast } from "../components/Toast";
 import { exportDocument, writingApi, WritingError, type WritingAction, type WritingDoc, type WritingVersion } from "../features/writing/api";
 import { Autosave, statusWords, type SaveState } from "../features/writing/autosave";
 import { AyahDialog } from "../features/writing/AyahDialog";
-import { allowedLink, EditorToolbar } from "../features/writing/EditorToolbar";
+import { EditorToolbar } from "../features/writing/EditorToolbar";
+import { writingExtensions } from "../features/writing/extensions";
 import { SuggestionCard, type Pending } from "../features/writing/SuggestionCard";
 import { ACTIONS, MAX_SELECTION, around, lengthProblem, proposal, selectionProblem } from "../features/writing/suggest";
 import { VersionsSheet } from "../features/writing/VersionsSheet";
 
-const EXTENSIONS = [
-  StarterKit.configure({
-    // A link opens only on purpose, and only to the web or an email address.
-    link: { openOnClick: false, autolink: true, defaultProtocol: "https", isAllowedUri: (url) => allowedLink(url) },
-  }),
-  Markdown,
-];
+const EXTENSIONS = writingExtensions();
 
 /** The selected passage as Markdown (its formatting kept), else as plain text. */
 function passage(editor: Editor, from: number, to: number): string {

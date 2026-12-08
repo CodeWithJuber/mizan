@@ -19,6 +19,15 @@ MIZAN reads.
 - **Markdown is the only stored form** (D-0037). The editor (TipTap 3 with
   `@tiptap/markdown`) reads and writes Markdown; versions, the export and a chat answer
   saved as a document are Markdown too. No editor JSON or HTML is ever stored.
+- **What the editor keeps.** The editor saves its own Markdown back on the first
+  change, so it has a node for every block a stored document can hold: headings,
+  lists, quotes, code, links, GitHub-style pipe tables and images
+  (`features/writing/extensions.ts`: StarterKit, TableKit, Image, Markdown with
+  `gfm`). There is no button to make a table or an image; a document that holds one, a
+  saved chat answer for instance, keeps it. The first save writes a table in the
+  editor's own layout: each cell padded to its column's width, with a blank line more
+  before and after it. A second save changes nothing (`extensions.spec.ts`). Pasted
+  HTML with a `data:` image is not taken in.
 - **Limits**: 1,000,000 bytes of Markdown (UTF-8) per document (413 `too_large`), 500
   documents per person (409 `document_limit`).
 - **Versions**: before a save changes the text, the text it replaces is kept as a
