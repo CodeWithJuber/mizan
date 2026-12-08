@@ -185,10 +185,13 @@ def _played(game: arena.Game, played: dict, started: float) -> dict:
     }
 
 
-async def run_task(agent: Any, task: dict, attempt: int, owner: str) -> dict:
+async def run_task(
+    agent: Any, task: dict, attempt: int, owner: str, *, arms: tuple[str, ...] = ("base", "mizan")
+) -> dict:
+    """The game played by each arm (``arms``: both, or MIZAN alone for the A/B test)."""
     rows, details = [], {}
     optimal = arena.make(task["game"]).optimal()
-    for arm in ("base", "mizan"):
+    for arm in arms:
         game = arena.make(task["game"])
         data = await base_arm(agent, game) if arm == "base" else await mizan_arm(game, owner)
         frame = data["frame"]

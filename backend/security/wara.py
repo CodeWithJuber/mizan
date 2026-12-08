@@ -39,6 +39,7 @@ import os
 import re
 import shlex
 import time
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any
@@ -1003,11 +1004,14 @@ async def vet(
     *,
     elsewhere: list[tuple[str, str]] | tuple = (),
     now: float | None = None,
+    client: httpx.AsyncClient | None = None,
 ) -> Verdict:
     """The verdict for the packages one command would install: the worst package
     decides. ``elsewhere`` are names another index serves: never asked of a public
     registry (a miss there proves nothing, and a private name stays private), only
-    noted. Never raises."""
+    noted. ``client`` (the AGI test's capability check brings its own registries) is
+    asked instead of the network, and its answers neither come from nor go into the
+    cache. Never raises."""
     wanted = [(eco, name) for eco, name in dict.fromkeys(targets) if eco in ECOSYSTEMS]
     notes: list[str] = [
         f"{_label(eco, name)} is installed from another index, so it was not checked "
@@ -1021,7 +1025,7 @@ async def vet(
     judged: dict[tuple[str, str], Judgment] = {}
     to_probe: list[tuple[str, str]] = []
     for target in wanted:
-        cached = _cache.get(target)
+        cached = _cache.get(target) if client is None else None
         if cached and cached[0] > stamp:
             judged[target] = cached[1]
         else:
@@ -1031,9 +1035,9 @@ async def vet(
         to_probe = to_probe[:MAX_PACKAGES]
     if to_probe:
         try:
-            async with _client() as client:
+            async with nullcontext(client) if client is not None else _client() as asked:
                 found = await asyncio.gather(
-                    *(probe(eco, name, client) for eco, name in to_probe), return_exceptions=True
+                    *(probe(eco, name, asked) for eco, name in to_probe), return_exceptions=True
                 )
         except Exception:  # noqa: BLE001 - a broken client is missing evidence, not a block
             logger.warning("Wara': the registries could not be asked", exc_info=True)
@@ -1044,7 +1048,7 @@ async def vet(
             judgment = judge(target[0], target[1], evidence, now)
             judged[target] = judgment
             # What could not be checked, wholly or in part, is asked again next time.
-            if evidence.exists is not None and not evidence.partial:
+            if client is None and evidence.exists is not None and not evidence.partial:
                 if len(_cache) >= CACHE_MAX:
                     _cache.pop(next(iter(_cache)))
                 _cache[target] = (stamp + CACHE_SECONDS, judgment)

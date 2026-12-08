@@ -55,6 +55,7 @@ import runtime_settings_bootstrap  # noqa: F401
 from _version import __version__
 from agents.agent_settings import AgentSettingsPatch
 from agents.federation import AgentFederation
+from agents.harness_profiles import Registry as HarnessProfilesRegistry
 from agents.specialized import create_agent
 from api.chat_stream import (
     HEARTBEAT_SECONDS,
@@ -653,6 +654,7 @@ _PUBLIC_API_PREFIXES = ("/api/workspaces/preview/",)
 _OPEN_API_PREFIXES = ("/api/public/",)
 _ADMIN_PREFIXES = (
     "/api/status",
+    "/api/harness",
     "/api/integrations",
     "/api/nafs",
     "/api/settings",
@@ -7244,6 +7246,81 @@ async def runtime_settings_update(
     return {**view, "applied": change.applied, "notes": notes}
 
 
+# === HARNESS PROFILES PER MODEL (docs/harness.md, Profiles per model) ===
+
+
+class HarnessProfilesView(BaseModel):
+    profiles: list[dict[str, Any]]
+    readable: bool
+    error: str | None = None
+    # What an editor may offer: the harness toggles a profile may name, and the levels
+    # its effort and sandwich take.
+    settings: list[str] = Field(default_factory=list)
+    levels: list[str] = Field(default_factory=list)
+    # After a save that replaced an unreadable file: the name it was kept under.
+    backup: str | None = None
+
+
+class HarnessProfilesReplace(HarnessProfilesRegistry):
+    # Replace a file that could not be read; it is kept as a dated backup first.
+    replace_unreadable: bool = False
+
+
+def _harness_profiles_view(backup: str | None = None) -> HarnessProfilesView:
+    from typing import get_args
+
+    from agents import harness, harness_profiles
+
+    loaded = harness_profiles.load()
+    return HarnessProfilesView(
+        profiles=[harness_profiles.public(profile) for profile in loaded.profiles],
+        readable=loaded.error is None,
+        error=loaded.error,
+        settings=list(harness.SETTINGS),
+        levels=list(get_args(harness_profiles.Level)),
+        backup=backup,
+    )
+
+
+@app.get("/api/harness/profiles", response_model=HarnessProfilesView)
+async def harness_profiles_list(user: TokenPayload = Depends(require_auth)):
+    """Every harness profile in the order runs try them, each with its digest."""
+    _require_admin(user)
+    return _harness_profiles_view()
+
+
+@app.put("/api/harness/profiles", response_model=HarnessProfilesView)
+async def harness_profiles_replace(
+    req: HarnessProfilesReplace, user: TokenPayload = Depends(require_auth)
+):
+    """Replace every profile (the list is the order they are tried in). A file that
+    could not be read is replaced only with ``replace_unreadable``, after it is kept
+    as a dated backup; otherwise 409 ``profiles_unreadable`` and nothing changes."""
+    _require_admin(user)
+    from agents import harness_profiles
+
+    try:
+        backup = await asyncio.to_thread(
+            harness_profiles.save,
+            list(req.profiles),
+            user.username or user.user_id,
+            replace_unreadable=req.replace_unreadable,
+        )
+    except harness_profiles.Unreadable as exc:
+        message = (
+            f"{exc.reason}. Nothing was saved; fix the file, or send replace_unreadable "
+            "to replace it (it is kept as a dated backup)"
+        )
+        raise HTTPException(409, {"code": "profiles_unreadable", "message": message}) from None
+    except OSError as exc:
+        raise HTTPException(503, "The profiles could not be saved on this server") from exc
+    wali.audit.log(
+        "harness_profiles_updated",
+        {"count": len(req.profiles), "by": user.user_id, "kept_unreadable": backup},
+    )
+    return _harness_profiles_view(backup)
+
+
 # === OWN ARCHITECTURE AND EXPLICIT TEACHER SUPPORT ===
 
 
@@ -8642,6 +8719,94 @@ async def imtihan_run(req: ImtihanRunRequest, user: TokenPayload = Depends(requi
         )
     except RuntimeError as exc:  # a run in progress, or a lite task that changed (LiteChanged)
         raise HTTPException(409, str(exc)) from exc
+
+
+class ImtihanABRequest(BaseModel):
+    """Two harness profiles (saved names, or ``current``) on one model, MIZAN only."""
+
+    a: str = Field(..., min_length=1, max_length=64)
+    b: str = Field(..., min_length=1, max_length=64)
+    blocks: list[str] | None = Field(None, max_length=64)
+    repeats: int = Field(1, ge=1, le=5)
+    agent_id: str | None = Field(None, max_length=100)
+
+
+def _ab_blocks(blocks: list[str] | None) -> list[str] | None:
+    from imtihan import runner
+
+    known = {entry["block"] for entry in runner.catalog()}
+    if blocks and not set(blocks) <= known:
+        raise HTTPException(400, f"Unknown blocks: {sorted(set(blocks) - known)}")
+    return blocks or None
+
+
+@app.get("/api/imtihan/ab/estimate")
+async def imtihan_ab_estimate(
+    blocks: str = "",
+    repeats: int = Query(1, ge=1, le=5),
+    user: TokenPayload = Depends(require_auth),
+):
+    """How many MIZAN runs an A/B test makes and, from the latest run, what it may cost."""
+    from imtihan import ab
+
+    _require_admin(user)
+    chosen = _ab_blocks([part.strip() for part in blocks.split(",") if part.strip()])
+    try:
+        return await ab.estimate(blocks=chosen, repeats=repeats)
+    except RuntimeError as exc:  # a lite task that changed (LiteChanged)
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.post("/api/imtihan/ab")
+async def imtihan_ab_start(req: ImtihanABRequest, user: TokenPayload = Depends(require_auth)):
+    """Start a harness A/B test in the background: each task under both profiles."""
+    from imtihan import ab
+
+    _require_admin(user)
+    chosen = _ab_blocks(req.blocks)
+    agent = active_agents.get(req.agent_id) if req.agent_id else _tadbir_coordinator()
+    if agent is None:
+        raise HTTPException(503, "No agents available")
+    try:
+        return ab.start(
+            agent, owner=user.user_id, a=req.a, b=req.b, blocks=chosen, repeats=req.repeats
+        )
+    except ValueError as exc:  # no profile of that name
+        raise HTTPException(422, str(exc)) from exc
+    except RuntimeError as exc:  # a test in progress, or a lite task that changed
+        raise HTTPException(409, str(exc)) from exc
+
+
+@app.get("/api/imtihan/ab/runs")
+async def imtihan_ab_runs(user: TokenPayload = Depends(require_auth)):
+    """Harness A/B tests, newest first (the last 20 are kept)."""
+    from imtihan import ab
+
+    _require_admin(user)
+    return {"runs": await ab.runs()}
+
+
+@app.get("/api/imtihan/ab/runs/{run_id}")
+async def imtihan_ab_run(run_id: str, user: TokenPayload = Depends(require_auth)):
+    """One harness A/B test: both arms, the pairs, the e-values and the decision."""
+    from imtihan import ab
+
+    _require_admin(user)
+    found = await ab.get(run_id)
+    if found is None:
+        raise HTTPException(404, "No such A/B test")
+    return found
+
+
+@app.post("/api/imtihan/ab/runs/{run_id}/cancel")
+async def imtihan_ab_cancel(run_id: str, user: TokenPayload = Depends(require_auth)):
+    """Stop a harness A/B test in progress."""
+    from imtihan import ab
+
+    _require_admin(user)
+    if not ab.cancel(run_id):
+        raise HTTPException(404, "No A/B test in progress with that id")
+    return {"cancelled": run_id}
 
 
 class IbrahTaskRequest(BaseModel):

@@ -3,6 +3,8 @@
     cd backend && python -m imtihan --blocks exactness,scripture --repeats 1 --out report.json
     cd backend && python -m imtihan --lite --repeats 3
     cd backend && python -m imtihan --freeze-lite      # after a lite task was changed
+    cd backend && python -m imtihan --capability       # MIZAN's gates alone, no model
+    cd backend && python -m imtihan --ab current lean --repeats 3   # two harness profiles
 
 It uses the provider configured in the environment, the same way the server does.
 """
@@ -18,7 +20,7 @@ from pathlib import Path
 from agents.specialized import create_agent
 from security.izn import IznPermission
 
-from . import lite, report, runner
+from . import ab, capability, lite, report, runner
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -34,7 +36,23 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--out", help="write the full result as JSON to this file")
     parser.add_argument("--list", action="store_true", help="list the blocks and exit")
+    parser.add_argument(
+        "--capability",
+        action="store_true",
+        help="run only the capability checks of MIZAN's gates (no model needed)",
+    )
+    parser.add_argument(
+        "--ab",
+        nargs=2,
+        metavar=("A", "B"),
+        help="harness A/B test of two profiles (a saved name, or current): MIZAN only, "
+        "on the lite set unless --blocks is given",
+    )
     args = parser.parse_args(argv)
+    if args.capability:
+        found = asyncio.run(capability.run())
+        print(report.capability_markdown(found))
+        return 0 if found["passed"] == found["total"] else 1
     if args.list:
         for entry in runner.catalog():
             print(f"{entry['block']}: {entry['tasks']} tasks")
@@ -57,6 +75,25 @@ def main(argv: list[str] | None = None) -> int:
         print("No language model is configured (set a provider key).", file=sys.stderr)
         return 2
     blocks = [b.strip() for b in args.blocks.split(",") if b.strip()] if args.blocks else None
+    if args.ab:
+        try:
+            found = asyncio.run(
+                ab.run_ab(
+                    agent,
+                    owner="imtihan-cli",
+                    a=args.ab[0],
+                    b=args.ab[1],
+                    blocks=blocks,
+                    repeats=args.repeats,
+                )
+            )
+        except (ValueError, RuntimeError) as exc:  # an unknown profile, a changed lite task
+            print(str(exc), file=sys.stderr)
+            return 1
+        print(ab.markdown(found))
+        if args.out:
+            Path(args.out).write_text(json.dumps(found, ensure_ascii=False, indent=2, default=str))
+        return 0
 
     def progress(done: int, total: int, task_id: str) -> None:
         print(f"[{done}/{total}] {task_id}", file=sys.stderr, flush=True)
