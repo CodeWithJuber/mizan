@@ -67,6 +67,9 @@ export interface AgentActivity {
   approvals: ApprovalRequest[];
   elicitations: ElicitationRequest[];
   skills: string[];
+  /** Short notes the model wrote between tool calls (what it found, what it does next);
+   *  never part of the answer. Absent on activity saved before notes existed. */
+  notes?: string[];
 }
 
 export const PERMISSION_MODES = ["auto_edits", "ask", "plan", "auto"] as const;
@@ -76,7 +79,14 @@ export const emptyActivity = (): AgentActivity => ({ tools: [], todos: [], appro
 
 export const ACTIVITY_EVENTS = new Set([
   "tool_start", "tool_result", "todo", "approval_request", "approval_resolved", "elicitation", "elicitation_resolved", "skill",
+  "note",
 ]);
+
+/** The newest note the model wrote, for the live status line. */
+export const latestNote = (state: AgentActivity | undefined): string | undefined => {
+  const notes = state?.notes;
+  return notes && notes.length > 0 ? notes[notes.length - 1] : undefined;
+};
 
 const text = (value: unknown, fallback = ""): string => typeof value === "string" ? value : fallback;
 const TODO_STATUSES: TodoStatus[] = ["pending", "in_progress", "completed"];
@@ -165,6 +175,10 @@ export function reduceActivity(state: AgentActivity, event: Record<string, unkno
     case "skill": {
       const name = text(event.name);
       return name && !state.skills.includes(name) ? { ...state, skills: [...state.skills, name] } : state;
+    }
+    case "note": {
+      const note = text(event.text).trim();
+      return note ? { ...state, notes: [...(state.notes ?? []), note].slice(-20) } : state;
     }
     default:
       return state;

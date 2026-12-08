@@ -295,6 +295,25 @@ _EXECUTION_REQUEST = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _RETRACT_MARKER = "\n[Retract]\n"
+# A progress note is a sentence or two; anything longer is cut, never the answer.
+_NOTE_CHARS = 600
+
+
+def progress_note(text: Any) -> str | None:
+    """A note the model wrote between tool calls, as a status line for the run's
+    timeline: plain text, cut short, without what an injected instruction wanted
+    said (Amanah, as for the answer). Never answer text and never kept as the answer."""
+    from tadbir import amanah
+
+    note = " ".join(str(text or "").split())
+    if not note:
+        return None
+    if len(note) > _NOTE_CHARS:
+        note = note[: _NOTE_CHARS - 1].rstrip() + "…"
+    note, _ = amanah.scrub(note, amanah.payload(amanah.tainted()))
+    return note.strip() or None
+
+
 _CAPABILITY_NUDGE = (
     "[System: You DO have working tools in MIZAN. Do not tell the user you cannot run code, "
     "browse, download or use tools. Call mizan_discover_tools with a short English query for "
@@ -2946,7 +2965,7 @@ class BaseAgent:
                 ),
             )
         progress_lock = Lock()
-        progress = {"seen": False, "at": llm_start}
+        progress = {"seen": False, "at": llm_start, "thinking": False}
 
         def observed_progress() -> None:
             # Text, tool argument and reasoning deltas count (the model is
@@ -2956,15 +2975,27 @@ class BaseAgent:
             with progress_lock:
                 progress.update(seen=True, at=time.perf_counter())
 
+        def observed_thinking(opened: bool) -> None:
+            # Hidden thinking streams nothing until its block closes: while one is
+            # open, the silence is the model thinking (MIZAN_LLM_THINKING_SECONDS).
+            with progress_lock:
+                progress.update(seen=True, at=time.perf_counter(), thinking=opened)
+
         def remaining_budget() -> tuple[float, str]:
             now = time.perf_counter()
             with progress_lock:
-                seen, last = progress["seen"], progress["at"]
-            progress_deadline = float(last) + (limits.progress if seen else limits.first_progress)
+                seen, last, thinking = progress["seen"], progress["at"], progress["thinking"]
+            if thinking:
+                allowance, phase = limits.thinking, "thinking"
+            elif seen:
+                allowance, phase = limits.progress, "progress"
+            else:
+                allowance, phase = limits.first_progress, "first_progress"
+            progress_deadline = float(last) + allowance
             total_deadline = llm_start + limits.total
             if total_deadline <= progress_deadline:
                 return total_deadline - now, "total"
-            return progress_deadline - now, "progress" if seen else "first_progress"
+            return progress_deadline - now, phase
 
         def publish(kind: str, payload: Any) -> bool:
             if stopped.is_set() or loop.is_closed():
@@ -3014,6 +3045,12 @@ class BaseAgent:
                 progress_setter = getattr(stream_ctx, "set_progress_callback", None)
                 if callable(progress_setter):
                     progress_setter(observed_progress)
+                thinking_setter = getattr(stream_ctx, "set_thinking_callback", None)
+                if callable(thinking_setter):
+                    thinking_setter(observed_thinking)
+                note_setter = getattr(stream_ctx, "set_note_callback", None)
+                if callable(note_setter):
+                    note_setter(lambda text: publish("note", text))
                 if stopped.is_set():
                     return
                 with stream_ctx as s:
@@ -3061,6 +3098,10 @@ class BaseAgent:
                     raise ProviderDeadlineExceeded(phase) from None
                 if kind == "text":
                     yield payload
+                elif kind == "note":
+                    note = progress_note(payload)
+                    if note:
+                        await emit_event("note", {"text": note})
                 elif kind == "error":
                     raise payload
                 else:

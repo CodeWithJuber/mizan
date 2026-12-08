@@ -361,6 +361,12 @@ _CLAUDE_MODEL = re.compile(
 _EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 _FALLBACK_BETA = "server-side-fallback-2026-07-01"
 _COMPACTION_BETA = "compact-2026-01-12"
+_UPDATES_BETA = "thinking-display-updates-2026-08-18"
+# A progress block standing in for work a cut-off response did not finish (API docs);
+# never shown as a note: the turn is continued instead.
+INTERRUPTED_NOTE = "This part of the response was interrupted before it finished."
+# Models that refused ``thinking.display`` once; asked without it from then on.
+_DISPLAY_REFUSED: set[str] = set()
 # Server-side ``fallbacks: "default"`` is documented for these models.
 _DEFAULT_FALLBACK_MODELS = {
     "claude-fable-5-1",
@@ -447,6 +453,53 @@ def _env_flag(name: str, default: bool) -> bool:
     if value is None or not value.strip():
         return default
     return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def thinking_display(model: str) -> str | None:
+    """How a Claude model's thinking streams, fixed per model so the cache and its
+    thinking blocks stay valid: ``updates`` (the short notes it writes between tool
+    calls come back as text, reasoning stays hidden) on the models the API documents
+    them for, ``summarized`` (used only as a sign of life, never shown) where the
+    default ``omitted`` would stream nothing, else nothing sent. With the default a
+    long think streams no delta, and the watchdog read the silence as a dead call."""
+    version = claude_version(model)
+    if version is None or not _env_flag("MIZAN_ANTHROPIC_THINKING_DISPLAY", True):
+        return None
+    if str(model).removeprefix("anthropic/") in _DISPLAY_REFUSED:
+        return None
+    family, number = version
+    if (
+        (family == "opus" and number >= 5.5)
+        or (family == "fable" and number >= 5)
+        or (family == "mythos" and number >= 5.1)
+    ):
+        return "updates"
+    if (
+        (family == "opus" and number >= 4.7)
+        or (family == "sonnet" and number >= 5)
+        or (family == "haiku" and number >= 5.5)
+    ):
+        return "summarized"
+    return None
+
+
+def _display_refused(exc: Exception) -> bool:
+    """The request was refused (400) for its ``thinking.display``."""
+    text = str(exc)
+    return "display" in text and "thinking" in text and not _is_thinking_binding_error(exc)
+
+
+def _without_display(kwargs: dict) -> dict:
+    """The same request with no ``thinking`` field and no updates beta; the model is
+    remembered so later calls are sent this way at once."""
+    _DISPLAY_REFUSED.add(str(kwargs.get("model") or "").removeprefix("anthropic/"))
+    request = {key: value for key, value in kwargs.items() if key != "thinking"}
+    betas = [beta for beta in request.get("betas", []) if beta != _UPDATES_BETA]
+    if betas:
+        request["betas"] = betas
+    else:
+        request.pop("betas", None)
+    return request
 
 
 def _anthropic_messages(messages: list) -> list[dict]:
@@ -585,6 +638,11 @@ class AnthropicProvider(BaseLLMProvider):
         if _env_flag("MIZAN_ANTHROPIC_PROMPT_CACHE", True):
             kwargs["cache_control"] = {"type": "ephemeral"}
         betas: list[str] = []
+        display = thinking_display(model)
+        if display:
+            kwargs["thinking"] = {"type": "adaptive", "display": display}
+            if display == "updates":
+                betas.append(_UPDATES_BETA)
         if model in _DEFAULT_FALLBACK_MODELS and _env_flag("MIZAN_ANTHROPIC_FALLBACKS", True):
             betas.append(_FALLBACK_BETA)
             kwargs["fallbacks"] = "default"
@@ -632,10 +690,13 @@ class AnthropicProvider(BaseLLMProvider):
             try:
                 response = self._messages_api(kwargs).create(**kwargs)
             except anthropic.BadRequestError as exc:
-                # Rejected before any output: replay without thinking once.
-                if not _is_thinking_binding_error(exc):
+                # Rejected before any output: replay once without what was refused.
+                if "thinking" in kwargs and _display_refused(exc):
+                    kwargs = _without_display(kwargs)
+                elif _is_thinking_binding_error(exc):
+                    kwargs["messages"] = _strip_thinking(kwargs["messages"])
+                else:
                     raise
-                kwargs["messages"] = _strip_thinking(kwargs["messages"])
                 response = self._messages_api(kwargs).create(**kwargs)
         except Exception as exc:
             _close_ticket(ticket, exc)
@@ -1109,6 +1170,8 @@ class _AnthropicStreamWrapper:
         self.manager: Any = None
         self.stream: Any = None
         self._progress_callback: Callable[[], None] | None = None
+        self._thinking_callback: Callable[[bool], None] | None = None
+        self._note_callback: Callable[[str], None] | None = None
         # Set by a metered provider: admits the call when the stream opens.
         self.admit: Callable[[], Any] | None = None
         self._ticket: Any = None
@@ -1116,6 +1179,15 @@ class _AnthropicStreamWrapper:
 
     def set_progress_callback(self, callback: Callable[[], None]) -> None:
         self._progress_callback = callback
+
+    def set_thinking_callback(self, callback: Callable[[bool], None]) -> None:
+        """Told when a thinking block opens (True) and closes (False): the silence
+        inside one is the model thinking, not a dead call."""
+        self._thinking_callback = callback
+
+    def set_note_callback(self, callback: Callable[[str], None]) -> None:
+        """Given each progress note (``display: updates``) when its block closes."""
+        self._note_callback = callback
 
     def __enter__(self):
         if self.admit is not None:
@@ -1137,12 +1209,15 @@ class _AnthropicStreamWrapper:
             self.stream = self.manager.__enter__()
         except anthropic.BadRequestError as exc:
             # The request was rejected before any output was produced.
-            if not _is_thinking_binding_error(exc) or "messages" not in self._request:
+            if "thinking" in self._request and _display_refused(exc):
+                self._request = _without_display(self._request)
+            elif _is_thinking_binding_error(exc) and "messages" in self._request:
+                self._request = {
+                    **self._request,
+                    "messages": _strip_thinking(self._request["messages"]),
+                }
+            else:
                 raise
-            self._request = {
-                **self._request,
-                "messages": _strip_thinking(self._request["messages"]),
-            }
             self.manager = self._open_stream(self._request)
             self.stream = self.manager.__enter__()
 
@@ -1167,10 +1242,36 @@ class _AnthropicStreamWrapper:
             reported, model = {}, self._request.get("model")
         self._ticket.settle(reported, model, streamed_bytes=self._streamed)
 
+    def _thinking(self, opened: bool) -> None:
+        if self._progress_callback:
+            self._progress_callback()
+        if self._thinking_callback:
+            self._thinking_callback(opened)
+
     @property
     def text_stream(self):
+        # Only ``updates`` returns notes meant for a person; ``summarized`` text is a
+        # summary of the reasoning and is never passed on.
+        notes = (self._request.get("thinking") or {}).get("display") == "updates"
+        open_thinking: int | None = None
+        note: list[str] = []
         for event in self.stream:
-            if getattr(event, "type", None) != "content_block_delta":
+            kind = getattr(event, "type", None)
+            if kind == "content_block_start":
+                block = getattr(event, "content_block", None)
+                if getattr(block, "type", None) in {"thinking", "redacted_thinking"}:
+                    open_thinking, note = getattr(event, "index", None), []
+                    self._thinking(True)
+                continue
+            if kind == "content_block_stop":
+                if open_thinking is not None and getattr(event, "index", None) == open_thinking:
+                    open_thinking = None
+                    self._thinking(False)
+                    text = "".join(note).strip()
+                    if notes and text and text != INTERRUPTED_NOTE and self._note_callback:
+                        self._note_callback(text)
+                continue
+            if kind != "content_block_delta":
                 continue
             delta = event.delta
             kind = getattr(delta, "type", None)
@@ -1179,6 +1280,8 @@ class _AnthropicStreamWrapper:
             # Thinking/signature deltas show the model is working; they are a
             # liveness signal only and never become answer text.
             thinking = kind in {"thinking_delta", "signature_delta"}
+            if kind == "thinking_delta" and open_thinking is not None:
+                note.append(str(getattr(delta, "thinking", "") or ""))
             if (text or arguments or thinking) and self._progress_callback:
                 self._progress_callback()
             self._streamed += len((text or arguments or "").encode("utf-8"))

@@ -22,6 +22,9 @@ class ProviderLimits:
     first_progress: float
     progress: float
     total: float
+    # Silence allowed while a thinking block is open: the model is thinking, and
+    # with hidden thinking nothing streams until the block closes.
+    thinking: float = 300.0
 
 
 def buffered_first_progress() -> float:
@@ -36,11 +39,13 @@ def buffered_first_progress() -> float:
 def provider_limits() -> ProviderLimits:
     # Sixty seconds of silence matches the default SDK I/O budget. Streamed
     # reasoning is progress (the model is working); comments and keepalives
-    # are not, and the total budget bounds every call.
+    # are not, and the total budget bounds every call. Inside an open thinking
+    # block silence is the model thinking, allowed longer, never past the total.
     return ProviderLimits(
         bounded_seconds("MIZAN_LLM_FIRST_PROGRESS_SECONDS", 60, minimum=1, maximum=180),
         bounded_seconds("MIZAN_LLM_PROGRESS_SECONDS", 60, minimum=1, maximum=180),
         bounded_seconds("MIZAN_LLM_MAX_CALL_SECONDS", 600, minimum=1, maximum=1800),
+        bounded_seconds("MIZAN_LLM_THINKING_SECONDS", 300, minimum=1, maximum=1800),
     )
 
 
