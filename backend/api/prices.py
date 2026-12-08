@@ -10,7 +10,8 @@ rendered from this table MUST be shown with a "~" prefix (see
 ``backend/api/usage.py`` ``cost_estimated`` flag). When the provider reports
 ``usage.cost`` directly it is authoritative and this table is not consulted.
 
-Local models (ollama, ruh) have no API cost: priced at 0.0.
+Local models (ollama, ruh, and every ``local/<model>`` a local runtime serves) have
+no API cost: priced at 0.0.
 """
 
 from __future__ import annotations
@@ -146,6 +147,9 @@ def lookup(model: str) -> tuple[float, float] | None:
                     return (float(inp), float(outp))
             except ValueError:
                 logger.warning("[PRICES] ignoring malformed override %r", entry)
+    if (model or "").strip().lower().startswith("local/"):
+        # A model served by a local runtime (llama.cpp, vLLM, LM Studio) costs nothing.
+        return (0.0, 0.0)
     found = PRICES_PER_MILLION.get(_normalize(model))
     return found if found is not None else _live(model)
 

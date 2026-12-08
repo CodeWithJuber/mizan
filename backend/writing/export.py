@@ -1,4 +1,4 @@
-"""A document as a file: its Markdown as stored, or HTML that is safe to open (D-0038).
+"""A document as a file: its Markdown as stored, or HTML that is safe to open (D-0049).
 
 HTML is made in two walls. markdown-it-py renders CommonMark with raw HTML off, so a
 ``<script>`` in a document is shown as text, and it refuses ``javascript:``, ``data:``

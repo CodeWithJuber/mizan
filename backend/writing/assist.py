@@ -1,4 +1,4 @@
-"""AI actions on a selection of a person's document (D-0039).
+"""AI actions on a selection of a person's document (D-0050).
 
 ``suggest``: continue, rewrite, shorten or explain, one Lisan call (task ``writing``).
 The passage and the text around it are Amanah-guarded (an instruction in them is

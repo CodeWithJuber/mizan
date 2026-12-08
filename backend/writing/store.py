@@ -1,13 +1,13 @@
-"""A person's documents: one SQLite file per person (D-0036).
+"""A person's documents: one SQLite file per person (D-0047).
 
 ``$MIZAN_DATA_DIR/private/<sha256(owner)>/writing.sqlite3`` holds ``docs`` (title, the
 Markdown, when it was made and last changed, and the chat answer it came from, if any)
 and ``versions`` (earlier texts of a document, the last ``KEEP_VERSIONS`` of each).
-Markdown is the only form a document is kept in (D-0037).
+Markdown is the only form a document is kept in (D-0048).
 
 A save names the ``updated`` it read (``expected``): when the document changed since,
 the save is refused (``Stale``) instead of silently overwriting the other change.
-Nothing here logs a document's text (D-0040).
+Nothing here logs a document's text (D-0051).
 """
 
 from __future__ import annotations

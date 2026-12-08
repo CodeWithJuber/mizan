@@ -133,7 +133,7 @@ INSTRUCTIONS = {
     ),
 }
 
-# Writing (docs/writing.md, D-0039): one fixed instruction per action on a passage of
+# Writing (docs/writing.md, D-0050): one fixed instruction per action on a passage of
 # the person's document. Their text arrives fenced as data, so nothing written in it
 # changes which instruction is asked; MIZAN checks the reply (Amanah, Sidq) after.
 _WRITING_RULES = (

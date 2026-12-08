@@ -16,7 +16,7 @@ MIZAN reads.
 - **A document** is `id` (uuid), `title` (≤ 200 characters), `markdown`, `created`,
   `updated` (UTC ISO time with microseconds), and `source`: null, or
   `{chat_id, message_id}` when it was saved from a chat answer.
-- **Markdown is the only stored form** (D-0037). The editor (TipTap 3 with
+- **Markdown is the only stored form** (D-0048). The editor (TipTap 3 with
   `@tiptap/markdown`) reads and writes Markdown; versions, the export and a chat answer
   saved as a document are Markdown too. No editor JSON or HTML is ever stored.
 - **What the editor keeps.** The editor saves its own Markdown back on the first
@@ -36,7 +36,7 @@ MIZAN reads.
   first (id, time, length, a 160-character preview);
   `POST /api/writing/{id}/versions/{version_id}/restore` makes one the text again, so a
   restore can itself be undone from the same list.
-- **Satr is not applied** to a stored document (D-0040): it is the person's own writing,
+- **Satr is not applied** to a stored document (D-0051): it is the person's own writing,
   and changing it silently would corrupt it. Instead no route logs a document's words:
   a failure is logged by the document id and the error's class only.
 - An unwritable data folder answers 503 `store_unavailable`, and nothing is changed.
@@ -70,7 +70,7 @@ only, last changed first, with `total`.
 (`filename*=UTF-8''…` keeps a title in any script).
 
 - **`md`**: the Markdown as stored.
-- **`html`** (D-0038): markdown-it-py (CommonMark, `html=False`, so raw HTML in the
+- **`html`** (D-0049): markdown-it-py (CommonMark, `html=False`, so raw HTML in the
   document is shown as text, never passed through) renders it. Then nh3 `clean()` with
   an explicit allowlist of tags and attributes is a second wall: no `script`, `style`,
   `iframe`, `svg`, `object` or any event attribute, and links only to `http`, `https`
@@ -82,14 +82,14 @@ only, last changed first, with `total`.
   `dir="auto"`, so Arabic paragraphs read right to left in the exported page too.
 
 In the editor itself a link is made only to an `http`, `https` or `mailto` address, the
-schemes the export keeps (D-0043), and clicking a link in the editor does not follow it.
+schemes the export keeps (D-0054), and clicking a link in the editor does not follow it.
 
 ## AI actions on a selection
 
 Select a passage, then use the menu over the selection or the toolbar's **Ask MIZAN**
 menu, which the keyboard reaches: **Rewrite**, **Shorten**, **Continue**, **Explain**,
 **Find sources**. `POST /api/writing/{id}/assist`
-`{action, selection, before, after}` (`writing/assist.py`, D-0039):
+`{action, selection, before, after}` (`writing/assist.py`, D-0050):
 
 - **Limits**: the selection is 1–8,000 characters. Up to 2,000 characters before it and
   2,000 after it go with it as context, 4,000 in all. The editor says why it cannot
@@ -159,7 +159,7 @@ own direction.
 ## A Deep research answer as a document
 
 Under an answer whose usage carries `research` (Deep research, `docs/research.md`),
-**Save as document** calls `POST /api/writing/from-chat {chat_id, message_id}` (D-0041).
+**Save as document** calls `POST /api/writing/from-chat {chat_id, message_id}` (D-0052).
 
 - The chat must be the caller's own: an unknown chat, or one that belongs to someone
   else, is 404, and an administrator does not adopt an unowned chat this way.

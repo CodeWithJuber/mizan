@@ -54,6 +54,7 @@ const ComparePanel = lazy(() => import("../components/ComparePanel"));
 const HarnessProfiles = lazy(() => import("../components/HarnessProfiles"));
 const ScannerPage = lazy(() => import("../pages/ScannerPage"));
 const RuhModelPage = lazy(() => import("../pages/RuhModelPage"));
+const CookbookPage = lazy(() => import("../pages/CookbookPage"));
 const PerceptionPage = lazy(() => import("../pages/PerceptionPage"));
 const PluginsPage = lazy(() => import("../pages/PluginsPage"));
 
@@ -233,6 +234,7 @@ export const router = createBrowserRouter([
               { path: "agi", element: <Developer tab="agi" /> },
               { path: "teach", element: <Developer tab="teach" /> },
               { path: "scanner", ...page(<WithApi page={ScannerPage} />) },
+              { path: "cookbook", element: <CookbookPage /> },
               { path: "ruh", ...page(<WithApi page={RuhModelPage} />) },
               { path: "perception", ...page(<WithApi page={PerceptionPage} />) },
               { path: "plugins", ...page(<WithApi page={PluginsPage} />) },

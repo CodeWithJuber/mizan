@@ -1,6 +1,6 @@
 /**
  * The Writing editor's extensions (docs/writing.md). Markdown is the only stored
- * form (D-0037), and the editor saves `getMarkdown()` back on the first change, so
+ * form (D-0048), and the editor saves `getMarkdown()` back on the first change, so
  * every kind of block a stored document can hold needs a node here: a block the
  * schema has no node for is lost on that save. The page and the round-trip test
  * (`extensions.spec.ts`) both build exactly this list.
