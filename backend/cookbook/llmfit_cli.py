@@ -20,7 +20,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from cookbook.hardware import run_program
+from cookbook.hardware import PROBE_SECONDS, run_program
 
 LLMFIT_SECONDS = 20.0
 LLMFIT_BYTES = 4 * 1024 * 1024
@@ -96,7 +96,7 @@ async def recommend(ram_gb: float | None = None, vram_gb: float | None = None) -
     path, reason = program()
     if path is None:
         return Recommendation(False, reason)
-    version = await run_program([path, "--version"], seconds=LLMFIT_SECONDS, limit=4096)
+    version = await run_program([path, "--version"], seconds=PROBE_SECONDS, limit=4096)
     argv = [path, "recommend", "--json", "--codes", "--limit", str(LIMIT)]
     if vram_gb is not None:
         argv += ["--memory", size_argument(vram_gb)]
@@ -108,7 +108,7 @@ async def recommend(ram_gb: float | None = None, vram_gb: float | None = None) -
         return Recommendation(False, ran.reason, named)
     try:
         document = LlmfitDocument.model_validate(json.loads(ran.output))
-    except (ValueError, ValidationError) as exc:
+    except (ValueError, RecursionError, ValidationError) as exc:
         return Recommendation(
             False, f"llmfit's answer was not the JSON expected ({type(exc).__name__})", named
         )

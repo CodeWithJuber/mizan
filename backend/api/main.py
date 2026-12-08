@@ -7290,6 +7290,7 @@ async def cookbook_pull(req: CookbookPull, user: TokenPayload = Depends(require_
         raise HTTPException(409, "Set OLLAMA_URL to the Ollama server first")
 
     from api.qwen3 import _sse_frame
+    from cookbook import pull
     from security import sakk
 
     sakk.record(
@@ -7314,10 +7315,12 @@ async def cookbook_pull(req: CookbookPull, user: TokenPayload = Depends(require_
                         "error", {"message": f"Ollama answered {response.status_code}"}
                     )
                     return
-                async for line in response.aiter_lines():
+                # Bytes split by MIZAN, at most 8 KB a line, every read before one deadline:
+                # a client's own line reader would hold a line with no end in memory.
+                async for line in pull.lines(response.aiter_bytes(), seconds=pull.PULL_SECONDS):
                     try:
-                        item = json.loads(line) if len(line) <= 8192 else None
-                    except ValueError:
+                        item = json.loads(line)
+                    except (ValueError, RecursionError):
                         continue
                     if not isinstance(item, dict):
                         continue
@@ -7331,6 +7334,16 @@ async def cookbook_pull(req: CookbookPull, user: TokenPayload = Depends(require_
                     if step["status"] == "success":
                         outcome = "success"
                     yield _sse_frame("progress", step)
+        except pull.LineTooLong:
+            yield _sse_frame(
+                "error",
+                {"message": f"Ollama sent a line over {pull.LINE_BYTES // 1024} KB; stopped"},
+            )
+            return
+        except TimeoutError:
+            hours = pull.PULL_SECONDS / 3600
+            yield _sse_frame("error", {"message": f"Stopped waiting after {hours:g} h"})
+            return
         except httpx.HTTPError as exc:
             yield _sse_frame(
                 "error", {"message": f"Ollama could not be reached ({type(exc).__name__})"}

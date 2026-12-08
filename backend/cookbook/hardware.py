@@ -18,6 +18,7 @@ import math
 import os
 import platform
 import shutil
+import signal
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -63,15 +64,31 @@ async def _read_bounded(stream: asyncio.StreamReader, limit: int) -> bytes:
 
 
 def _stop(process: asyncio.subprocess.Process) -> None:
+    """Kill the program and everything it started: it runs in a session of its own, so
+    its process group is its own (called before it is reaped, so the group id is still
+    its own)."""
+    killpg = getattr(os, "killpg", None)
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        if killpg is not None:
+            killpg(process.pid, signal.SIGKILL)
+            return
     with contextlib.suppress(ProcessLookupError):
         process.kill()
+
+
+async def _finish(
+    stdout: asyncio.StreamReader, process: asyncio.subprocess.Process, limit: int
+) -> tuple[bytes, int]:
+    output = await _read_bounded(stdout, limit)
+    return output, await process.wait()
 
 
 async def run_program(
     argv: Sequence[str], *, seconds: float = PROBE_SECONDS, limit: int = PROBE_BYTES
 ) -> Ran:
     """Run ``argv`` (its first item a full path) without a shell, bounded in time and
-    output. ``ok`` only for exit status 0 with the whole output read."""
+    output. One deadline covers writing and exiting. ``ok`` only for exit status 0 with
+    the whole output read."""
     name = Path(argv[0]).name
     try:
         process = await asyncio.create_subprocess_exec(
@@ -80,13 +97,13 @@ async def run_program(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
             env=probe_environment(),
+            start_new_session=True,
         )
     except OSError as exc:
         return Ran(False, reason=f"{name} could not start ({type(exc).__name__})")
     assert process.stdout is not None  # stdout=PIPE
     try:
-        output = await asyncio.wait_for(_read_bounded(process.stdout, limit), seconds)
-        code = await asyncio.wait_for(process.wait(), seconds)
+        output, code = await asyncio.wait_for(_finish(process.stdout, process, limit), seconds)
     except TimeoutError:
         _stop(process)
         await process.wait()
@@ -142,7 +159,7 @@ def parse_rocm(output: str) -> list[dict[str, Any]]:
     """rocm-smi's JSON: one object per card, VRAM totals in bytes."""
     try:
         cards = json.loads(output)
-    except ValueError:
+    except (ValueError, RecursionError):  # nested past the parser's depth: not rocm-smi
         return []
     gpus = []
     for card in cards.values() if isinstance(cards, dict) else []:
@@ -160,12 +177,14 @@ def parse_rocm(output: str) -> list[dict[str, Any]]:
             ),
             "AMD GPU",
         )
+        # More used than the card has is not a reading of free memory.
+        free = total - used if used is not None and used <= total else None
         gpus.append(
             {
                 "name": name[:120],
                 "vendor": "amd",
                 "vram_gb": round(total / GIB, 2),
-                "free_vram_gb": round((total - used) / GIB, 2) if used is not None else None,
+                "free_vram_gb": round(free / GIB, 2) if free is not None else None,
             }
         )
     return gpus

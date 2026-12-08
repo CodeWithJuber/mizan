@@ -6,12 +6,18 @@ reported as zero memory; the routes are for administrators only; commands are bu
 only from values that match strict patterns.
 """
 
+import asyncio
+import contextlib
 import functools
 import inspect
 import json
+import os
 import secrets
+import signal
 import stat
 import sys
+import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -19,7 +25,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from cookbook import catalog, hardware, llmfit_cli, recommend
+from cookbook import catalog, hardware, llmfit_cli, pull, recommend
 from memory.dhikr import DhikrMemorySystem
 from security import sakk
 from security.auth import MizanAuth
@@ -49,6 +55,49 @@ def python(code: str) -> list[str]:
 async def test_a_probe_that_does_not_answer_in_time_is_stopped_with_a_reason():
     ran = await hardware.run_program(python("import time; time.sleep(30)"), seconds=0.3)
     assert not ran.ok and "no answer within 0.3 s" in ran.reason
+
+
+async def test_a_probe_has_one_deadline_for_writing_and_exiting():
+    # Writes for most of its time, closes its output, then lingers: the limit covers both.
+    lingers = (
+        "import os, time; time.sleep(0.8); print('hi', flush=True); os.close(1); time.sleep(10)"
+    )
+    started = time.monotonic()
+    ran = await hardware.run_program(python(lingers), seconds=1.0)
+    assert not ran.ok and "no answer within 1 s" in ran.reason
+    assert time.monotonic() - started < 1.5
+
+
+def _running(pid: int) -> bool:
+    """Running, as opposed to gone or a zombie left for init to reap."""
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except (FileNotFoundError, IndexError):
+        return False
+    return state not in ("Z", "X")
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="reads /proc")
+async def test_a_probe_stopped_in_time_leaves_nothing_of_it_running(tmp_path):
+    noted = tmp_path / "pid"
+    starts_a_child = (
+        "import subprocess, sys, time\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        f"open({str(noted)!r}, 'w').write(str(child.pid))\n"
+        "time.sleep(30)\n"
+    )
+    ran = await hardware.run_program(python(starts_a_child), seconds=1.5)
+    assert not ran.ok
+    child = int(noted.read_text())
+    try:
+        for _ in range(50):
+            if not _running(child):
+                break
+            await asyncio.sleep(0.02)
+        assert not _running(child)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(child, signal.SIGKILL)
 
 
 async def test_a_probe_that_writes_too_much_is_stopped_with_a_reason():
@@ -124,6 +173,22 @@ def test_nvidia_and_rocm_output_is_read_per_gpu():
         {"name": "Radeon Fixture", "vendor": "amd", "vram_gb": 16.0, "free_vram_gb": 12.0}
     ]
     assert hardware.parse_rocm("not json") == []
+
+
+def test_hostile_rocm_output_reads_as_no_gpu_never_an_error():
+    # Nested past Python's recursion limit, well inside the 64 KB a probe may write.
+    assert hardware.parse_rocm("[" * 60000) == []
+    used_more_than_it_has = json.dumps(
+        {
+            "card0": {
+                "Card Series": "Radeon Fixture",
+                "VRAM Total Memory (B)": str(8 * 1024**3),
+                "VRAM Total Used Memory (B)": str(9 * 1024**3),
+            }
+        }
+    )
+    [gpu] = hardware.parse_rocm(used_more_than_it_has)
+    assert gpu["vram_gb"] == 8.0 and gpu["free_vram_gb"] is None
 
 
 def test_a_failed_probe_is_unavailable_with_its_reason_never_zero(monkeypatch):
@@ -303,6 +368,24 @@ async def test_a_failing_llmfit_is_reported_and_mizan_answers(monkeypatch, tmp_p
     script, _ = fake_llmfit(tmp_path, document={"models": "not a list"})
     garbled = await llmfit_cli.recommend()
     assert not garbled.available and "not the JSON expected" in garbled.reason
+
+
+async def test_llmfit_json_too_deep_to_read_is_reported_and_its_version_asked_briefly(
+    monkeypatch,
+):
+    monkeypatch.setattr(llmfit_cli, "program", lambda: ("/opt/fixture/llmfit", ""))
+    asked = []
+
+    async def ran(argv, *, seconds, limit):
+        asked.append((argv[1:], seconds))
+        version = argv[1:] == ["--version"]
+        return hardware.Ran(True, "llmfit 1.1.22" if version else "[" * 60000)
+
+    monkeypatch.setattr(llmfit_cli, "run_program", ran)
+    answer = await llmfit_cli.recommend()
+    assert not answer.available and "not the JSON expected" in answer.reason
+    assert asked[0] == (["--version"], hardware.PROBE_SECONDS)
+    assert asked[1][1] == llmfit_cli.LLMFIT_SECONDS
 
 
 # ── Recommendations ──────────────────────────────────────────────────────
@@ -497,6 +580,71 @@ def test_an_ollama_error_is_passed_on(api, monkeypatch):
     )
     response = api.client.post("/api/cookbook/pull", headers=api.admin, json={"tag": "nope:1b"})
     assert response.text.startswith("event: error") and "does not exist" in response.text
+
+
+async def _chunks(*parts: bytes):
+    for part in parts:
+        yield part
+
+
+async def _read(chunks, **bounds) -> list[bytes]:
+    return [line async for line in pull.lines(chunks, **bounds)]
+
+
+async def test_pull_lines_are_split_across_reads_and_bounded():
+    assert await _read(_chunks(b'{"a":', b'1}\n{"b"', b":2}\n", b"tail")) == [
+        b'{"a":1}',
+        b'{"b":2}',
+        b"tail",
+    ]
+    assert await _read(_chunks(b"x" * 8, b"\n"), limit=8) == [b"x" * 8]
+    with pytest.raises(pull.LineTooLong):
+        await _read(_chunks(b"x" * 5, b"x" * 4, b"\n"), limit=8)
+    with pytest.raises(pull.LineTooLong):
+        await _read(_chunks(b"x" * 9), limit=8)  # the last line, with no newline
+
+
+def _streamed_ollama(monkeypatch, body):
+    monkeypatch.setenv("OLLAMA_URL", "http://127.0.0.1:11434")
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(
+            httpx.AsyncClient,
+            transport=httpx.MockTransport(lambda request: httpx.Response(200, content=body())),
+        ),
+    )
+
+
+def test_a_pull_stops_at_a_line_too_long_to_be_ollamas_without_reading_on(api, monkeypatch):
+    sent = []
+
+    async def endless_line():
+        for _ in range(10_000):  # 10 MB with no newline
+            sent.append(1)
+            yield b"x" * 1024
+
+    _streamed_ollama(monkeypatch, endless_line)
+    response = api.client.post("/api/cookbook/pull", headers=api.admin, json={"tag": "example:8b"})
+    assert response.text.startswith("event: error") and "8 KB" in response.text
+    assert len(sent) < 50  # stopped near 8 KB, not after the whole body
+
+
+def test_a_pull_has_one_deadline_however_steady_the_progress(api, monkeypatch):
+    monkeypatch.setattr(pull, "PULL_SECONDS", 0.3)
+    sent = []
+
+    async def steady():
+        for _ in range(100):
+            sent.append(1)
+            yield b'{"status": "pulling fixture"}\n'
+            await asyncio.sleep(0.05)
+
+    _streamed_ollama(monkeypatch, steady)
+    response = api.client.post("/api/cookbook/pull", headers=api.admin, json={"tag": "example:8b"})
+    frames = [block for block in response.text.split("\n\n") if block]
+    assert frames[-1].startswith("event: error") and "Stopped waiting" in frames[-1]
+    assert len(sent) < 20
 
 
 def test_settings_list_a_local_runtime_only_once_its_url_is_set(api, monkeypatch):

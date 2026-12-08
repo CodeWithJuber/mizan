@@ -33,7 +33,10 @@ Measurements are kept 5 minutes; **Measure again** reads the machine now.
 Every probe is an installed program run by its full path with fixed arguments: no
 shell, nothing a person typed, and an environment of only `PATH`, `HOME`,
 `LD_LIBRARY_PATH` and `TMPDIR` (no keys or tokens). Each runs for at most 2 seconds and
-64 KB of output, and is stopped past either.
+64 KB of output, one deadline covering both its writing and its exit, and is stopped
+past either. A probe runs in a session of its own, so stopping it also stops anything it
+started. Output a probe's format cannot be (JSON nested past the parser's depth, more
+memory used than a card has) is read as no reading, never as an error or zero.
 
 ### Overrides
 
@@ -111,7 +114,8 @@ variable, not a setting in the app), or `llmfit` is on the `PATH`, MIZAN runs:
 llmfit recommend --json --codes --limit 50 [--memory <GPU GB>] [--ram <RAM GB>]
 ```
 
-without a shell, for at most 20 seconds and 4 MB of output. `--memory` and `--ram` are
+without a shell, for at most 20 seconds and 4 MB of output (`llmfit --version` first, for
+at most 2 seconds), stopped as the probes are. `--memory` and `--ram` are
 added only for the overrides above, as numbers MIZAN formats. Its JSON is read
 leniently (unknown fields ignored, rows that do not fit dropped). The engine badge on
 the page says which answered: llmfit with its version, or MIZAN's estimate with the
@@ -130,7 +134,11 @@ runs them.
 **Pull to Ollama** (`POST /api/cookbook/pull`, `{"tag": "…"}`) asks the Ollama server at
 `OLLAMA_URL` to pull that tag, and streams its progress as server-sent events
 (`progress`, then `done` or `error`). The tag must match an Ollama tag's pattern and
-goes into the HTTP request's body, never into a command. Each pull is a Sakk receipt in
+goes into the HTTP request's body, never into a command. MIZAN reads Ollama's answer as
+bytes and splits its lines itself: a line over 8 KB stops the pull with an error (Ollama's
+progress lines are far shorter, and nothing longer is held in memory), and every read
+must come within 4 hours of the first, so a pull that never ends is stopped with "Stopped
+waiting". Each pull is a Sakk receipt in
 the `system` chain naming the tag. Without `OLLAMA_URL` the button is not shown and the
 route answers 409.
 
@@ -161,11 +169,14 @@ Providers → **Local model servers**, or the settings below) and never starts o
   `Authorization` header at all.
 - The models are read live from the server's `GET /v1/models` and kept 30 seconds, so a
   model loaded in LM Studio shows up on the next read. The default model is the first one
-  listed.
+  listed. A server that does not answer is given up on after 5 seconds (a hosted API gets
+  15), so it never holds the settings page long.
 - `LLM_PROVIDER=auto` picks a local server only when no hosted key is set, in the order
   llama.cpp, vLLM, LM Studio. Agents can choose them like any provider.
 - Their calls cost nothing under spending limits: they are priced as `local/<model>`, so
-  a vLLM model with a Hugging Face id never takes a hosted price.
+  a vLLM model with a Hugging Face id never takes a hosted price. Only these servers' own
+  calls are: a model id that merely starts with `local/`, chosen for any other provider,
+  is priced as an unknown model.
 
 ## Routes
 

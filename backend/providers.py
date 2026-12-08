@@ -219,10 +219,17 @@ def _sdk_request_options(timeout_type) -> dict[str, Any]:
     }
 
 
-def _admit(model: str, max_tokens: int, request: Any, **options: Any):
-    """Admit one paid call against the current user's budget (Iqtisad)."""
+def _admit(model: str, max_tokens: int, request: Any, *, local: bool = False, **options: Any):
+    """Admit one paid call against the current user's budget (Iqtisad).
+
+    Only a local runtime's own calls (``local``) are priced as ``local/`` models, at
+    zero: the same name chosen for any other provider's model is priced as an unknown
+    model, never free.
+    """
     from api import iqtisad
 
+    if not local and model.strip().lower().startswith("local/"):
+        model = f"remote/{model}"
     return iqtisad.admit(model, max_tokens, request, **options)
 
 
@@ -687,6 +694,9 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         # (x-ai/grok-…): a call is admitted and charged as that id.
         self.price_prefix = price_prefix
 
+    def _local(self) -> bool:
+        return getattr(self, "price_prefix", "") == "local"
+
     def _priced(self, model: str) -> str:
         prefix = getattr(self, "price_prefix", "")
         if prefix == "local" and model:
@@ -913,6 +923,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             max_tokens,
             (system, messages, tools),
             fallbacks=self._fallbacks(model, tools),
+            local=self._local(),
         )
         kwargs["max_tokens"] = ticket.max_tokens
         kwargs.update(_answer_reasoning_options(self.provider_name, model, ticket.max_tokens))
@@ -1029,6 +1040,7 @@ class OpenAICompatibleProvider(BaseLLMProvider):
             max_tokens,
             (system, messages, tools),
             fallbacks=self._fallbacks(model, tools),
+            local=self._local(),
         )
         return wrapper
 
@@ -1542,6 +1554,9 @@ LIVE_MODELS_SECONDS = 3600
 # A local runtime's list changes whenever its administrator loads or unloads a model,
 # and asking a server on their own machine costs nothing: kept seconds, not an hour.
 LOCAL_MODELS_SECONDS = 30
+# A local server answers at once or not at all: an address that drops packets must not
+# hold the settings page as long as a hosted API may take.
+LOCAL_MODELS_TIMEOUT = 5
 
 
 def compatible_key(provider: str) -> str:
@@ -1648,7 +1663,8 @@ async def fetch_compatible_models(provider: str, *, transport: Any = None) -> li
     # A local runtime started without a key gets no Authorization header at all.
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     try:
-        async with httpx.AsyncClient(timeout=15, transport=transport) as client:
+        wait = LOCAL_MODELS_TIMEOUT if endpoint.get("keyless") else 15
+        async with httpx.AsyncClient(timeout=wait, transport=transport) as client:
             response = await client.get(f"{base_url}/models", headers=headers)
         response.raise_for_status()
         rows = response.json().get("data") or response.json().get("models") or []

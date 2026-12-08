@@ -235,6 +235,37 @@ def test_local_models_are_free_whatever_they_are_called(clean):
     assert prices.estimate_cost("local/served-fixture", 10_000, 10_000) == 0.0
 
 
+def test_only_a_local_runtimes_own_calls_are_admitted_free(clean, monkeypatch):
+    from api import iqtisad
+
+    clean.setenv("MIZAN_PRICE_OVERRIDES", "")
+    admitted = []
+    monkeypatch.setattr(iqtisad, "admit", lambda model, *args, **kw: admitted.append(model))
+    providers._admit("local/served-fixture", 10, None, local=True)
+    # The same name chosen for a paid provider's model is priced as an unknown model.
+    providers._admit("local/served-fixture", 10, None)
+    providers._admit("LOCAL/served-fixture", 10, None)
+    assert admitted[0] == "local/served-fixture"
+    assert all(prices.lookup(name) != (0.0, 0.0) for name in admitted[1:])
+
+
+async def test_a_local_runtime_that_does_not_answer_holds_the_settings_page_briefly(
+    clean, monkeypatch
+):
+    clean.setenv("VLLM_URL", "http://127.0.0.1:9")
+    monkeypatch.setattr(providers, "_LIVE_MODELS", {})
+    waits = []
+
+    class Recorded(httpx.AsyncClient):
+        def __init__(self, *args, timeout=None, **kwargs):
+            waits.append(timeout)
+            super().__init__(*args, timeout=timeout, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", Recorded)
+    assert await providers.fetch_compatible_models("vllm") == []
+    assert waits == [providers.LOCAL_MODELS_TIMEOUT] and providers.LOCAL_MODELS_TIMEOUT <= 5
+
+
 def test_runtime_settings_hold_the_urls_and_seal_the_keys(clean, tmp_path):
     clean.setenv("MIZAN_DATA_DIR", str(tmp_path))
     for url, key in zip(URLS, KEYS, strict=True):
