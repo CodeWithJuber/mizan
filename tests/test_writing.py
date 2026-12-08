@@ -276,24 +276,12 @@ def test_the_title_and_file_name_are_inert():
 # ── the routes ────────────────────────────────────────────────────────────
 
 
-class _Kept:
-    """The agent's learned state (Ahl al-Dhikr keeps what sources settled in it)."""
-
-    def __init__(self):
-        self.values: dict = {}
-
-    def get(self, key):
-        return self.values.get(key)
-
-    def put(self, key, value):
-        self.values[key] = value
-
-
 @pytest.fixture
 def api(data_dir, monkeypatch):
     from fastapi.testclient import TestClient
 
     import api.main as main
+    from core.adaptive import AdaptiveStateStore
     from memory.dhikr import DhikrMemorySystem
     from security.auth import MizanAuth
 
@@ -305,7 +293,11 @@ def api(data_dir, monkeypatch):
     memory = DhikrMemorySystem(str(data_dir / "memory.db"))
     monkeypatch.setattr(main, "auth", auth)
     monkeypatch.setattr(main, "memory", memory)
-    agent = SimpleNamespace(adaptive=_Kept(), name="", config={})
+    # The agent's learned state on its memory's SQLite file, as BaseAgent.adaptive
+    # keeps it (Ahl al-Dhikr reads the person's ilm from it).
+    agent = SimpleNamespace(
+        adaptive=AdaptiveStateStore(str(data_dir / "memory.db")), name="", config={}
+    )
     monkeypatch.setattr(main, "_default_agent_for", AsyncMock(return_value=agent))
     monkeypatch.setattr(
         main, "chat_agent_for", AsyncMock(side_effect=lambda user, template: template)
@@ -618,6 +610,32 @@ def test_a_contradicted_claim_is_shown_and_not_linked(api, monkeypatch):
     assert body["suggestion"] == ""
     [source] = body["sources"]
     assert source["verdict"] == "contradicted" and source["quote"].startswith("Paris")
+
+
+def test_find_sources_reads_the_persons_ilm_and_keeps_nothing(api, monkeypatch):
+    from tadbir import ahl_dhikr
+
+    claim = "Paris is the capital of France."
+    alice = api.users["alice"].id
+    kept = api.agent.adaptive
+    # What a chat settled before, on one site's word: a second witness is sought.
+    said = "2026-12-01T00:00:00+00:00"
+    britannica = "https://www.britannica.com/place/Paris"
+    fact = {"claim": claim, "verdict": "supported", "p": 0.97, "says": claim, "title": "Paris"}
+    fact |= {"url": britannica, "host": "britannica.com", "source": "web"}
+    kept.put(ahl_dhikr._key(alice), {"facts": [fact | {"checked": said, "used": said}]})
+    learned = (ahl_dhikr._key(alice), ahl_dhikr._trust_key(), ahl_dhikr._hosts_key())
+    before = {key: kept.get(key) for key in learned}
+    read_ilm = ahl_dhikr.known
+    stub_sources(monkeypatch)  # Wikipedia agrees: an independent second witness
+    monkeypatch.setattr(ahl_dhikr, "known", read_ilm)  # the ilm is read from the store
+    doc = new_doc(api, markdown=claim)
+    body = assist(api, doc["id"], action="cite", selection=claim).json()
+    # The person's ilm is read: what it kept settles the claim.
+    [source] = body["sources"]
+    assert source["source"] == "ilm" and source["url"] == britannica
+    # Nothing is learned: no second witness, no source order, no site's reliability.
+    assert {key: kept.get(key) for key in learned} == before
 
 
 def test_an_ayah_is_inserted_from_the_source_with_no_model(api, monkeypatch, mushaf):

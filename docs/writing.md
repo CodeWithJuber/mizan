@@ -119,12 +119,14 @@ menu, which the keyboard reaches: **Rewrite**, **Shorten**, **Continue**, **Expl
     Only an `http` or `https` address with a host is ever a link: the server sends any
     other source with no address, and the editor shows such a source, with its verdict
     and words, as text.
-  - **What it keeps.** Claims a source settled join the person's `ilm`, the store a
-    chat's settled claims go to, and are read again when a later chat answer or
-    passage makes the same claim. Deleting the document does not remove them, and
-    neither does erasing a chat (Mahw finds `ilm` entries by a chat's own requests).
-    Daftar does not list them. With learning off (`learning: off`, Library → Memory →
-    What MIZAN may learn), nothing is kept.
+  - **What it keeps: nothing.** Find sources reads the person's `ilm` and learns
+    nothing from the passage. No claim a source settled joins the `ilm`, no second
+    witness for a claim the `ilm` holds on one site's word is kept, and neither the
+    learned order of the sources nor any site's reliability changes. `cite` runs
+    Ahl al-Dhikr under `stateless.no_learning`, so the agent's learned-state store
+    writes nothing, as for a person with learning off. A document is not a chat, so
+    Mahw, which finds `ilm` entries by a chat's own requests, would have no way to
+    erase what a passage taught. Only a chat answer's claims join the `ilm`.
 - **The answer is always a suggestion**: `{suggestion, findings, sources}`.
   - The editor shows it as a word diff. A rewrite, a shortened passage or a passage with
     links replaces the selection. A continuation or an explanation goes in a new
@@ -178,7 +180,7 @@ Under an answer whose usage carries `research` (Deep research, `docs/research.md
   actions and the ayah), `writing/chat.py` (a chat answer as Markdown), and
   `tadbir/lisan.py` (task `writing`). Tests are in `tests/test_writing.py`: owner checks
   with two users, hostile documents through the export and the actions, If-Match,
-  versions, limits, and an unwritable data folder.
+  versions, limits, an unwritable data folder, and Find sources keeping nothing.
 - Frontend: `pages/WritingPage.tsx` (the list), `pages/WritingEditorPage.tsx` (the
   editor, loaded with its route only, its own budget in `.size-limit.json`), and
   `features/writing/` (`api.ts`, `autosave.ts`, `suggest.ts`, the toolbar, the

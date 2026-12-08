@@ -9,7 +9,7 @@ not exist, citation markers the person never wrote) before it is returned.
 
 ``cite``: no model call. Ahl al-Dhikr reads each claim of the passage against the
 person's own ilm and Wikipedia; a passage about the deen is read against the
-person's ilm only.
+person's ilm only. It keeps nothing it learns.
 
 ``ayah``: an ayah from MIZAN's Quran source with its reference, never from a model.
 
@@ -22,6 +22,7 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
+from memory import stateless
 from tadbir import amanah, isnad, sidq
 
 ACTIONS = ("continue", "rewrite", "shorten", "explain", "cite")
@@ -128,15 +129,19 @@ async def cite(selection: str, *, store: Any, user_id: str) -> dict:
     # Every claim is the person's own words: each is asked.
     ledger = [{**unit, "grade": "daif"} for unit in isnad.claims(selection)]
     deen = ahl_dhikr.religious(selection, selection)
-    findings, heard = await ahl_dhikr.consult(
-        selection,
-        ledger,
-        store=store,
-        user_id=user_id,
-        language=fahm.detect_language(selection),
-        web=None,
-        answer=selection,
-    )
+    # The ilm is read, and nothing is learned from a passage: no settled claim or
+    # second witness joins it, and no source's order or site's reliability moves.
+    # A document is not a chat, so Mahw would have no request to erase it by.
+    with stateless.no_learning("writing: find sources"):
+        findings, heard = await ahl_dhikr.consult(
+            selection,
+            ledger,
+            store=store,
+            user_id=user_id,
+            language=fahm.detect_language(selection),
+            web=None,
+            answer=selection,
+        )
     sources = []
     linked = selection
     for finding in findings:
