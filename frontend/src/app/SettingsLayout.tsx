@@ -36,6 +36,7 @@ export const DEVELOPER_GROUPS: { label: string; items: Item[] }[] = [
       { to: "/settings/developer/keys", label: "API keys" },
       { to: "/settings/developer/bots", label: "Bot tokens" },
       { to: "/settings/developer/security", label: "Server security" },
+      { to: "/settings/developer/accounts", label: "Security" },
       { to: "/settings/developer/vault", label: "Secret vault" },
       { to: "/settings/developer/memory", label: "Memory upkeep" },
       { to: "/settings/developer/about", label: "Version & updates" },

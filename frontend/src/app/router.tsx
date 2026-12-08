@@ -42,6 +42,7 @@ const AutomationPage = lazy(() => import("../pages/AutomationPage"));
 const TasksPage = lazy(() => import("../pages/TasksPage"));
 const QueuePage = lazy(() => import("../pages/QueuePage"));
 const SecurityPage = lazy(() => import("../pages/SecurityPage"));
+const AccountPage = lazy(() => import("../pages/AccountPage"));
 const AppearancePage = lazy(() => import("../pages/AppearancePage"));
 const ChannelsPage = lazy(() => import("../pages/ChannelsPage"));
 const ConnectorsPage = lazy(() => import("../pages/ConnectorsPage"));
@@ -213,7 +214,7 @@ export const router = createBrowserRouter([
         element: <SettingsLayout />,
         children: [
           { index: true, element: <Navigate to="account" replace /> },
-          { path: "account", ...page(<WithApi page={SecurityPage} />) },
+          { path: "account", element: <AccountPage /> },
           { path: "appearance", element: <AppearancePage /> },
           { path: "channels", ...page(<WithApi page={ChannelsPage} />) },
           { path: "connectors", ...page(<WithApi page={ConnectorsPage} />) },
@@ -234,6 +235,8 @@ export const router = createBrowserRouter([
               { path: "keys", element: <Settings section="providers" /> },
               { path: "bots", element: <Settings section="channels" /> },
               { path: "security", element: <Settings section="security" /> },
+              // The administrators' console: tokens, the audit log, accounts and invite codes.
+              { path: "accounts", ...page(<WithApi page={SecurityPage} />) },
               { path: "vault", element: <Settings section="vault" /> },
               { path: "memory", element: <Settings section="memory" /> },
               { path: "about", element: <Developer tab="system" /> },
