@@ -63,8 +63,8 @@ go down (`npm run lint` checks it).
   36px. States come from the component: hover, `focus-visible` ring, `disabled` at 50%.
 - **Status:** `ToneBadge`-style pills with the semantic tokens (success, warning,
   destructive, info, muted), always with a word, never colour alone.
-- **Heavy parts load on demand:** CodeMirror, xterm, Sandpack, recharts, Shiki and KaTeX
-  load with the route or answer that needs them; the entry bundle stays under
+- **Heavy parts load on demand:** CodeMirror, xterm, Sandpack, recharts, Shiki, KaTeX and
+  the Writing editor (TipTap) load with the route or answer that needs them; the entry bundle stays under
   `frontend/.size-limit.json`.
 - **Layout:** six-item sidebar, a page header with `page-description`, content in
   `page-body`; chat messages sit in `.chat-message-container` and the composer is centred
@@ -93,8 +93,8 @@ exists so gold text passes on the light page); a visible `focus-visible` ring on
 interactive element; tap targets at least 24×24 px; a label on every input; alt text on
 images; keyboard reachable menus and dialogs; `aria-live="polite"` for run status (the
 run timeline, the composer) and toasts. axe runs in the Playwright specs for agents,
-coding, connectors, the smoke pages, Standup and the Cookbook (contrast included), on
-desktop and phone.
+coding, connectors, the smoke pages, Standup, the Cookbook (contrast included) and
+Writing, on desktop and phone.
 
 ## References
 

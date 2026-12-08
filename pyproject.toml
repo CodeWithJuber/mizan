@@ -64,6 +64,9 @@ dependencies = [
     "opentelemetry-exporter-otlp-proto-http>=1.45.2,<2",
     "fsrs>=6.3.0,<7",
     "psutil>=7.2.2,<8",
+    # Writing: Markdown to HTML for export, then the HTML sanitised (docs/writing.md)
+    "markdown-it-py>=4.3.0,<5",
+    "nh3>=0.3.8,<0.4",
     # AG-UI 1.0 events and inputs (POST /api/agui, docs/agui.md); pinned by the owner's choice
     "ag-ui-protocol==1.0.0",
 ]

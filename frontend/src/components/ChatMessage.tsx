@@ -13,7 +13,7 @@ import type {
 } from "../types";
 import { Markdown, type Components } from "./Markdown";
 import {
-  Check, Copy, FlaskConical, GitCompareArrows, History, Pencil, RotateCcw, Scale, Volume2, VolumeX,
+  Check, Copy, FilePlus2, FlaskConical, GitCompareArrows, History, Pencil, RotateCcw, Scale, Volume2, VolumeX,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -735,6 +735,8 @@ interface ChatMessageBubbleProps {
   trace?: ThinkingTrace;
   /** Admins: turn this answer into a regression task of the AGI test (by its message id). */
   onRegression?: (messageId: string) => void;
+  /** A Deep research answer: keep it as a Writing document, with its sources and grades. */
+  onSaveDocument?: (messageId: string) => void;
 }
 
 export const ChatMessageBubble = memo(function ChatMessageBubble({
@@ -750,6 +752,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
   onRewind,
   trace,
   onRegression,
+  onSaveDocument,
 }: ChatMessageBubbleProps) {
   const cta = (msg as ChatMessageType & { cta?: { label: string; tab: string } }).cta;
 
@@ -858,6 +861,11 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
               {onRetry && (
                 <IconAction label="Ask again" onClick={onRetry}>
                   <RotateCcw />
+                </IconAction>
+              )}
+              {onSaveDocument && msg.messageId && (
+                <IconAction label="Save as document" onClick={() => onSaveDocument(msg.messageId!)}>
+                  <FilePlus2 />
                 </IconAction>
               )}
               {onRegression && msg.messageId && (

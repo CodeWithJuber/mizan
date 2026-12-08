@@ -4,9 +4,9 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-398 routes in 72 areas.
+409 routes in 73 areas.
 
-Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [yaqin](#yaqin)
+Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [writing](#writing) · [yaqin](#yaqin)
 
 ## admin
 
@@ -758,6 +758,22 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | POST | `/api/workspaces/{workspace_id}/session/sync` | user | Session sync |
 | GET | `/api/workspaces/{workspace_id}/settings/history` | user | The project's settings changes, newest first, from the person's own receipts: which fields changed and when, never their values. |
 | GET | `/api/workspaces/{workspace_id}/tree` | user | Tree |
+
+## writing
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/writing` | user | Your documents, last changed first: id, title and when each was changed. |
+| POST | `/api/writing` | user | Make a new document (Markdown, 1 MB at most; 500 documents a person). |
+| POST | `/api/writing/from-chat` | user | Save one of MIZAN's answers in your own chat as a new document: its words, the sources its research read and each claim's Isnad grade. |
+| POST | `/api/writing/insert/quran` | user | An ayah to insert into a document, quoted exactly from MIZAN's Quran source with its reference and translation. No model is asked. |
+| DELETE | `/api/writing/{doc_id}` | user | Delete a document and its versions. |
+| GET | `/api/writing/{doc_id}` | user | One of your documents with its Markdown. |
+| PATCH | `/api/writing/{doc_id}` | user | Save a document's title or text. ``If-Match`` must hold the ``updated`` you read: when the document changed since, nothing is saved (409 ``edited_elsewhere``). |
+| POST | `/api/writing/{doc_id}/assist` | user | A suggestion for the selected passage of your document: continue, rewrite, shorten or explain it (one model call, its words checked by Amanah and Sidq), or cite (MIZAN's sources, no model). The document itself is never changed. |
+| GET | `/api/writing/{doc_id}/export` | user | Download a document: its Markdown as stored, or HTML from it with every script, style, event attribute and non-web link removed. |
+| GET | `/api/writing/{doc_id}/versions` | user | A document's earlier texts, newest first (the last 50). |
+| POST | `/api/writing/{doc_id}/versions/{version_id}/restore` | user | Make an earlier text the document's text again; the current text is kept as a version first. |
 
 ## yaqin
 

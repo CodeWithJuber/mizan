@@ -721,6 +721,16 @@
   accent-color: var(--primary);
 }
 
+/* --- Writing (docs/writing.md): the editor's text. DM Sans has no Arabic letters,
+   so they fall through to the Arabic face (a quoted ayah, a passage in Arabic);
+   names spelled out because --font-arabic ends in a generic family. Each block
+   reads its own direction (dir="auto"). --- */
+.writing-prose {
+  font-family: 'DM Sans Variable', 'DM Sans', Amiri, 'Noto Naskh Arabic', system-ui, sans-serif;
+  min-height: 50vh;
+  outline: none;
+}
+
 /* --- Blockquote --- */
 .prose blockquote {
   @apply border-l-3 border-primary/60 pl-4 my-3 text-muted-foreground py-1 pr-3;

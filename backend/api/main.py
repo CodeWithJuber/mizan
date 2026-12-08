@@ -7019,6 +7019,291 @@ async def delete_document(doc_id: str, user: TokenPayload = Depends(require_auth
     return {"id": doc_id, "removed": removed}
 
 
+# === WRITING (docs/writing.md) ===
+# A person's own documents in Markdown. No route logs a document's words (D-0051):
+# failures are logged by their class only.
+
+
+class WritingCreate(BaseModel):
+    title: str = Field("", max_length=200)
+    markdown: str = Field("", max_length=1_000_000)
+
+
+class WritingChange(BaseModel):
+    title: str | None = Field(None, max_length=200)
+    markdown: str | None = Field(None, max_length=1_000_000)
+
+
+class WritingAssist(BaseModel):
+    action: Literal["continue", "rewrite", "shorten", "explain", "cite"]
+    selection: str = Field(..., min_length=1, max_length=8_000)
+    before: str = Field("", max_length=2_000)
+    after: str = Field("", max_length=2_000)
+
+
+class WritingAyah(BaseModel):
+    ref: str = Field(..., min_length=1, max_length=200)
+
+
+class WritingFromChat(BaseModel):
+    chat_id: str = Field(..., min_length=1, max_length=100)
+    message_id: str = Field(..., min_length=1, max_length=200)
+
+
+def _writing_error(status: int, code: str, message: str, **extra: Any) -> HTTPException:
+    return HTTPException(status, {"code": code, "message": message, **extra})
+
+
+async def _writing(work: Any, *args: Any, **kwargs: Any) -> Any:
+    """A Writing store call off the event loop, its refusals as clear HTTP errors."""
+    from writing import store as writing
+
+    try:
+        return await asyncio.to_thread(work, *args, **kwargs)
+    except writing.Unavailable as exc:
+        logger.warning("[WRITING] store unavailable: %s", exc)
+        raise _writing_error(
+            503,
+            "store_unavailable",
+            "Your documents cannot be read or saved on this server right now "
+            "(its data folder is not writable). Nothing was changed.",
+        ) from None
+    except writing.TooLarge as exc:
+        raise _writing_error(413, "too_large", str(exc)) from None
+    except writing.Full as exc:
+        raise _writing_error(409, "document_limit", str(exc)) from None
+    except writing.Stale as exc:
+        raise _writing_error(
+            409,
+            "edited_elsewhere",
+            "This document was changed elsewhere since you opened it: reload it, or keep "
+            "yours by saving again over the newer text.",
+            updated=exc.current["updated"],
+        ) from None
+
+
+async def _own_writing(owner: str, doc_id: str) -> dict:
+    from writing import store as writing
+
+    found: dict | None = await _writing(writing.get, owner, doc_id)
+    if found is None:
+        raise HTTPException(404, "No such document of yours")
+    return found
+
+
+@app.get("/api/writing")
+async def list_writing(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Your documents, last changed first: id, title and when each was changed."""
+    from writing import store as writing
+
+    return await _writing(writing.listing, user.user_id, limit=limit, offset=offset)
+
+
+@app.post("/api/writing")
+async def create_writing(req: WritingCreate, user: TokenPayload = Depends(require_auth)):
+    """Make a new document (Markdown, 1 MB at most; 500 documents a person)."""
+    from writing import store as writing
+
+    return await _writing(writing.create, user.user_id, title=req.title, markdown=req.markdown)
+
+
+@app.post("/api/writing/from-chat")
+async def writing_from_chat(req: WritingFromChat, user: TokenPayload = Depends(require_auth)):
+    """Save one of MIZAN's answers in your own chat as a new document: its words, the
+    sources its research read and each claim's Isnad grade."""
+    from writing import chat as writing_chat
+    from writing import store as writing
+
+    # Your own chat only: an administrator does not adopt an unowned chat this way.
+    if not await memory.authorize_session(req.chat_id, user.user_id):
+        raise HTTPException(404, "No such chat of yours")
+    messages = await memory.get_messages(req.chat_id, limit=None)
+    try:
+        found = writing_chat.document(messages, req.message_id)
+    except writing_chat.NotAnAnswer:
+        raise _writing_error(
+            422, "not_an_answer", "Choose one of MIZAN's answers to save as a document"
+        ) from None
+    if found is None:
+        raise HTTPException(404, "No such message in that chat")
+    title, markdown = found
+    return await _writing(
+        writing.create,
+        user.user_id,
+        title=title,
+        markdown=markdown,
+        source={"chat_id": req.chat_id, "message_id": req.message_id},
+    )
+
+
+@app.post("/api/writing/insert/quran")
+async def writing_insert_ayah(req: WritingAyah, user: TokenPayload = Depends(require_auth)):
+    """An ayah to insert into a document, quoted exactly from MIZAN's Quran source with
+    its reference and translation. No model is asked."""
+    from tadbir import quran
+    from writing import assist
+
+    try:
+        return await assist.ayah(req.ref)
+    except assist.NotAReference:
+        raise _writing_error(
+            422,
+            "not_a_reference",
+            "Name a surah and ayah, such as 2:255 or Surah Al-Ikhlas 112:1",
+        ) from None
+    except quran.QuranUnavailable:
+        raise _writing_error(
+            503, "quran_unavailable", "MIZAN's Quran source cannot be reached; try again soon"
+        ) from None
+
+
+@app.get("/api/writing/{doc_id}")
+async def get_writing(doc_id: str, user: TokenPayload = Depends(require_auth)):
+    """One of your documents with its Markdown."""
+    return await _own_writing(user.user_id, doc_id)
+
+
+@app.patch("/api/writing/{doc_id}")
+async def change_writing(
+    doc_id: str,
+    req: WritingChange,
+    if_match: str | None = Header(None),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Save a document's title or text. ``If-Match`` must hold the ``updated`` you
+    read: when the document changed since, nothing is saved (409 ``edited_elsewhere``)."""
+    from writing import store as writing
+
+    expected = (if_match or "").strip().removeprefix("W/").strip('"')
+    if not expected:
+        raise _writing_error(
+            428, "if_match_required", "Send If-Match with the document's updated time"
+        )
+    saved = await _writing(
+        writing.update,
+        user.user_id,
+        doc_id,
+        expected=expected,
+        title=req.title,
+        markdown=req.markdown,
+    )
+    if saved is None:
+        raise HTTPException(404, "No such document of yours")
+    return saved
+
+
+@app.delete("/api/writing/{doc_id}")
+async def delete_writing(doc_id: str, user: TokenPayload = Depends(require_auth)):
+    """Delete a document and its versions."""
+    from writing import store as writing
+
+    if not await _writing(writing.delete, user.user_id, doc_id):
+        raise HTTPException(404, "No such document of yours")
+    return {"removed": True}
+
+
+@app.get("/api/writing/{doc_id}/versions")
+async def writing_versions(doc_id: str, user: TokenPayload = Depends(require_auth)):
+    """A document's earlier texts, newest first (the last 50)."""
+    from writing import store as writing
+
+    found = await _writing(writing.versions, user.user_id, doc_id)
+    if found is None:
+        raise HTTPException(404, "No such document of yours")
+    return {"versions": found}
+
+
+@app.post("/api/writing/{doc_id}/versions/{version_id}/restore")
+async def restore_writing(doc_id: str, version_id: str, user: TokenPayload = Depends(require_auth)):
+    """Make an earlier text the document's text again; the current text is kept as a
+    version first."""
+    from writing import store as writing
+
+    restored = await _writing(writing.restore, user.user_id, doc_id, version_id)
+    if restored is None:
+        raise HTTPException(404, "No such document or version of yours")
+    return restored
+
+
+@app.get("/api/writing/{doc_id}/export")
+async def export_writing(
+    doc_id: str,
+    format: Literal["md", "html"] = Query("md"),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Download a document: its Markdown as stored, or HTML from it with every script,
+    style, event attribute and non-web link removed."""
+    from writing import export
+
+    doc = await _own_writing(user.user_id, doc_id)
+    headers = {
+        "Content-Disposition": export.filename(doc["title"], format),
+        "X-Content-Type-Options": "nosniff",
+    }
+    if format == "md":
+        return Response(doc["markdown"], media_type="text/markdown; charset=utf-8", headers=headers)
+    page = await asyncio.to_thread(export.html, doc["title"], doc["markdown"])
+    return Response(
+        page,
+        media_type="text/html; charset=utf-8",
+        headers={**headers, "Content-Security-Policy": "default-src 'none'; img-src https: http:"},
+    )
+
+
+@app.post("/api/writing/{doc_id}/assist")
+async def writing_assist(
+    doc_id: str, req: WritingAssist, user: TokenPayload = Depends(require_auth)
+):
+    """A suggestion for the selected passage of your document: continue, rewrite,
+    shorten or explain it (one model call, its words checked by Amanah and Sidq), or
+    cite (MIZAN's sources, no model). The document itself is never changed."""
+    from api.iqtisad import BudgetExhausted
+    from tadbir.lisan import Lisan, LisanUnavailable
+    from writing import assist
+
+    await _own_writing(user.user_id, doc_id)
+    key = f"user:{user.user_id}"
+    if not _chat_messages.check(key):
+        raise HTTPException(429, "Too many requests; wait a moment",
+                            headers=_rate_headers(_chat_messages, key))  # fmt: skip
+    template = await _default_agent_for(user.user_id)
+    agent = await chat_agent_for(user, template) if template is not None else None
+    if agent is None:
+        raise _writing_error(503, "no_agent", "No agent is set up to answer you yet")
+    binding = bind_principal(user)
+    try:
+        with await owner_consent(user.user_id):
+            if req.action == "cite":
+                return await assist.cite(
+                    req.selection, store=getattr(agent, "adaptive", None), user_id=user.user_id
+                )
+            return await assist.suggest(
+                Lisan(agent), req.action, req.selection, req.before, req.after
+            )
+    except LisanUnavailable as exc:
+        budget = exc.__cause__
+        if isinstance(budget, BudgetExhausted):
+            raise _writing_error(
+                402, "budget_exhausted", _budget_message(budget.public()), budget=budget.public()
+            ) from None
+        raise _writing_error(
+            503, "model_unavailable", f"The language model could not answer: {exc}"
+        ) from None
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - the class only: the words are the person's
+        logger.warning("[WRITING] %s failed for %s: %s", req.action, doc_id, type(exc).__name__)
+        raise _writing_error(
+            502, "assist_failed", "MIZAN could not make a suggestion; try again"
+        ) from None
+    finally:
+        reset_principal(binding)
+
+
 @app.post("/api/upload")
 async def upload_file(
     file: UploadFile,
