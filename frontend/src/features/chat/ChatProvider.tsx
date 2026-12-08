@@ -9,7 +9,7 @@
  * `useChatSummary`, so neither re-renders on every chunk.
  */
 import {
-  createContext, useCallback, useContext, useEffect, useMemo, useRef, useState,
+  createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState,
 } from "react";
 import type { ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -272,6 +272,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [deepResearchConfirmed, setDeepResearchConfirmed] = useState(false);
   const [awaitingText, setAwaitingText] = useState(false);
   const [sessionId, setSessionId] = useState<string>(initialSessionId);
+  const sessionIdRef = useRef<string>(sessionId);
   // Live tool calls, plan and approval prompts of the current reply.
   const [activity, setActivity] = useState<AgentActivity>(emptyActivity);
   const activityRef = useRef<AgentActivity>(emptyActivity());
@@ -408,7 +409,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const activeRequestIdRef = useRef<string>("");
   const chatEventHandlerRef = useRef<(data: Record<string, unknown>) => void>(() => {});
   const stopFallbackRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const sessionIdRef = useRef<string>(sessionId);
   const startNewSessionRef = useRef<(() => void) | null>(null);
   const resyncRef = useRef<(() => void) | null>(null);
   // Bounded continuations when a stream ends with finish_reason=length.
@@ -1093,7 +1093,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   });
 
   const authEpochRef = useRef(authRevision);
-  authEpochRef.current = authRevision;
+  useLayoutEffect(() => {
+    authEpochRef.current = authRevision;
+  }, [authRevision]);
 
   const loadChatHistory = useCallback(
     async (sid: string, opts?: { onMissing?: () => void; quiet?: boolean; onLoaded?: (count: number) => void }): Promise<boolean> => {
@@ -1141,7 +1143,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [historyLoads, bindChatWorkspace],
   );
-  recoveryHistoryRef.current = (sid) => loadChatHistory(sid, { quiet: true });
+  useLayoutEffect(() => {
+    recoveryHistoryRef.current = (sid) => loadChatHistory(sid, { quiet: true });
+  }, [loadChatHistory]);
 
   /** Prepend the page of server messages older than the oldest loaded one. */
   const loadOlderHistory = useCallback(async () => {
@@ -1266,7 +1270,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     continuationRef.current = 0;
     addTerminalLine("New chat session started", "gold");
   }, [persistActiveDraft, recovery.reset, historyLoads, resetActivity]);
-  startNewSessionRef.current = startNewSession;
+  useLayoutEffect(() => {
+    startNewSessionRef.current = startNewSession;
+  }, [startNewSession]);
 
   const deleteSession = useCallback(async (sid: string): Promise<boolean> => {
     const confirmed = await confirmDialog({
@@ -1625,6 +1631,21 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     if (priority === "now") stopGeneration();
   };
 
+  // Actions are stable for the whole visit; each call reaches the latest committed closure
+  // (layout effects run before every passive effect, so the effect below sees it too).
+  const latest = useRef({
+    sendMessage, stopGeneration, requestContinuation, decideApproval, answerElicitation, startNewSession, switchSession,
+    deleteSession, loadChatHistory, loadOlderHistory, exportChat, stopRecoveredRun, setPermissionMode, resetPermissionMode,
+    steerMessage,
+  });
+  useLayoutEffect(() => {
+    latest.current = {
+      sendMessage, stopGeneration, requestContinuation, decideApproval, answerElicitation, startNewSession, switchSession,
+      deleteSession, loadChatHistory, loadOlderHistory, exportChat, stopRecoveredRun, setPermissionMode, resetPermissionMode,
+      steerMessage,
+    };
+  });
+
   // When a run ends, the next waiting message goes out: a "now" or "later" one, or a
   // "next" one the run never read (its bubble is replaced by the real message).
   useEffect(() => {
@@ -1639,18 +1660,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     if (next.steerId) setMessages((prev) => prev.filter((m) => m.id !== next.localId));
     void latest.current.sendMessage(next.content);
   }, [streaming, sessionId]);
-
-  // Actions are stable for the whole visit; each call reaches the latest closure.
-  const latest = useRef({
-    sendMessage, stopGeneration, requestContinuation, decideApproval, answerElicitation, startNewSession, switchSession,
-    deleteSession, loadChatHistory, loadOlderHistory, exportChat, stopRecoveredRun, setPermissionMode, resetPermissionMode,
-    steerMessage,
-  });
-  latest.current = {
-    sendMessage, stopGeneration, requestContinuation, decideApproval, answerElicitation, startNewSession, switchSession,
-    deleteSession, loadChatHistory, loadOlderHistory, exportChat, stopRecoveredRun, setPermissionMode, resetPermissionMode,
-    steerMessage,
-  };
 
   const actions = useMemo<ChatActions>(() => ({
     setInput,
