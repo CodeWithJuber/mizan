@@ -46,9 +46,17 @@ read on their behalf.
 
 `DELETE /api/inbox/accounts/{id}` erases everything the account had: its sealed
 password, folder state, every message row (with its summary), draft, label and
-reminder, and the Muraqabah watchers of its reminders. The file is written with
-SQLite's `secure_delete` and vacuumed, so the removed rows do not stay in free
-pages. The mail on the person's server is not touched.
+reminder, and the Muraqabah watchers of its reminders with every notice they left
+(waiting, held, in a digest or delivered). The file is written with SQLite's
+`secure_delete` and vacuumed, so the removed rows do not stay in free pages. The
+mail on the person's server is not touched.
+
+The reminders' watchers go first, while the erase holds the account (one SQLite
+transaction): if one cannot be removed, nothing is removed, the account stays as it
+was, and the answer is `503 erase_incomplete`, to be tried again (a watcher already
+removed is not missed on the retry). A reminder that already fired also posted its
+notice to the person's Muraqabah chat; that chat message is an ordinary message,
+deleted like any chat message (`DELETE /api/chat/{id}`), not by the account's erase.
 
 A refresh, summary, draft, open or send still running when its account is removed
 keeps nothing. Every write for an account first holds the account's row in its own
@@ -173,7 +181,9 @@ assumed UTC when none is given; a past time is refused) adds a Muraqabah watcher
 the trigger kind `once` (fires at that moment, then never again) and a `remind:` task,
 so it makes no model call. Its title and notice hold the subject only, with anything
 in it that instructs an AI neutralised; never the sender or the body. Removing the
-account removes its reminders' watchers.
+account removes its reminders' watchers and their notices (see Accounts). The watcher
+is made while the account is held, so an erase running at the same moment either
+sees the new reminder or comes first, and then no reminder is made.
 
 ## Routes
 

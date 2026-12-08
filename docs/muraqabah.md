@@ -104,5 +104,9 @@ All routes act on the signed-in user's own watchers.
 | `POST /api/muraqabah/notices/{id}/feedback` | `{"useful": true\|false}` |
 
 - **Admin switch:** `MIZAN_MURAQABAH=on|off` in System settings.
-- **Storage:** `$MIZAN_DATA_DIR/muraqabah.db`. All times are stored as UTC.
+- **Storage:** `$MIZAN_DATA_DIR/muraqabah.db`. All times are stored as UTC. Each notice
+  keeps its watcher's id; `Store.erase` removes a watcher with every notice it left (an
+  Inbox account's erase uses it, `docs/inbox.md`), while `DELETE` on a watcher keeps its
+  notices. A notice already posted is also a message in the Muraqabah chat, deleted
+  like any chat message.
 - **Interface:** the **Watchers** page.

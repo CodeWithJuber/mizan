@@ -227,8 +227,16 @@ def add_account(owner: str, fields: dict, secret: str) -> dict:
     return account(owner, account_id)
 
 
-def remove_account(owner: str, account_id: str) -> tuple[dict, list[str]]:
-    """Delete an account and everything it had: (counts removed, its reminders' watcher ids)."""
+def remove_account(
+    owner: str, account_id: str, release: Callable[[list[str]], None]
+) -> dict[str, int]:
+    """Delete an account and everything it had; how many rows of each kind went.
+
+    ``release`` removes the watchers of the account's reminders first, while this
+    transaction holds the account: if it raises, the transaction is rolled back and
+    the account stays whole, so nothing is ever half-erased (a retry finds the same
+    reminders). A reminder being made meanwhile holds the account too (``add_reminder``),
+    so it is either seen here or made after the account is gone, never in between."""
     if not valid_id(account_id):
         raise InboxError("not_found")
     with _lock, connect(owner) as conn:
@@ -242,6 +250,7 @@ def remove_account(owner: str, account_id: str) -> tuple[dict, list[str]]:
                 "SELECT watcher_id FROM reminders WHERE account_id = ?", (account_id,)
             )
         ]
+        release(watchers)
         removed: dict[str, int] = {}
         for table, key in (
             ("messages", "messages"),
@@ -258,7 +267,7 @@ def remove_account(owner: str, account_id: str) -> tuple[dict, list[str]]:
         removed.pop("folders")
     with contextlib.suppress(InboxError), connect(owner) as conn:
         conn.execute("VACUUM")  # nothing of it left in free pages either
-    return removed, watchers
+    return removed
 
 
 def folder_state(owner: str, account_id: str) -> tuple[str, int]:

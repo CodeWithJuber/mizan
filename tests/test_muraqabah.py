@@ -243,6 +243,18 @@ def test_watchers_are_private_and_bounded(store):
         store.add("amina", "one more", {"kind": "daily", "time": "09:00"}, "remind:x")
 
 
+def test_erasing_a_watcher_takes_only_its_own_notices(store):
+    gone, kept = notice(store), notice(store)
+    other = notice(store, owner="bilal")
+    store.mark(store.notice("amina", gone, "a second one"), "delivered")
+    assert store.erase("amina", gone["id"]) is True
+    assert store.watcher("amina", gone["id"]) is None
+    assert {n["watcher_id"] for n in store.notices("amina")} == {kept["id"]}
+    assert [n["watcher_id"] for n in store.notices("bilal")] == [other["id"]]
+    assert store.erase("amina", gone["id"]) is False  # once gone, a retry is harmless
+    assert store.erase("amina", other["id"]) is False and store.notices("bilal")  # not hers
+
+
 # ── From the chat ────────────────────────────────────────────────────────
 
 

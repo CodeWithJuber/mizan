@@ -4,6 +4,7 @@ import ast
 import asyncio
 import json
 import logging
+import sqlite3
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -526,6 +527,98 @@ def test_deleting_an_account_erases_everything_for_it(inbox):
         assert trace not in stored, trace
 
 
+def reminded(env, subject="Quarterly report"):
+    """Alice's account with a reminder on one message that has already fired:
+    (account id, the watcher, its notice)."""
+    from automation import muraqabah
+
+    account_id, by_subject = ready(env)
+    when = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
+    made = env.client.post(
+        f"/api/inbox/messages/{by_subject[subject]['id']}/remind",
+        json={"when": when},
+        headers=env.headers["alice"],
+    )
+    assert made.status_code == 200, made.text
+    store = muraqabah.default_store()
+    [watcher] = store.watchers(env.alice.id)
+    asyncio.run(muraqabah.fire(store, watcher, datetime.now(UTC), AsyncMock(), AsyncMock()))
+    [notice] = store.notices(env.alice.id)
+    assert subject in notice["text"]
+    return account_id, watcher, notice
+
+
+def test_erasing_an_account_erases_its_reminders_and_their_notices(inbox):
+    from automation import muraqabah
+
+    account_id, _watcher, _notice = reminded(inbox)
+    gone = inbox.client.delete(f"/api/inbox/accounts/{account_id}", headers=inbox.headers["alice"])
+    assert gone.status_code == 200 and gone.json()["removed"]["reminders"] == 1
+    store = muraqabah.default_store()
+    assert store.watchers(inbox.alice.id) == [] and store.notices(inbox.alice.id) == []
+
+
+def test_an_erase_that_cannot_remove_a_reminder_removes_nothing(inbox, monkeypatch):
+    from automation import muraqabah
+
+    alice = inbox.headers["alice"]
+    account_id, watcher, _notice = reminded(inbox)
+
+    def refused(self, owner, watcher_id):
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(muraqabah.Store, "erase", refused, raising=False)
+        patched.setattr(muraqabah.Store, "remove", refused)
+        failed = inbox.client.delete(f"/api/inbox/accounts/{account_id}", headers=alice)
+    assert failed.status_code == 503, failed.text
+    assert failed.json()["detail"]["code"] == "erase_incomplete"
+    assert "try again" in failed.json()["detail"]["message"]
+    # Nothing half-erased: the account, its mail and its reminder are all still there.
+    [kept] = inbox.client.get("/api/inbox/accounts", headers=alice).json()["accounts"]
+    assert kept["id"] == account_id
+    assert len(inbox.client.get("/api/inbox/messages", headers=alice).json()["messages"]) == 2
+    assert kept_rows(inbox.alice)["reminders"] == 1
+    assert muraqabah.default_store().watcher(inbox.alice.id, watcher["id"]) is not None
+    again = inbox.client.delete(f"/api/inbox/accounts/{account_id}", headers=alice)
+    assert again.status_code == 200, again.text
+    store = muraqabah.default_store()
+    assert store.watchers(inbox.alice.id) == [] and store.notices(inbox.alice.id) == []
+    assert kept_rows(inbox.alice) == dict.fromkeys(TABLES, 0)
+
+
+def test_a_reminder_made_while_its_account_is_removed_goes_with_it(inbox):
+    """A reminder being made holds its account: the removal waits, then sees it."""
+    import threading
+
+    from automation import muraqabah
+    from inbox import accounts, service
+
+    owner = inbox.alice.id
+    account_id, by_subject = ready(inbox)
+    report = by_subject["Quarterly report"]
+    store = muraqabah.default_store()
+    when = (datetime.now(UTC) + timedelta(hours=2)).isoformat()
+    holding, proceed = threading.Event(), threading.Event()
+
+    def make():
+        holding.set()
+        assert proceed.wait(10)
+        return store.add(owner, "Email: Quarterly report", {"kind": "once", "at": when}, "r")
+
+    reminding = threading.Thread(target=accounts.add_reminder, args=(owner, report, make))
+    reminding.start()
+    assert holding.wait(10)
+    removing = threading.Thread(target=service._remove_account, args=(owner, account_id))
+    removing.start()
+    time.sleep(0.3)  # the removal is now waiting for the reminder's transaction
+    proceed.set()
+    reminding.join(15)
+    removing.join(15)
+    assert store.watchers(owner) == []
+    assert kept_rows(inbox.alice) == dict.fromkeys(TABLES, 0)
+
+
 TABLES = ("accounts", "folders", "messages", "drafts", "labels", "reminders")
 
 
@@ -548,7 +641,7 @@ def test_writes_for_a_removed_account_keep_nothing(inbox):
     owner = inbox.alice.id
     account_id, by_subject = ready(inbox)
     lunch = by_subject["Lunch on Thursday?"]
-    accounts.remove_account(owner, account_id)
+    accounts.remove_account(owner, account_id, lambda watchers: None)
     with pytest.raises(accounts.AccountGone):
         accounts.store_fetched(owner, account_id, lunch["uidvalidity"], 9, [dict(lunch, uid=9)])
     with pytest.raises(accounts.AccountGone):

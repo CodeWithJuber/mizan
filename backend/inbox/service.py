@@ -16,6 +16,7 @@ import asyncio
 import email.utils
 import logging
 import re
+import sqlite3
 import threading
 import time
 import uuid
@@ -135,17 +136,24 @@ async def list_accounts(owner: str) -> list[dict]:
     return list(await _run(accounts.accounts, owner))
 
 
-def _remove_account(owner: str, account_id: str) -> dict:
-    removed, watchers = accounts.remove_account(owner, account_id)
+def _release(owner: str, watchers: list[str]) -> None:
+    """Remove the reminders' watchers and the notices they left, before the account's
+    rows: if one cannot be removed, the erase fails as a whole and can be tried again."""
+    if not watchers:
+        return
     from automation import muraqabah
 
     try:
         store = muraqabah.default_store()
         for watcher_id in watchers:
-            store.remove(owner, watcher_id)
-    except (OSError, ValueError, RuntimeError) as exc:
+            store.erase(owner, watcher_id)
+    except (OSError, sqlite3.Error, ValueError, RuntimeError) as exc:
         logger.warning("[INBOX] reminders not removed: %s", type(exc).__name__)
-    return removed
+        raise InboxError("erase_incomplete") from None
+
+
+def _remove_account(owner: str, account_id: str) -> dict:
+    return accounts.remove_account(owner, account_id, lambda watchers: _release(owner, watchers))
 
 
 async def remove_account(owner: str, account_id: str) -> dict:

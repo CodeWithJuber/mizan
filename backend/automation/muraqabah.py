@@ -517,6 +517,19 @@ class Store:
         self._run("DELETE FROM watchers WHERE owner_id = ? AND id = ?", (owner, watcher_id))
         return found
 
+    def erase(self, owner: str, watcher_id: str) -> bool:
+        """Remove a watcher and every notice it left (waiting, held, in a digest or
+        delivered), in one transaction. A notice already posted to the Muraqabah chat
+        stays there as an ordinary chat message, deleted like any other."""
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "DELETE FROM notices WHERE owner_id = ? AND watcher_id = ?", (owner, watcher_id)
+            )
+            found = conn.execute(
+                "DELETE FROM watchers WHERE owner_id = ? AND id = ?", (owner, watcher_id)
+            ).rowcount
+        return bool(found)
+
     def due(self, now: datetime) -> list[dict]:
         rows = self._run(
             "SELECT * FROM watchers WHERE enabled = 1 AND next_due IS NOT NULL AND next_due <= ?",

@@ -28,6 +28,8 @@ _ERRORS: tuple[tuple[str, int, str], ...] = (
      "send it again only if it is not there"),
     ("confirm_mismatch", 409, "Confirm the recipient this draft goes to before sending it"),
     ("refresh_running", 409, "This account is being refreshed now"),
+    ("erase_incomplete", 503, "The account's reminders could not be removed, so nothing was "
+     "removed; try again"),
     ("too_many_accounts", 409, "At most 3 mail accounts: remove one first"),
     ("account_exists", 409, "That address is already added"),
     ("no_agent", 409, "No agent can write for you now: choose a default agent first"),
