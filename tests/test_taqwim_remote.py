@@ -105,6 +105,8 @@ async def test_an_unchanged_feed_answers_304_and_nothing_is_read(monkeypatch, dn
         "file:///etc/passwd",
         "not a link",
     ],
+    # The same id in every xdist worker: the login is made at run time.
+    ids=lambda url: "login-in-address" if "@" in url else url,
 )
 async def test_only_https_to_a_public_address_is_fetched(monkeypatch, dns, url):
     seen = served(monkeypatch, lambda request: httpx2.Response(200, content=FEED))

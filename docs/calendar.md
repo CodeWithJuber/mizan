@@ -4,7 +4,7 @@ A person's own calendars, MIZAN's calendar and their to-dos on one page, Automat
 **Calendar** (`/automations/calendar`), and three agent tools. Each day shows its Hijri
 date under the Gregorian one and, when the person has set a place, the prayer times as
 quiet blocks. `backend/taqwim/` (taqwim = calendar; not `calendar/`, which would shadow
-Python's own module, D-0051), `backend/skills/builtin/taqwim_calendar.py`,
+Python's own module, D-0075), `backend/skills/builtin/taqwim_calendar.py`,
 `frontend/src/pages/CalendarPage.tsx`.
 
 ## Sources
@@ -29,7 +29,7 @@ and kept only if that read works, so an address that cannot be read is never sav
 - **Redirects:** an ICS feed's are followed at most 3 times, each new address checked
   like the first (plain http or a private address is refused). A CalDAV redirect is
   refused, since the request carries the person's password.
-- **CalDAV** through MIZAN's own small client (`remote.CalDav`, D-0047), not the
+- **CalDAV** through MIZAN's own small client (`remote.CalDav`, D-0071), not the
   `caldav` package, whose HTTP session resolves names itself: `REPORT` calendar-query
   with a time range at Depth 1, basic auth. The answer is read by expat with a
   document type declaration refused by the parser itself, in whatever encoding the
@@ -39,13 +39,13 @@ and kept only if that read works, so an address that cannot be read is never sav
 - **The days read:** 7 days back to 60 days ahead of today (`ics.window`). Recurring
   events (RRULE, RDATE, EXDATE and moved instances) are expanded within that window by
   recurring-ical-events (LGPL-3.0-or-later, imported unmodified, listed in `NOTICE`,
-  D-0048) after icalendar 7 parses the file. A series that would cost too much to
+  D-0072) after icalendar 7 parses the file. A series that would cost too much to
   expand (`FREQ=SECONDLY`, minute by minute, hourly since decades) is left out before
   anything is expanded and counted beside the source, as is an event whose start or
   rule cannot be read (`DTSTART:garbage`, an `INTERVAL` of twenty digits); one source
   keeps at most 2,000 occurrences. A floating time (no zone) is read in the person's
   place's zone.
-- **Read apart from the server** (`taqwim/reader.py`, D-0054): no estimate made before
+- **Read apart from the server** (`taqwim/reader.py`, D-0078): no estimate made before
   expanding catches every costly rule (one no day satisfies, `BYMONTH=2;BYMONTHDAY=30`,
   sends the expansion on to the year 9999: about 3 s of CPU per event, from a few
   bytes). So a feed, and a CalDAV answer with all its events, is expanded by a fresh
@@ -60,7 +60,7 @@ and kept only if that read works, so an address that cannot be read is never sav
 - **One source never breaks the others:** a read that fails in a way MIZAN did not
   foresee keeps that source's events and shows "MIZAN could not read this calendar"
   beside it (only the error's type is logged: a message may hold the address).
-- **When:** on demand, never by a background loop (D-0049). Reading the calendar
+- **When:** on demand, never by a background loop (D-0073). Reading the calendar
   (the page or `calendar_read`) reads a source again once 30 minutes have passed since
   it was last read, or when the day has changed. An ICS feed is asked with
   `If-None-Match`/`If-Modified-Since`; a 304 keeps what was read. **Read again** on the
@@ -89,12 +89,12 @@ transaction; the answer says how many events were erased.
 
 ## Writes are asked first
 
-`calendar_add_event` and `todo_add` are in `approvals.ALWAYS_ASK` (D-0050): asked in
+`calendar_add_event` and `todo_add` are in `approvals.ALWAYS_ASK` (D-0074): asked in
 every permission mode, never covered by "Always", **held** for the person when the run
 is unattended (a watcher, a schedule), refused when there is no one to ask. Each call
 is a Sakk receipt (`held`, `declined`, `done` or `error`).
 
-- `calendar_add_event` with no `source_id` adds to **MIZAN's calendar** (D-0053), so the
+- `calendar_add_event` with no `source_id` adds to **MIZAN's calendar** (D-0077), so the
   approval card always names where the event goes; with a CalDAV source's id it is
   written there (`PUT <uid>.ics` with `If-None-Match: *`, so an existing event is never
   overwritten) and cached; an ICS feed is refused as read-only. An event lasts at most
@@ -123,8 +123,8 @@ add and tick are the person's actions and need no approval; the agent's `todo_ad
 **Remind** makes a Muraqabah reminder (`docs/muraqabah.md`, trigger `once`, priority
 `always`) titled "To-do due" that holds **only the to-do's title**: at the due time, or
 at 09:00 in the person's zone for a date alone. It is held during salah like every
-notice, moves when the due time changes, and goes when the to-do is done, deleted or
-loses its due date. A reminder time already past is refused.
+notice, moves when the due time changes (and fires at the new time even if the old one
+had fired), and goes when the to-do is done, deleted or loses its due date. A reminder time already past is refused.
 
 ## Prayer holds and Hijri dates
 
@@ -146,7 +146,7 @@ sources beside it. Times are shown in the browser's zone with wall-clock positio
 a day on which the clocks change keeps 09:00 at 09:00; an all-day event is a date
 wherever the person is. Overlapping events sit side by side. The view is MIZAN's own
 (`features/calendar/logic.ts`, `Intl.DateTimeFormat`), no calendar library: 7.2 kB
-gzipped against 72–89 kB for Schedule-X or FullCalendar (D-0052), budgeted at 10 kB in
+gzipped against 72–89 kB for Schedule-X or FullCalendar (D-0076), budgeted at 10 kB in
 `frontend/.size-limit.json`.
 
 ## API

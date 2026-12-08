@@ -161,3 +161,48 @@ def test_adaptive_state_persists_across_instances(tmp_path):
     store.put("tool:read_file", BetaEstimator().update(True).update(True).to_dict())
     reloaded = AdaptiveStateStore(path).beta("tool:read_file")
     assert reloaded.successes == 2
+
+
+def test_a_store_without_a_file_hands_out_copies():
+    store = AdaptiveStateStore(None)
+    store.put("k", {"n": 1, "seen": [1]})
+    got = store.get("k")
+    got["n"] = 99
+    got["seen"].append(2)
+    assert store.get("k") == {"n": 1, "seen": [1]}
+
+
+def test_a_value_put_is_not_changed_later_by_its_caller():
+    store = AdaptiveStateStore(None)
+    value = {"n": 1, "seen": [1]}
+    store.put("k", value)
+    value["n"] = 2
+    value["seen"].append(2)
+    assert store.get("k") == {"n": 1, "seen": [1]}
+
+
+def test_an_evaluation_cannot_change_the_state_through_what_it_read():
+    from memory import stateless
+
+    store = AdaptiveStateStore(None)
+    store.put("k", {"n": 1})
+    with stateless.evaluation():
+        got = store.get("k")
+        got["n"] = 5
+        store.put("k", got)  # a no-op in an evaluation
+    assert store.get("k") == {"n": 1}
+
+
+def test_when_sqlite_fails_the_fallback_also_hands_out_copies(tmp_path, monkeypatch):
+    import sqlite3
+
+    store = AdaptiveStateStore(str(tmp_path / "state.db"))
+    store.put("k", {"n": 1})
+
+    def broken():
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(store, "_connect", broken)
+    got = store.get("k")
+    got["n"] = 99
+    assert store.get("k") == {"n": 1}

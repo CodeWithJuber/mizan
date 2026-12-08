@@ -78,6 +78,10 @@ def _public(address: str) -> bool:
     return _global(ipaddress.ip_address(address))
 
 
+# The same rule for other modules that reach outside (the Inbox's mail servers).
+public_address = _public
+
+
 async def resolve_public(host: str, port: int) -> list[str]:
     """The host's addresses, all of them public (or the host is allowed)."""
     host = host.lower().strip("[]")

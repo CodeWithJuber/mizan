@@ -27,6 +27,7 @@ survives restarts.
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import random
@@ -508,15 +509,17 @@ class AdaptiveStateStore:
         return sqlite3.connect(str(self.db_path), timeout=5)
 
     def get(self, key: str) -> dict | None:
+        # A copy, as a row read from the file is: a caller that changes what it read
+        # (an evaluation, a person with learning off) must not change the state itself.
         if not self.db_path:
-            return self._memory.get(key)
+            return copy.deepcopy(self._memory.get(key))
         try:
             with self._lock, self._connect() as conn:
                 row = conn.execute(
                     "SELECT value FROM adaptive_state WHERE key = ?", (key,)
                 ).fetchone()
         except sqlite3.Error:
-            return self._memory.get(key)
+            return copy.deepcopy(self._memory.get(key))
         return json.loads(row[0]) if row else None
 
     def put(self, key: str, value: dict) -> None:
@@ -524,7 +527,7 @@ class AdaptiveStateStore:
 
         if not stateless.learns():
             return  # an evaluation, or a user who turned learning off (memory/stateless.py)
-        self._memory[key] = value
+        self._memory[key] = copy.deepcopy(value)
         if not self.db_path:
             return
         try:

@@ -8,7 +8,7 @@ and whose ``status`` is the HTTP status the routes answer with.
 A source is read for the days around today (``ics.window``) when it is added, and
 again on demand once :data:`REFRESH_SECONDS` have passed (an ICS feed conditionally,
 with its ETag and Last-Modified); a failed read keeps the events last read and says
-why beside the source (D-0049).
+why beside the source (D-0073).
 """
 
 from __future__ import annotations

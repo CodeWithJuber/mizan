@@ -52,7 +52,7 @@ METHODS = (
     "MUSLIM_WORLD_LEAGUE", "EGYPTIAN", "KARACHI", "UMM_AL_QURA", "DUBAI",
     "MOON_SIGHTING_COMMITTEE", "NORTH_AMERICA", "KUWAIT", "QATAR", "SINGAPORE", "UOIF",
 )  # fmt: skip
-TRIGGERS = ("daily", "prayer", "hijri", "page", "once")
+TRIGGERS = ("daily", "prayer", "hijri", "page")
 BUILT_IN_TASKS = ("ayah_of_the_day",)
 REMIND = "remind:"  # a task that is only a reminder: its text, no model call
 MAX_WATCHERS = 30
@@ -299,15 +299,6 @@ def validate_trigger(trigger: dict) -> dict:
         months = sorted({int(m) for m in trigger.get("months") or [] if 1 <= int(m) <= 12})
         return {"kind": "hijri", "days": days, "months": months,
                 "time": _clock(str(trigger.get("time", "08:00"))).strftime("%H:%M")}  # fmt: skip
-    if kind == "once":
-        # One moment (a to-do's reminder, taqwim/service.py), kept in UTC.
-        try:
-            moment = datetime.fromisoformat(str(trigger.get("at", "")))
-        except ValueError:
-            raise ValueError("once needs a date and time") from None
-        if moment.tzinfo is None:
-            raise ValueError("once needs a time with its time zone")
-        return {"kind": "once", "at": _utc(moment)}
     if kind == "page":
         url = str(trigger.get("url", ""))
         if not url.startswith(("https://", "http://")):
@@ -317,6 +308,16 @@ def validate_trigger(trigger: dict) -> dict:
             "url": url[:500],
             "hours": max(1, min(168, int(trigger.get("hours", 6)))),
         }
+    if kind == "once":
+        # One moment (the Inbox's "remind me", a to-do's reminder from taqwim/service.py):
+        # an ISO time, UTC when it names no zone.
+        try:
+            moment = datetime.fromisoformat(str(trigger.get("at", "")).strip())
+        except ValueError:
+            raise ValueError("once needs a time (ISO 8601)") from None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        return {"kind": "once", "at": _utc(moment)}
     raise ValueError("trigger kind must be one of " + ", ".join(TRIGGERS))
 
 
@@ -327,12 +328,14 @@ def next_due(
     zone = place.zone if place else ZoneInfo("UTC")
     local = after.astimezone(zone)
     kind = trigger["kind"]
+    if kind == "once":
+        if last:  # it fired: never again
+            return None
+        moment = datetime.fromisoformat(trigger["at"])
+        return moment.astimezone(UTC) if moment > after else None
     if kind == "page":
         start = datetime.fromisoformat(last) if last else after
         return max(start + timedelta(hours=trigger["hours"]), after + timedelta(minutes=1))
-    if kind == "once":
-        moment = datetime.fromisoformat(trigger["at"])
-        return moment.astimezone(UTC) if moment > after else None
     for offset in range(0, 400):
         day = local.date() + timedelta(days=offset)
         if kind == "daily":
@@ -372,7 +375,7 @@ def describe(trigger: dict) -> str:
         )
         return f"on Hijri day {days}{months} at {trigger['time']}"
     if kind == "once":
-        return f"once on {datetime.fromisoformat(trigger['at']):%d %b %Y at %H:%M} UTC"
+        return f"once at {trigger['at'][:16].replace('T', ' ')} UTC"
     return f"when {trigger['url']} changes (checked every {trigger['hours']} h)"
 
 
@@ -463,6 +466,8 @@ class Store:
         due = next_due(trigger, self.place(owner), datetime.now(UTC))
         if due is None and trigger["kind"] == "prayer":
             raise ValueError("Set your city first: prayer times need it")
+        if due is None and trigger["kind"] == "once":
+            raise ValueError("That time has passed")
         watcher_id = uuid.uuid4().hex[:12]
         self._run(
             "INSERT INTO watchers (id, owner_id, title, trigger, task, priority, enabled, created, "
@@ -493,9 +498,11 @@ class Store:
             validate_trigger(changes["trigger"]) if changes.get("trigger") else current["trigger"]
         )
         if fields or changes.get("trigger") or changes.get("enabled"):
-            due = next_due(
-                trigger, self.place(owner), datetime.now(UTC), current.get("last_fired") or ""
-            )
+            # A `once` given a moment anew (a to-do's due time moved) is a new reminder: the
+            # firing of the old moment does not count. A moment already past stays past.
+            renewed = changes.get("trigger") and trigger["kind"] == "once"
+            last = "" if renewed else current.get("last_fired") or ""
+            due = next_due(trigger, self.place(owner), datetime.now(UTC), last)
             fields["next_due"] = _utc(due) if due else None
         fields["trigger"] = json.dumps(trigger)
         if "enabled" in fields:
@@ -512,6 +519,19 @@ class Store:
         found = self.watcher(owner, watcher_id) is not None
         self._run("DELETE FROM watchers WHERE owner_id = ? AND id = ?", (owner, watcher_id))
         return found
+
+    def erase(self, owner: str, watcher_id: str) -> bool:
+        """Remove a watcher and every notice it left (waiting, held, in a digest or
+        delivered), in one transaction. A notice already posted to the Muraqabah chat
+        stays there as an ordinary chat message, deleted like any other."""
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "DELETE FROM notices WHERE owner_id = ? AND watcher_id = ?", (owner, watcher_id)
+            )
+            found = conn.execute(
+                "DELETE FROM watchers WHERE owner_id = ? AND id = ?", (owner, watcher_id)
+            ).rowcount
+        return bool(found)
 
     def due(self, now: datetime) -> list[dict]:
         rows = self._run(

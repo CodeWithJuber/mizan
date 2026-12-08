@@ -9,7 +9,7 @@ private one (DNS rebinding). Nothing is read from the environment (no proxy, no
 An ICS redirect is followed (at most :data:`MAX_REDIRECTS`), each new address
 checked like the first; a CalDAV redirect is refused, since the request carries
 the person's password. MIZAN's own small client replaces the ``caldav`` package,
-which builds an HTTP session that resolves names itself (D-0047).
+which builds an HTTP session that resolves names itself (D-0071).
 
 Errors are :class:`FetchError` with a message safe to show: it never holds the
 address (a private feed's address is its secret), the password or the answer.
