@@ -2597,10 +2597,10 @@ def chat_failure_payload(result: dict) -> dict:
     """Expose only fixed public errors, retaining the execution's final receipt."""
     public_errors = {
         "output_budget_exhausted": "The model reached its output limit before producing an answer. Try a smaller request or another model.",
-        "provider_timeout": "The response model exceeded its wait limit. No automatic retry was made; upstream completion is unconfirmed.",
+        "provider_timeout": "The model took too long to answer, so MIZAN stopped waiting. What it had written is kept above. Ask again, or try a smaller request or another model.",
         "chat_run_timeout": "This chat reached its run time limit. No automatic retry was made; check saved history before sending more work.",
         "model_refused": "The model declined this request. Rephrase it or choose another model.",
-        "provider_unavailable": "The model provider returned an error and stayed unavailable after automatic retries and fallback models. Try again in a moment or choose another model.",
+        "provider_unavailable": "The model provider was overloaded or returned an error, and stayed that way through MIZAN's automatic retries. What it had written is kept above. Ask again in a moment, or choose another model.",
         "provider_rate_limited": "The selected model is rate-limited by its provider right now (free models are often busy). Try again in a minute, or choose another model.",
         "provider_credit": "The model provider's account has run out of credit (HTTP 402), so it refused the request before answering. An administrator needs to add credit at the provider; until then only short answers may get through.",
         "own_model_not_ready": "MIZAN's own model (Ruh) is selected as the language model, but it cannot answer in words yet: it returned no text. An administrator can choose a hosted model again in Settings → Providers. MIZAN's own recipes (Quran, hadith, calculations, code, and answers it learned) still work.",

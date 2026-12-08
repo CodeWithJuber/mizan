@@ -2257,20 +2257,41 @@ def affordable_tokens(exc: BaseException) -> int | None:
     return int(found[1]) if found and int(found[1]) > 0 else None
 
 
+# An ``error`` event the provider sends inside a stream that began with 200, and the
+# status the same error has as an answer of its own.
+_STREAM_ERROR_STATUS = {"overloaded_error": 529, "api_error": 500, "rate_limit_error": 429}
+
+
+def provider_error_status(exc: BaseException) -> int | None:
+    """The HTTP status of a provider's error answer. An error event inside a stream
+    that had begun (the SDK raises it with the stream's own 200) counts as the status
+    that error has on its own, so an overload mid-answer is read as an overload."""
+    status = getattr(exc, "status_code", None)
+    if type(status) is not int:
+        return None
+    if not 200 <= status < 300:
+        return status
+    body = getattr(exc, "body", None)
+    error = body.get("error") if isinstance(body, dict) else None
+    kind = error.get("type") if isinstance(error, dict) else None
+    return _STREAM_ERROR_STATUS.get(kind, status) if isinstance(kind, str) else status
+
+
 def provider_retry_delay(
     exc: BaseException, attempt: int, rng: Callable[[], float] = random.random
 ) -> float | None:
     """Seconds to wait before re-sending a request the provider rejected.
 
-    Only explicit HTTP error responses qualify (rate limit, overload, upstream
-    error): the provider answered with an error, so nothing was generated or
-    billed. Timeouts and dropped connections never qualify, because an
-    accepted request may still be running upstream. A rate limit waits what the
+    Only explicit error answers qualify (rate limit, overload, upstream error): the
+    provider said it stopped, as an HTTP response or as an error event inside a
+    stream. Timeouts and dropped connections never qualify, because an accepted
+    request may still be running upstream. The caller decides what a re-send may
+    repeat: text already shown is never sent for again. A rate limit waits what the
     provider asked for; anything else waits a random share of an exponential cap
     (full jitter), so clients that failed together do not retry together.
     """
-    status = getattr(exc, "status_code", None)
-    if type(status) is not int or status not in _RETRYABLE_STATUS:
+    status = provider_error_status(exc)
+    if status is None or status not in _RETRYABLE_STATUS:
         return None
     if status == 429:
         headers = getattr(getattr(exc, "response", None), "headers", None) or {}

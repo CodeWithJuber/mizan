@@ -99,6 +99,7 @@ from providers import (
     get_default_model,
     normalize_model_for_provider,
     note_overflow,
+    provider_error_status,
     provider_retry_delay,
     token_scale,
     weak_tier,
@@ -160,6 +161,11 @@ _TOOL_CUTOFF_PROMPT = (
     "[System: your previous tool call was cut off by the output length limit before its "
     "arguments were complete, so it was NOT executed. Issue it again. If its input is large "
     "(for example a long file), split the work into several smaller tool calls.]"
+)
+_INTERRUPTED_PROMPT = (
+    "[System: the model provider interrupted your reply before it was complete; the text "
+    "above is what the user already has. Continue exactly where it stopped: do not repeat "
+    "it and do not summarize it. If you were about to call a tool, call it now.]"
 )
 _BUDGET_WRAP_UP_PROMPT = (
     "[System: this run has reached the token or cost limit its agent sets. Do not call "
@@ -2013,6 +2019,7 @@ class BaseAgent:
             "tool_result_chars", _DEFAULT_TOOL_RESULT_CHARS, 2_000, 500_000
         )
         tool_cutoffs = 0
+        resumed_after_error = False
         self._lower_effort = False
         capability_nudged = False
         provider_retries = 0
@@ -2223,17 +2230,31 @@ class BaseAgent:
                 # the same request may be sent again. Anything ambiguous, or a
                 # call that already produced visible text, is never replayed.
                 delay = provider_retry_delay(provider_error, provider_retries)
-                if (
-                    delay is None
-                    or provider_retries >= _MAX_PROVIDER_RETRIES
-                    or accumulated_text != text_before_call
-                ):
+                shown = accumulated_text[len(text_before_call) :]
+                if delay is not None and shown and not resumed_after_error:
+                    # The provider said mid-answer that it stopped (an overload inside
+                    # the stream). Nothing of this call ran, so what the person already
+                    # read stays as history and the answer goes on from it: once a run.
+                    resumed_after_error = True
+                    if shown.strip():
+                        messages.append(
+                            {"role": "assistant", "content": [{"type": "text", "text": shown}]}
+                        )
+                        messages.append({"role": "user", "content": _INTERRUPTED_PROMPT})
+                    logger.warning(
+                        "[FIKR] Provider stopped mid-answer (HTTP %s); continuing in %.1fs",
+                        provider_error_status(provider_error),
+                        delay,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                if delay is None or provider_retries >= _MAX_PROVIDER_RETRIES or shown:
                     raise
                 provider_retries += 1
                 model_calls -= 1
                 logger.warning(
                     "[FIKR] Provider rejected the request (HTTP %s); retry %d/%d in %.1fs",
-                    getattr(provider_error, "status_code", "?"),
+                    provider_error_status(provider_error),
                     provider_retries,
                     _MAX_PROVIDER_RETRIES,
                     delay,
@@ -5859,7 +5880,7 @@ Match the requested depth and self-correct errors."""
                     if isinstance(e, ProviderRefusal)
                     else {
                         "error_code": "provider_unavailable",
-                        "provider_status": getattr(e, "status_code", None),
+                        "provider_status": provider_error_status(e),
                     }
                     if provider_retry_delay(e, 0) is not None
                     else {"error_code": "provider_credit", "provider_status": 402}
