@@ -65,6 +65,8 @@ check("absent telemetry does not fabricate zero counters", messageUsage({}) === 
 check("direct canonical JSON error is recognized", failureEnvelope(event) === event);
 check("nested HTTP error is recognized", failureEnvelope({ detail: event }) === event);
 check("ordinary HTTP detail stays an HTTP failure", failureEnvelope({ detail: "Unauthorized" }) === undefined);
+const claimed = { code: "project_claimed", message: "A background job is working in this project. Send your message when it finishes." };
+check("a project a job holds is a refusal with the server's words", failureEnvelope({ detail: claimed }) === claimed);
 check("non-object JSON does not become a chat failure", failureEnvelope(null) === undefined && failureEnvelope([]) === undefined);
 const withHeld = restoredMessageFields("Ready.", {
   muraqabah: true,

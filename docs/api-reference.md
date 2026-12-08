@@ -91,7 +91,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | GET | `/api/automation/jobs` | admin | Your scheduled jobs (administrators: everyone's), each with its owner |
 | POST | `/api/automation/jobs` | admin | Create a scheduled job; it runs as you, and what needs you is held for you. On one of your projects (``workspace_id``), checked now and at each run, or on a fresh copy of it each run (``fresh_copy``, counted against your project quota). |
 | DELETE | `/api/automation/jobs/{job_id}` | admin | Remove one of your scheduled jobs |
-| PATCH | `/api/automation/jobs/{job_id}` | admin | Change or pause one of your jobs. An administrator saving a job that has no owner (made before jobs had owners) becomes its owner. |
+| PATCH | `/api/automation/jobs/{job_id}` | admin | Change or pause one of your jobs. An administrator saving a job that has no owner (made before jobs had owners) becomes its owner. Its project (or a fresh copy of it) is changed only by the job's owner, checked as when the job is saved. |
 | DELETE | `/api/automation/jobs/{job_id}/copies` | admin | Delete every copy one of your jobs made except the newest, as the Code page deletes a project (its sandbox session stopped first). A copy a run is working in is skipped (``busy``); running it again deletes nothing more. |
 | GET | `/api/automation/jobs/{job_id}/copies` | admin | The projects one of your fresh-copy jobs made, newest first, and the one that "Delete old copies" keeps (the newest). |
 | GET | `/api/automation/webhooks` | admin | Your webhook triggers (administrators: everyone's); secrets are masked |

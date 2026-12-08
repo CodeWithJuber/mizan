@@ -112,6 +112,8 @@ export function failureEnvelope(body: unknown): Record<string, unknown> | undefi
   const candidate = record(body.detail) ? body.detail : body;
   if (candidate.type === "error" || candidate.code === "output_budget_exhausted" || candidate.code === "agent_failed")
     return candidate;
-  if (["chat_stream_active", "request_already_submitted", "chat_capacity", "chat_capacity_reached"].includes(String(candidate.code)))
+  // Refusals before any model work: the server's words are shown and nothing ran.
+  // project_claimed: a background job is working in the chat's project (HTTP 409).
+  if (["chat_stream_active", "request_already_submitted", "chat_capacity", "chat_capacity_reached", "project_claimed"].includes(String(candidate.code)))
     return candidate;
 }

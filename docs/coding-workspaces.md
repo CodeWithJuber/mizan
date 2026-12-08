@@ -11,7 +11,7 @@ GitHub repository (`{"github": {...}}`, [below](#github); `null` unlinks),
 `DELETE /api/workspaces/{id}` deletes it
 (its server session is stopped first) and `GET /api/workspaces/{id}/export.zip`
 downloads its files without `.git`.
-Delete and restore answer 409 while a chat is working in the project.
+Delete and restore answer 409 while a chat is working in the project. While a background job works in the project itself (not a fresh copy), a chat message to it answers 409 `project_claimed` until the job ends ([automation.md](automation.md#on-a-coding-project)).
 
 <a id="settings"></a>**Settings.** The same PATCH also takes the project's settings, which the
 page `/code/<id>/settings` edits section by section:

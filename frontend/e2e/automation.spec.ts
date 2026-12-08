@@ -48,3 +48,32 @@ test("a fresh-copy job's old copies are listed, then deleted but the newest", as
   await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
   await expect(page.getByRole("dialog")).toBeHidden();
 });
+
+test("the owner changes a job's project in a dialog; another person's job offers no button", async ({ page }, testInfo) => {
+  await signIn(page);
+  const token = await page.evaluate(() => localStorage.getItem("mizan_token"));
+  // One project of the person's own, named per run (desktop and phone share the server).
+  const name = `Parser ${testInfo.project.name}`;
+  await page.request.post("/api/workspaces", { data: { name }, headers: { Authorization: `Bearer ${token}` } });
+  await page.goto("/automations/schedules");
+  await expect(page.getByText("Nightly lint")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Change project" })).toHaveCount(1);
+
+  await page.getByRole("button", { name: "Change project" }).click();
+  const dialog = page.getByRole("dialog", { name: /Change project · Nightly lint/ });
+  await expect(dialog).toBeVisible();
+  // The job's project was deleted since: it is named so, and Save waits for a change.
+  const select = dialog.getByLabel(/Project/);
+  await expect(select.locator("option:checked")).toHaveText("A project that is no longer listed");
+  await expect(dialog.getByRole("button", { name: "Save project" })).toBeDisabled();
+
+  const scan = await new AxeBuilder({ page }).include("[role=dialog]").analyze();
+  expect(scan.violations.map((v) => `${v.id}: ${v.nodes.length}`)).toEqual([]);
+
+  await select.selectOption({ label: name });
+  await dialog.getByRole("switch", { name: "Run on a fresh copy" }).click();
+  await dialog.getByRole("button", { name: "Save project" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText("Project changed")).toBeVisible();
+  await expect(page.getByText(`On ${name}`)).toBeVisible();
+});

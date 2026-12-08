@@ -20808,7 +20808,7 @@
   "/api/automation/jobs/{job_id}": {
    "patch": {
     "summary": "Update Job",
-    "description": "Change or pause one of your jobs. An administrator saving a job that has no\nowner (made before jobs had owners) becomes its owner.",
+    "description": "Change or pause one of your jobs. An administrator saving a job that has no\nowner (made before jobs had owners) becomes its owner. Its project (or a fresh copy\nof it) is changed only by the job's owner, checked as when the job is saved.",
     "operationId": "update_job_api_automation_jobs__job_id__patch",
     "parameters": [
      {
@@ -35494,6 +35494,29 @@
        }
       ],
       "title": "Enabled"
+     },
+     "workspace_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "pattern": "^[0-9a-f]{32}$"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Workspace Id"
+     },
+     "fresh_copy": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Fresh Copy"
      }
     },
     "type": "object",
