@@ -241,14 +241,26 @@ async def test_a_one_time_reminder_fires_once_and_waits_out_salah(store):
     now = isha + timedelta(minutes=6)  # inside Isha's quiet window
     counts = await muraqabah.tick(store, now, run_task=never, deliver=deliver, read_page=never)
     assert counts["fired"] == 1 and counts["hold"] == 1 and sent == []
-    assert store.watcher("amina", watcher["id"])["next_due"] is None  # never fires again
+    # Fired, it never fires again: the watcher is gone (its place and its title free),
+    # and the held notice keeps the reminder's priority on its own.
+    assert store.watcher("amina", watcher["id"]) is None
+    [held] = store.notices("amina")
+    assert held["status"] == "held" and held["priority"] == "always"
     later = isha + timedelta(minutes=30)
     counts = await muraqabah.tick(store, later, run_task=never, deliver=deliver, read_page=never)
     assert counts["fired"] == 0 and sent == ["**To-do due**\n\nReturn the library book"]
-    # The to-do's due time moved after its reminder fired: the new moment fires.
+    # The to-do's due time moved after its reminder fired: the reminder is made again
+    # under the same id, so everything it posts stays one reminder's.
     moved = {"kind": "once", "at": (isha + timedelta(days=1)).isoformat()}
-    again = store.update("amina", watcher["id"], trigger=moved)
+    assert store.update("amina", watcher["id"], trigger=moved) is None
+    again = store.add(
+        "amina", "To-do due", moved, "remind:Return the library book", "always",
+        watcher_id=watcher["id"],
+    )  # fmt: skip
+    assert again["id"] == watcher["id"]
     assert datetime.fromisoformat(again["next_due"]) == isha + timedelta(days=1)
+    with pytest.raises(ValueError, match="id"):  # an id in use is never taken over
+        store.add("bilal", "x", moved, "remind:x", watcher_id=watcher["id"])
 
 
 async def test_a_watched_page_reports_only_a_change(store):
@@ -293,6 +305,117 @@ def test_erasing_a_watcher_takes_only_its_own_notices(store):
     assert [n["watcher_id"] for n in store.notices("bilal")] == [other["id"]]
     assert store.erase("amina", gone["id"]) is False  # once gone, a retry is harmless
     assert store.erase("amina", other["id"]) is False and store.notices("bilal")  # not hers
+
+
+def test_the_watchers_db_overwrites_what_it_deletes(store, tmp_path):
+    # A reminder holds a to-do's title or an email's subject: once erased, its words
+    # are not left in the file's free pages (as the calendar and the Inbox do).
+    with store._connect() as conn:
+        assert conn.execute("PRAGMA secure_delete").fetchone()[0] == 1
+    marker = "Zamzam-" + "7f3c1d" * 4
+    watcher = store.add("amina", marker, {"kind": "daily", "time": "09:00"}, "remind:" + marker)
+    store.notice("amina", watcher, f"**{marker}**")
+    assert store.erase("amina", watcher["id"]) is True
+    assert marker.encode() not in (tmp_path / "muraqabah.db").read_bytes()
+
+
+async def test_a_fired_reminder_frees_its_place(store):
+    store.set_place("amina", KARACHI)
+    day = datetime.now(KARACHI.zone).date() + timedelta(days=3)
+    moment = datetime.combine(day, datetime.min.time(), KARACHI.zone) + timedelta(hours=10)
+    reminder = store.add(
+        "amina", "To-do due", {"kind": "once", "at": moment.isoformat()}, "remind:x", "always"
+    )
+    for index in range(muraqabah.MAX_WATCHERS - 1):
+        store.add("amina", f"n{index}", {"kind": "daily", "time": "09:00"}, "remind:x")
+    with pytest.raises(ValueError):
+        store.add("amina", "one more", {"kind": "daily", "time": "09:00"}, "remind:x")
+
+    async def never(*args):
+        raise AssertionError("a reminder needs no model and no page")
+
+    sent: list[dict] = []
+
+    async def deliver(owner, text, meta):
+        sent.append(meta)
+
+    await muraqabah.tick(
+        store, moment + timedelta(minutes=1), run_task=never, deliver=deliver, read_page=never
+    )
+    assert store.watcher("amina", reminder["id"]) is None
+    # The chat message it posted names it (the daily ones were due too and post theirs).
+    assert [meta for meta in sent if meta.get("watcher_id") == reminder["id"]]
+    store.add("amina", "one more", {"kind": "daily", "time": "09:00"}, "remind:x")
+
+
+def test_spent_reminders_left_by_earlier_versions_go_at_start(tmp_path):
+    path = str(tmp_path / "muraqabah.db")
+    store = muraqabah.Store(path)
+    spent = store.add(
+        "amina", "Email: Rent", {"kind": "once", "at": "2099-01-01T00:00:00+00:00"},
+        "remind:The email", "always",
+    )  # fmt: skip
+    daily = store.add("amina", "Water", {"kind": "daily", "time": "09:00"}, "remind:water")
+    store.notice("amina", spent, "**Email: Rent**")
+    with store._connect() as conn:  # as an earlier version left a fired reminder
+        conn.execute(
+            "UPDATE watchers SET last_fired = ?, next_due = NULL WHERE id = ?",
+            ("2026-12-01T00:00:00+00:00", spent["id"]),
+        )
+        conn.execute("UPDATE notices SET priority = NULL")
+    reopened = muraqabah.Store(path)
+    assert reopened.watcher("amina", spent["id"]) is None
+    assert reopened.watcher("amina", daily["id"]) is not None
+    [kept] = reopened.notices("amina")
+    assert kept["priority"] == "always"  # still delivered as the reminder was
+
+
+def test_erasing_takes_the_posted_messages_first(store):
+    gone = notice(store)
+    delivered = store.notice("amina", gone, "already posted")
+    store.mark(delivered, "delivered")
+    calls: list[tuple] = []
+
+    def retract(owner, watcher_id, notice_ids):
+        calls.append((owner, watcher_id, sorted(notice_ids)))
+
+    before = muraqabah.set_retract(retract)
+    try:
+        assert store.erase("amina", gone["id"]) is True
+    finally:
+        muraqabah.set_retract(before)  # the server's own, when it is loaded
+    assert store.notices("amina") == []
+    assert calls[0][:2] == ("amina", gone["id"]) and len(calls[0][2]) == 2
+
+    kept = notice(store)
+
+    def broken(owner, watcher_id, notice_ids):
+        raise OSError("chat store unavailable")
+
+    before = muraqabah.set_retract(broken)
+    try:
+        with pytest.raises(OSError):
+            store.erase("amina", kept["id"])
+    finally:
+        muraqabah.set_retract(before)
+    # Nothing was removed, so erasing again finishes the job.
+    assert store.watcher("amina", kept["id"]) is not None and store.notices("amina")
+
+
+def test_cancelling_a_reminder_drops_what_waits_and_keeps_what_was_sent(store):
+    watcher = notice(store)  # one pending notice
+    held = store.notice("amina", watcher, "held during salah")
+    store.mark(held, "held", deliver_after="2099-01-01T00:00:00+00:00")
+    sent = store.notice("amina", watcher, "already posted")
+    store.mark(sent, "delivered")
+    other = notice(store)
+    assert store.cancel("amina", watcher["id"]) is True
+    assert store.watcher("amina", watcher["id"]) is None
+    left = {n["id"]: n["watcher_id"] for n in store.notices("amina")}
+    assert sent in left and held not in left and len(left) == 2  # + the other's notice
+    assert set(left.values()) == {watcher["id"], other["id"]}
+    assert store.cancel("amina", watcher["id"]) is False  # harmless again
+    assert store.cancel("bilal", other["id"]) is False and store.watcher("amina", other["id"])
 
 
 # ── From the chat ────────────────────────────────────────────────────────

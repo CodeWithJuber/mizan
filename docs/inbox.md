@@ -55,8 +55,9 @@ The reminders' watchers go first, while the erase holds the account (one SQLite
 transaction): if one cannot be removed, nothing is removed, the account stays as it
 was, and the answer is `503 erase_incomplete`, to be tried again (a watcher already
 removed is not missed on the retry). A reminder that already fired also posted its
-notice to the person's Muraqabah chat; that chat message is an ordinary message,
-deleted like any chat message (`DELETE /api/chat/{id}`), not by the account's erase.
+notice to the person's Muraqabah chat; that chat message goes with it, taken out of
+that person's own Muraqabah chat before the watcher (`docs/muraqabah.md`). Copies
+already sent to Telegram, WhatsApp or a phone cannot be called back.
 
 A refresh, summary, draft, open or send still running when its account is removed
 keeps nothing. Every write for an account first holds the account's row in its own
@@ -188,7 +189,9 @@ assumed UTC when none is given; a past time is refused) adds a Muraqabah watcher
 the trigger kind `once` (fires at that moment, then never again) and a `remind:` task,
 so it makes no model call. Its title and notice hold the subject only, with anything
 in it that instructs an AI neutralised; never the sender or the body. Removing the
-account removes its reminders' watchers and their notices (see Accounts). The watcher
+account removes its reminders' watchers, their notices and the chat messages they
+posted (see Accounts). A reminder is removed as it fires (`docs/muraqabah.md`), so the
+subject is not kept after its notice. The watcher
 is made while the account is held, so an erase running at the same moment either
 sees the new reminder or comes first, and then no reminder is made.
 

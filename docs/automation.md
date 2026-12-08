@@ -28,8 +28,18 @@ A scheduled job (and a [queued task](task-queue.md#a-task-on-a-coding-project)) 
   - has no `.git` (as the project's files never include it); `.env` files inside the project are copied as files and stay protected, and nothing outside the project is ever copied;
   - keeps the source's protected paths, rules, goal, defaults and cap per run, but not its GitHub link;
   - reuses the source's stored objects (its first checkpoint, "Copied from <source>", links the same content-addressed blobs);
-  - counts against the owner's `MIZAN_WORKSPACE_MAX_PROJECTS`: a job asking for a copy is refused when saved (413) if the owner is at the limit, and a run fails if they reached it since. A copy whose run never started (the project could not be bound) is removed at once; every copy a run worked on is kept for you to review: delete the ones you no longer need on the Code page.
+  - counts against the owner's `MIZAN_WORKSPACE_MAX_PROJECTS`: a job asking for a copy is refused when saved (413) if the owner is at the limit, and a run fails if they reached it since. A copy whose run never started (the project could not be bound) is removed at once; every copy a run worked on is kept for you to review.
+  - names the job that made it (`job` in the project's record; a copy of a copy names none), so a job's copies can be found together.
 - **The result** of a run on a project carries `project`: `{id, name, fresh_copy}`, plus `copied_from` for a copy.
+
+### Deleting a job's old copies
+
+On the Schedules tab, a job of yours that runs on fresh copies has **Delete old copies**. It opens a list of the copies its runs made, newest first, with the one kept (the newest) named apart; the destructive button deletes the rest and a toast says how many went. The same as routes, for the job's owner only (another person, an administrator included, gets 403: copies are projects in the owner's own space):
+
+- `GET /api/automation/jobs/{id}/copies`: `{copies: [{id, name, created_at}], kept}`.
+- `DELETE /api/automation/jobs/{id}/copies`: deletes every copy but the newest, each as the Code page deletes a project (its sandbox session stopped first), and answers `{deleted, kept, busy, failed}`. A copy a chat or run is working in is skipped (`busy`), never deleted; a copy that could not be removed is `failed`. Running it again deletes nothing more.
+
+Copies made before copies named their job (D-0080) count only when this job is your only fresh-copy job on that project, the copy was made from that project, and its name still ends "(job YYYY-MM-DD HH:MM UTC)". With two such jobs on one project, an untagged copy could be either's, so neither lists it: delete it on the Code page.
 
 ## Kept across restarts
 
@@ -49,6 +59,8 @@ Jobs and triggers are kept in `$MIZAN_DATA_DIR/automation.db` (SQLite, tables `j
 | `POST /api/automation/jobs` | `name`, `cron` (5 fields; an invalid one answers 422), `task`, optional `agent_id`, optional `workspace_id` (one of your projects) and `fresh_copy` ([on a coding project](#on-a-coding-project)) |
 | `PATCH /api/automation/jobs/{id}` | Any of `name`, `cron`, `task`, `agent_id`, `enabled` |
 | `DELETE /api/automation/jobs/{id}` | Remove it |
+| `GET /api/automation/jobs/{id}/copies` | The copies a fresh-copy job's runs made, newest first, and the one kept ([old copies](#deleting-a-jobs-old-copies)); owner only |
+| `DELETE /api/automation/jobs/{id}/copies` | Delete all but the newest; `{deleted, kept, busy, failed}`; owner only |
 | `GET /api/automation/webhooks` | Your webhooks, with `signed`, `path` and the secret masked (`"********"`) |
 | `POST /api/automation/webhooks` | `name`, `task_template`, optional `agent_id`, and `signed: true` (MIZAN makes a secret) or `secret` (your own, 16 to 256 characters) |
 | `PATCH /api/automation/webhooks/{id}` | Any of `name`, `task_template`, `agent_id`, `enabled` |

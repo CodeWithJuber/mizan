@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import AsyncIterator, Callable
 from contextlib import ExitStack, asynccontextmanager
 from datetime import UTC, datetime
@@ -37,6 +38,9 @@ from .store import WorkspaceStore
 logger = logging.getLogger("mizan.workspace.jobs")
 
 NAME_LIMIT = 100
+# The end of a name ``copy_name`` gives: how a copy made before copies named their
+# job is told from a copy the person made themselves (D-0080).
+_COPY_SUFFIX = re.compile(r" \(job \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\)\Z")
 
 
 class ProjectUnavailable(RuntimeError):
@@ -81,10 +85,15 @@ def _drop_unstarted(store: WorkspaceStore, target: str, started: Callable[[], bo
 
 @asynccontextmanager
 async def bound(
-    owner_id: str, workspace_id: str, fresh_copy: bool, origin: str
+    owner_id: str,
+    workspace_id: str,
+    fresh_copy: bool,
+    origin: str,
+    job_id: str | None = None,
 ) -> AsyncIterator[dict]:
     """When a job runs: check the project again, copy it if asked, and bind it for the
-    run as a chat turn does. Yields what the result tells about the project."""
+    run as a chat turn does. Yields what the result tells about the project. A copy
+    made for a scheduled job names it (``job_id``), so its old copies can be found."""
     from api import iqtisad
 
     try:
@@ -97,7 +106,10 @@ async def bound(
         if fresh_copy:
             try:
                 copy = await asyncio.to_thread(
-                    store.copy_project, workspace_id, copy_name(str(source.get("name") or ""))
+                    store.copy_project,
+                    workspace_id,
+                    copy_name(str(source.get("name") or "")),
+                    job_id,
                 )
             except HTTPException as exc:
                 raise _unavailable(exc, "A fresh copy of the job's project was not made") from None
@@ -135,3 +147,38 @@ async def bound(
             logger.warning("Checkpoint before a %s job failed for %s", origin, target)
         started = True
         yield project
+
+
+def job_copies(owner_id: str, job_id: str, source_id: str | None, legacy: bool) -> list[dict]:
+    """The owner's projects a scheduled job's runs made, newest first.
+
+    A copy names its job (``copy_project(job=)``). One made before copies did counts
+    only when ``legacy`` (the caller found this job the owner's only fresh-copy job on
+    ``source_id``), it names no job, was copied from ``source_id`` and still carries the
+    name a job's copy is given (D-0080). Only ``owner_id``'s own projects are read.
+    """
+    found = []
+    for item in WorkspaceStore(owner_id).list():
+        if item.get("reserved"):
+            continue
+        named = item.get("job")
+        if named:
+            if named != job_id:
+                continue
+        elif not (
+            legacy
+            and source_id
+            and item.get("copied_from") == source_id
+            and _COPY_SUFFIX.search(str(item.get("name") or ""))
+        ):
+            continue
+        found.append(item)
+    found.sort(
+        key=lambda item: (
+            str(item.get("created_at") or ""),
+            str(item.get("name") or ""),
+            item["id"],
+        ),
+        reverse=True,
+    )
+    return found

@@ -1408,6 +1408,57 @@ class DhikrMemorySystem:
         self._release_conn(conn)
         return msg_id
 
+    def forget_notice_messages(
+        self, session_id: str, watcher_id: str, notice_ids: list[str]
+    ) -> int:
+        """Delete one watcher's posted notices from one chat; returns how many.
+
+        A message counts when its metadata names ``watcher_id`` or one of
+        ``notice_ids`` (messages posted before notices named their watcher).
+        Only ``session_id``'s messages are read, so the caller decides whose
+        chat is touched. The chat's running summary is dropped when anything
+        went, so it is rebuilt from what is left. Synchronous: the watcher
+        store calls it inside its own erase.
+        """
+        wanted = {str(notice) for notice in notice_ids if notice}
+        conn = self._get_conn()
+        try:
+            rows = conn.execute(
+                "SELECT id, metadata FROM agent_messages WHERE session_id = ?",
+                (session_id,),
+            ).fetchall()
+            gone: list[str] = []
+            for message_id, raw in rows:
+                try:
+                    meta = json.loads(raw) if raw else {}
+                except ValueError:
+                    continue
+                if not isinstance(meta, dict):
+                    continue
+                if (watcher_id and meta.get("watcher_id") == watcher_id) or (
+                    str(meta.get("notice_id") or "") in wanted
+                ):
+                    gone.append(message_id)
+            if not gone:
+                return 0
+            with conn:
+                reviewed = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'muhasaba_reviews'"
+                ).fetchone()
+                for start in range(0, len(gone), 500):  # under SQLite's variable limit
+                    batch = gone[start : start + 500]
+                    marks = ",".join("?" for _ in batch)  # only "?" marks reach the SQL
+                    conn.execute(f"DELETE FROM agent_messages WHERE id IN ({marks})", batch)  # noqa: S608
+                    if reviewed:
+                        conn.execute(
+                            f"DELETE FROM muhasaba_reviews WHERE message_id IN ({marks})",  # noqa: S608
+                            batch,
+                        )
+                conn.execute("DELETE FROM session_summaries WHERE session_id = ?", (session_id,))
+            return len(gone)
+        finally:
+            self._release_conn(conn)
+
     async def get_session_summary(self, session_id: str) -> dict | None:
         """The persisted running summary of a long session, if any."""
         conn = self._get_conn()

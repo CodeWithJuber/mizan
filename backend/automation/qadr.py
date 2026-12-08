@@ -244,7 +244,11 @@ class QadrScheduler:
             if self._executor:
                 # A job on a project names it; any other is called as it always was.
                 project = (
-                    {"workspace_id": job.workspace_id, "fresh_copy": job.fresh_copy}
+                    {
+                        "workspace_id": job.workspace_id,
+                        "fresh_copy": job.fresh_copy,
+                        "job_id": job.id,  # a fresh copy names the job that made it
+                    }
                     if job.workspace_id
                     else {}
                 )

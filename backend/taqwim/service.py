@@ -500,7 +500,12 @@ def _reminder_at(due: str, kind: str, zone: ZoneInfo) -> datetime:
 
 
 def _watch(owner: str, title: str, moment: datetime, watcher_id: str | None) -> str:
-    """A Muraqabah reminder holding only the to-do's title: its id."""
+    """A Muraqabah reminder holding only the to-do's title: its id.
+
+    A to-do keeps one reminder id for life (D-0079): a reminder that fired or was
+    cancelled is made again under it, so deleting the to-do later finds every
+    message its reminders posted.
+    """
     watchers = muraqabah.default_store()
     trigger = {"kind": "once", "at": ics.utc_text(moment)}
     if watcher_id and watchers.update(
@@ -508,15 +513,25 @@ def _watch(owner: str, title: str, moment: datetime, watcher_id: str | None) -> 
     ):
         return watcher_id
     try:
-        made = watchers.add(owner, REMINDER_TITLE, trigger, muraqabah.REMIND + title, "always")
+        made = watchers.add(
+            owner, REMINDER_TITLE, trigger, muraqabah.REMIND + title, "always",
+            watcher_id=watcher_id or None,
+        )  # fmt: skip
     except ValueError as exc:
         raise CalendarError(str(exc)) from None
     return str(made["id"])
 
 
 def _unwatch(owner: str, watcher_id: str | None) -> None:
+    """The reminder is no longer wanted: what still waits goes, what it posted stays."""
     if watcher_id:
-        muraqabah.default_store().remove(owner, watcher_id)
+        muraqabah.default_store().cancel(owner, watcher_id)
+
+
+def _erase_reminder(owner: str, watcher_id: str | None) -> None:
+    """The to-do is going: its reminder, its notices and the messages they posted go."""
+    if watcher_id:
+        muraqabah.default_store().erase(owner, watcher_id)
 
 
 def _todo(row: dict) -> dict:
@@ -561,7 +576,7 @@ def add_todo(
     try:
         return _todo(store.add_todo(owner, values))
     except BaseException:
-        _unwatch(owner, values.get("watcher_id"))
+        _erase_reminder(owner, values.get("watcher_id"))
         raise
 
 
@@ -601,17 +616,24 @@ def update_todo(owner: str, todo_id: str, changes: dict) -> dict | None:
     if moment and moment > datetime.now(UTC) and not merged["done"]:
         values["watcher_id"] = _watch(owner, title, moment, current.get("watcher_id"))
     else:
+        # The id stays with the to-do (D-0079): a later delete still finds what it posted.
         _unwatch(owner, current.get("watcher_id"))
-        values["watcher_id"] = None
     found = store.update_todo(owner, current["id"], values)
     return _todo(found) if found else None
 
 
 def remove_todo(owner: str, todo_id: str) -> dict | None:
-    removed = store.remove_todo(owner, str(todo_id)[:64])
-    if removed is None:
+    """Delete a to-do and its reminder, the messages it posted included.
+
+    The reminder goes first: if that fails the to-do stays, so the delete can be
+    tried again (as removing an Inbox account does).
+    """
+    current = store.todo(owner, str(todo_id)[:64])
+    if current is None:
         return None
-    _unwatch(owner, removed.get("watcher_id"))
+    _erase_reminder(owner, current.get("watcher_id"))
+    if store.remove_todo(owner, current["id"]) is None:
+        return None
     return {"removed": True}
 
 

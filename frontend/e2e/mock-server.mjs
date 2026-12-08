@@ -863,6 +863,42 @@ async function documentsApi(req, res, path, method) {
   return json(res, 405, { detail: "Not here" });
 }
 
+// Scheduled jobs (docs/automation.md): one fresh-copy job of the signed-in person (u1)
+// whose runs made three copies, and one job of someone else's. "Delete old copies"
+// deletes all but the newest; a copy a run works in is reported busy and kept.
+const freshJobCopies = () => [
+  { id: "copy3", name: "App (job 2026-12-07 02:00 UTC)", created_at: "2026-12-07T02:00:00Z" },
+  { id: "copy2", name: "App (job 2026-12-06 02:00 UTC)", created_at: "2026-12-06T02:00:00Z" },
+  { id: "copy1", name: "App (job 2026-12-05 02:00 UTC)", created_at: "2026-12-05T02:00:00Z" },
+];
+let jobCopies = freshJobCopies();
+const busyCopies = new Set(["copy2"]);
+const scheduledJobs = [
+  { id: "job1", name: "Nightly lint", cron: "0 2 * * *", task: "Fix the lint warnings", owner_id: "u1", enabled: true, note: null, run_count: 3, next_run: "2026-12-09T02:00:00Z", workspace_id: "app", fresh_copy: true },
+  { id: "job2", name: "Their report", cron: "0 9 * * 1", task: "Weekly report", owner_id: "u2", enabled: true, note: null, run_count: 1, next_run: "2026-12-14T09:00:00Z", workspace_id: "theirs", fresh_copy: true },
+];
+async function automationApi(req, res, url, method) {
+  const path = url.pathname;
+  if (path === "/api/automation/jobs" && method === "GET") return json(res, 200, { jobs: scheduledJobs });
+  if (path === "/api/automation/webhooks" && method === "GET") return json(res, 200, { webhooks: [] });
+  const copies = path.match(/^\/api\/automation\/jobs\/([^/]+)\/copies$/);
+  if (copies) {
+    const job = scheduledJobs.find((item) => item.id === decodeURIComponent(copies[1]));
+    if (!job) return json(res, 404, { detail: "Job not found" });
+    if (job.owner_id !== "u1") return json(res, 403, { detail: "Only the job's owner can see or delete its copies" });
+    const kept = jobCopies[0]?.id ?? null;
+    if (method === "GET") return json(res, 200, { copies: jobCopies, kept });
+    if (method === "DELETE") {
+      const old = jobCopies.slice(1);
+      const busy = old.filter((item) => busyCopies.has(item.id)).map((item) => item.id);
+      const deleted = old.filter((item) => !busyCopies.has(item.id)).map((item) => item.id);
+      jobCopies = jobCopies.filter((item) => !deleted.includes(item.id));
+      return json(res, 200, { deleted, kept, busy, failed: [] });
+    }
+  }
+  return json(res, 405, { detail: "Not here" });
+}
+
 // Calendar (docs/calendar.md): one ICS feed, MIZAN's own calendar and a to-do list, placed
 // relative to the range asked for so the week and the agenda both hold something. Prayer
 // holds in UTC (Karachi's times when the browser is in Asia/Karachi).
@@ -1102,6 +1138,11 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { ok: true });
   }
   if (path === "/api/documents" || path.startsWith("/api/documents/")) return documentsApi(req, res, path, method);
+  if (path === "/api/e2e/automation/reset" && method === "POST") {
+    jobCopies = freshJobCopies();
+    return json(res, 200, { ok: true });
+  }
+  if (path === "/api/automation/jobs" || path.startsWith("/api/automation/jobs/") || path === "/api/automation/webhooks") return automationApi(req, res, url, method);
   if (path === "/api/e2e/calendar/reset" && method === "POST") {
     const body = await readBody(req);
     calendarState.place = body.place !== false;

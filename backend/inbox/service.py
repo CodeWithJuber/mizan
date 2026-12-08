@@ -137,8 +137,9 @@ async def list_accounts(owner: str) -> list[dict]:
 
 
 def _release(owner: str, watchers: list[str]) -> None:
-    """Remove the reminders' watchers and the notices they left, before the account's
-    rows: if one cannot be removed, the erase fails as a whole and can be tried again."""
+    """Remove the reminders' watchers, the notices they left and the messages those
+    posted to the person's Muraqabah chat, before the account's rows: if one cannot be
+    removed, the erase fails as a whole and can be tried again."""
     if not watchers:
         return
     from automation import muraqabah
