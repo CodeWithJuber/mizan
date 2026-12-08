@@ -404,6 +404,7 @@ mizan/
 │   ├── workspace/       # sandbox runner client, sessions, browser (Shahid)
 │   ├── perception/      # Sama' (voice), Basar (images)
 │   ├── documents/       # invoices read into fields MIZAN checks (docs/documents.md)
+│   ├── inbox/           # each person's own mail: read-only, triage, drafts sent on a click (docs/inbox.md)
 │   ├── automation/      # Muraqabah watchers, Qadr scheduler, triggers
 │   ├── connectors/      # MCP connectors
 │   ├── agent_skills/    # SKILL.md loader and bundled skills

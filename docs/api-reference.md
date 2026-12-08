@@ -4,9 +4,9 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-409 routes in 73 areas.
+427 routes in 74 areas.
 
-Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [writing](#writing) · [yaqin](#yaqin)
+Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [inbox](#inbox) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [writing](#writing) · [yaqin](#yaqin)
 
 ## admin
 
@@ -350,6 +350,29 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | DELETE | `/api/imtihan/runs/{run_id}/publish` | admin | Imtihan unpublish |
 | POST | `/api/imtihan/runs/{run_id}/publish` | admin | Publish a finished run's aggregate report on the public reliability page. |
 | GET | `/api/imtihan/tasks` | admin | Imtihan tasks |
+
+## inbox
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/inbox/accounts` | user | Your mail accounts (never their passwords). |
+| POST | `/api/inbox/accounts` | user | Add a mail account (TLS only); saved only after its login worked (≤ 20 s). |
+| DELETE | `/api/inbox/accounts/{account_id}` | user | Remove an account with every message, draft, label and reminder it had. |
+| POST | `/api/inbox/accounts/{account_id}/refresh` | user | Read the account's newest mail now (read-only; at most 50 per refresh). |
+| GET | `/api/inbox/drafts` | user | Your reply drafts, latest first. |
+| DELETE | `/api/inbox/drafts/{draft_id}` | user | Delete a draft (a sent one too: the mail itself is on your server). |
+| GET | `/api/inbox/drafts/{draft_id}` | user | One of your drafts with its status (draft, sending, sent, failed, uncertain). |
+| PATCH | `/api/inbox/drafts/{draft_id}` | user | Edit a draft's subject or words (not once it is sent). |
+| POST | `/api/inbox/drafts/{draft_id}/send` | user | Send a draft, once, to the recipient you confirm: only from a signed-in session (an API key, a watcher or a queued task cannot), with a Sakk receipt of digests. |
+| GET | `/api/inbox/messages` | user | Your messages, newest first (envelope, snippet and triage; never a body). |
+| GET | `/api/inbox/messages/{message_id}` | user | One of your messages as kept (envelope, snippet, triage, summary; never a body). |
+| PATCH | `/api/inbox/messages/{message_id}` | user | Your own triage label; MIZAN reads your later mail the same way (if you let it learn). |
+| GET | `/api/inbox/messages/{message_id}/body` | user | The message's text, read from your server now and kept nowhere. |
+| POST | `/api/inbox/messages/{message_id}/draft` | user | A reply draft by one model call, kept for you to edit; nothing is sent. |
+| POST | `/api/inbox/messages/{message_id}/remind` | user | A one-time reminder (a Muraqabah watcher) that names the subject only. |
+| POST | `/api/inbox/messages/{message_id}/summary` | user | A short summary by one model call; the mail is fenced as data and no tool is offered. |
+| GET | `/api/inbox/settings` | user | Whether MIZAN reads your accounts every 10 minutes (off until you turn it on). |
+| PUT | `/api/inbox/settings` | user | Turn reading your accounts every 10 minutes on or off. |
 
 ## integrations
 

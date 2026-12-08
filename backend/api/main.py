@@ -449,6 +449,25 @@ async def lifespan(app: FastAPI):
 
     watch_task = asyncio.create_task(watch_for_users())
 
+    async def poll_inboxes() -> None:
+        # Inbox: each person's own mail, read every 10 minutes for those who turned it
+        # on (one loop; per-account backoff after failures; docs/inbox.md).
+        from inbox import service as inbox_service
+
+        def active(owner: str) -> bool:
+            record = auth.get_user(owner)
+            return record is not None and record.enabled
+
+        await asyncio.sleep(45)
+        while True:
+            try:
+                await inbox_service.poll_due(active)
+            except Exception as exc:  # noqa: BLE001 - the next pass tries again
+                logger.warning("Inbox poll pass failed: %s", type(exc).__name__)
+            await asyncio.sleep(60)
+
+    inbox_task = asyncio.create_task(poll_inboxes())
+
     # Bab: the Telegram bot, when a token is set (long polling, no webhook).
     telegram_stop = asyncio.Event()
     telegram_task = None
@@ -571,6 +590,7 @@ async def lifespan(app: FastAPI):
     self_review_task.cancel()
     rest_task.cancel()
     watch_task.cancel()
+    inbox_task.cancel()
     sakk_task.cancel()
     telegram_stop.set()
     if mail_task is not None:
@@ -7302,6 +7322,271 @@ async def writing_assist(
         ) from None
     finally:
         reset_principal(binding)
+
+
+# ── Inbox: each person's own mail (docs/inbox.md) ─────────────────────────────
+# Read-only IMAP, triage by MIZAN's own classifier, a summary or draft by one fenced
+# model call, and sending only by the person's own click (``send_inbox_draft``). No
+# agent tool, watcher or channel imports the Inbox: these routes are its only door.
+
+
+class InboxAccountRequest(BaseModel):
+    address: str = Field(..., min_length=3, max_length=254)
+    username: str = Field("", max_length=254)
+    imap_host: str = Field(..., min_length=1, max_length=260)
+    imap_port: int = 993
+    smtp_host: str = Field(..., min_length=1, max_length=260)
+    smtp_port: int = 465
+    app_password: str = Field(..., min_length=1, max_length=256)
+
+
+class InboxSettingsRequest(BaseModel):
+    poll: bool
+
+
+class InboxRelabelRequest(BaseModel):
+    triage: str = Field(..., min_length=1, max_length=20)
+
+
+class InboxDraftRequest(BaseModel):
+    instructions: str = Field("", max_length=2000)
+
+
+class InboxDraftEdit(BaseModel):
+    subject: str | None = Field(None, max_length=300)
+    body: str | None = Field(None, max_length=20_000)
+
+
+class InboxSendRequest(BaseModel):
+    confirm_to: str = Field(..., min_length=3, max_length=254)
+    # The person checked their Sent folder after an uncertain send.
+    again: bool = False
+
+
+class InboxRemindRequest(BaseModel):
+    when: str = Field(..., min_length=10, max_length=40)
+
+
+async def _inbox(awaitable: Any) -> Any:
+    """An Inbox call, its typed error as the HTTP error (never a 500 for bad input)."""
+    from inbox.errors import InboxError
+
+    try:
+        return await awaitable
+    except InboxError as exc:
+        raise HTTPException(exc.status, exc.detail()) from None
+
+
+def _inbox_rate(user: TokenPayload) -> None:
+    key = f"user:{user.user_id}"
+    if not _chat_messages.check(key):
+        raise HTTPException(429, "Too many requests; wait a moment",
+                            headers=_rate_headers(_chat_messages, key))  # fmt: skip
+
+
+def _inbox_ask(user: TokenPayload):
+    """The person's own default agent's model, asked as them (their budget)."""
+    from inbox.errors import InboxError
+    from tadbir.lisan import Lisan
+
+    async def ask(system: str, text: str, tokens: int, task: str) -> str:
+        template = await _default_agent_for(user.user_id)
+        if template is None:
+            raise InboxError("no_agent")
+        agent = await chat_agent_for(user, template)
+        binding = bind_principal(user)
+        try:
+            return str(await Lisan(agent).ask(system, text, tokens, task=task))
+        finally:
+            reset_principal(binding)
+
+    return ask
+
+
+@app.get("/api/inbox/accounts")
+async def list_inbox_accounts(user: TokenPayload = Depends(require_auth)):
+    """Your mail accounts (never their passwords)."""
+    from inbox import service as inbox_service
+
+    return {"accounts": await _inbox(inbox_service.list_accounts(user.user_id))}
+
+
+@app.post("/api/inbox/accounts")
+async def add_inbox_account(req: InboxAccountRequest, user: TokenPayload = Depends(require_auth)):
+    """Add a mail account (TLS only); saved only after its login worked (≤ 20 s)."""
+    from inbox import service as inbox_service
+
+    _inbox_rate(user)
+    account = await _inbox(inbox_service.add_account(user.user_id, req.model_dump()))
+    return {"account": account}
+
+
+@app.delete("/api/inbox/accounts/{account_id}")
+async def delete_inbox_account(account_id: str, user: TokenPayload = Depends(require_auth)):
+    """Remove an account with every message, draft, label and reminder it had."""
+    from inbox import service as inbox_service
+
+    return {"removed": await _inbox(inbox_service.remove_account(user.user_id, account_id))}
+
+
+@app.post("/api/inbox/accounts/{account_id}/refresh")
+async def refresh_inbox_account(account_id: str, user: TokenPayload = Depends(require_auth)):
+    """Read the account's newest mail now (read-only; at most 50 per refresh)."""
+    from inbox import service as inbox_service
+
+    _inbox_rate(user)
+    return await _inbox(inbox_service.refresh(user.user_id, account_id))
+
+
+@app.get("/api/inbox/settings")
+async def get_inbox_settings(user: TokenPayload = Depends(require_auth)):
+    """Whether MIZAN reads your accounts every 10 minutes (off until you turn it on)."""
+    from inbox import service as inbox_service
+
+    return await _inbox(inbox_service.get_settings(user.user_id))
+
+
+@app.put("/api/inbox/settings")
+async def put_inbox_settings(req: InboxSettingsRequest, user: TokenPayload = Depends(require_auth)):
+    """Turn reading your accounts every 10 minutes on or off."""
+    from inbox import service as inbox_service
+
+    return await _inbox(inbox_service.put_settings(user.user_id, poll=req.poll))
+
+
+@app.get("/api/inbox/messages")
+async def list_inbox_messages(
+    account: str = Query("", max_length=64),
+    triage: str = Query("", max_length=20),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0, le=1_000_000),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Your messages, newest first (envelope, snippet and triage; never a body)."""
+    from inbox import service as inbox_service
+
+    return await _inbox(
+        inbox_service.list_messages(
+            user.user_id, account_id=account, label=triage, limit=limit, offset=offset
+        )
+    )
+
+
+@app.get("/api/inbox/messages/{message_id}")
+async def get_inbox_message(message_id: str, user: TokenPayload = Depends(require_auth)):
+    """One of your messages as kept (envelope, snippet, triage, summary; never a body)."""
+    from inbox import service as inbox_service
+
+    return await _inbox(inbox_service.get_message(user.user_id, message_id))
+
+
+@app.get("/api/inbox/messages/{message_id}/body")
+async def open_inbox_message(message_id: str, user: TokenPayload = Depends(require_auth)):
+    """The message's text, read from your server now and kept nowhere."""
+    from inbox import service as inbox_service
+
+    _inbox_rate(user)
+    return await _inbox(inbox_service.open_message(user.user_id, message_id))
+
+
+@app.patch("/api/inbox/messages/{message_id}")
+async def relabel_inbox_message(
+    message_id: str, req: InboxRelabelRequest, user: TokenPayload = Depends(require_auth)
+):
+    """Your own triage label; MIZAN reads your later mail the same way (if you let it learn)."""
+    from inbox import service as inbox_service
+    from memory import stateless
+
+    with await owner_consent(user.user_id):
+        learn = stateless.learns()
+    return await _inbox(inbox_service.relabel(user.user_id, message_id, req.triage, learn=learn))
+
+
+@app.post("/api/inbox/messages/{message_id}/summary")
+async def summarize_inbox_message(message_id: str, user: TokenPayload = Depends(require_auth)):
+    """A short summary by one model call; the mail is fenced as data and no tool is offered."""
+    from inbox import service as inbox_service
+
+    _inbox_rate(user)
+    return await _inbox(inbox_service.summarize(user.user_id, message_id, _inbox_ask(user)))
+
+
+@app.post("/api/inbox/messages/{message_id}/draft")
+async def draft_inbox_reply(
+    message_id: str, req: InboxDraftRequest, user: TokenPayload = Depends(require_auth)
+):
+    """A reply draft by one model call, kept for you to edit; nothing is sent."""
+    from inbox import service as inbox_service
+
+    _inbox_rate(user)
+    return await _inbox(
+        inbox_service.draft(user.user_id, message_id, req.instructions, _inbox_ask(user))
+    )
+
+
+@app.post("/api/inbox/messages/{message_id}/remind")
+async def remind_inbox_message(
+    message_id: str, req: InboxRemindRequest, user: TokenPayload = Depends(require_auth)
+):
+    """A one-time reminder (a Muraqabah watcher) that names the subject only."""
+    from inbox import service as inbox_service
+
+    watcher = await _inbox(inbox_service.remind(user.user_id, message_id, req.when))
+    return {"watcher": watcher}
+
+
+@app.get("/api/inbox/drafts")
+async def list_inbox_drafts(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0, le=1_000_000),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Your reply drafts, latest first."""
+    from inbox import service as inbox_service
+
+    return await _inbox(inbox_service.list_drafts(user.user_id, limit=limit, offset=offset))
+
+
+@app.get("/api/inbox/drafts/{draft_id}")
+async def get_inbox_draft(draft_id: str, user: TokenPayload = Depends(require_auth)):
+    """One of your drafts with its status (draft, sending, sent, failed, uncertain)."""
+    from inbox import service as inbox_service
+
+    return await _inbox(inbox_service.get_draft(user.user_id, draft_id))
+
+
+@app.patch("/api/inbox/drafts/{draft_id}")
+async def edit_inbox_draft(
+    draft_id: str, req: InboxDraftEdit, user: TokenPayload = Depends(require_auth)
+):
+    """Edit a draft's subject or words (not once it is sent)."""
+    from inbox import service as inbox_service
+
+    return await _inbox(
+        inbox_service.edit_draft(user.user_id, draft_id, subject=req.subject, body=req.body)
+    )
+
+
+@app.delete("/api/inbox/drafts/{draft_id}")
+async def delete_inbox_draft(draft_id: str, user: TokenPayload = Depends(require_auth)):
+    """Delete a draft (a sent one too: the mail itself is on your server)."""
+    from inbox import service as inbox_service
+
+    await _inbox(inbox_service.delete_draft(user.user_id, draft_id))
+    return {"id": draft_id, "removed": True}
+
+
+@app.post("/api/inbox/drafts/{draft_id}/send")
+async def send_inbox_draft(
+    draft_id: str, req: InboxSendRequest, user: TokenPayload = Depends(require_auth)
+):
+    """Send a draft, once, to the recipient you confirm: only from a signed-in session
+    (an API key, a watcher or a queued task cannot), with a Sakk receipt of digests."""
+    from inbox import service as inbox_service
+
+    _inbox_rate(user)
+    sent = await _inbox(inbox_service.send_draft(user, draft_id, req.confirm_to, again=req.again))
+    return {"draft": sent}
 
 
 @app.post("/api/upload")

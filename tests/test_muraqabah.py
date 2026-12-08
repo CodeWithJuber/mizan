@@ -79,6 +79,27 @@ def test_a_daily_watcher_without_a_time_is_due_at_eight_as_a_hijri_one_is():
         muraqabah.validate_trigger({"kind": "daily", "time": "noon"})
 
 
+def test_a_once_trigger_fires_at_its_moment_and_never_again(store):
+    # The Inbox's "remind me": one moment, UTC when the time names no zone.
+    naive = muraqabah.validate_trigger({"kind": "once", "at": "2026-10-30T09:15:00"})
+    assert naive == {"kind": "once", "at": "2026-10-30T09:15:00+00:00"}
+    karachi = muraqabah.validate_trigger({"kind": "once", "at": "2026-10-30T14:15:00+05:00"})
+    assert karachi == naive
+    before = datetime(2026, 10, 30, 9, 0, tzinfo=muraqabah.UTC)
+    assert muraqabah.next_due(naive, KARACHI, before) == datetime(
+        2026, 10, 30, 9, 15, tzinfo=muraqabah.UTC
+    )
+    assert muraqabah.next_due(naive, KARACHI, before + timedelta(hours=1)) is None
+    assert muraqabah.next_due(naive, KARACHI, before, last=before.isoformat()) is None  # fired
+    assert muraqabah.describe(naive) == "once at 2026-10-30 09:15 UTC"
+    for bad in ("tomorrow", "", "2026-13-40T00:00"):
+        with pytest.raises(ValueError):
+            muraqabah.validate_trigger({"kind": "once", "at": bad})
+    with pytest.raises(ValueError, match="passed"):
+        store.add("u1", "Too late", {"kind": "once", "at": "2001-01-01T00:00:00+00:00"}, "remind:x")
+    assert "once" not in muraqabah.TRIGGERS  # not offered as a watcher kind of its own
+
+
 def test_the_ayah_of_the_day_walks_the_whole_quran_in_order():
     first = date(2026, 1, 1)
     assert muraqabah.ayah_of_the_day(first) == (1, 1)
@@ -220,6 +241,18 @@ def test_watchers_are_private_and_bounded(store):
         store.add("amina", f"n{index}", {"kind": "daily", "time": "09:00"}, "remind:x")
     with pytest.raises(ValueError):
         store.add("amina", "one more", {"kind": "daily", "time": "09:00"}, "remind:x")
+
+
+def test_erasing_a_watcher_takes_only_its_own_notices(store):
+    gone, kept = notice(store), notice(store)
+    other = notice(store, owner="bilal")
+    store.mark(store.notice("amina", gone, "a second one"), "delivered")
+    assert store.erase("amina", gone["id"]) is True
+    assert store.watcher("amina", gone["id"]) is None
+    assert {n["watcher_id"] for n in store.notices("amina")} == {kept["id"]}
+    assert [n["watcher_id"] for n in store.notices("bilal")] == [other["id"]]
+    assert store.erase("amina", gone["id"]) is False  # once gone, a retry is harmless
+    assert store.erase("amina", other["id"]) is False and store.notices("bilal")  # not hers
 
 
 # ── From the chat ────────────────────────────────────────────────────────

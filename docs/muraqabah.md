@@ -14,6 +14,7 @@ A watcher pairs a trigger with a task.
 | `prayer` | `{"kind": "prayer", "prayer": "fajr", "offset": 20}` | 20 minutes after Fajr; a negative offset is before |
 | `hijri` | `{"kind": "hijri", "days": [13, 14, 15], "time": "20:00"}` | On those days of each Hijri month (Umm al-Qura calendar); `months` narrows it |
 | `page` | `{"kind": "page", "url": "https://…", "hours": 6}` | When the page's text changes (read through the web tool and [Amanah](amanah.md)) |
+| `once` | `{"kind": "once", "at": "2026-12-09T09:00:00+00:00"}` | Once at that moment (ISO 8601, UTC when no zone is given), then never again; a past time is refused. The Inbox's **Remind me** makes these ([Inbox](inbox.md#reminders)) |
 
 | Task | What runs |
 |---|---|
@@ -103,5 +104,9 @@ All routes act on the signed-in user's own watchers.
 | `POST /api/muraqabah/notices/{id}/feedback` | `{"useful": true\|false}` |
 
 - **Admin switch:** `MIZAN_MURAQABAH=on|off` in System settings.
-- **Storage:** `$MIZAN_DATA_DIR/muraqabah.db`. All times are stored as UTC.
+- **Storage:** `$MIZAN_DATA_DIR/muraqabah.db`. All times are stored as UTC. Each notice
+  keeps its watcher's id; `Store.erase` removes a watcher with every notice it left (an
+  Inbox account's erase uses it, `docs/inbox.md`), while `DELETE` on a watcher keeps its
+  notices. A notice already posted is also a message in the Muraqabah chat, deleted
+  like any chat message.
 - **Interface:** the **Watchers** page.

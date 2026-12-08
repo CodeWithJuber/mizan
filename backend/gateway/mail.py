@@ -165,6 +165,10 @@ def _content(part: EmailMessage) -> str:
     return text
 
 
+# The Inbox (``inbox/mail.py``) reads each person's own mail with the same rules.
+content = _content
+
+
 def own_words(text: str) -> str:
     """The writer's own words: quoted lines and the signature left out.
 

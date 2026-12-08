@@ -34,6 +34,7 @@ const DocumentsPage = lazy(() => import("../pages/DocumentsPage"));
 const WritingPage = lazy(() => import("../pages/WritingPage"));
 // The editor (TipTap) loads with its route only.
 const WritingEditorPage = lazy(() => import("../pages/WritingEditorPage"));
+const InboxPage = lazy(() => import("../pages/InboxPage"));
 const NotebookPage = lazy(() => import("../pages/NotebookPage"));
 const WatchersPage = lazy(() => import("../pages/WatchersPage"));
 const AutomationPage = lazy(() => import("../pages/AutomationPage"));
@@ -166,6 +167,7 @@ export const router = createBrowserRouter([
               { to: "/library/knowledge", label: "Knowledge" },
               { to: "/library/documents", label: "Documents" },
               { to: "/library/writing", label: "Writing" },
+              { to: "/library/inbox", label: "Inbox" },
               { to: "/library/notebooks", label: "Notebooks" },
             ]}
           />
@@ -177,6 +179,7 @@ export const router = createBrowserRouter([
           { path: "documents", element: <DocumentsPage /> },
           { path: "writing", element: <WritingPage /> },
           { path: "writing/:docId", element: <WritingEditorPage /> },
+          { path: "inbox", element: <InboxPage /> },
           { path: "notebooks", ...page(<WithApi page={NotebookPage} />) },
         ],
       },

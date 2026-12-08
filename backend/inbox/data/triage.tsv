@@ -1,0 +1,129 @@
+# Inbox triage seeds: hand-written for MIZAN, for this purpose (the Inbox, December 2026).
+# Not taken from any dataset, mailbox or language model; every line was written for MIZAN.
+# Columns (tab-separated): label, evidence, subject, body.
+# label: act (something to do), reply (someone waits for an answer), read_later, ignore.
+# evidence: space-separated parser findings: auto (Auto-Submitted or bulk), list (List-Id),
+# noreply (a no-reply sender), re (a reply), question (a question mark). English, Hindi, Urdu.
+act		Invoice due Friday	Please pay the attached invoice by Friday to avoid a late fee.
+act		Sign the lease agreement	The lease is ready for your signature. Please sign it before Monday.
+act		Action required: verify your identity	Upload a copy of your ID by the end of the week so we can open your account.
+act		Renew your passport	Your passport expires next month. Book an appointment to renew it.
+act		Payment overdue	Your electricity bill of 84 dollars is overdue. Pay now to keep your service.
+act		Submit your timesheet	Timesheets for this month must be submitted by Thursday evening.
+act		Complete the tax form	Fill in and return the tax form before the 31st.
+act		Confirm your appointment	Please confirm your dentist appointment on Tuesday at 10 by clicking confirm.
+act		Approve the purchase order	A purchase order is waiting for your approval in the finance system.
+act		Deadline: grant application	The application closes on Friday. Upload the budget and the cover letter.
+act		Your car insurance renewal	Your policy ends on the 15th. Pay the renewal premium to stay covered.
+act		Update your payment method	Your card has expired. Add a new card to keep the subscription.
+act		Return the signed contract	Print, sign and send back page four of the contract this week.
+act		Book your flight before the price changes	Your trip needs a booking by tomorrow noon to keep this fare.
+act		School fee reminder	The school fee for the second term is due on the 10th. Please pay at the office or online.
+act		Register for the exam	Registration for the final exam closes on Wednesday. Register through the portal.
+act		Reset required	Your password must be changed within 3 days as required by company policy.
+act		Document needed for your loan	Please send your last three salary slips so we can process the loan.
+act		Pick up your parcel	Your parcel is at the post office. Collect it within 5 days with your ID.
+act		Review and sign the NDA	Please review the attached NDA and sign it before our meeting.
+act		Vaccination due	Your child's vaccination is due this month. Book a visit at the clinic.
+act		Rent due on the 1st	This is a reminder that rent of 1200 is due on the 1st of the month.
+act		Fix the failing build	The release build is failing on main. Please fix the broken test today.
+act	re	Re: documents for the visa	Please send the bank statement and two photos by Monday so I can file it.
+act		फीस जमा करें	कृपया इस महीने की फीस शुक्रवार तक जमा करें, नहीं तो जुर्माना लगेगा।
+act		बिल का भुगतान करें	आपका बिजली का बिल बकाया है। कृपया जल्द भुगतान करें।
+act		फ़ॉर्म पर हस्ताक्षर करें	संलग्न फ़ॉर्म भरकर सोमवार से पहले वापस भेजें।
+act		दस्तावेज़ जमा करें	कृपया अपना पहचान पत्र और पते का प्रमाण कल तक अपलोड करें।
+act		فیس جمع کروائیں	براہ کرم اس مہینے کی فیس جمعہ تک جمع کروائیں۔
+act		بل کی ادائیگی	آپ کا بجلی کا بل واجب الادا ہے۔ براہ کرم جلد ادائیگی کریں۔
+act		معاہدے پر دستخط کریں	براہ کرم منسلک معاہدہ پڑھ کر پیر سے پہلے دستخط کر دیں۔
+act		کاغذات بھیجیں	قرض کے لیے اپنی تنخواہ کی آخری تین پرچیاں بھیج دیں۔
+act		Fees jama karo	Is mahine ki fees Friday tak jama kar dena, warna late fine lagega.
+act		Bill bharna hai	Bijli ka bill due hai, kal tak online payment kar dena.
+reply	question	Can we meet on Thursday?	Are you free on Thursday afternoon to talk about the plan?
+reply	question	Quick question about the report	Did you get a chance to look at the numbers? What do you think?
+reply	question	Dinner on Saturday?	We are having a few friends over on Saturday. Would you like to come?
+reply	question	Your availability next week	Which day next week works best for a short call?
+reply	question re	Re: the proposal	Thanks for sending it. Could you tell me when you can start?
+reply	question	Can you review my draft?	I attached my essay. Could you read it and tell me what to change?
+reply	question	Are you coming to the wedding?	Please let us know if you can come, and how many people.
+reply	question	Interview time	Would 11 am on Monday suit you for the interview?
+reply		Thoughts on the new design	I would love to hear your opinion on the new homepage before Friday.
+reply	question	Hello from an old friend	It has been years! How are you and the family? Write back when you can.
+reply	question	Order question	Do you still have the blue chair in stock, and can you deliver it?
+reply	question	Help with the project	I am stuck on the second part. Do you have time to explain it?
+reply	question re	Re: our trip	Should we book the train or drive? Let me know what you prefer.
+reply	question	Lunch tomorrow?	Want to grab lunch tomorrow near the office?
+reply	question	Can you send the slides?	Could you share the slides from your talk yesterday?
+reply	question	Meeting notes	Did I miss anything in these notes? Please correct anything wrong.
+reply		Waiting for your answer	I have not heard back about the offer. Please reply when you have decided.
+reply	question	Quote request	Could you send me a price for painting two rooms?
+reply	question	Can you call me?	Please call me back when you are free, it is about the house.
+reply	question re	Re: the job offer	We would like to know if you accept the offer. Can you confirm by email?
+reply	question	क्या आप गुरुवार को मिल सकते हैं?	क्या आप गुरुवार दोपहर को योजना पर बात करने के लिए खाली हैं?
+reply	question	आपकी राय चाहिए	क्या आपने रिपोर्ट देखी? आपको कैसी लगी?
+reply	question	शनिवार को खाना?	शनिवार को कुछ दोस्त आ रहे हैं। क्या आप आएँगे?
+reply	question	कब बात हो सकती है?	अगले हफ्ते किस दिन फ़ोन पर बात करना ठीक रहेगा?
+reply	question	کیا جمعرات کو ملاقات ہو سکتی ہے؟	کیا آپ جمعرات کی شام منصوبے پر بات کے لیے فارغ ہیں؟
+reply	question	آپ کی رائے	کیا آپ نے رپورٹ دیکھی؟ آپ کا کیا خیال ہے؟
+reply	question	ہفتے کو کھانا؟	ہفتے کو کچھ دوست آ رہے ہیں۔ کیا آپ بھی آئیں گے؟
+reply	question	شادی میں آئیں گے؟	براہ کرم بتائیں کہ آپ آ سکیں گے یا نہیں۔
+reply	question	Kal mil sakte ho?	Kya tum kal shaam free ho? Project ke baare mein baat karni hai.
+reply	question	Tumhari rai chahiye	Report dekhi? Kaisi lagi, batao zara.
+read_later	list	Weekly newsletter	This week's stories and our favourite reads from around the web.
+read_later	list	The Sunday digest	Ten articles worth your time, from science to cooking.
+read_later	list	New on the blog: building a garden shed	A step by step guide with pictures, for a quiet weekend read.
+read_later	list	Monthly update from the team	Here is what we shipped in November and what comes next.
+read_later		Article you might like	I read this long piece on city planning and thought of you. No rush.
+read_later	list	Research roundup	Five new papers on sleep and memory, summarised in plain words.
+read_later	list	Your course: lesson 4 is out	The next lesson on photography is ready whenever you are.
+read_later		Annual report 2026	The annual report is attached for your information.
+read_later	list	Podcast episode 112	A conversation about the history of mathematics, ninety minutes long.
+read_later		Trip photos	Here are the photos from our trip, have a look when you have time.
+read_later	list	Book club pick for January	This month we are reading a novel about a lighthouse keeper.
+read_later	list	Industry news this week	Market trends, new regulations and an interview with a founder.
+read_later		FYI: new office policy	For your information, the new hybrid work policy starts next quarter.
+read_later	list	Recipe of the week	A slow cooked lentil soup, with notes on spices.
+read_later	list	Quarterly letter to readers	Our editor writes about the year so far and the stories ahead.
+read_later		Minutes of the parents meeting	The minutes of last week's meeting are attached, for your records.
+read_later	list	Learn something new: the history of tea	A long read about how tea travelled the world.
+read_later	list	Release notes version 3.2	What changed in this release, with the full list of fixes.
+read_later		Interesting talk	Someone shared this lecture on climate and water, worth watching later.
+read_later	list	Your weekly reading list	Six long articles picked for you this week.
+read_later	list	साप्ताहिक समाचार पत्र	इस हफ्ते की खास खबरें और पढ़ने लायक लेख।
+read_later	list	मासिक अपडेट	पिछले महीने हमने क्या किया और आगे क्या होगा।
+read_later		रिपोर्ट आपकी जानकारी के लिए	वार्षिक रिपोर्ट संलग्न है, आपकी जानकारी के लिए।
+read_later	list	नया लेख: बागवानी	सर्दियों में सब्ज़ियाँ उगाने पर एक लंबा लेख।
+read_later	list	ہفتہ وار خبرنامہ	اس ہفتے کی اہم خبریں اور پڑھنے کے لائق مضامین۔
+read_later	list	ماہانہ اپڈیٹ	پچھلے مہینے ہم نے کیا کیا اور آگے کیا آ رہا ہے۔
+read_later		آپ کی معلومات کے لیے	سالانہ رپورٹ منسلک ہے، آپ کی معلومات کے لیے۔
+read_later	list	نیا مضمون: باغبانی	سردیوں میں سبزیاں اگانے پر ایک تفصیلی مضمون۔
+read_later	list	Is hafte ki khabrein	Is hafte ke kuch achhe articles aur kahaniyan, fursat mein padhna.
+ignore	auto noreply	Your account	Your settings were updated.
+ignore	auto noreply	Your order has shipped	Your order 4471 is on its way. Track it in the app.
+ignore	auto noreply	Payment received	We received your payment of 20 dollars. Thank you. No action is needed.
+ignore	auto list	50% off this weekend only	Huge sale on shoes and bags. Shop now before it ends.
+ignore	auto noreply	Someone liked your photo	Sara and 3 others liked your photo.
+ignore	auto noreply	New sign-in to your account	You signed in from a new device. If this was you, there is nothing to do.
+ignore	auto noreply	Your receipt	Thank you for your purchase. Your receipt is attached.
+ignore	auto list	Last chance: free shipping	Free shipping ends tonight on all orders.
+ignore	auto noreply	Delivery notification	Your package was delivered to the front door.
+ignore	auto	Out of office	I am away until Monday with limited access to email.
+ignore	auto noreply	You have a new follower	A new person followed you. See their profile.
+ignore	auto list	Special offer just for you	Upgrade to premium today and save 30 percent.
+ignore	auto noreply	Your subscription renewed	Your plan renewed automatically. No action needed.
+ignore	auto noreply	Welcome to the app	Thanks for signing up. Here are some tips to get started.
+ignore	auto noreply	Weekly activity summary	You had 12 notifications this week.
+ignore	auto	Undelivered mail returned to sender	Delivery to the following recipient failed permanently.
+ignore	auto list	Win a prize	You have been selected for a chance to win a new phone.
+ignore	auto noreply	Your statement is ready	Your monthly statement is ready to view online.
+ignore	auto noreply	Reminder: rate your purchase	How did we do? Rate your recent order.
+ignore	auto noreply	Security code	Your verification code is 482913. It expires in 10 minutes.
+ignore	auto noreply	आपका ऑर्डर भेज दिया गया है	आपका ऑर्डर रास्ते में है। ऐप में ट्रैक करें।
+ignore	auto list	भारी छूट सिर्फ़ आज	सभी कपड़ों पर 50 प्रतिशत छूट। अभी खरीदें।
+ignore	auto noreply	भुगतान प्राप्त हुआ	आपका भुगतान मिल गया है। धन्यवाद, कुछ करने की ज़रूरत नहीं।
+ignore	auto noreply	नया लॉगिन	आपके खाते में नए डिवाइस से लॉगिन हुआ।
+ignore	auto noreply	آپ کا آرڈر روانہ ہو گیا	آپ کا آرڈر راستے میں ہے۔ ایپ میں دیکھیں۔
+ignore	auto list	صرف آج بڑی سیل	تمام کپڑوں پر پچاس فیصد رعایت۔ ابھی خریدیں۔
+ignore	auto noreply	ادائیگی موصول ہوئی	آپ کی ادائیگی مل گئی ہے۔ شکریہ، کچھ کرنے کی ضرورت نہیں۔
+ignore	auto noreply	نیا لاگ ان	آپ کے اکاؤنٹ میں نئے آلے سے لاگ ان ہوا۔
+ignore	auto list	Aaj hi sale	Sab kapdon par 50 percent off, abhi khareedo.
+ignore	auto noreply	Order bhej diya gaya	Aapka order raste mein hai, app mein track karein.
