@@ -1,6 +1,6 @@
 """Inbox mail: read-only fetching, bounds, what is kept of a message, and sending."""
 
-import signal
+import threading
 import time
 from email.message import EmailMessage
 
@@ -240,28 +240,31 @@ HOSTILE = {
 }
 
 
-class TookTooLong(BaseException):
-    """Raised by the alarm: an unbounded parse fails the test at once, instead of
-    running for minutes (``summary_of`` keeps what it can read of ordinary errors)."""
-
-
 def read_within(raw: bytes, seconds: float) -> tuple[dict, str, float]:
-    def stop(*_args):
-        raise TookTooLong(f"reading took more than {seconds} s")
+    """Read ``raw`` on a daemon thread and give up after ``seconds``: an unbounded
+    parse fails the test at once instead of running for minutes, on every platform
+    (a daemon thread left running never keeps the test process alive)."""
+    outcome: dict = {}
 
-    previous = signal.signal(signal.SIGALRM, stop)
-    signal.setitimer(signal.ITIMER_REAL, seconds)
-    started = time.monotonic()
-    try:
-        kept = mail.summary_of(1, raw)
-        text = mail.text_of(raw)
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, previous)
-    return kept, text, time.monotonic() - started
+    def read() -> None:
+        started = time.monotonic()
+        try:
+            outcome["kept"] = mail.summary_of(1, raw)
+            outcome["text"] = mail.text_of(raw)
+        except BaseException as error:  # handed to the test thread below
+            outcome["error"] = error
+        outcome["took"] = time.monotonic() - started
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(seconds)
+    if reader.is_alive():
+        pytest.fail(f"reading took more than {seconds} s")
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["kept"], outcome["text"], outcome["took"]
 
 
-@pytest.mark.skipif(not hasattr(signal, "setitimer"), reason="needs SIGALRM")
 @pytest.mark.parametrize("shape", sorted(HOSTILE))
 def test_a_hostile_message_is_read_in_bounded_time(shape):
     raw = HOSTILE[shape]
