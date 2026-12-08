@@ -382,6 +382,58 @@ def describe(trigger: dict) -> str:
 # ── Storage ──────────────────────────────────────────────────────────────
 
 
+_WATCHER_ID = re.compile(r"[0-9a-f]{12}")
+
+Retract = Callable[[str, str, list[str]], None]
+_retract: Retract | None = None
+
+
+def set_retract(retract: Retract | None) -> Retract | None:
+    """What ``Store.erase`` calls first, (owner, watcher id, its notice ids), to take the
+    messages those notices posted out of the owner's Muraqabah chat (the server sets
+    it: the chat store is its own). Returns the one it replaces."""
+    global _retract
+    previous, _retract = _retract, retract
+    return previous
+
+
+def _insert_notice(
+    conn: sqlite3.Connection, owner: str, watcher: dict, text: str, meta: dict | None
+) -> str:
+    notice_id = uuid.uuid4().hex[:12]
+    conn.execute(
+        "INSERT INTO notices (id, owner_id, watcher_id, kind, text, status, created, meta, "
+        "priority) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)",
+        (notice_id, owner, watcher["id"], watcher["trigger"]["kind"], text,
+         _utc(datetime.now(UTC)), json.dumps(meta) if meta else None,
+         watcher.get("priority") or "judge"),
+    )  # fmt: skip
+    return notice_id
+
+
+def _clear_spent(conn: sqlite3.Connection) -> None:
+    """Fired `once` reminders an earlier version kept (it only cleared their next time):
+    their notices take their priority, then they go, as one fired now does."""
+    rows = conn.execute(
+        "SELECT id, trigger FROM watchers WHERE last_fired IS NOT NULL AND next_due IS NULL"
+    ).fetchall()
+    spent = []
+    for row in rows:
+        try:
+            kind = json.loads(row[1]).get("kind")
+        except (ValueError, AttributeError):
+            continue
+        if kind == "once":
+            spent.append(row[0])
+    for watcher_id in spent:
+        conn.execute(
+            "UPDATE notices SET priority = (SELECT priority FROM watchers WHERE id = ?) "
+            "WHERE watcher_id = ? AND priority IS NULL",
+            (watcher_id, watcher_id),
+        )
+        conn.execute("DELETE FROM watchers WHERE id = ?", (watcher_id,))
+
+
 class Store:
     """Watchers, notices, places and attention posteriors, one SQLite file."""
 
@@ -418,10 +470,17 @@ class Store:
                 conn.execute("ALTER TABLE watchers ADD COLUMN agent_id TEXT")
             if "goal" not in columns:  # Niyyah: what its work is for (none: its task)
                 conn.execute("ALTER TABLE watchers ADD COLUMN goal TEXT NOT NULL DEFAULT ''")
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(notices)")}
+            if "priority" not in columns:  # its watcher's, so it outlives a fired reminder
+                conn.execute("ALTER TABLE notices ADD COLUMN priority TEXT")
+            _clear_spent(conn)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=10)
         conn.row_factory = sqlite3.Row
+        # A reminder holds a to-do's title or an email's subject: what is deleted is
+        # overwritten, not left in the file's free pages (as the calendar and Inbox do).
+        conn.execute("PRAGMA secure_delete = ON")
         return conn
 
     def _run(self, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
@@ -459,7 +518,11 @@ class Store:
         priority: str = "judge",
         *,
         agent_id: str | None = None,
+        watcher_id: str | None = None,
     ) -> dict:
+        """A new watcher. ``watcher_id`` makes a reminder again under the id it had (a
+        to-do keeps one for its whole life, so all it ever posted can be found); an id
+        any watcher has now is refused."""
         if len(self.watchers(owner)) >= MAX_WATCHERS:
             raise ValueError(f"At most {MAX_WATCHERS} watchers")
         trigger = validate_trigger(trigger)
@@ -468,14 +531,19 @@ class Store:
             raise ValueError("Set your city first: prayer times need it")
         if due is None and trigger["kind"] == "once":
             raise ValueError("That time has passed")
-        watcher_id = uuid.uuid4().hex[:12]
-        self._run(
-            "INSERT INTO watchers (id, owner_id, title, trigger, task, priority, enabled, created, "
-            "next_due, agent_id) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
-            (watcher_id, owner, title[:120], json.dumps(trigger), task[:1000],
-             "always" if priority == "always" else "judge", _utc(datetime.now(UTC)),
-             _utc(due) if due else None, (agent_id or None) and str(agent_id)[:100]),
-        )  # fmt: skip
+        if watcher_id is not None and not _WATCHER_ID.fullmatch(watcher_id):
+            raise ValueError("Not a watcher id")
+        watcher_id = watcher_id or uuid.uuid4().hex[:12]
+        try:
+            self._run(
+                "INSERT INTO watchers (id, owner_id, title, trigger, task, priority, enabled, "
+                "created, next_due, agent_id) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
+                (watcher_id, owner, title[:120], json.dumps(trigger), task[:1000],
+                 "always" if priority == "always" else "judge", _utc(datetime.now(UTC)),
+                 _utc(due) if due else None, (agent_id or None) and str(agent_id)[:100]),
+            )  # fmt: skip
+        except sqlite3.IntegrityError:
+            raise ValueError("That watcher id is in use") from None
         return self.watcher(owner, watcher_id) or {}
 
     def update(self, owner: str, watcher_id: str, **changes: Any) -> dict | None:
@@ -520,10 +588,32 @@ class Store:
         self._run("DELETE FROM watchers WHERE owner_id = ? AND id = ?", (owner, watcher_id))
         return found
 
+    def cancel(self, owner: str, watcher_id: str) -> bool:
+        """Stop a reminder that is no longer wanted (its to-do done, its reminder turned
+        off): the watcher and its notices still waiting (pending, held, in a digest) go;
+        those already delivered stay, as the messages they posted do."""
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                "DELETE FROM notices WHERE owner_id = ? AND watcher_id = ? "
+                "AND status IN ('pending', 'held', 'digest')",
+                (owner, watcher_id),
+            )
+            found = conn.execute(
+                "DELETE FROM watchers WHERE owner_id = ? AND id = ?", (owner, watcher_id)
+            ).rowcount
+        return bool(found)
+
     def erase(self, owner: str, watcher_id: str) -> bool:
         """Remove a watcher and every notice it left (waiting, held, in a digest or
-        delivered), in one transaction. A notice already posted to the Muraqabah chat
-        stays there as an ordinary chat message, deleted like any other."""
+        delivered), in one transaction. First the messages they posted to the owner's
+        Muraqabah chat are taken out (``set_retract``): if that fails, nothing here is
+        removed, and erasing again finishes the job. Telegram and push copies already
+        sent cannot be called back."""
+        if _retract is not None:
+            notices = self._run(
+                "SELECT id FROM notices WHERE owner_id = ? AND watcher_id = ?", (owner, watcher_id)
+            )
+            _retract(owner, watcher_id, [row["id"] for row in notices])
         with self._lock, self._connect() as conn:
             conn.execute(
                 "DELETE FROM notices WHERE owner_id = ? AND watcher_id = ?", (owner, watcher_id)
@@ -540,24 +630,38 @@ class Store:
         )
         return [_watcher(row) for row in rows]
 
-    def fired(self, watcher: dict, now: datetime, state: dict | None = None) -> None:
-        due = next_due(watcher["trigger"], self.place(watcher["owner_id"]), now, _utc(now))
-        self._run(
-            "UPDATE watchers SET last_fired = ?, next_due = ?, state = ? WHERE id = ?",
-            (_utc(now), _utc(due) if due else None,
-             json.dumps(state if state is not None else watcher["state"]), watcher["id"]),
-        )  # fmt: skip
+    def fired(
+        self,
+        watcher: dict,
+        now: datetime,
+        state: dict | None = None,
+        notice: tuple[str, dict | None] | None = None,
+    ) -> str | None:
+        """A watcher has fired, with the notice it left (text, meta), in one transaction.
+        A `once` watcher is then spent and deleted: its place and its title free. Its
+        notice carries the priority on its own, and erasing the watcher's id still finds
+        it. Returns the notice's id."""
+        once = watcher["trigger"]["kind"] == "once"
+        due = None if once else next_due(watcher["trigger"], self.place(watcher["owner_id"]),
+                                         now, _utc(now))  # fmt: skip
+        notice_id = None
+        with self._lock, self._connect() as conn:
+            if notice is not None:
+                notice_id = _insert_notice(conn, watcher["owner_id"], watcher, *notice)
+            if once:
+                conn.execute("DELETE FROM watchers WHERE id = ?", (watcher["id"],))
+            else:
+                conn.execute(
+                    "UPDATE watchers SET last_fired = ?, next_due = ?, state = ? WHERE id = ?",
+                    (_utc(now), _utc(due) if due else None,
+                     json.dumps(state if state is not None else watcher["state"]), watcher["id"]),
+                )  # fmt: skip
+        return notice_id
 
     # notices
     def notice(self, owner: str, watcher: dict, text: str, meta: dict | None = None) -> str:
-        notice_id = uuid.uuid4().hex[:12]
-        self._run(
-            "INSERT INTO notices (id, owner_id, watcher_id, kind, text, status, created, meta) "
-            "VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)",
-            (notice_id, owner, watcher["id"], watcher["trigger"]["kind"], text,
-             _utc(datetime.now(UTC)), json.dumps(meta) if meta else None),
-        )  # fmt: skip
-        return notice_id
+        with self._lock, self._connect() as conn:
+            return _insert_notice(conn, owner, watcher, text, meta)
 
     def notices(self, owner: str, status: str | None = None, limit: int = 50) -> list[dict]:
         sql = "SELECT * FROM notices WHERE owner_id = ?"
@@ -733,23 +837,27 @@ async def fire(
                 f"{result}\n\n" if result else ""
             ) + f"_Waiting for your approval: {waiting}._"
         text = f"**{watcher['title']}**\n\n{result}" if result else None
-    store.fired(watcher, now, state)
-    if text:
-        store.notice(owner, watcher, text, {"held": held} if held else None)
+    store.fired(watcher, now, state, (text, {"held": held} if held else None) if text else None)
 
 
 async def deliver_waiting(store: Store, now: datetime, deliver: Deliver,
                           rng: random.Random | None = None) -> dict[str, int]:  # fmt: skip
     counts = {"deliver": 0, "hold": 0, "digest": 0}
     for notice in store.waiting(now):
-        watcher = store.watcher(notice["owner_id"], notice["watcher_id"]) or {"priority": "judge"}
-        verdict, until = decide(store, notice["owner_id"], notice, watcher["priority"], now, rng)
+        # Its own priority (a fired reminder's watcher is gone), else its watcher's.
+        priority = notice.get("priority")
+        if not priority:
+            watcher = store.watcher(notice["owner_id"], notice["watcher_id"])
+            priority = watcher["priority"] if watcher else "judge"
+        verdict, until = decide(store, notice["owner_id"], notice, priority, now, rng)
         counts[verdict] += 1
         if verdict == "hold":
             store.mark(notice["id"], "held", deliver_after=_utc(until) if until else None)
         elif verdict == "deliver":
             extra = json.loads(notice["meta"]) if notice.get("meta") else {}
-            await deliver(notice["owner_id"], notice["text"], {"notice_id": notice["id"], **extra})
+            # The chat message names its watcher, so erasing the watcher can find it.
+            tags = {"notice_id": notice["id"], "watcher_id": notice["watcher_id"]}
+            await deliver(notice["owner_id"], notice["text"], {**tags, **extra})
             store.mark(notice["id"], "delivered", delivered=_utc(now))
         else:
             store.mark(notice["id"], "digest")
@@ -777,6 +885,18 @@ async def send_digests(store: Store, now: datetime, deliver: Deliver) -> int:
     return sent
 
 
+def _missed(watcher: dict) -> tuple[str, dict | None] | None:
+    """What a `once` watcher that failed to fire leaves: it is deleted as it fires, so
+    without a notice nothing would show it was ever due. A reminder's own words are
+    kept (they need nothing run); any other task is not repeated, only named."""
+    if watcher["trigger"]["kind"] != "once":
+        return None  # a recurring watcher is simply due again
+    task = str(watcher.get("task") or "")
+    words = task[len(REMIND) :].strip() if task.startswith(REMIND) else ""
+    note = "_This was due now but could not be run as usual._"
+    return f"**{watcher['title']}**\n\n" + (f"{words}\n\n{note}" if words else note), None
+
+
 async def tick(store: Store, now: datetime, *, run_task: RunTask, deliver: Deliver,
                read_page: ReadPage) -> dict[str, int]:  # fmt: skip
     """One pass: fire what is due, then deliver, hold or digest what waits."""
@@ -787,7 +907,7 @@ async def tick(store: Store, now: datetime, *, run_task: RunTask, deliver: Deliv
             fired += 1
         except Exception:  # noqa: BLE001 - one watcher must not stop the others
             logger.exception("[MURAQABAH] watcher %s failed", watcher["id"])
-            store.fired(watcher, now)
+            store.fired(watcher, now, notice=_missed(watcher))
     counts = await deliver_waiting(store, now, deliver)
     counts["digests"] = await send_digests(store, now, deliver)
     counts["fired"] = fired

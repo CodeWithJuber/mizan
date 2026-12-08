@@ -126,6 +126,17 @@ at 09:00 in the person's zone for a date alone. It is held during salah like eve
 notice, moves when the due time changes (and fires at the new time even if the old one
 had fired), and goes when the to-do is done, deleted or loses its due date. A reminder time already past is refused.
 
+A to-do keeps one reminder id for its whole life (D-0079): a reminder that fired, or was
+turned off, is made again under the same id when it is wanted again. So:
+
+- **Done**, reminder turned off, or due date cleared: what still waits is dropped (a
+  notice held during salah is not delivered after it); a reminder already posted to the
+  Muraqabah chat stays there.
+- **Deleted**: the reminder, its notices and the chat messages it posted go, taken out
+  of the person's own Muraqabah chat before the to-do is removed. If that cannot be
+  done the to-do stays and the answer is `503`; deleting again finishes the job.
+  Copies already sent to Telegram, WhatsApp or a phone cannot be called back.
+
 ## Prayer holds and Hijri dates
 
 - **Prayer holds** are Muraqabah's quiet windows (`muraqabah.quiet_windows`: 5 minutes

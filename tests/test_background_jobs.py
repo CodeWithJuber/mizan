@@ -196,6 +196,16 @@ async def test_a_fresh_copy_run_works_on_the_copy(data_dir):
     assert store.read(workspace, "src/app.py")["content"] == "print('hi')\n"  # untouched
 
 
+async def test_a_fresh_copy_names_the_job_that_made_it(data_dir):
+    store, workspace = _project()
+    async with jobs.bound("alice", workspace, True, "schedule", job_id="job-1") as project:
+        copy = project["id"]
+    listed = {item["id"]: item for item in store.list()}
+    assert listed[copy]["job"] == "job-1" and listed[copy]["copied_from"] == workspace
+    again = store.copy_project(copy, "A copy of the copy")["id"]
+    assert "job" not in {item["id"]: item for item in store.list()}[again]  # not inherited
+
+
 async def test_a_busy_source_still_gets_a_fresh_copy(data_dir):
     _store, workspace = _project()
     with workspace_context.running_in("alice", workspace):
@@ -320,7 +330,7 @@ async def test_a_job_keeps_its_project_across_a_restart_and_runs_with_it(data_di
     assert sorted(runs) == sorted(
         [
             ("News", "alice", {}),
-            ("Fix lint", "alice", {"workspace_id": "a" * 32, "fresh_copy": True}),
+            ("Fix lint", "alice", {"workspace_id": "a" * 32, "fresh_copy": True, "job_id": job.id}),
         ]
     )
 
@@ -501,6 +511,11 @@ async def test_an_unattended_run_on_a_project_binds_it_and_says_which(api, monke
     monkeypatch.setattr(main, "active_agents", {"a1": Agent()})
     ran = await main._scheduled_run("Fix", "a1", api.root.id, workspace_id=mine)
     assert ran["project"]["id"] == mine
+    fresh = await main._scheduled_run(
+        "Fix", "a1", api.root.id, workspace_id=mine, fresh_copy=True, job_id="nightly"
+    )
+    named = {item["id"]: item for item in store.list()}[fresh["project"]["id"]]
+    assert named["job"] == "nightly"  # the copy names the job that made it
 
 
 async def test_a_queued_task_whose_project_is_gone_fails_with_that_reason(
@@ -551,6 +566,98 @@ async def test_a_queued_task_whose_project_is_gone_fails_with_that_reason(
         loop.cancel()
     assert task.status == "failed" and "no longer available" in (task.error or "")
     assert ran == [] and store.list() == []
+
+
+# ── A job's old copies ─────────────────────────────────────────────────────
+
+
+def _fresh_job(api, user, workspace_id, name="Nightly") -> str:
+    made = api.client.post(
+        "/api/automation/jobs",
+        json={"name": name, "cron": "0 2 * * *", "task": "Fix lint",
+              "workspace_id": workspace_id, "fresh_copy": True},
+        headers=api.headers(user),
+    )  # fmt: skip
+    assert made.status_code == 200, made.text
+    return made.json()["id"]
+
+
+def _copies(api, method, job_id, user):
+    return getattr(api.client, method)(
+        f"/api/automation/jobs/{job_id}/copies", headers=api.headers(user)
+    )
+
+
+def test_a_jobs_old_copies_are_deleted_and_the_newest_kept(api, monkeypatch):
+    import workspace.store as workspace_store
+
+    clock = {"now": "2026-12-01T02:00:00+00:00"}
+    monkeypatch.setattr(workspace_store, "now", lambda: clock["now"])
+    store = WorkspaceStore(api.root.id)
+    source = store.create("App")["id"]
+    job = _fresh_job(api, api.root, source)
+    made = []
+    for day in (1, 2, 3):
+        clock["now"] = f"2026-12-0{day}T02:00:00+00:00"
+        made.append(
+            store.copy_project(source, f"App (job 2026-12-0{day} 02:00 UTC)", job=job)["id"]
+        )
+    clock["now"] = "2026-12-04T02:00:00+00:00"
+    another = store.copy_project(source, "App (job 2026-12-04 02:00 UTC)", job="another")["id"]
+    plain = store.create("Notes")["id"]
+    listed = _copies(api, "get", job, api.root)
+    assert listed.status_code == 200, listed.text
+    assert [item["id"] for item in listed.json()["copies"]] == made[::-1]
+    assert listed.json()["kept"] == made[2]
+
+    stopped: list[str] = []
+
+    async def running(owner_id, workspace_id):
+        return True
+
+    async def stop(owner_id, workspace_id):
+        stopped.append(workspace_id)
+
+    monkeypatch.setattr("workspace.session_client.running", running)
+    monkeypatch.setattr("workspace.session_client.stop", stop)
+    with workspace_context.running_in(api.root.id, made[1]):  # a run works in this one
+        gone = _copies(api, "delete", job, api.root)
+    assert gone.status_code == 200, gone.text
+    result = gone.json()
+    assert result["deleted"] == [made[0]] and result["busy"] == [made[1]]
+    assert result["kept"] == made[2] and result["failed"] == []
+    assert stopped == [made[0]]  # its sandbox session stopped, as the Code page does
+    left = {item["id"] for item in store.list()}
+    assert made[0] not in left and {made[1], made[2], another, plain, source} <= left
+    assert _copies(api, "delete", job, api.root).json()["deleted"] == [made[1]]
+    last = _copies(api, "delete", job, api.root).json()
+    assert last["deleted"] == [] and last["kept"] == made[2]
+
+
+def test_only_the_jobs_owner_may_see_or_delete_its_copies(api):
+    store = WorkspaceStore(api.root.id)
+    source = store.create("App")["id"]
+    job = _fresh_job(api, api.root, source)
+    store.copy_project(source, "App (job 2026-12-01 02:00 UTC)", job=job)
+    store.copy_project(source, "App (job 2026-12-02 02:00 UTC)", job=job)
+    for method in ("get", "delete"):  # another administrator, too
+        refused = _copies(api, method, job, api.ops)
+        assert refused.status_code == 403, (method, refused.text)
+    assert _copies(api, "get", "no-such-job", api.root).status_code == 404
+    assert len(store.list()) == 3
+
+
+def test_copies_made_before_jobs_named_them_count_only_for_the_only_such_job(api):
+    store = WorkspaceStore(api.root.id)
+    source = store.create("App")["id"]
+    job = _fresh_job(api, api.root, source)
+    older = store.copy_project(source, "App (job 2026-11-30 02:00 UTC)")["id"]  # untagged
+    store.copy_project(source, "My experiment")  # a copy, but not named as a job's
+    assert [item["id"] for item in _copies(api, "get", job, api.root).json()["copies"]] == [older]
+    second = _fresh_job(api, api.root, source, name="Weekly")
+    # Two fresh-copy jobs on the project: an untagged copy could be either's.
+    assert _copies(api, "get", job, api.root).json()["copies"] == []
+    assert _copies(api, "get", second, api.root).json()["copies"] == []
 
 
 def test_no_worker_count_is_written_into_startup():

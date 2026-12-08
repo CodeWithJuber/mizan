@@ -333,16 +333,22 @@ def github_changes(workspace_id: str, user: TokenPayload = Depends(require_auth)
 @router.delete("/{workspace_id}")
 async def delete_workspace(workspace_id: str, user: TokenPayload = Depends(require_editor)) -> dict:
     """Delete a whole project, its checkpoints and its sandbox session."""
-    store = WorkspaceStore(user.user_id)
+    await remove_project(user.user_id, workspace_id)
+    return {"deleted": True, "id": workspace_id}
+
+
+async def remove_project(owner_id: str, workspace_id: str) -> None:
+    """Delete one of ``owner_id``'s projects as the Code page does: 404 when it is not
+    theirs, 409 while a run works in it, its sandbox session stopped first."""
+    store = WorkspaceStore(owner_id)
     store.project(workspace_id)
-    refuse_if_busy(user.user_id, workspace_id, "delete it")
-    if await session_client.running(user.user_id, workspace_id):
+    refuse_if_busy(owner_id, workspace_id, "delete it")
+    if await session_client.running(owner_id, workspace_id):
         try:
-            await session_client.stop(user.user_id, workspace_id)
+            await session_client.stop(owner_id, workspace_id)
         except HTTPException:
             pass  # the runner reaps sessions whose project is gone
     store.remove(workspace_id)
-    return {"deleted": True, "id": workspace_id}
 
 
 @router.get("/{workspace_id}/export.zip")

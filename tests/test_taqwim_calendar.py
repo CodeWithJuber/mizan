@@ -449,8 +449,97 @@ def test_a_reminder_is_a_muraqabah_reminder_holding_only_the_title(api):
     client.patch(f"/api/todos/{todo['id']}", json={"done": True}, headers=headers["alice"])
     assert muraqabah.default_store().watchers(alice.id) == []
     client.patch(f"/api/todos/{todo['id']}", json={"done": False}, headers=headers["alice"])
-    assert len(muraqabah.default_store().watchers(alice.id)) == 1
+    [again] = muraqabah.default_store().watchers(alice.id)
+    assert again["id"] == watcher["id"]  # one reminder for the to-do's whole life
     client.delete(f"/api/todos/{todo['id']}", headers=headers["alice"])
+    assert muraqabah.default_store().watchers(alice.id) == []
+
+
+def _post_reminder(owner: str, title: str) -> str:
+    """Fire the to-do's reminder now and post it to the Muraqabah chat as the server
+    does: the posted message's text."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    import api.main as main
+
+    store = muraqabah.default_store()
+    [watcher] = [w for w in store.watchers(owner) if w["task"] == "remind:" + title]
+    asyncio.run(muraqabah.fire(store, watcher, datetime.now(UTC), AsyncMock(), AsyncMock()))
+    asyncio.run(muraqabah.deliver_waiting(store, datetime.now(UTC), main._watcher_deliver))
+    return f"**{watcher['title']}**\n\n{title}"
+
+
+def _muraqabah_chat(owner: str) -> list[str]:
+    import asyncio
+
+    import api.main as main
+
+    messages = asyncio.run(main.memory.get_messages(muraqabah.session_id(owner), limit=50))
+    return [str(message["content"]) for message in messages]
+
+
+def _todo_with_reminder(client, headers, title: str) -> dict:
+    due = (datetime.now(UTC) + timedelta(days=2)).replace(microsecond=0)
+    made = client.post(
+        "/api/todos", json={"title": title, "due": due.isoformat(), "remind": True},
+        headers=headers["alice"],
+    )  # fmt: skip
+    assert made.status_code == 201, made.text
+    return made.json()
+
+
+def test_deleting_a_todo_takes_its_sent_reminder_with_it(api):
+    client, headers, alice, _bob = api
+    rent = _todo_with_reminder(client, headers, "Pay the rent Zx7")
+    books = _todo_with_reminder(client, headers, "Return the books Zx7")
+    rent_text = _post_reminder(alice.id, "Pay the rent Zx7")
+    books_text = _post_reminder(alice.id, "Return the books Zx7")
+    assert rent_text in _muraqabah_chat(alice.id) and books_text in _muraqabah_chat(alice.id)
+    # Done is not deleted: the reminder that already went out stays in the chat.
+    client.patch(f"/api/todos/{rent['id']}", json={"done": True}, headers=headers["alice"])
+    assert rent_text in _muraqabah_chat(alice.id)
+    gone = client.delete(f"/api/todos/{rent['id']}", headers=headers["alice"])
+    assert gone.status_code == 200, gone.text
+    chat = _muraqabah_chat(alice.id)
+    assert rent_text not in chat and books_text in chat  # only the deleted to-do's
+    store = muraqabah.default_store()
+    assert all("Pay the rent" not in notice["text"] for notice in store.notices(alice.id))
+    listed = client.get("/api/todos", headers=headers["alice"]).json()["todos"]
+    assert [item["id"] for item in listed] == [books["id"]]
+
+
+def test_a_done_todo_drops_its_reminder_still_waiting(api):
+    client, headers, alice, _bob = api
+    todo = _todo_with_reminder(client, headers, "Call the plumber")
+    store = muraqabah.default_store()
+    [watcher] = store.watchers(alice.id)
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    asyncio.run(muraqabah.fire(store, watcher, datetime.now(UTC), AsyncMock(), AsyncMock()))
+    [waiting] = store.notices(alice.id)
+    assert waiting["status"] == "pending"
+    client.patch(f"/api/todos/{todo['id']}", json={"done": True}, headers=headers["alice"])
+    assert store.notices(alice.id) == []  # never delivered for a to-do already done
+
+
+def test_a_todo_whose_reminder_cannot_be_erased_stays(api, monkeypatch):
+    import sqlite3
+
+    client, headers, alice, _bob = api
+    todo = _todo_with_reminder(client, headers, "Renew the passport")
+
+    def refused(self, owner, watcher_id):
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(muraqabah.Store, "erase", refused)
+        failed = client.delete(f"/api/todos/{todo['id']}", headers=headers["alice"])
+    assert failed.status_code == 503
+    listed = client.get("/api/todos", headers=headers["alice"]).json()
+    assert [item["id"] for item in listed["todos"]] == [todo["id"]]  # nothing half-done
+    assert client.delete(f"/api/todos/{todo['id']}", headers=headers["alice"]).status_code == 200
     assert muraqabah.default_store().watchers(alice.id) == []
 
 

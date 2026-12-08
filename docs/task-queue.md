@@ -43,7 +43,8 @@ checkpoint "Before a background job (queue)" first, so its changes can be undone
   source as the run starts and named "<source> (job <UTC date-time>)". It counts against
   `MIZAN_WORKSPACE_MAX_PROJECTS`: refused when queued (413) if the sender is at the
   limit, and failed at the start if they reached it since. The copy and its rules are
-  described in [automation.md](automation.md#on-a-coding-project).
+  described in [automation.md](automation.md#on-a-coding-project). A queued task's copy
+  names no job, so it is deleted from the Code page, not with a job's old copies.
 - `metadata` never names a project or asks for a copy: those keys are dropped from it.
 - The task's result carries `project`: `{id, name, fresh_copy}`, plus `copied_from` for
   a copy.

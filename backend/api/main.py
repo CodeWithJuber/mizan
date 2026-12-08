@@ -5636,6 +5636,7 @@ async def _run_unattended(
     *,
     workspace_id: str | None = None,
     fresh_copy: bool = False,
+    job_id: str | None = None,
 ) -> dict:
     """A run no one is watching (a schedule, a trigger, the queue): it acts as its
     owner, through that owner's own agent and gates, and every action that needs
@@ -5658,7 +5659,9 @@ async def _run_unattended(
         ):
             if not workspace_id:
                 return cast(dict, await own.execute(task))
-            async with jobs.bound(user.user_id, workspace_id, fresh_copy, origin) as project:
+            async with jobs.bound(
+                user.user_id, workspace_id, fresh_copy, origin, job_id=job_id
+            ) as project:
                 result = cast(dict, await own.execute(task))
             return {**result, "project": project}
     finally:
@@ -5682,10 +5685,12 @@ async def _scheduled_run(
     *,
     workspace_id: str | None = None,
     fresh_copy: bool = False,
+    job_id: str | None = None,
 ):
     return await _automation_run(
-        task, agent_id, owner_id, "schedule", workspace_id=workspace_id, fresh_copy=fresh_copy
-    )
+        task, agent_id, owner_id, "schedule",
+        workspace_id=workspace_id, fresh_copy=fresh_copy, job_id=job_id,
+    )  # fmt: skip
 
 
 async def _triggered_run(task: str, agent_id: str | None, owner_id: str | None):
@@ -5781,6 +5786,24 @@ async def _watcher_deliver(owner_id: str, text: str, metadata: dict) -> None:
         metadata={"muraqabah": True, "status": "complete", **metadata},
     )
     await _bab_notify(owner_id, text, metadata)
+
+
+def _watcher_retract(owner_id: str, watcher_id: str, notice_ids: list[str]) -> None:
+    """Take an erased watcher's posted notices out of its owner's Muraqabah chat.
+
+    Only that owner's own Muraqabah chat is read, so an erase can never reach
+    another person's messages. Copies already sent to Telegram or a phone stay.
+    """
+    memory.forget_notice_messages(muraqabah_session(owner_id), watcher_id, notice_ids)
+
+
+def _register_watcher_retract() -> None:
+    from automation import muraqabah
+
+    muraqabah.set_retract(_watcher_retract)
+
+
+_register_watcher_retract()
 
 
 # === BAB (باب): the user's own MIZAN from outside apps (Telegram) ===
@@ -10303,6 +10326,83 @@ async def delete_job(job_id: str, user: TokenPayload = Depends(require_auth)):
     if not removed:
         raise HTTPException(404, "Job not found")
     return {"deleted": job_id}
+
+
+def _job_copies(user: TokenPayload, job_id: str) -> list[dict]:
+    """The copies one of your own jobs made, newest first. Copies are projects in the
+    owner's own space, so only the owner sees them: an administrator who can see the
+    job gets 403, not someone else's projects."""
+    from workspace import jobs
+
+    job = _owned_job(user, job_id)
+    if job.owner_id != user.user_id:
+        raise HTTPException(403, "Only the job's owner can see or delete its copies")
+    # A copy made before copies named their job could be any fresh-copy job's on the
+    # project: it counts only when this is the owner's only one (D-0080).
+    alike = [
+        other
+        for other in scheduler.list_jobs()
+        if other.get("owner_id") == user.user_id
+        and other.get("fresh_copy")
+        and other.get("workspace_id") == job.workspace_id
+    ]
+    legacy = bool(job.fresh_copy and job.workspace_id) and len(alike) == 1
+    return cast(list[dict], jobs.job_copies(user.user_id, job.id, job.workspace_id, legacy))
+
+
+def _copy_item(item: dict) -> dict:
+    return {"id": item["id"], "name": item.get("name"), "created_at": item.get("created_at")}
+
+
+@app.get("/api/automation/jobs/{job_id}/copies")
+async def list_job_copies(job_id: str, user: TokenPayload = Depends(require_auth)):
+    """The projects one of your fresh-copy jobs made, newest first, and the one that
+    "Delete old copies" keeps (the newest)."""
+    copies = await asyncio.to_thread(_job_copies, user, job_id)
+    return {
+        "copies": [_copy_item(item) for item in copies],
+        "kept": copies[0]["id"] if copies else None,
+    }
+
+
+@app.delete("/api/automation/jobs/{job_id}/copies")
+async def delete_job_copies(job_id: str, user: TokenPayload = Depends(require_auth)):
+    """Delete every copy one of your jobs made except the newest, as the Code page
+    deletes a project (its sandbox session stopped first). A copy a run is working in
+    is skipped (``busy``); running it again deletes nothing more."""
+    from api.coding_workspace import remove_project
+
+    if not user.has_min_role("user"):
+        raise HTTPException(403, "Project editing requires the user or administrator role")
+    copies = await asyncio.to_thread(_job_copies, user, job_id)
+    deleted: list[str] = []
+    busy: list[str] = []
+    failed: list[str] = []
+    for item in copies[1:]:
+        try:
+            await remove_project(user.user_id, item["id"])
+        except HTTPException as exc:
+            if exc.status_code == 409:
+                busy.append(item["id"])
+            elif exc.status_code == 404:
+                continue  # deleted meanwhile: nothing left to do
+            else:
+                failed.append(item["id"])
+        except OSError:
+            failed.append(item["id"])
+        else:
+            deleted.append(item["id"])
+    wali.audit.log(
+        "job_copies_deleted",
+        {"id": job_id, "owner": user.user_id, "deleted": len(deleted), "busy": len(busy),
+         "failed": len(failed)},
+    )  # fmt: skip
+    return {
+        "deleted": deleted,
+        "kept": copies[0]["id"] if copies else None,
+        "busy": busy,
+        "failed": failed,
+    }
 
 
 @app.get("/api/automation/webhooks")

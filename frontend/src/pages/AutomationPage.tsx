@@ -15,6 +15,8 @@ import {
   type JobProject,
 } from "../features/code/JobProject";
 import { useProjects } from "../features/code/projects";
+import { JobCopiesDialog } from "../features/automation/JobCopiesDialog";
+import { useMe } from "../app/auth";
 
 const WEEKDAYS = [
   "Sunday",
@@ -116,6 +118,9 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
     agent_id: "",
   });
   const [jobProject, setJobProject] = useState<JobProject>(NO_JOB_PROJECT);
+  // The job whose old copies are being reviewed ("Delete old copies"), if any.
+  const [copiesOf, setCopiesOf] = useState<{ id: string; name: string } | null>(null);
+  const { data: me } = useMe();
   const { data: projectList } = useProjects();
   const projectNames = new Map(
     (projectList?.workspaces ?? []).map((project) => [project.id, project.name]),
@@ -414,6 +419,15 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
                     >
                       {job.enabled ? "Pause" : "Resume"}
                     </button>
+                    {job.fresh_copy && job.workspace_id && me?.user_id === job.owner_id && (
+                      <button
+                        className="btn-secondary btn-sm min-h-[44px]"
+                        onClick={() => setCopiesOf({ id: job.id, name: job.name })}
+                        title="Delete the copies this job's runs made, except the newest"
+                      >
+                        Delete old copies
+                      </button>
+                    )}
                     <button
                       className="btn-danger btn-sm min-h-[44px]"
                       onClick={() => removeJob(job.id)}
@@ -889,6 +903,14 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
             </div>
           </div>
         </div>
+      )}
+
+      {copiesOf && (
+        <JobCopiesDialog
+          api={api}
+          job={copiesOf}
+          onClose={() => setCopiesOf(null)}
+        />
       )}
     </div>
   );

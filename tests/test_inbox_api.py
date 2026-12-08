@@ -479,7 +479,7 @@ def test_a_reminder_holds_only_the_subject(inbox):
     asyncio.run(muraqabah.fire(store, kept, datetime.now(UTC), run_task, AsyncMock()))
     [notice] = store.notices(inbox.alice.id)
     assert "Quarterly report" in notice["text"] and "ZEBRA" not in notice["text"]
-    assert store.watcher(inbox.alice.id, kept["id"])["next_due"] is None  # once only
+    assert store.watcher(inbox.alice.id, kept["id"]) is None  # once only: fired, it is gone
     past = inbox.client.post(
         f"/api/inbox/messages/{report['id']}/remind",
         json={"when": "2001-01-01T00:00:00+00:00"}, headers=inbox.headers["alice"],
@@ -587,6 +587,23 @@ def test_erasing_an_account_erases_its_reminders_and_their_notices(inbox):
     assert store.watchers(inbox.alice.id) == [] and store.notices(inbox.alice.id) == []
 
 
+def test_erasing_an_account_takes_its_posted_reminder_from_the_chat(inbox):
+    from automation import muraqabah
+
+    account_id, _watcher, notice = reminded(inbox)
+    store = muraqabah.default_store()
+    asyncio.run(muraqabah.deliver_waiting(store, datetime.now(UTC), inbox.main._watcher_deliver))
+    session = muraqabah.session_id(inbox.alice.id)
+
+    def chat() -> list[str]:
+        return [m["content"] for m in asyncio.run(inbox.main.memory.get_messages(session))]
+
+    assert notice["text"] in chat()
+    gone = inbox.client.delete(f"/api/inbox/accounts/{account_id}", headers=inbox.headers["alice"])
+    assert gone.status_code == 200, gone.text
+    assert notice["text"] not in chat()
+
+
 def test_an_erase_that_cannot_remove_a_reminder_removes_nothing(inbox, monkeypatch):
     from automation import muraqabah
 
@@ -608,7 +625,10 @@ def test_an_erase_that_cannot_remove_a_reminder_removes_nothing(inbox, monkeypat
     assert kept["id"] == account_id
     assert len(inbox.client.get("/api/inbox/messages", headers=alice).json()["messages"]) == 2
     assert kept_rows(inbox.alice)["reminders"] == 1
-    assert muraqabah.default_store().watcher(inbox.alice.id, watcher["id"]) is not None
+    # The reminder fired (its watcher is gone, as a fired reminder's is); its notice stays.
+    assert [n["watcher_id"] for n in muraqabah.default_store().notices(inbox.alice.id)] == [
+        watcher["id"]
+    ]
     again = inbox.client.delete(f"/api/inbox/accounts/{account_id}", headers=alice)
     assert again.status_code == 200, again.text
     store = muraqabah.default_store()

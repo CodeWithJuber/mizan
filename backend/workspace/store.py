@@ -652,12 +652,14 @@ class WorkspaceStore:
             self._atomic_json(path / "metadata.json", result)
             return result
 
-    def copy_project(self, workspace_id: str, name: str) -> dict:
+    def copy_project(self, workspace_id: str, name: str, job: str | None = None) -> dict:
         """A new project of this same user holding a copy of ``workspace_id``'s files as
         they are now (never git's folder), with its protected paths, rules, goal,
         defaults and cap per run. It counts against the quota (413 at the limit, nothing
         left behind). Its first checkpoint links the source's stored objects instead of
-        writing them again (they are content-addressed and never change)."""
+        writing them again (they are content-addressed and never change). ``job`` names
+        the scheduled job that made it (its old copies can then be deleted together);
+        a copy of a copy names none."""
         with _LOCK:
             source = self.project(workspace_id)
             metadata = self._metadata(source)
@@ -671,6 +673,8 @@ class WorkspaceStore:
                     if key in metadata:
                         record[key] = copy_value(metadata[key])
                 record["copied_from"] = workspace_id
+                if job:
+                    record["job"] = str(job)[:64]
                 record["updated_at"] = now()
                 self._atomic_json(copy / "metadata.json", record)
                 self._linked_checkpoint(
