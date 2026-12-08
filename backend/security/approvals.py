@@ -75,6 +75,8 @@ READ_ONLY_TOOLS = frozenset(
         "http_get",
         # Shahid with nothing approved: every request that would change a page is held.
         "shahid_read",
+        # The person's own calendar events, read (taqwim/service.py).
+        "calendar_read",
     }
 )
 # Private, checkpointed project edits (auto in ``auto_edits`` mode).
@@ -90,8 +92,10 @@ EDIT_TOOLS = frozenset(
 
 
 # Outward-facing actions a person decides every time, in every mode, never "always":
-# a pull request speaks for the person on GitHub (workspace/github.py).
-ALWAYS_ASK = frozenset({"workspace_pull_request"})
+# a pull request speaks for the person on GitHub (workspace/github.py); an event or a
+# to-do goes into the person's own calendar or list, perhaps a CalDAV server's
+# (taqwim/service.py, D-0074).
+ALWAYS_ASK = frozenset({"workspace_pull_request", "calendar_add_event", "todo_add"})
 # Approval fatigue: this many allows in a row, each within FAST_ALLOW seconds of the
 # question, and the next question says so (a hint only; nothing is blocked).
 FAST_ALLOW = 3.0

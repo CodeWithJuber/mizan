@@ -128,6 +128,7 @@ test("every main page opens without an error", async ({ page }) => {
     ["/library/memory", /Library/],
     ["/library/knowledge", /Library/],
     ["/automations/watchers", /Automations/],
+    ["/automations/calendar", /Automations/],
     ["/automations/tasks", /Automations/],
     ["/automations/queue", /Automations/],
     ["/settings/account", /Settings/],

@@ -14,7 +14,7 @@ A watcher pairs a trigger with a task.
 | `prayer` | `{"kind": "prayer", "prayer": "fajr", "offset": 20}` | 20 minutes after Fajr; a negative offset is before |
 | `hijri` | `{"kind": "hijri", "days": [13, 14, 15], "time": "20:00"}` | On those days of each Hijri month (Umm al-Qura calendar); `months` narrows it |
 | `page` | `{"kind": "page", "url": "https://…", "hours": 6}` | When the page's text changes (read through the web tool and [Amanah](amanah.md)) |
-| `once` | `{"kind": "once", "at": "2026-12-09T09:00:00+00:00"}` | Once at that moment (ISO 8601, UTC when no zone is given), then never again; a past time is refused. The Inbox's **Remind me** makes these ([Inbox](inbox.md#reminders)) |
+| `once` | `{"kind": "once", "at": "2026-12-09T09:00:00+00:00"}` | Once at that moment (ISO 8601, UTC when no zone is given), then never again; a past time is refused. The Inbox's **Remind me** makes these ([Inbox](inbox.md#reminders)), and so does a to-do's reminder ([calendar](calendar.md#to-dos)), made and moved by the to-do (a moved reminder fires at its new time even if the old one fired), not on the Watchers page |
 
 | Task | What runs |
 |---|---|

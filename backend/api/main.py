@@ -7039,6 +7039,186 @@ async def delete_document(doc_id: str, user: TokenPayload = Depends(require_auth
     return {"id": doc_id, "removed": removed}
 
 
+# ── Calendar and to-dos (Taqwim, docs/calendar.md) ───────────────────────────
+
+
+class CalendarSourceIn(BaseModel):
+    kind: str = Field(..., max_length=10)
+    url: str = Field(..., max_length=2000)
+    name: str = Field("", max_length=200)
+    username: str = Field("", max_length=200)
+    password: str = Field("", max_length=1000)
+
+
+class TodoIn(BaseModel):
+    title: str = Field(..., max_length=300)
+    notes: str = Field("", max_length=4000)
+    due: str | None = Field(None, max_length=40)
+    remind: bool = False
+    tz: str | None = Field(None, max_length=64)
+
+
+class TodoPatch(BaseModel):
+    title: str | None = Field(None, max_length=300)
+    notes: str | None = Field(None, max_length=4000)
+    due: str | None = Field(None, max_length=40)  # null clears it
+    done: bool | None = None
+    remind: bool | None = None
+    tz: str | None = Field(None, max_length=64)
+
+
+async def _taqwim(call: Callable[[], Awaitable[Any]]) -> Any:
+    """Run one calendar call: its refusal as its status, storage trouble as a 503."""
+    import sqlite3
+
+    from taqwim import service as taqwim
+
+    try:
+        return await call()
+    except taqwim.CalendarError as exc:
+        raise HTTPException(exc.status, exc.message) from None
+    except (OSError, sqlite3.Error):
+        logger.exception("[CALENDAR] storage unavailable")
+        raise HTTPException(503, "Calendar storage is unavailable; try again later") from None
+
+
+@app.get("/api/calendar/sources")
+async def list_calendar_sources(user: TokenPayload = Depends(require_auth)):
+    """Your calendars (at most 5): name, host, kind and last read; never the address."""
+    from taqwim import service as taqwim
+
+    return await _taqwim(lambda: asyncio.to_thread(taqwim.sources, user.user_id))
+
+
+@app.post("/api/calendar/sources", status_code=201)
+async def add_calendar_source(body: CalendarSourceIn, user: TokenPayload = Depends(require_auth)):
+    """Add an ICS feed (read-only) or a CalDAV calendar: read once now, kept only if it
+    can be read. The address and the CalDAV password are sealed."""
+    from taqwim import service as taqwim
+
+    return await _taqwim(
+        lambda: taqwim.add_source(
+            user.user_id, **body.model_dump(include={"kind", "url", "name", "username", "password"})
+        )
+    )
+
+
+@app.post("/api/calendar/sources/{source_id}/refresh")
+async def refresh_calendar_source(source_id: str, user: TokenPayload = Depends(require_auth)):
+    """Read one of your calendars again now."""
+    from taqwim import service as taqwim
+
+    found = await _taqwim(lambda: taqwim.refresh_source(user.user_id, source_id))
+    if found is None:
+        raise HTTPException(404, "No such calendar of yours")
+    return found
+
+
+@app.delete("/api/calendar/sources/{source_id}")
+async def delete_calendar_source(source_id: str, user: TokenPayload = Depends(require_auth)):
+    """Remove one of your calendars and erase the events read from it."""
+    from taqwim import service as taqwim
+
+    found = await _taqwim(lambda: taqwim.remove_source(user.user_id, source_id))
+    if found is None:
+        raise HTTPException(404, "No such calendar of yours")
+    return found
+
+
+@app.get("/api/calendar/events")
+async def list_calendar_events(
+    start: str | None = Query(None, alias="from", max_length=40),
+    end: str | None = Query(None, alias="to", max_length=40),
+    tz: str | None = Query(None, max_length=64),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Your events of [from, to) (at most 90 days; a date alone is its midnight in
+    ``tz``, else your place's zone), merged from every calendar, with each day's Hijri
+    date and, where you set a place, its prayer times as quiet blocks."""
+    from taqwim import service as taqwim
+
+    async def call() -> dict:
+        first, last, zone = taqwim.range_of(user.user_id, start, end, tz)
+        found: dict = await taqwim.events(user.user_id, first, last, zone)
+        return found
+
+    return await _taqwim(call)
+
+
+@app.delete("/api/calendar/events/{event_id}")
+async def delete_calendar_event(event_id: str, user: TokenPayload = Depends(require_auth)):
+    """Remove an event from MIZAN's own calendar (a feed's events change at their source)."""
+    from taqwim import service as taqwim
+
+    if not await _taqwim(lambda: taqwim.remove_local_event(user.user_id, event_id)):
+        raise HTTPException(404, "No such event in your MIZAN calendar")
+    return {"id": event_id, "removed": True}
+
+
+@app.get("/api/todos")
+async def list_todos(
+    done: bool | None = None,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Your to-dos: open ones first, then by due date (none last)."""
+    from taqwim import service as taqwim
+
+    return await _taqwim(
+        lambda: asyncio.to_thread(taqwim.list_todos, user.user_id, done, limit, offset)
+    )
+
+
+@app.post("/api/todos", status_code=201)
+async def add_todo(body: TodoIn, user: TokenPayload = Depends(require_auth)):
+    """Add a to-do. ``due`` is a date or a time with its offset; ``remind`` makes a
+    Muraqabah reminder holding only the title (09:00 your time for a date)."""
+    from taqwim import service as taqwim
+
+    return await _taqwim(
+        lambda: asyncio.to_thread(
+            lambda: taqwim.add_todo(
+                user.user_id,
+                title=body.title,
+                notes=body.notes,
+                due=body.due,
+                remind=body.remind,
+                tz=body.tz,
+            )  # fmt: skip
+        )
+    )
+
+
+@app.patch("/api/todos/{todo_id}")
+async def update_todo(todo_id: str, body: TodoPatch, user: TokenPayload = Depends(require_auth)):
+    """Change a to-do of yours; send ``due: null`` to clear its due date."""
+    from taqwim import service as taqwim
+
+    changes = {
+        key: getattr(body, key)
+        for key in body.model_fields_set
+        if getattr(body, key) is not None or key == "due"
+    }
+    found = await _taqwim(
+        lambda: asyncio.to_thread(taqwim.update_todo, user.user_id, todo_id, changes)
+    )
+    if found is None:
+        raise HTTPException(404, "No such to-do of yours")
+    return found
+
+
+@app.delete("/api/todos/{todo_id}")
+async def delete_todo(todo_id: str, user: TokenPayload = Depends(require_auth)):
+    """Delete a to-do of yours and its reminder."""
+    from taqwim import service as taqwim
+
+    found = await _taqwim(lambda: asyncio.to_thread(taqwim.remove_todo, user.user_id, todo_id))
+    if found is None:
+        raise HTTPException(404, "No such to-do of yours")
+    return {"id": todo_id, **found}
+
+
 # === WRITING (docs/writing.md) ===
 # A person's own documents in Markdown. No route logs a document's words (D-0051):
 # failures are logged by their class only.

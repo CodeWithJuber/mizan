@@ -81,6 +81,8 @@ are held for the owner when no one is watching the run:
 
 - `workspace_pull_request`, which opens a pull request on GitHub for you
   (`approvals.ALWAYS_ASK`, [coding workspaces](coding-workspaces.md#github));
+- `calendar_add_event` and `todo_add`, which add to your calendar or to-do list
+  (`approvals.ALWAYS_ASK`, [calendar](calendar.md#writes-are-asked-first));
 - a tool an administrator named in `MIZAN_ALWAYS_ASK_TOOLS` (empty by default;
   `shahid_submit`, which sends something to a site on your behalf, is the
   usual one to name: [Shahid](shahid.md));

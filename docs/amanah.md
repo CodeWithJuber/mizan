@@ -59,7 +59,7 @@ These figures are honest about the limits:
 
 | Path | What Amanah does |
 |---|---|
-| Web search, page reading, `http_get`, `read_file`, memory recall, connector tools (`mcp__*`), skill files, Hugging Face reads (`hf_repos`, `hf_files`, `hf_preview`), Shahid's browser (`shahid_read`, `shahid_submit`) | `guard_value` neutralizes every string in the result, keeping its JSON shape, and adds an `amanah` note. Findings taint the run. |
+| Web search, page reading, `http_get`, `read_file`, memory recall, connector tools (`mcp__*`), skill files, Hugging Face reads (`hf_repos`, `hf_files`, `hf_preview`), Shahid's browser (`shahid_read`, `shahid_submit`), calendar events (`calendar_read`, [calendar](calendar.md)) | `guard_value` neutralizes every string in the result, keeping its JSON shape, and adds an `amanah` note. Findings taint the run. |
 | Lisan's wording of facts and sources | The facts and each source are fenced. |
 | A pasted email, page or review in the chat | The model is told that the pasted text contains an instruction to ignore. Lisan's action mapping sees the text without it. |
 | The agent loop (`llm` and `hybrid` modes) | Untrusted tool results are neutralized and fenced. After a finding, the model's actions that change something need approval. |
