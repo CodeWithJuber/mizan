@@ -4,9 +4,9 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-386 routes in 70 areas.
+393 routes in 71 areas.
 
-Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [yaqin](#yaqin)
+Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [yaqin](#yaqin)
 
 ## admin
 
@@ -295,6 +295,13 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | DELETE | `/api/github/token` | user | Github forget token |
 | PUT | `/api/github/token` | user | Save your own GitHub token (checked with GitHub first, sealed at rest). MIZAN uses it on the server only, for pull requests you allow. |
 
+## harness
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/harness/profiles` | admin | Every harness profile in the order runs try them, each with its digest. |
+| PUT | `/api/harness/profiles` | admin | Replace every profile (the list is the order they are tried in). A file that could not be read is replaced only with ``replace_unreadable``, after it is kept as a dated backup; otherwise 409 ``profiles_unreadable`` and nothing changes. |
+
 ## health
 
 | Method | Path | Who | What it does |
@@ -311,6 +318,11 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 
 | Method | Path | Who | What it does |
 |---|---|---|---|
+| POST | `/api/imtihan/ab` | admin | Start a harness A/B test in the background: each task under both profiles. |
+| GET | `/api/imtihan/ab/estimate` | admin | How many MIZAN runs an A/B test makes and, from the latest run, what it may cost. |
+| GET | `/api/imtihan/ab/runs` | admin | Harness A/B tests, newest first (the last 20 are kept). |
+| GET | `/api/imtihan/ab/runs/{run_id}` | admin | One harness A/B test: both arms, the pairs, the e-values and the decision. |
+| POST | `/api/imtihan/ab/runs/{run_id}/cancel` | admin | Stop a harness A/B test in progress. |
 | GET | `/api/imtihan/arc3` | admin | Imtihan arc3 status |
 | POST | `/api/imtihan/arc3` | admin | MIZAN's explorer plays one official ARC-AGI-3 game (needs ARC_API_KEY). |
 | POST | `/api/imtihan/ibrah` | admin | Turn a failed answer in one of your chats into a regression task of the AGI test (Ibrah): the request before it, your expectation and the failure's kind are appended to ``$MIZAN_DATA_DIR/imtihan/ibrah.jsonl``. 503 when the data folder cannot be written. |

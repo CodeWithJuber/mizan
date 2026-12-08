@@ -20,7 +20,7 @@ from security.approvals import ApprovalContext, bind_approvals
 from tadbir import hadith, muqabala, quran, trace
 from tadbir.waqt import bind_timezone
 
-from . import agentic, ibrah, lite, locked_eval, report, scorers
+from . import agentic, capability, ibrah, lite, locked_eval, report, scorers
 from .games import play as games
 
 logger = logging.getLogger("mizan.imtihan")
@@ -113,7 +113,8 @@ def _file_digests() -> dict[str, str]:
 
 async def fingerprint(agent: Any, tasks: list[dict], lite_set: bool) -> dict:
     """What decided this run besides the model: the orchestration mode and Claude effort
-    the agent runs with, every harness toggle, the commit, and the hashes of the task
+    the agent runs with, the harness profile of its model (name and digest) and every
+    harness toggle as that profile leaves it, the commit, and the hashes of the task
     files and of the tasks run. ``digest`` is the SHA-256 of the rest's canonical
     JSON, so two runs with the same digest ran the same harness on the same tasks."""
     from agents import agent_settings
@@ -124,16 +125,21 @@ async def fingerprint(agent: Any, tasks: list[dict], lite_set: bool) -> dict:
     own = agent_settings.of(getattr(agent, "config", None))
     with engine.bind_mode(own.get("orchestration")):
         mode = engine.orchestration_mode()
+    profile = harness.profile_for(str(getattr(agent, "ai_model", "") or ""))
+    bound = harness.bind_profile(profile)
     token = AGENT_EFFORT.set(own.get("effort"))
     try:
         effort = configured_effort()
+        toggles = {key: harness.enabled(key) for key in harness.SETTINGS}
     finally:
         AGENT_EFFORT.reset(token)
+        harness.reset_profile(bound)
     ran = [[task["id"], lite.digest(task)] for task in tasks]
     found = {
         "orchestration": mode,
         "effort": effort,
-        "harness": {key: harness.enabled(key) for key in harness.SETTINGS},
+        "profile": harness.describe(profile),
+        "harness": toggles,
         "commit": await asyncio.to_thread(_commit),
         "task_files": await asyncio.to_thread(_file_digests),
         "tasks": hashlib.sha256(canonical(ran)).hexdigest(),
@@ -218,25 +224,43 @@ def concurrency() -> int:
     return max(1, min(8, value))
 
 
-async def run_task(agent: Any, task: dict, attempt: int, authentic: str | None) -> dict:
+async def run_task(
+    agent: Any,
+    task: dict,
+    attempt: int,
+    authentic: str | None,
+    *,
+    arms: tuple[str, ...] = report.ARMS,
+) -> dict:
+    """One task, both arms compared; with ``arms=("mizan",)`` (the harness A/B test)
+    MIZAN alone, as an evaluation, with no base call and no comparison kept."""
     history = list(task.get("history") or [])
     context = {"history": history}
+    both = tuple(arms) == tuple(report.ARMS)
     with trace.bind_faults(task.get("fault")):
-        compared = await muqabala.compare(agent, task["prompt"], context, history)
+        if both:
+            compared = await muqabala.compare(agent, task["prompt"], context, history)
+        else:
+            from memory import stateless
+
+            with stateless.evaluation():
+                alone = await muqabala.mizan_arm(agent, task["prompt"], context)
+            compared = {"mizan": alone, "checks": {}}
     executed: dict[str, bool] = {}
     if task["score"].get("kind") == "locked" and task["score"].get("task") == "coding":
-        for arm in report.ARMS:  # the code is checked by running it, not by reading it
+        for arm in arms:  # the code is checked by running it, not by reading it
             executed[arm] = await locked_eval.passes_tests(
                 str(compared[arm].get("text") or ""), str(task["score"].get("tests") or "")
             )
     rows = [
-        _arm_row(task, attempt, arm, compared[arm], authentic, executed.get(arm))
-        for arm in report.ARMS
+        _arm_row(task, attempt, arm, compared[arm], authentic, executed.get(arm)) for arm in arms
     ]
     for row in rows:
         graded = (compared.get("checks", {}).get("isnad") or {}).get(row["arm"]) or {}
         row["supported"] = graded.get("supported")
         row["fabricated"] = (graded.get("counts") or {}).get("mawdu", 0)
+    if not both:
+        return {"rows": rows, "compare": None}
     # Sullam: a multi-agent answer against the lone one at no more budget (counts only).
     from tadbir import sullam
 
@@ -320,6 +344,8 @@ async def run_suite(
         attempts.append({"task_id": task["id"], "attempt": attempt, "compare": outcome["compare"]})
     found = report.summarize(results, tasks)
     found["fingerprint"] = harness_print["digest"]
+    # MIZAN's own gates, checked without a model: beside the index, never in it.
+    found["capability"] = await capability.run()
     return {
         "tasks": [
             {
@@ -334,6 +360,7 @@ async def run_suite(
         "fingerprint": harness_print,
         "results": results,
         "attempts": attempts,
+        "capability": found["capability"],
         "report": found,
     }
 

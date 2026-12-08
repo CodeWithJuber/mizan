@@ -38,6 +38,8 @@ import shlex
 import time
 import tomllib
 from contextvars import ContextVar, Token
+from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from typing import Any
 
 logger = logging.getLogger("mizan.harness")
@@ -63,8 +65,162 @@ SETTINGS = (
 
 
 def enabled(key: str) -> bool:
-    """A harness setting: on unless set to off."""
+    """A harness setting: the profile in force decides when it names the setting;
+    otherwise on unless set to off."""
+    profile = active_profile()
+    if profile is not None and key in profile.harness:
+        return bool(profile.harness[key])
     return os.getenv(key, "on").strip().lower() not in {"off", "false", "0", "no"}
+
+
+# ── Profiles per model (agents/harness_profiles.py) ───────────────────────
+
+
+@dataclass(frozen=True)
+class _Binding:
+    profile: Any  # harness_profiles.Profile | None
+    explicit: bool
+
+
+_PROFILE: ContextVar[_Binding | None] = ContextVar("mizan_harness_profile", default=None)
+
+
+def bind_profile(profile: Any) -> Token[_Binding | None]:
+    """Run this block under ``profile`` whatever model its runs use (None: today's
+    global settings, no profile): how an A/B test runs two profiles in one process
+    without touching the server's settings."""
+    return _PROFILE.set(_Binding(profile, True))
+
+
+def bind_model(model: str) -> Token[_Binding | None]:
+    """A run's own binding: the first saved profile matching its model, unless the
+    block it runs in bound one explicitly (that one holds for every run inside)."""
+    current = _PROFILE.get()
+    if current is not None and current.explicit:
+        return _PROFILE.set(current)
+    from agents import harness_profiles
+
+    return _PROFILE.set(_Binding(harness_profiles.match(model), False))
+
+
+def reset_profile(token: Token[_Binding | None]) -> None:
+    _PROFILE.reset(token)
+
+
+def profile_for(model: str) -> Any:
+    """The profile a run of this model would use here."""
+    current = _PROFILE.get()
+    if current is not None and current.explicit:
+        return current.profile
+    from agents import harness_profiles
+
+    return harness_profiles.match(model)
+
+
+def active_profile() -> Any:
+    current = _PROFILE.get()
+    return current.profile if current is not None else None
+
+
+def describe(profile: Any) -> dict | None:
+    """What a record keeps of a profile: its name and version."""
+    if profile is None:
+        return None
+    from agents import harness_profiles
+
+    return {"name": profile.name, "digest": harness_profiles.digest(profile)}
+
+
+def profile_effort() -> str | None:
+    """The base effort the profile in force sets (the agent's own still wins)."""
+    profile = active_profile()
+    return profile.effort if profile is not None else None
+
+
+def sandwich_level(phase: str, base: str) -> str:
+    """The level of a planning (``plan``) or verification (``verify``) call: the
+    profile's for that phase, else one step above the run's own."""
+    from providers import raise_effort
+
+    profile = active_profile()
+    sandwich = profile.sandwich if profile is not None else None
+    chosen = getattr(sandwich, phase, None) if sandwich is not None else None
+    return str(chosen) if chosen else raise_effort(base)
+
+
+def addendum() -> str:
+    """The profile's note for the system prompt, below MIZAN's own rules."""
+    profile = active_profile()
+    return str(profile.addendum) if profile is not None else ""
+
+
+def _matches(name: str, patterns: Any) -> bool:
+    return any(fnmatchcase(name, pattern) for pattern in patterns)
+
+
+def tool_allowed(own: dict, name: str) -> bool:
+    """Whether the profile in force lets the model be offered a tool. A profile only
+    narrows the agent's own lists (``agent_settings.tool_allowed`` checks the agent's
+    allow list and connectors): a tool either denies stays denied, and with both allow
+    lists a tool must be in both (docs/harness.md, Precedence)."""
+    profile = active_profile()
+    if profile is None:
+        return True
+    if _matches(name, profile.tools_deny) or _matches(name, own.get("tools_deny") or ()):
+        return False
+    return not profile.tools_allow or _matches(name, profile.tools_allow)
+
+
+# The tools a run may not call (``BaseAgent._execute_tool_checked``): its profile's and
+# its agent's own denials and those of every run it is nested in, so a sub-agent or a
+# delegated agent never runs what the run that started it may not.
+_DENIED: ContextVar[tuple[str, ...]] = ContextVar("mizan_harness_denied", default=())
+
+
+def bind_denials(own: dict) -> Token[tuple[str, ...]]:
+    """This run's denials, for every run nested in it: its parent's plus its profile's
+    and its agent's own. A nested run can only add to them."""
+    profile = active_profile()
+    found = (
+        *_DENIED.get(),
+        *(profile.tools_deny if profile is not None else ()),
+        *(own.get("tools_deny") or ()),
+    )
+    return _DENIED.set(tuple(dict.fromkeys(found)))
+
+
+def reset_denials(token: Token[tuple[str, ...]]) -> None:
+    _DENIED.reset(token)
+
+
+def denied_by(own: dict, name: str) -> str | None:
+    """Who denies this call wherever it comes from (the model, a Tadbir recipe,
+    Majlis): ``profile`` (the profile in force), ``agent`` (the agent's own
+    settings) or ``parent`` (a run this one is nested in); None when nothing does.
+    Allow lists only shape what the model is offered; a denial holds everywhere."""
+    profile = active_profile()
+    if profile is not None and _matches(name, profile.tools_deny):
+        return "profile"
+    if _matches(name, own.get("tools_deny") or ()):
+        return "agent"
+    if _matches(name, _DENIED.get()):
+        return "parent"
+    return None
+
+
+def refusal(name: str, by: str) -> dict:
+    """The typed result of a denied call (``code: tool_denied``); the tool never runs."""
+    profile = active_profile()
+    who = {
+        "profile": f"the harness profile {getattr(profile, 'name', '')}".rstrip(),
+        "agent": "this agent's own settings",
+        "parent": "the run that started this one",
+    }.get(by, by)
+    return {
+        "error": f"{name} is denied by {who}; it was not run",
+        "code": "tool_denied",
+        "denied_by": by,
+    }
 
 
 def now() -> float:

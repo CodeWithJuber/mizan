@@ -10904,6 +10904,158 @@
     ]
    }
   },
+  "/api/harness/profiles": {
+   "get": {
+    "summary": "Harness Profiles List",
+    "description": "Every harness profile in the order runs try them, each with its digest.",
+    "operationId": "harness_profiles_list_api_harness_profiles_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HarnessProfilesView"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "put": {
+    "summary": "Harness Profiles Replace",
+    "description": "Replace every profile (the list is the order they are tried in). A file that\ncould not be read is replaced only with ``replace_unreadable``, after it is kept\nas a dated backup; otherwise 409 ``profiles_unreadable`` and nothing changes.",
+    "operationId": "harness_profiles_replace_api_harness_profiles_put",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/HarnessProfilesReplace"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HarnessProfilesView"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/owned/learning": {
    "get": {
     "summary": "Owned Learning Status",
@@ -14914,6 +15066,406 @@
       }
      }
     },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/imtihan/ab/estimate": {
+   "get": {
+    "summary": "Imtihan Ab Estimate",
+    "description": "How many MIZAN runs an A/B test makes and, from the latest run, what it may cost.",
+    "operationId": "imtihan_ab_estimate_api_imtihan_ab_estimate_get",
+    "parameters": [
+     {
+      "name": "blocks",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "default": "",
+       "title": "Blocks"
+      }
+     },
+     {
+      "name": "repeats",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 5,
+       "minimum": 1,
+       "default": 1,
+       "title": "Repeats"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/imtihan/ab": {
+   "post": {
+    "summary": "Imtihan Ab Start",
+    "description": "Start a harness A/B test in the background: each task under both profiles.",
+    "operationId": "imtihan_ab_start_api_imtihan_ab_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ImtihanABRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/imtihan/ab/runs": {
+   "get": {
+    "summary": "Imtihan Ab Runs",
+    "description": "Harness A/B tests, newest first (the last 20 are kept).",
+    "operationId": "imtihan_ab_runs_api_imtihan_ab_runs_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/imtihan/ab/runs/{run_id}": {
+   "get": {
+    "summary": "Imtihan Ab Run",
+    "description": "One harness A/B test: both arms, the pairs, the e-values and the decision.",
+    "operationId": "imtihan_ab_run_api_imtihan_ab_runs__run_id__get",
+    "parameters": [
+     {
+      "name": "run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Run Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/imtihan/ab/runs/{run_id}/cancel": {
+   "post": {
+    "summary": "Imtihan Ab Cancel",
+    "description": "Stop a harness A/B test in progress.",
+    "operationId": "imtihan_ab_cancel_api_imtihan_ab_runs__run_id__cancel_post",
+    "parameters": [
+     {
+      "name": "run_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Run Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
     "responses": {
      "200": {
       "description": "Successful Response",
@@ -30232,6 +30784,84 @@
     "type": "object",
     "title": "HTTPValidationError"
    },
+   "HarnessProfilesReplace": {
+    "properties": {
+     "profiles": {
+      "items": {
+       "$ref": "#/components/schemas/Profile"
+      },
+      "type": "array",
+      "maxItems": 50,
+      "title": "Profiles"
+     },
+     "replace_unreadable": {
+      "type": "boolean",
+      "title": "Replace Unreadable",
+      "default": false
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "title": "HarnessProfilesReplace"
+   },
+   "HarnessProfilesView": {
+    "properties": {
+     "profiles": {
+      "items": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "type": "array",
+      "title": "Profiles"
+     },
+     "readable": {
+      "type": "boolean",
+      "title": "Readable"
+     },
+     "error": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Error"
+     },
+     "settings": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "title": "Settings"
+     },
+     "levels": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "title": "Levels"
+     },
+     "backup": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Backup"
+     }
+    },
+    "type": "object",
+    "required": [
+     "profiles",
+     "readable"
+    ],
+    "title": "HarnessProfilesView"
+   },
    "HealthResponse": {
     "properties": {
      "status": {
@@ -30504,6 +31134,63 @@
     ],
     "title": "ImagePart",
     "description": "An image part."
+   },
+   "ImtihanABRequest": {
+    "properties": {
+     "a": {
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "A"
+     },
+     "b": {
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1,
+      "title": "B"
+     },
+     "blocks": {
+      "anyOf": [
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array",
+        "maxItems": 64
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Blocks"
+     },
+     "repeats": {
+      "type": "integer",
+      "maximum": 5.0,
+      "minimum": 1.0,
+      "title": "Repeats",
+      "default": 1
+     },
+     "agent_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 100
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Agent Id"
+     }
+    },
+    "type": "object",
+    "required": [
+     "a",
+     "b"
+    ],
+    "title": "ImtihanABRequest",
+    "description": "Two harness profiles (saved names, or ``current``) on one model, MIZAN only."
    },
    "ImtihanPanelAnswers": {
     "properties": {
@@ -31477,6 +32164,84 @@
      "goal"
     ],
     "title": "PlanRequest"
+   },
+   "Profile": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._\\-]{0,63}$",
+      "title": "Name"
+     },
+     "match": {
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "title": "Match"
+     },
+     "harness": {
+      "additionalProperties": {
+       "type": "boolean"
+      },
+      "type": "object",
+      "title": "Harness"
+     },
+     "effort": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "low",
+         "medium",
+         "high",
+         "xhigh",
+         "max"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Effort"
+     },
+     "sandwich": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Sandwich"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "addendum": {
+      "type": "string",
+      "title": "Addendum",
+      "default": ""
+     },
+     "tools_allow": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 200,
+      "title": "Tools Allow"
+     },
+     "tools_deny": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 200,
+      "title": "Tools Deny"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "name",
+     "match"
+    ],
+    "title": "Profile"
    },
    "ProjectDefaults": {
     "properties": {
@@ -32983,6 +33748,50 @@
     ],
     "title": "SandboxRunResult",
     "description": "Response body for POST /api/sandbox/run."
+   },
+   "Sandwich": {
+    "properties": {
+     "plan": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "low",
+         "medium",
+         "high",
+         "xhigh",
+         "max"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Plan"
+     },
+     "verify": {
+      "anyOf": [
+       {
+        "type": "string",
+        "enum": [
+         "low",
+         "medium",
+         "high",
+         "xhigh",
+         "max"
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Verify"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "title": "Sandwich",
+    "description": "The reasoning sandwich's levels; a phase left out is one step above the run's."
    },
    "ScheduleJobRequest": {
     "properties": {

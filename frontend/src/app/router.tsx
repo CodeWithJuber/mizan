@@ -48,6 +48,7 @@ const ProvidersPage = lazy(() => import("../pages/ProvidersPage"));
 const DeveloperPage = lazy(() => import("../pages/DeveloperPage"));
 const DebugPage = lazy(() => import("../pages/DebugPage"));
 const ComparePanel = lazy(() => import("../components/ComparePanel"));
+const HarnessProfiles = lazy(() => import("../components/HarnessProfiles"));
 const ScannerPage = lazy(() => import("../pages/ScannerPage"));
 const RuhModelPage = lazy(() => import("../pages/RuhModelPage"));
 const PerceptionPage = lazy(() => import("../pages/PerceptionPage"));
@@ -215,6 +216,7 @@ export const router = createBrowserRouter([
               { index: true, element: <Navigate to="system" replace /> },
               { path: "system", element: <Settings section="system" /> },
               { path: "providers", ...page(<WithApi page={ProvidersPage} />) },
+              { path: "harness", element: <Panel><WithApi page={HarnessProfiles} /></Panel> },
               { path: "keys", element: <Settings section="providers" /> },
               { path: "bots", element: <Settings section="channels" /> },
               { path: "security", element: <Settings section="security" /> },
