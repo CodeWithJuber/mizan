@@ -348,6 +348,43 @@ async def test_a_fired_reminder_frees_its_place(store):
     store.add("amina", "one more", {"kind": "daily", "time": "09:00"}, "remind:x")
 
 
+async def test_a_reminder_that_could_not_run_still_says_so(store, monkeypatch):
+    # A one-time reminder is gone once it has fired: when firing it fails, a notice is
+    # left in its place (its own words when it is a reminder), never nothing at all.
+    store.set_place("amina", KARACHI)
+    day = datetime.now(KARACHI.zone).date() + timedelta(days=3)
+    moment = datetime.combine(day, datetime.min.time(), KARACHI.zone) + timedelta(hours=10)
+    reminder = store.add(
+        "amina", "To-do due", {"kind": "once", "at": moment.isoformat()},
+        "remind:Pay the rent", "always",
+    )  # fmt: skip
+    daily = store.add("amina", "Water", {"kind": "daily", "time": "09:00"}, "remind:water")
+    store.update("amina", daily["id"], trigger={"kind": "daily", "time": "09:00"})
+
+    async def broken(*args):
+        raise RuntimeError("firing failed")
+
+    monkeypatch.setattr(muraqabah, "fire", broken)
+
+    async def never(*args):
+        raise AssertionError("not reached")
+
+    async def deliver(owner, text, meta):
+        pass
+
+    counts = await muraqabah.tick(
+        store, moment + timedelta(minutes=1), run_task=never, deliver=deliver, read_page=never
+    )
+    assert counts["fired"] == 0
+    assert store.watcher("amina", reminder["id"]) is None
+    left = [n for n in store.notices("amina") if n["watcher_id"] == reminder["id"]]
+    assert len(left) == 1
+    assert "Pay the rent" in left[0]["text"] and "could not be run" in left[0]["text"]
+    # A recurring watcher that failed leaves no notice: it is simply due again later.
+    assert not [n for n in store.notices("amina") if n["watcher_id"] == daily["id"]]
+    assert store.watcher("amina", daily["id"]) is not None
+
+
 def test_spent_reminders_left_by_earlier_versions_go_at_start(tmp_path):
     path = str(tmp_path / "muraqabah.db")
     store = muraqabah.Store(path)

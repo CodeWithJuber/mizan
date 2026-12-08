@@ -576,7 +576,10 @@ def add_todo(
     try:
         return _todo(store.add_todo(owner, values))
     except BaseException:
-        _erase_reminder(owner, values.get("watcher_id"))
+        try:
+            _erase_reminder(owner, values.get("watcher_id"))
+        except Exception:  # noqa: BLE001 - the save's own error is what the caller sees
+            logger.warning("A reminder made for an unsaved to-do was not removed")
         raise
 
 

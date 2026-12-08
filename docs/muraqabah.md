@@ -26,7 +26,7 @@ Notices go to the user's own **Muraqabah** chat, and also to their devices (Web 
 
 A watcher's task can never create another watcher, so a watcher cannot multiply. A user has at most 30 watchers.
 
-A `once` reminder is removed as it fires, in the same transaction that writes its notice: it no longer keeps its title (a to-do's title, an email's subject) or a place among the 30. Its notice carries the reminder's own priority, so a notice held during salah is still delivered as `always`. Spent reminders an earlier version kept are removed when the store opens. Each posted chat message names its watcher (`watcher_id` in its metadata, beside `notice_id`).
+A `once` reminder is removed as it fires, in the same transaction that writes its notice: it no longer keeps its title (a to-do's title, an email's subject) or a place among the 30. Its notice carries the reminder's own priority, so a notice held during salah is still delivered as `always`. Spent reminders an earlier version kept are removed when the store opens. A reminder that fails to fire still leaves a notice, its own words with a line saying it could not be run as usual, so a missed reminder is never silent. Each posted chat message names its watcher (`watcher_id` in its metadata, beside `notice_id`).
 
 `muraqabah.db` is written with SQLite's `secure_delete`, so a removed watcher's title and a removed notice's text are overwritten, not left in the file's free pages (as the calendar and the Inbox do).
 

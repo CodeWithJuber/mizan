@@ -885,6 +885,18 @@ async def send_digests(store: Store, now: datetime, deliver: Deliver) -> int:
     return sent
 
 
+def _missed(watcher: dict) -> tuple[str, dict | None] | None:
+    """What a `once` watcher that failed to fire leaves: it is deleted as it fires, so
+    without a notice nothing would show it was ever due. A reminder's own words are
+    kept (they need nothing run); any other task is not repeated, only named."""
+    if watcher["trigger"]["kind"] != "once":
+        return None  # a recurring watcher is simply due again
+    task = str(watcher.get("task") or "")
+    words = task[len(REMIND) :].strip() if task.startswith(REMIND) else ""
+    note = "_This was due now but could not be run as usual._"
+    return f"**{watcher['title']}**\n\n" + (f"{words}\n\n{note}" if words else note), None
+
+
 async def tick(store: Store, now: datetime, *, run_task: RunTask, deliver: Deliver,
                read_page: ReadPage) -> dict[str, int]:  # fmt: skip
     """One pass: fire what is due, then deliver, hold or digest what waits."""
@@ -895,7 +907,7 @@ async def tick(store: Store, now: datetime, *, run_task: RunTask, deliver: Deliv
             fired += 1
         except Exception:  # noqa: BLE001 - one watcher must not stop the others
             logger.exception("[MURAQABAH] watcher %s failed", watcher["id"])
-            store.fired(watcher, now)
+            store.fired(watcher, now, notice=_missed(watcher))
     counts = await deliver_waiting(store, now, deliver)
     counts["digests"] = await send_digests(store, now, deliver)
     counts["fired"] = fired
