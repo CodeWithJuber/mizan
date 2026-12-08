@@ -1169,6 +1169,10 @@ class JobUpdateRequest(BaseModel):
     task: str | None = Field(default=None, min_length=1, max_length=10000)
     agent_id: str | None = None
     enabled: bool | None = None
+    # The job's project, changed by its owner only: sent as null it takes the project
+    # off (read from the fields sent, so null is a change, not "left out").
+    workspace_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    fresh_copy: bool | None = None
 
 
 class WebhookCreateRequest(BaseModel):
@@ -2849,6 +2853,10 @@ async def _chat_turn(
             # The chat's project was deleted: the chat goes on without one.
             await memory.bind_session_workspace(user.user_id, req.session_id, None)
             workspace_id, workspace_context = None, None
+    if workspace_context:
+        # A background job working in this project alone: the message waits (409
+        # project_claimed), refused before anything is claimed or saved.
+        workspace_context.refuse_if_claimed(user.user_id, workspace_id)
     # The project's settings fill what the message leaves out (its model, effort and
     # mode) and bind its cap per run (docs/coding-workspaces.md, Settings).
     project_settings: dict = {"defaults": {}, "run_usd": None}
@@ -2977,8 +2985,6 @@ async def _chat_turn(
         busy.enter_context(iqtisad.bind_request(request_id))
         # The user's learning and training choices (docs/consent.md).
         busy.enter_context(await owner_consent(user.user_id))
-        if workspace_context:
-            busy.enter_context(workspace_context.running_in(user.user_id, workspace_id))
         turn_checkpoint: dict | None = None
         session: dict | None = None
         response_parts: list[str] = []
@@ -3151,6 +3157,22 @@ async def _chat_turn(
             persisted = True
 
         try:
+            if workspace_context:
+                try:
+                    busy.enter_context(workspace_context.running_in(user.user_id, workspace_id))
+                except HTTPException as refused:
+                    # A job claimed the project after the check before the stream: the
+                    # run ends at once with the reason, nothing saved or started.
+                    detail = refused.detail if isinstance(refused.detail, dict) else {}
+                    await channel.emit(
+                        "error",
+                        code=str(detail.get("code") or "project_busy"),
+                        message=str(detail.get("message") or refused.detail),
+                        completion_status="incomplete",
+                        answer_delivered=False,
+                        task_verified=False,
+                    )
+                    return
             selected_model = chosen_model or (agent.ai_model if agent else None)
             await channel.emit(
                 "status",
@@ -5855,7 +5877,18 @@ async def _bab_turn(
 
             token = workspace_context.bind_workspace(workspace_id)
             project.callback(workspace_context.reset_workspace, token)
-            project.enter_context(workspace_context.running_in(owner_id, workspace_id))
+            try:
+                project.enter_context(workspace_context.running_in(owner_id, workspace_id))
+            except workspace_context.ProjectClaimed:
+                # A background job holds the thread's project: say so, run nothing.
+                reply = workspace_context.PROJECT_CLAIMED
+                await memory.save_message(
+                    session_id,
+                    "assistant",
+                    reply,
+                    metadata={"status": "error", "channel": channel, "code": "project_claimed"},
+                )
+                return reply, []
         context = await chat_context(user, session_id, session, agent, text, workspace_id)
         zone = _remembered_zone(owner_id)
         from agents import steering
@@ -9498,6 +9531,8 @@ async def debug_compare(req: DebugCompareRequest, user: TokenPayload = Depends(r
             raise HTTPException(503, "Coding workspaces are not available") from exc
         workspace_context = selected_workspace_context
         workspace_context.authorize_owned_workspace(req.workspace_id, user.user_id)
+        # MIZAN's arm works in the project as a chat does: it waits for a job there.
+        workspace_context.refuse_if_claimed(user.user_id, req.workspace_id)
     agent_id = req.agent_id or next(iter(active_agents), None)
     if agent_id not in active_agents:
         raise HTTPException(503, "No agents available")
@@ -9522,8 +9557,12 @@ async def debug_compare(req: DebugCompareRequest, user: TokenPayload = Depends(r
         workspace_context.bind_workspace(req.workspace_id) if workspace_context else None
     )
     try:
-        with bind_approvals(approvals), bind_timezone(req.timezone):
-            run = await muqabala.compare(agent, req.prompt, context, history)
+        with contextlib.ExitStack() as busy:
+            if workspace_context:
+                # Counted in while it runs, so a job, delete or restore waits for it.
+                busy.enter_context(workspace_context.running_in(user.user_id, req.workspace_id))
+            with bind_approvals(approvals), bind_timezone(req.timezone):
+                run = await muqabala.compare(agent, req.prompt, context, history)
     finally:
         if workspace_context and workspace_binding is not None:
             workspace_context.reset_workspace(workspace_binding)
@@ -10302,19 +10341,47 @@ async def update_job(
     job_id: str, req: JobUpdateRequest, user: TokenPayload = Depends(require_auth)
 ):
     """Change or pause one of your jobs. An administrator saving a job that has no
-    owner (made before jobs had owners) becomes its owner."""
+    owner (made before jobs had owners) becomes its owner. Its project (or a fresh copy
+    of it) is changed only by the job's owner, checked as when the job is saved."""
+    from workspace import jobs
+
     job = _owned_job(user, job_id)
-    changes = req.model_dump(exclude_none=True)
+    changes = req.model_dump(exclude_none=True, exclude={"workspace_id", "fresh_copy"})
     if "cron" in changes:
         _checked_cron(changes["cron"])
     if changes.get("agent_id"):
         _visible_agent(user, changes["agent_id"])
     if job.owner_id is None:
         changes["owner_id"] = user.user_id  # only an administrator reaches an ownerless job
+    project_sent = {"workspace_id", "fresh_copy"} & req.model_fields_set
+    if project_sent:
+        owner = changes.get("owner_id") or job.owner_id
+        if owner != user.user_id:
+            # Projects are in their owner's own space: another person, an administrator
+            # included, cannot point someone's job at one.
+            raise HTTPException(403, "Only the job's owner can change its project")
+        workspace_id = req.workspace_id if "workspace_id" in project_sent else job.workspace_id
+        fresh_copy = req.fresh_copy if req.fresh_copy is not None else job.fresh_copy
+        if "workspace_id" in project_sent and req.workspace_id is None and req.fresh_copy is None:
+            fresh_copy = False  # no project, so no copy of one
+        jobs.check_saved(owner, workspace_id, bool(fresh_copy))
+        changes["workspace_id"] = workspace_id
+        changes["fresh_copy"] = bool(fresh_copy and workspace_id)
     updated = await scheduler.update_job(job_id, **changes)
     if updated is None:
         raise HTTPException(404, "Job not found")
-    wali.audit.log("job_updated", {"id": job_id, "owner": updated.owner_id})
+    wali.audit.log(
+        "job_updated",
+        {
+            "id": job_id,
+            "owner": updated.owner_id,
+            **(
+                {"workspace_id": updated.workspace_id, "fresh_copy": updated.fresh_copy}
+                if project_sent
+                else {}
+            ),
+        },
+    )
     return updated.to_dict()
 
 
@@ -11158,6 +11225,9 @@ async def enqueue_task(
     if (req.workspace_id or req.fresh_copy) and user is None:
         raise HTTPException(401, "Sign in to run a task on a project")
     jobs.check_saved(user.user_id if user else "", req.workspace_id, req.fresh_copy)
+    if req.agent_id:
+        # Checked now, so an unknown agent is a 404 here and not a failure in the worker.
+        _visible_agent(user, req.agent_id)
     # These keys name MIZAN's own document tasks, which run as the person they name,
     # and the project a task works on: set only in code or from the checked fields,
     # never from metadata.
@@ -11166,10 +11236,11 @@ async def enqueue_task(
         for k, v in req.metadata.items()
         if k not in {"kind", "owner", "document", "workspace_id", "fresh_copy"}
     }
+    # The checked fields come after metadata, so metadata cannot replace them.
     payload = {
+        **metadata,
         "task": req.task,
         "agent_id": req.agent_id,
-        **metadata,
         "owner_id": user.user_id if user else None,
         "workspace_id": req.workspace_id,
         "fresh_copy": bool(req.fresh_copy and req.workspace_id),

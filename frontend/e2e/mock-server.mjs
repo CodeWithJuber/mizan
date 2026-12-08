@@ -873,10 +873,11 @@ const freshJobCopies = () => [
 ];
 let jobCopies = freshJobCopies();
 const busyCopies = new Set(["copy2"]);
-const scheduledJobs = [
+const freshScheduledJobs = () => [
   { id: "job1", name: "Nightly lint", cron: "0 2 * * *", task: "Fix the lint warnings", owner_id: "u1", enabled: true, note: null, run_count: 3, next_run: "2026-12-09T02:00:00Z", workspace_id: "app", fresh_copy: true },
   { id: "job2", name: "Their report", cron: "0 9 * * 1", task: "Weekly report", owner_id: "u2", enabled: true, note: null, run_count: 1, next_run: "2026-12-14T09:00:00Z", workspace_id: "theirs", fresh_copy: true },
 ];
+let scheduledJobs = freshScheduledJobs();
 async function automationApi(req, res, url, method) {
   const path = url.pathname;
   if (path === "/api/automation/jobs" && method === "GET") return json(res, 200, { jobs: scheduledJobs });
@@ -895,6 +896,23 @@ async function automationApi(req, res, url, method) {
       jobCopies = jobCopies.filter((item) => !deleted.includes(item.id));
       return json(res, 200, { deleted, kept, busy, failed: [] });
     }
+  }
+  // A job changed (PATCH): its project only by its owner, and only to one of theirs,
+  // as the server checks (null takes the project off).
+  const one = path.match(/^\/api\/automation\/jobs\/([^/]+)$/);
+  if (one && method === "PATCH") {
+    const job = scheduledJobs.find((item) => item.id === decodeURIComponent(one[1]));
+    if (!job) return json(res, 404, { detail: "Job not found" });
+    const body = await readBody(req);
+    if ("workspace_id" in body || "fresh_copy" in body) {
+      if (job.owner_id !== "u1") return json(res, 403, { detail: "Only the job's owner can change its project" });
+      const workspace = "workspace_id" in body ? body.workspace_id : job.workspace_id;
+      if (workspace && !projects.has(workspace)) return json(res, 404, { detail: "Workspace not found" });
+      job.workspace_id = workspace || null;
+      job.fresh_copy = Boolean(job.workspace_id && (body.fresh_copy ?? job.fresh_copy));
+    }
+    if (typeof body.enabled === "boolean") job.enabled = body.enabled;
+    return json(res, 200, job);
   }
   return json(res, 405, { detail: "Not here" });
 }
@@ -1140,6 +1158,7 @@ const server = http.createServer(async (req, res) => {
   if (path === "/api/documents" || path.startsWith("/api/documents/")) return documentsApi(req, res, path, method);
   if (path === "/api/e2e/automation/reset" && method === "POST") {
     jobCopies = freshJobCopies();
+    scheduledJobs = freshScheduledJobs();
     return json(res, 200, { ok: true });
   }
   if (path === "/api/automation/jobs" || path.startsWith("/api/automation/jobs/") || path === "/api/automation/webhooks") return automationApi(req, res, url, method);

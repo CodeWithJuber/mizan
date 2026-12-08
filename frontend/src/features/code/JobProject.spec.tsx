@@ -14,8 +14,9 @@ vi.mock("./projects", () => ({ useProjects: () => listed }));
 const posted: { path: string; body?: Record<string, unknown> }[] = [];
 vi.mock("../../components/Toast", () => ({ addToast: vi.fn() }));
 
-import { JobProjectFields, NO_JOB_PROJECT, jobProjectBody, type JobProject } from "./JobProject";
+import { JobProjectFields, NO_JOB_PROJECT, jobProjectBody, jobProjectChange, type JobProject } from "./JobProject";
 import { QueueTaskForm } from "../../components/QueueTaskForm";
+import { JobProjectDialog } from "../automation/JobProjectDialog";
 import type { ApiClient } from "../../types";
 
 const A = "a".repeat(32);
@@ -37,6 +38,15 @@ describe("jobProjectBody", () => {
     expect(jobProjectBody({ workspace_id: "", fresh_copy: true })).toEqual({});
     expect(jobProjectBody({ workspace_id: A, fresh_copy: true })).toEqual({ workspace_id: A, fresh_copy: true });
     expect(jobProjectBody({ workspace_id: A, fresh_copy: false })).toEqual({ workspace_id: A, fresh_copy: false });
+  });
+});
+
+describe("jobProjectChange", () => {
+  it("takes the project off with null, and keeps a copy only with a project", () => {
+    expect(jobProjectChange(NO_JOB_PROJECT)).toEqual({ workspace_id: null, fresh_copy: false });
+    expect(jobProjectChange({ workspace_id: "", fresh_copy: true })).toEqual({ workspace_id: null, fresh_copy: false });
+    expect(jobProjectChange({ workspace_id: A, fresh_copy: true })).toEqual({ workspace_id: A, fresh_copy: true });
+    expect(jobProjectChange({ workspace_id: A, fresh_copy: false })).toEqual({ workspace_id: A, fresh_copy: false });
   });
 });
 
@@ -99,5 +109,56 @@ describe("JobProjectFields", () => {
     expect(posted).toEqual([
       { path: "/queue/tasks", body: { task: "Fix the lint", priority: "tahsiniyyah", workspace_id: A, fresh_copy: true } },
     ]);
+  });
+});
+
+describe("JobProjectDialog", () => {
+  afterEach(() => {
+    cleanup();
+    listed.data = undefined;
+  });
+
+  const job = { id: "job1", name: "Nightly lint", workspace_id: "gone", fresh_copy: true };
+
+  it("shows a deleted project as such, takes it off and saves null", async () => {
+    listed.data = { workspaces: [{ id: A, name: "Parser" }] };
+    const patch = vi.fn(async () => ({}));
+    const onSaved = vi.fn();
+    const onClose = vi.fn();
+    render(
+      <MemoryRouter>
+        <JobProjectDialog api={{ patch } as unknown as ApiClient} job={job} onClose={onClose} onSaved={onSaved} />
+      </MemoryRouter>,
+    );
+    const select = screen.getByLabelText(/Project/) as HTMLSelectElement;
+    expect(select.value).toBe("gone");
+    expect(select.selectedOptions[0]?.text).toBe("A project that is no longer listed");
+    const save = screen.getByRole("button", { name: "Save project" });
+    expect(save.hasAttribute("disabled")).toBe(true); // nothing changed yet
+    fireEvent.change(select, { target: { value: "" } });
+    fireEvent.click(save);
+    await waitFor(() => expect(onSaved).toHaveBeenCalled());
+    expect(patch).toHaveBeenCalledWith("/automation/jobs/job1", { workspace_id: null, fresh_copy: false });
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it("keeps the dialog open with the server's words when the change is refused", async () => {
+    listed.data = { workspaces: [{ id: A, name: "Parser" }] };
+    const patch = vi.fn(async () => {
+      throw new Error("Project limit reached");
+    });
+    const onSaved = vi.fn();
+    const onClose = vi.fn();
+    render(
+      <MemoryRouter>
+        <JobProjectDialog api={{ patch } as unknown as ApiClient} job={job} onClose={onClose} onSaved={onSaved} />
+      </MemoryRouter>,
+    );
+    fireEvent.change(screen.getByLabelText(/Project/), { target: { value: A } });
+    fireEvent.click(screen.getByRole("button", { name: "Save project" }));
+    expect(await screen.findByText(/Not saved: Project limit reached\. The job keeps its project/)).toBeTruthy();
+    expect(patch).toHaveBeenCalledWith("/automation/jobs/job1", { workspace_id: A, fresh_copy: true });
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

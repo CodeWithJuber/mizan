@@ -353,7 +353,9 @@ A chat is bound to at most one project (`chat_sessions.workspace_id`).
   nothing changed since the last one, the same checkpoint is reused.
 - While a message runs the project is busy: deleting or restoring it answers 409.
   A deleted project unbinds the chat on its next message; naming a deleted
-  project is a 404.
+  project is a 404. While a background job works in the project itself, a message
+  to it answers 409 `project_claimed` and is put back in the composer
+  ([automation.md](automation.md#on-a-coding-project)).
 
 ## Edits never lose code
 

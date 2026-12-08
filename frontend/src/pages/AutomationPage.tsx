@@ -16,6 +16,7 @@ import {
 } from "../features/code/JobProject";
 import { useProjects } from "../features/code/projects";
 import { JobCopiesDialog } from "../features/automation/JobCopiesDialog";
+import { JobProjectDialog, type JobWithProject } from "../features/automation/JobProjectDialog";
 import { useMe } from "../app/auth";
 
 const WEEKDAYS = [
@@ -120,6 +121,7 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
   const [jobProject, setJobProject] = useState<JobProject>(NO_JOB_PROJECT);
   // The job whose old copies are being reviewed ("Delete old copies"), if any.
   const [copiesOf, setCopiesOf] = useState<{ id: string; name: string } | null>(null);
+  const [projectOf, setProjectOf] = useState<JobWithProject | null>(null);
   const { data: me } = useMe();
   const { data: projectList } = useProjects();
   const projectNames = new Map(
@@ -419,6 +421,15 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
                     >
                       {job.enabled ? "Pause" : "Resume"}
                     </button>
+                    {me?.user_id && me.user_id === job.owner_id && (
+                      <button
+                        className="btn-secondary btn-sm min-h-[44px]"
+                        onClick={() => setProjectOf(job)}
+                        title="Choose the project this job works on"
+                      >
+                        Change project
+                      </button>
+                    )}
                     {job.fresh_copy && job.workspace_id && me?.user_id === job.owner_id && (
                       <button
                         className="btn-secondary btn-sm min-h-[44px]"
@@ -903,6 +914,15 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
             </div>
           </div>
         </div>
+      )}
+
+      {projectOf && (
+        <JobProjectDialog
+          api={api}
+          job={projectOf}
+          onClose={() => setProjectOf(null)}
+          onSaved={() => void loadJobs()}
+        />
       )}
 
       {copiesOf && (

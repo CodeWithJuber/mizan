@@ -180,13 +180,20 @@ class QadrScheduler:
         return job
 
     async def update_job(self, job_id: str, **changes) -> ScheduledJob | None:
-        """Change a job's name, cron, task, agent, owner or enabled state."""
+        """Change a job's name, cron, task, agent, owner or enabled state, and its
+        project (``workspace_id``, ``None`` takes it off) and ``fresh_copy``, which
+        the caller checked as the owner's."""
         job = self.jobs.get(job_id)
         if not job:
             return None
         for name in ("name", "cron", "task", "agent_id", "owner_id", "enabled"):
             if name in changes and changes[name] is not None:
                 setattr(job, name, changes[name])
+        if "workspace_id" in changes:
+            job.workspace_id = changes["workspace_id"] or None
+        if "fresh_copy" in changes:
+            job.fresh_copy = bool(changes["fresh_copy"])
+        job.fresh_copy = bool(job.fresh_copy and job.workspace_id)
         if job.owner_id is None:
             job.enabled = False  # never runs for no one
         elif job.note == NO_OWNER_NOTE:
