@@ -1,0 +1,104 @@
+# Tasks and files
+
+Give MIZAN a task, come back to what needs you, and keep what it made. This page covers
+the **Tasks** home, **Library → Files**, documents attached in a chat and **Save as
+document** under any answer.
+
+## The Tasks home (`/tasks`)
+
+Open it from **Your tasks** in the Automations header, or go to `/tasks`.
+
+- **The task box.** Type what MIZAN should do and press **Start** (or Ctrl/⌘ + Enter).
+  A new chat opens and the task is sent as its first message, once. The task travels in
+  the page's router state, never in the address, so a reload does not send it again,
+  and `?new=1` leaves the address once the chat is set up (`features/chat/ChatPage.tsx`).
+  A run still streaming in another chat goes on; the task is never sent into it.
+- **Your tasks**, grouped by what they need. Each row opens its chat.
+  - **Needs you**: a run waiting for your approval or your answer.
+  - **Working**: any other run still going (working, waiting on a sub-agent, quiet,
+    blocked).
+  - **Done**: every other chat, newest first, with how its latest run ended when Katib
+    recorded it in the last 12 hours (Finished, Failed, Stopped, Interrupted).
+- **Where it comes from.** The chats are the sidebar's own list (`GET
+  /api/chat/sessions/list`, **Show more** pages through it); what is live comes from
+  Standup (`GET /api/standup`, read every 5 seconds while the page is visible). A
+  sub-agent's run is part of its caller's. A run whose chat is beyond the loaded page is
+  still listed, titled by its request. The grouping is pure code in
+  `features/tasks/logic.ts`, no model.
+- **Nothing yet.** The page says so and points at the task box. If Standup cannot be
+  read, the page says a working task may show as done, and keeps trying.
+
+## Library → Files (`/library/files`)
+
+What your agents made in chats (artifacts, each with its versions) and the answers you
+saved as documents (Writing), newest first, a page at a time.
+
+- **Preview.** Text and code, Markdown, images, and web pages. A web page runs in a
+  sandboxed frame without `allow-same-origin`, so its scripts cannot reach your session,
+  cookies or storage (the frame the chat's artifacts use, `components/ArtifactPreview.tsx`).
+  An artifact's earlier versions are a choice in **Version**; a web page or Markdown can
+  also be shown as **Source**.
+- **Download** saves the version shown: an image as itself, a saved document as
+  `<title>.md`, anything else as text under a name with its kind's extension.
+- **Open the chat it came from** shows only while that chat is still yours; a chat
+  deleted since (Mahw) is not offered. A saved document also has **Open in Writing**.
+- **Owner only.** `GET /api/files` lists only your own artifacts and documents; the
+  previews read them through the routes that already check the owner (`GET
+  /api/artifacts/{id}/versions`, `GET /api/writing/{id}`), so another person's file is
+  404 and never listed (`tests/test_files.py`).
+
+### `GET /api/files`
+
+| Parameter | Meaning |
+|---|---|
+| `limit` | 1–100, default 30 |
+| `offset` | 0–5000, default 0 |
+
+Answer: `{files, limit, offset, next_offset}`. Each file is `{kind: "artifact" |
+"document", id, title, type, language, version, chat_id, chat_open, updated}`. `type` is
+an artifact's kind (`code`, `html`, `markdown`, `image`) or `markdown` for a document;
+`version` is an artifact's latest version (none for a document). `next_offset` is null
+at the end. When your Writing store cannot be read, the artifacts are still listed and
+the answer says `documents_unavailable: true`.
+
+The two stores are merged by time (`backend/api/files.py`): each is read for
+`offset + limit + 1` rows, then sorted together. Artifacts are dated to the second and
+documents to the microsecond, so two files made within the same second may be listed in
+either order.
+
+## Documents in a chat
+
+Attach a PDF, a plain text file, Markdown or CSV with **Attach images, documents or
+audio** in the message box. MIZAN reads it on its own server and gives the model its
+text with your message (Qira'ah, `backend/perception/qiraah.py`). The details are in
+[Basar](basar.md#documents-in-a-chat).
+
+- At most 4 documents per message, each at most 10 MB.
+- What a file is comes from its bytes, not its name.
+- A scanned PDF (pictures of pages, no text) is refused in plain words: there is no OCR
+  yet. Word, Excel and PowerPoint files are refused too, in the message box by their
+  name and on the server by their bytes. Save them as PDF, or paste the text.
+- The message keeps each document's id and name; the text stays on the server and is
+  erased with the chat.
+
+## Save as document
+
+**Save as document** is under every finished answer of your own chat, not only Deep
+research answers. It keeps the answer as a Writing document (`POST
+/api/writing/from-chat`), with:
+
+- the research sources, when the answer had them;
+- **Sources asked**: each claim Ahl al-Dhikr found a source for, or a source saying
+  otherwise, with the source linked when it is a web address, and how many claims no
+  source settled;
+- **Checks**: what Sidq corrected, removed or flagged in the answer;
+- **Isnad**: each claim's grade.
+
+The document opens in Library → Writing and is listed in Library → Files.
+
+## Not yet
+
+- Tasks has no entry in the sidebar or the command menu yet; reach it from Automations
+  or at `/tasks`.
+- Word, Excel and PowerPoint files, and scans (OCR).
+- Making slides, spreadsheets or Word/PDF files, publishing a page, and share links.

@@ -472,7 +472,29 @@ async function stream(req, res) {
       error: { code: "conflict", status: 409, message: "The request is not valid" },
     });
   }
-  chat.messages.push({ id: nextId++, role: "user", content, created_at: new Date().toISOString(), metadata: { request_id: rid } });
+  // Attached documents (Qira'ah, docs/basar.md): the kind comes from the bytes, so a Word
+  // file under any name is refused before anything is saved; the message keeps only each
+  // document's id, name and kind.
+  const attached = (Array.isArray(body.documents) ? body.documents : []).map((doc) => ({
+    name: String(doc.name || "document"), bytes: Buffer.from(String(doc.data || ""), "base64"),
+  }));
+  const office = attached.find((doc) => doc.bytes.subarray(0, 2).toString("latin1") === "PK");
+  if (office) {
+    return json(res, 415, {
+      detail: {
+        code: "document_unsupported",
+        message: `${office.name} is a Word file, and MIZAN cannot read those yet. Save it as PDF, or paste its text into the message.`,
+      },
+      error: { code: "unsupported_media_type", status: 415, message: "The request is not valid" },
+    });
+  }
+  const documents = attached.map((doc) => ({
+    id: sha(doc.bytes), name: doc.name, kind: doc.bytes.subarray(0, 5).toString("latin1") === "%PDF-" ? "pdf" : "text",
+  }));
+  chat.messages.push({
+    id: nextId++, role: "user", content, created_at: new Date().toISOString(),
+    metadata: { request_id: rid, ...(documents.length ? { documents } : {}) },
+  });
   res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
   const send = (type, data = {}) => {
     if (res.writableEnded) return;
@@ -1364,6 +1386,24 @@ const server = http.createServer(async (req, res) => {
     if (!sessions.has(sid)) return json(res, 404, { detail: "Session not found" });
     const chat = sessions.get(sid);
     return json(res, 200, { session_id: sid, messages: chat.messages, has_more: false, workspace_id: chat.workspace_id ?? null });
+  }
+  // Library → Files: artifacts and saved documents together, newest first, a page at a time;
+  // "Open the chat it came from" only while that chat is still there.
+  if (path === "/api/files" && method === "GET") {
+    const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 30)));
+    const offset = Math.max(0, Number(url.searchParams.get("offset") || 0));
+    const rows = [
+      ...[...artifacts.values()].map((a) => ({
+        kind: "artifact", id: a.id, title: a.title, type: a.kind, language: a.language ?? null,
+        version: a.current_version, chat_id: a.session_id ?? null, chat_open: sessions.has(a.session_id), updated: a.created_at,
+      })),
+      ...writingDocs.map((d) => ({
+        kind: "document", id: d.id, title: d.title || "Untitled", type: "markdown", language: null, version: null,
+        chat_id: d.source?.chat_id ?? null, chat_open: Boolean(d.source && sessions.has(d.source.chat_id)), updated: d.updated,
+      })),
+    ].sort((a, b) => Date.parse(b.updated) - Date.parse(a.updated));
+    const page = rows.slice(offset, offset + limit);
+    return json(res, 200, { files: page, limit, offset, next_offset: offset + limit < rows.length ? offset + limit : null });
   }
   if (path === "/api/artifacts/" && method === "POST") {
     const body = await readBody(req);

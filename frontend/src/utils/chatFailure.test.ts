@@ -74,4 +74,19 @@ const withHeld = restoredMessageFields("Ready.", {
 });
 check("held actions are restored for the approval card", withHeld.held?.length === 1 && withHeld.held[0].tool === "bash");
 check("a message without held actions has none", restoredMessageFields("Hi", {}).held === undefined);
+for (const code of ["document_unsupported", "document_scanned", "document_unreadable", "document_too_large"]) {
+  const refused = { code, message: "report.docx is a Word file, and MIZAN cannot read those yet." };
+  check(`a document MIZAN cannot read (${code}) is a refusal with the server's words`, failureEnvelope({ detail: refused }) === refused);
+}
+const withDocuments = restoredMessageFields("Summarise this", {
+  documents: [
+    { id: "b".repeat(64), name: "invoice.pdf", kind: "pdf", chars: 120, cut: false },
+    { id: "not-an-id", name: "x.txt", kind: "text" },
+    { id: "c".repeat(64), name: 7 },
+  ],
+});
+check("a message's documents come back by id and name, never their text",
+  withDocuments.documents?.length === 1 && withDocuments.documents[0].name === "invoice.pdf"
+  && withDocuments.documents[0].kind === "pdf" && !("text" in withDocuments.documents[0]));
+check("a message without documents has none", restoredMessageFields("Hi", {}).documents === undefined);
 console.log(`${checks} failure/history checks passed`);

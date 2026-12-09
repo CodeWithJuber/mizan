@@ -20,7 +20,7 @@ import { useLiveText } from "./liveStore";
 import { EmptyState } from "./EmptyState";
 import { RegressionDialog } from "./RegressionDialog";
 import { addToast } from "../../components/Toast";
-import { hasResearch, writingApi } from "../writing/api";
+import { writingApi } from "../writing/api";
 
 /** The reply that is arriving right now. Only this re-renders on each chunk. */
 function LiveReply({ agentName, onNear }: { agentName: string; onNear: () => void }) {
@@ -186,7 +186,7 @@ export function ChatThread() {
                 onRewind={message.role === "user" && message.checkpoint && !streaming ? onRewind : undefined}
                 onRetry={index === lastAssistant && !streaming && retryText ? () => void actions.sendMessage(retryText) : undefined}
                 onRegression={admin && message.role === "assistant" && message.messageId && !streaming ? onRegression : undefined}
-                onSaveDocument={message.role === "assistant" && message.messageId && !streaming && hasResearch(message.meta) ? onSaveDocument : undefined}
+                onSaveDocument={message.role === "assistant" && message.messageId && !streaming ? onSaveDocument : undefined}
               />
             ))}
             {streaming && <LiveReply agentName={agentName} onNear={followIfNear} />}

@@ -31,6 +31,7 @@ const StandupPage = lazy(() => import("../pages/StandupPage"));
 const MemoryPage = lazy(() => import("../pages/MemoryPage"));
 const KnowledgePage = lazy(() => import("../pages/KnowledgePage"));
 const DocumentsPage = lazy(() => import("../pages/DocumentsPage"));
+const FilesPage = lazy(() => import("../pages/FilesPage"));
 const WritingPage = lazy(() => import("../pages/WritingPage"));
 // The editor (TipTap) loads with its route only.
 const WritingEditorPage = lazy(() => import("../pages/WritingEditorPage"));
@@ -40,6 +41,7 @@ const WatchersPage = lazy(() => import("../pages/WatchersPage"));
 const CalendarPage = lazy(() => import("../pages/CalendarPage"));
 const AutomationPage = lazy(() => import("../pages/AutomationPage"));
 const TasksPage = lazy(() => import("../pages/TasksPage"));
+const TasksHome = lazy(() => import("../pages/TasksHome"));
 const QueuePage = lazy(() => import("../pages/QueuePage"));
 const SecurityPage = lazy(() => import("../pages/SecurityPage"));
 const AppearancePage = lazy(() => import("../pages/AppearancePage"));
@@ -149,6 +151,7 @@ export const router = createBrowserRouter([
       { path: "chat/:sessionId?", element: <ChatPage /> },
       { path: "code/:projectId?", element: <CodePage /> },
       { path: "code/:projectId/settings", element: <ProjectSettingsPage /> },
+      { path: "tasks", element: <TasksHome /> },
       {
         path: "agents",
         element: <SectionLayout title="Agents" tabs={[{ to: "/agents", label: "Your agents", end: true }, { to: "/agents/standup", label: "Standup" }, { to: "/agents/majlis", label: "Majlis" }]} />,
@@ -168,6 +171,7 @@ export const router = createBrowserRouter([
               { to: "/library/knowledge", label: "Knowledge" },
               { to: "/library/documents", label: "Documents" },
               { to: "/library/writing", label: "Writing" },
+              { to: "/library/files", label: "Files" },
               { to: "/library/inbox", label: "Inbox" },
               { to: "/library/notebooks", label: "Notebooks" },
             ]}
@@ -180,6 +184,7 @@ export const router = createBrowserRouter([
           { path: "documents", element: <DocumentsPage /> },
           { path: "writing", element: <WritingPage /> },
           { path: "writing/:docId", element: <WritingEditorPage /> },
+          { path: "files", element: <FilesPage /> },
           { path: "inbox", element: <InboxPage /> },
           { path: "notebooks", ...page(<WithApi page={NotebookPage} />) },
         ],
@@ -196,6 +201,11 @@ export const router = createBrowserRouter([
               { to: "/automations/tasks", label: "Tasks" },
               { to: "/automations/queue", label: "Queue" },
             ]}
+            actions={
+              <Link to="/tasks" className="rounded-md px-2 py-1 text-sm text-brand underline-offset-4 hover:underline focus-ring">
+                Your tasks
+              </Link>
+            }
           />
         ),
         children: [

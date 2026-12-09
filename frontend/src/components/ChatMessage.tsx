@@ -26,6 +26,7 @@ import { speakable } from "../utils/voice.ts";
 import { resolveAgentName, type NamedAgent } from "../utils/agentDisplay";
 import { HeldActions } from "./HeldActions";
 import { ChatImages } from "./ChatImages";
+import { ChatDocuments } from "./ChatDocuments";
 import { PreviewableCode } from "../features/chat/CodePreview";
 import { MessageArtifacts } from "../features/chat/MessageArtifacts";
 import { SourcesAndChecks } from "../features/chat/SourcesAndChecks";
@@ -735,7 +736,7 @@ interface ChatMessageBubbleProps {
   trace?: ThinkingTrace;
   /** Admins: turn this answer into a regression task of the AGI test (by its message id). */
   onRegression?: (messageId: string) => void;
-  /** A Deep research answer: keep it as a Writing document, with its sources and grades. */
+  /** Any answer of your own chat: keep it as a Writing document, with its sources, checks and grades. */
   onSaveDocument?: (messageId: string) => void;
 }
 
@@ -779,6 +780,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
             {msg.content}
           </div>
           <ChatImages images={msg.images} />
+          <ChatDocuments documents={msg.documents} />
           {msg.steered && (
             <p className="mt-1 text-xs text-muted-foreground" aria-live="polite">
               {msg.steered === "read" ? "Added to the run: it read this" : "Added to the run: waiting for its next step"}

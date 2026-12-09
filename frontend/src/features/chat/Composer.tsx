@@ -23,6 +23,9 @@ import { ChatAttachments } from "../../components/ChatAttachments";
 import { VoiceInput } from "../../components/VoiceInput";
 import { PERMISSION_LABELS } from "../../components/PermissionModeSwitch";
 import { addToast } from "../../components/Toast";
+import {
+  AUDIO_TYPES, DOCUMENT_EXTENSIONS, DOCUMENT_TYPES, IMAGE_TYPES, MAX_FILE_BYTES, attachmentKind, mergeAttachments,
+} from "../../utils/chatDocuments";
 import { useApi } from "../../hooks/useApi";
 import { withHeard } from "../../utils/voice.ts";
 import { CHAT_INPUT_LIMIT } from "../../utils/chatRecovery.ts";
@@ -43,10 +46,6 @@ const COMMANDS = [
   { name: "/web_search", description: "Search the web for the rest of the message" },
 ];
 
-const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
-const AUDIO_TYPES = ["audio/mpeg", "audio/wav", "audio/webm"];
-const MAX_BYTES = 10 * 1024 ** 2;
-const MAX_IMAGES = 4;
 
 interface Skill {
   name: string;
@@ -139,23 +138,27 @@ export function Composer() {
   const addFiles = (files: File[]) => {
     const accepted: File[] = [];
     for (const file of files) {
-      const image = IMAGE_TYPES.includes(file.type);
-      const audio = AUDIO_TYPES.includes(file.type);
-      if ((!image && !audio) || file.size > MAX_BYTES) {
-        addToast({ type: "warning", title: "Choose a PNG, JPEG, WebP, GIF or audio file under 10 MB" });
+      const kind = attachmentKind(file);
+      if (kind === "office") {
+        addToast({
+          type: "warning",
+          title: `MIZAN cannot read ${file.name} yet`,
+          description: "Word, Excel and PowerPoint files are not read yet. Save it as PDF, or paste its text into the message.",
+        });
+        continue;
+      }
+      if (kind === "unknown" || file.size > MAX_FILE_BYTES) {
+        addToast({ type: "warning", title: "Choose an image, a PDF, text, Markdown or CSV file, or audio, under 10 MB" });
         continue;
       }
       accepted.push(file);
     }
     if (!accepted.length) return;
-    actions.setAttachedFiles((previous) => {
-      const audio = accepted.filter((file) => file.type.startsWith("audio/"));
-      // Audio goes alone over the media connection; images go up to four at a time.
-      if (audio.length) return [audio[0]];
-      const images = [...previous.filter((file) => file.type.startsWith("image/")), ...accepted];
-      if (images.length > MAX_IMAGES) addToast({ type: "info", title: `Up to ${MAX_IMAGES} images per message` });
-      return images.slice(0, MAX_IMAGES);
-    });
+    // Audio goes alone over the media connection; images and documents go up to four of
+    // each, within what one request can carry.
+    const { files: kept, notes } = mergeAttachments(attachedFiles, accepted);
+    for (const note of notes) addToast({ type: "info", title: note });
+    actions.setAttachedFiles(kept);
   };
 
   const pickSlash = (name: string) => {
@@ -339,7 +342,7 @@ export function Composer() {
                       fileRef.current?.click();
                     }}
                   >
-                    <ImagePlus className="size-4 text-muted-foreground" /> Attach images or audio
+                    <ImagePlus className="size-4 text-muted-foreground" /> Attach images, documents or audio
                   </button>
                   <button
                     type="button"
@@ -427,7 +430,7 @@ export function Composer() {
               ref={fileRef}
               type="file"
               multiple
-              accept={[...IMAGE_TYPES, ...AUDIO_TYPES].join(",")}
+              accept={[...IMAGE_TYPES, ...DOCUMENT_TYPES, ...DOCUMENT_EXTENSIONS, ...AUDIO_TYPES].join(",")}
               className="hidden"
               onChange={(event) => {
                 addFiles(Array.from(event.target.files ?? []));

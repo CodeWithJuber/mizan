@@ -1,4 +1,4 @@
-# Basar: images in a chat
+# Basar: images and documents in a chat
 
 Attach a picture to a chat message and MIZAN shows it to the model with that
 message. It can answer about the picture, read text in it, or build a web page
@@ -54,9 +54,53 @@ treats it like outside content, but an image alone no longer holds an action:
 as for a page, a model-chosen change needs a person's approval only after Amanah
 found an instruction in what the run read ([amanah.md](amanah.md)).
 
+## Documents in a chat
+
+A PDF, a plain text file, Markdown or CSV can go with a chat message too (Qira'ah,
+`backend/perception/qiraah.py`). MIZAN reads it on its own server and gives the model
+its text; the model never receives the file.
+
+1. **Sent with the message.** `documents` on `POST /api/chat/stream`: a list of
+   `{name, data}` with the file's bytes in base64, at most 4 documents, each at most
+   10 MB. The web app also keeps a message's attachments under about 36 MB together,
+   because base64 adds a third and the server's proxy takes 50 MB.
+2. **Read by its bytes, never its name.**
+   - `%PDF-`: the PDF's text layer through PyMuPDF (at most 1,000 pages; reading stops
+     once more than 30,000 characters are read).
+   - A Word, Excel, PowerPoint or OpenDocument file (a ZIP holding their parts, or the
+     older binary formats): refused, `document_unsupported` (415), "report.docx is a
+     Word file, and MIZAN cannot read those yet. Save it as PDF, or paste its text into
+     the message."
+   - Any other ZIP, or an image: refused, `document_unreadable` (422), saying what to
+     attach instead.
+   - Everything else must be UTF-8 text (a byte order mark is dropped). Its kind,
+     `csv`, `markdown` or `text`, comes from what the text holds.
+3. **Refused in plain words, before anything runs.** A PDF with no text in it (a scan)
+   is `document_scanned` (422): there is no OCR yet, so paste its text or attach the
+   pages as images. A locked or damaged PDF, an empty file or text that is not UTF-8 is
+   `document_unreadable` (422); a file over 10 MB is `document_too_large` (413). The
+   answer is `{code, message}` in the error envelope; nothing is saved, the chat shows
+   the sentence and marks the message **Not started**.
+4. **Given to the model as outside data.** Each document's text is fenced by Amanah
+   (`amanah.fence`) and added to the request after a slash command or skill is resolved
+   (a command message gets none). Amanah reads it as pasted material: an instruction
+   inside it taints the run, so a model-chosen change needs your approval, and Fahm
+   never reads it as your own words, so it never maps to an action
+   ([amanah.md](amanah.md)). Each document is cut to its first 30,000 characters, with a
+   note telling the model it was cut.
+5. **Kept with the chat, without its text in the message.** The text is stored beside
+   the owner's images, `$MIZAN_DATA_DIR/media/<owner>/documents/<SHA-256 of the
+   file>.txt`. The message records each document's id (that SHA-256), name, kind,
+   length, whether it was cut and a PDF's page count; the request receipt records the
+   ids only. The chat shows each document as a chip again when it is reopened.
+6. **Read for the turn it was sent in and the next one**, as an image is, so a
+   follow-up such as "and the second table?" still reads it.
+7. **Erased with the chat.** Deleting the chat (Mahw) deletes its documents' text,
+   unless another of the owner's chats carries the same file ([mahw.md](mahw.md)).
+
 ## Limits
 
-- Images go with the web chat. Telegram photos are not read yet.
+- Images and documents go with the web chat. Telegram photos are not read yet.
 - The model must accept image input; OpenRouter's catalog says which do
   (`input_modalities`, kept with the model limits).
   - On a turn with an image, Lisan (Wazn) chooses only among the listed

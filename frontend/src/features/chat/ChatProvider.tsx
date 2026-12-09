@@ -24,7 +24,8 @@ import { authFetch } from "../../utils/authFetch";
 import { runChatRequest } from "../../utils/chatRequest.ts";
 import { CHAT_INPUT_LIMIT, chatFailureNeedsRecovery, parseChatRun } from "../../utils/chatRecovery.ts";
 import { useChatRecovery } from "../../hooks/useChatRecovery.ts";
-import { keptArtifacts, keptImages, chatFailureFields, messageUsage, restoredMessageFields } from "../../utils/chatFailure.ts";
+import { DOCUMENT_REFUSALS, keptArtifacts, keptImages, chatFailureFields, messageUsage, restoredMessageFields } from "../../utils/chatFailure.ts";
+import { attachmentKind } from "../../utils/chatDocuments.ts";
 import { checkLine, isReceipt, removedLine } from "../../utils/mahw.ts";
 import type { ApprovalDecision } from "../../components/AgentActivity";
 import type { ElicitationAction } from "../../utils/elicitation";
@@ -947,7 +948,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
               description: "Deep research costs more. Confirm the cost in the Deep research option before sending.",
             });
           }
-          if (["chat_stream_active", "chat_capacity", "chat_capacity_reached", "research_unconfirmed", "project_claimed"].includes(String(failed.code))) {
+          if (["chat_stream_active", "chat_capacity", "chat_capacity_reached", "research_unconfirmed", "project_claimed", ...DOCUMENT_REFUSALS].includes(String(failed.code))) {
             // This submitted request was rejected before model work; any active
             // run has its own identity and draft lifecycle.
             if (draft?.message.requestId) {
@@ -1438,10 +1439,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       setMessages((prev) => [...prev, providerMsg]);
       return;
     }
-    const content = text;
     const files = [...attachedFiles];
-    // Images go with the chat message itself (Basar); audio still uses the older media connection.
-    const images = files.filter((f) => f.type.startsWith("image/")).slice(0, 4);
+    // Images (Basar) and documents (Qira'ah) go with the chat message itself; audio still
+    // uses the older media connection.
+    const images = files.filter((f) => attachmentKind(f) === "image").slice(0, 4);
+    const documents = files.filter((f) => attachmentKind(f) === "document").slice(0, 4);
+    // A message needs words: documents sent alone are asked to be read.
+    const content = text.trim() || !documents.length ? text
+      : documents.length === 1 ? "Read the attached document." : "Read the attached documents.";
     const hasMedia = files.some((f) => f.type.startsWith("audio/"));
     const hasImages = images.length > 0;
 
@@ -1463,12 +1468,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     }
 
     const requestId = crypto.randomUUID();
-    const others = files.filter((f) => !f.type.startsWith("image/"));
+    const others = files.filter((f) => !["image", "document"].includes(attachmentKind(f)));
     let imagePayload: { media_type: string; data: string }[] = [];
+    let documentPayload: { name: string; data: string }[] = [];
     try {
       imagePayload = await Promise.all(images.map(async (file) => ({ media_type: file.type, data: await fileToBase64(file) })));
+      documentPayload = await Promise.all(documents.map(async (file) => ({ name: file.name, data: await fileToBase64(file) })));
     } catch {
-      addToast({ type: "warning", title: "Could not read the image", description: "Try attaching it again." });
+      addToast({ type: "warning", title: "Could not read the attachment", description: "Try attaching it again." });
       return;
     }
     const userMsg: ChatMessage = {
@@ -1479,6 +1486,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       ts: new Date().toLocaleTimeString(),
       mode: options.permissionMode ?? permissionMode,
       ...(hasImages ? { images: images.map((file) => ({ url: URL.createObjectURL(file) })) } : {}),
+      ...(documents.length ? { documents: documents.map((file) => ({ name: file.name })) } : {}),
     };
     setMessages((prev) => [...prev, userMsg]);
     streamingRef.current = true;
@@ -1557,6 +1565,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             ...(override ? { model_override: override } : {}),
             ...(effort ? { effort } : {}),
             ...(imagePayload.length ? { images: imagePayload } : {}),
+            ...(documentPayload.length ? { documents: documentPayload } : {}),
             // The server refuses research whose cost was not confirmed, before any model call.
             ...(research ? { research: true, research_confirmed: deepResearchConfirmed } : {}),
           }),

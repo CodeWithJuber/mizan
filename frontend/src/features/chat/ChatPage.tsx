@@ -1,10 +1,11 @@
 /**
  * /chat and /chat/:sessionId. The URL names the open chat: opening a link
  * switches to it, a new chat is /chat until its first message, and Back and
- * Forward move between chats.
+ * Forward move between chats. /chat?new=1 starts a new chat and sends the
+ * Tasks home's task (router state, never the URL) as its first message, once.
  */
 import { useEffect, useRef } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { config } from "../../config";
@@ -20,8 +21,18 @@ export default function ChatPage() {
   const { sessionId: param } = useParams();
   const navigate = useNavigate();
   const { sessionId, messages, streaming } = useChatState();
-  const { switchSession, startNewSession } = useChatActions();
+  const { switchSession, startNewSession, sendMessage } = useChatActions();
   const hasChat = messages.length > 0 || streaming;
+  const [params, setParams] = useSearchParams();
+  const newParam = params.get("new") === "1";
+  const location = useLocation();
+  const pendingTask = useRef<string | null>(
+    typeof (location.state as { task?: unknown } | null)?.task === "string"
+      ? (location.state as { task: string }).task.trim() || null
+      : null,
+  );
+  // The chat that was open when ?new=1 started a new one: the task waits until it is gone.
+  const replaced = useRef<string | null>(null);
 
   // The URL changed (a link, Back/Forward, the sidebar): open that chat.
   const lastParam = useRef<string | undefined | typeof UNSET>(UNSET);
@@ -49,6 +60,35 @@ export default function ChatPage() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId, hasChat]);
+
+  // /chat?new=1: a new chat starts even while another run streams (that run goes on, and
+  // the task is never sent into it), as New chat does.
+  useEffect(() => {
+    if (!newParam) return;
+    replaced.current = sessionId;
+    startNewSession();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [newParam]);
+
+  // The send waits for the new chat's render, so it never goes into the one open before.
+  // Sending moves the URL to /chat/<id>; with no task, "new" leaves the URL so a reload
+  // does not start yet another chat.
+  useEffect(() => {
+    if (replaced.current === null || replaced.current === sessionId) return;
+    replaced.current = null;
+    const task = pendingTask.current;
+    pendingTask.current = null;
+    if (task) {
+      void sendMessage(task);
+      return;
+    }
+    setParams((current) => {
+      const next = new URLSearchParams(current);
+      next.delete("new");
+      return next;
+    }, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessionId]);
 
   return (
     <div className="flex h-full min-h-0 flex-col">

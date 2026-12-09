@@ -156,17 +156,22 @@ Arabic letters, so Arabic falls through to Amiri, then Noto Naskh Arabic: the fa
 `--font-arabic` (`.writing-prose` in `src/index.css`). The title field also reads its
 own direction.
 
-## A Deep research answer as a document
+## An answer as a document
 
-Under an answer whose usage carries `research` (Deep research, `docs/research.md`),
-**Save as document** calls `POST /api/writing/from-chat {chat_id, message_id}` (D-0052).
+Under any finished answer of the person's own chat (Deep research answers included,
+`docs/research.md`), **Save as document** calls `POST /api/writing/from-chat {chat_id,
+message_id}` (D-0052; before December 2026 only Deep research answers showed it).
 
 - The chat must be the caller's own: an unknown chat, or one that belongs to someone
   else, is 404, and an administrator does not adopt an unowned chat this way.
 - The message must be one of MIZAN's answers in it: a user message is 422
   `not_an_answer`.
 - The new document holds the answer's words, its research sources as a **Sources**
-  list, and each claim's Isnad grade when the answer has one.
+  list, **Sources asked** (each claim Ahl al-Dhikr found supported or contradicted, the
+  source linked when it is a web address, and how many claims no source settled), the
+  **Checks** Sidq made (corrected, removed or flagged), and each claim's Isnad grade,
+  each when the answer has it. The document is also listed in Library → Files
+  ([tasks-and-files.md](tasks-and-files.md)).
 - Its `source` names the chat and message, and the editor links back to the chat.
 - The document is the person's own copy. Erasing the chat (Mahw, `DELETE
   /api/chat/{id}`) does not erase it or search it for traces, and its `source` keeps

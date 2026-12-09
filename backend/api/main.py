@@ -1047,6 +1047,15 @@ class ImageIn(BaseModel):
     data: str = Field(..., min_length=8, max_length=14_000_000)
 
 
+class DocumentIn(BaseModel):
+    """A document attached to a chat message (Qira'ah): its name as shown and its bytes.
+    What kind of file it is comes from the bytes, never from the name."""
+
+    name: str = Field(..., min_length=1, max_length=255)
+    # base64 of the file, with or without a data: prefix (10 MB of file at most)
+    data: str = Field(..., min_length=4, max_length=14_000_000)
+
+
 class CodingFix(BaseModel):
     """An error the person asked MIZAN to fix ("Fix with MIZAN" on the preview)."""
 
@@ -1066,6 +1075,9 @@ class StreamChatMessage(ChatMessage):
     permission_mode: str | None = Field(None, pattern=r"^(auto|auto_edits|ask|plan)$")
     # Images the user attached (Basar): shown to the model with this message.
     images: list[ImageIn] = Field(default_factory=list, max_length=4)
+    # Documents the user attached (Qira'ah): PDF, text, Markdown or CSV, read on the
+    # server and given to the model as outside data with this message and the next.
+    documents: list[DocumentIn] = Field(default_factory=list, max_length=4)
     # The agents' internal telemetry ("thinking" events, cognitive scores) is
     # sent only when asked for (the web app's thinking panel); by default the
     # stream carries the answer, its status and its receipts.
@@ -2723,6 +2735,64 @@ def _prepare_images(owner: str, images: list[ImageIn]) -> list[Any]:
     return prepared
 
 
+_DOCUMENT_STATUS = {"document_unsupported": 415, "document_too_large": 413}
+
+
+def _prepare_documents(owner: str, documents: list[DocumentIn]) -> list[Any]:
+    """Each attached document read (Qira'ah) and kept for its owner; a file MIZAN
+    cannot read is refused before anything runs, with a plain sentence saying why."""
+    from perception import qiraah
+
+    prepared = []
+    for item in documents:
+        name = qiraah.clean_name(item.name)
+        try:
+            raw = basar.decode(item.data)
+        except basar.ImageError:
+            raise HTTPException(
+                422,
+                {
+                    "code": "document_unreadable",
+                    "message": f"{name} did not arrive whole. Attach it again.",
+                },
+            ) from None
+        try:
+            document = qiraah.read(name, raw)
+        except qiraah.DocumentError as exc:
+            raise HTTPException(
+                _DOCUMENT_STATUS.get(exc.code, 422), {"code": exc.code, "message": str(exc)}
+            ) from None
+        qiraah.store(owner, document)
+        prepared.append(document)
+    return prepared
+
+
+def _user_metadata(message: dict) -> dict:
+    metadata = message.get("metadata") or {}
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            metadata = {}
+    return metadata if isinstance(metadata, dict) else {}
+
+
+async def _earlier_documents(owner: str, session_id: str) -> list[Any]:
+    """The documents of the user's previous message in this chat, if it had any."""
+    from perception import qiraah
+
+    try:
+        recent = await memory.get_messages(session_id, limit=6)
+    except Exception:  # noqa: BLE001 - no history: nothing to read
+        return []
+    for message in reversed(recent):
+        if message.get("role") != "user":
+            continue
+        ids = [str(item.get("id", "")) for item in _user_metadata(message).get("documents") or []]
+        return [doc for sha in ids if (doc := qiraah.load(owner, sha)) is not None]
+    return []
+
+
 async def _earlier_images(owner: str, session_id: str) -> list[Any]:
     """The images of the user's previous message in this chat, if it had any."""
     try:
@@ -2888,6 +2958,8 @@ async def _chat_turn(
             raise HTTPException(404, "No interrupted run of yours to continue in this chat")
     # Decoding and re-encoding is CPU work; keep it off the event loop.
     attached = await asyncio.to_thread(_prepare_images, user.user_id, req.images)
+    # Reading a PDF is CPU work too; a document MIZAN cannot read stops here.
+    documents = await asyncio.to_thread(_prepare_documents, user.user_id, req.documents)
     request_id, message_id = str(req.request_id), str(uuid.uuid4())
     ledger = ChatStreamLedger(memory._get_conn, memory._release_conn)
     previous = ledger.claim(
@@ -2895,10 +2967,11 @@ async def _chat_turn(
         request_id,
         req.session_id,
         message_id,
-        # The receipt keeps which images were sent, never the images themselves.
+        # The receipt keeps which images and documents were sent, never the files.
         {
-            **req.model_dump(mode="json", exclude={"images"}),
+            **req.model_dump(mode="json", exclude={"images", "documents"}),
             "images": [image.sha for image in attached],
+            "documents": [document.sha for document in documents],
         },
     )
     if previous:
@@ -3192,6 +3265,9 @@ async def _chat_turn(
             # Images shown with this turn: the ones attached now, or with no new
             # ones, those of the message just before it ("is image ka HTML banao").
             seen = attached or await _earlier_images(user.user_id, req.session_id)
+            # Documents read with this turn: the ones attached now, or those of the
+            # message just before it ("ab iska khulasa likho").
+            read_now = documents or await _earlier_documents(user.user_id, req.session_id)
             if workspace_id:
                 turn_checkpoint = await _turn_checkpoint(
                     channel, user.user_id, workspace_id, req.session_id, request_id
@@ -3206,6 +3282,8 @@ async def _chat_turn(
                     # "Rewind code to before this message" restores this checkpoint.
                     **({"checkpoint": turn_checkpoint} if turn_checkpoint else {}),
                     **({"images": [image.meta() for image in attached]} if attached else {}),
+                    # Only each document's id, name and kind: its text is kept apart.
+                    **({"documents": [doc.meta() for doc in documents]} if documents else {}),
                     # Never recalled in the user's other chats (Dhikr.recall_conversations).
                     **({"stateless": True} if req.stateless else {}),
                 },
@@ -3248,6 +3326,12 @@ async def _chat_turn(
                     memory=memory,
                     active_agents=_visible_agents(user),
                 )
+            if read_now and not cmd_result.get("is_command"):
+                from perception import qiraah
+
+                # Fenced as outside data: Amanah reads it as pasted material, Fahm never
+                # as the person's own words, so a document never maps to an action.
+                task_content = f"{task_content}\n\n{qiraah.for_model(read_now)}"
             if cmd_result.get("is_command"):
                 result = {"success": True, "result": cmd_result["response"], "usage": {}}
             else:
@@ -7347,6 +7431,54 @@ async def _own_writing(owner: str, doc_id: str) -> dict:
     return found
 
 
+@app.get("/api/files")
+async def list_files(
+    limit: int = Query(30, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=5000),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Your files, newest first: what your agents made in your chats (artifacts, with
+    their versions) and the documents you saved (Writing). Each names the chat it came
+    from and whether that chat can still be opened; read one through
+    ``GET /api/artifacts/{id}`` or ``GET /api/writing/{id}``."""
+    from api import artifacts as artifact_store
+    from api import files
+    from writing import store as writing
+
+    owner, wanted = user.user_id, offset + limit + 1
+    made = await asyncio.to_thread(artifact_store.list_artifacts, user_id=owner, limit=wanted)
+
+    def saved() -> list[dict]:
+        rows: list[dict] = []
+        while len(rows) < wanted:
+            page = writing.listing(owner, limit=200, offset=len(rows), sources=True)
+            rows += page["documents"]
+            if len(rows) >= page["total"] or not page["documents"]:
+                break
+        return rows
+
+    documents_unavailable = False
+    try:
+        documents = await asyncio.to_thread(saved)
+    except writing.Unavailable as exc:
+        # The artifacts are still worth listing; the page says the rest is missing.
+        logger.warning("[FILES] documents unavailable: %s", exc)
+        documents, documents_unavailable = [], True
+    page, next_offset = files.merge(made, documents, limit=limit, offset=offset)
+    owners = {
+        chat: await memory.session_owner(chat) for chat in {i["chat_id"] for i in page} if chat
+    }
+    for item in page:
+        item["chat_open"] = bool(item["chat_id"]) and owners.get(item["chat_id"]) == owner
+    return {
+        "files": page,
+        "limit": limit,
+        "offset": offset,
+        "next_offset": next_offset,
+        **({"documents_unavailable": True} if documents_unavailable else {}),
+    }
+
+
 @app.get("/api/writing")
 async def list_writing(
     limit: int = Query(50, ge=1, le=200),
@@ -7370,7 +7502,8 @@ async def create_writing(req: WritingCreate, user: TokenPayload = Depends(requir
 @app.post("/api/writing/from-chat")
 async def writing_from_chat(req: WritingFromChat, user: TokenPayload = Depends(require_auth)):
     """Save one of MIZAN's answers in your own chat as a new document: its words, the
-    sources its research read and each claim's Isnad grade."""
+    sources its research read, the sources asked about its claims, Sidq's checks and
+    each claim's Isnad grade."""
     from writing import chat as writing_chat
     from writing import store as writing
 
