@@ -266,6 +266,65 @@ def test_the_default_agent_is_per_person(api):
     assert found is api.main.active_agents[agent_id]
 
 
+def _saved_config(api, agent_id):
+    return next(p for p in asyncio.run(api.memory.get_all_agents()) if p["id"] == agent_id)[
+        "config"
+    ]
+
+
+def test_an_agent_may_follow_mizans_default_model(api, monkeypatch):
+    made = make(api, api.alice, follow_default=True)
+    assert made.status_code == 200, made.text
+    follower = made.json()
+    assert follower["follows_default"] is True
+    template = api.main.active_agents[follower["id"]]
+    assert "provider_override" not in template.config and template.ai_model == "vendor/model"
+    assert "provider_override" not in _saved_config(api, follower["id"])
+    pinned = make(api, api.alice, provider="openrouter", model="vendor/pinned").json()
+    assert pinned["follows_default"] is False
+    # Omitting the model without the flag still pins the runtime's default (unchanged).
+    assert make(api, api.alice).json()["follows_default"] is False
+
+    # When MIZAN's default model changes, the follower moves and the pinned one stays.
+    monkeypatch.setattr(api.main, "set_active_state", lambda *args: None)
+    moved = SimpleNamespace(provider_name="openrouter", supports_tools=True)
+    asyncio.run(api.main._switch_all_agents(moved, "vendor/next", "openrouter"))
+    assert api.main.active_agents[follower["id"]].ai_model == "vendor/next"
+    assert api.main.active_agents[pinned["id"]].ai_model == "vendor/pinned"
+
+    # A copy of a follower follows too.
+    copy = api.client.post(f"/api/agents/{follower['id']}/clone", headers=api.alice)
+    assert copy.status_code == 200, copy.text
+    assert copy.json()["follows_default"] is True
+
+    # Following the default means naming no model of its own.
+    for extra in ({"model": "vendor/model"}, {"provider": "openrouter"}):
+        assert make(api, api.alice, follow_default=True, **extra).status_code == 422
+
+
+def test_an_agent_goes_back_to_mizans_default_model(api, monkeypatch):
+    pinned = make(api, api.alice, provider="openrouter", model="vendor/pinned").json()
+    url = f"/api/agents/{pinned['id']}/model"
+    assert api.client.delete(url, headers=api.bob).status_code == 404
+    back = api.client.delete(url, headers=api.alice)
+    assert back.status_code == 200, back.text
+    assert back.json()["follows_default"] is True and back.json()["id"] == pinned["id"]
+    template = api.main.active_agents[pinned["id"]]
+    assert "provider_override" not in template.config and template.ai_model == "vendor/model"
+    assert "provider_override" not in _saved_config(api, pinned["id"])
+    # Someone else's shared agent is changed only by its owner or an administrator.
+    shared = make(api, api.admin, provider="openrouter", model="vendor/pinned").json()
+    assert (
+        api.client.delete(f"/api/agents/{shared['id']}/model", headers=api.alice).status_code == 403
+    )
+    # No default model ready: nothing changes and the person is told why.
+    again = make(api, api.alice, provider="openrouter", model="vendor/pinned").json()
+    monkeypatch.setattr(api.main, "create_provider", Mock(return_value=None))
+    refused = api.client.delete(f"/api/agents/{again['id']}/model", headers=api.alice)
+    assert refused.status_code == 400
+    assert "provider_override" in api.main.active_agents[again["id"]].config
+
+
 def test_auth_me_carries_the_default_permission_mode(api, monkeypatch):
     assert (
         api.client.get("/api/auth/me", headers=api.alice).json()["default_permission_mode"]

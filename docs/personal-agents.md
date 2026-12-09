@@ -29,11 +29,15 @@ The code: `backend/agents/agent_settings.py` (the settings), the `/api/agents*` 
 The four agents MIZAN starts with (Khalifah, Mubashir, Mundhir, Katib) are shared. A
 database from before this change reads every saved agent as shared with no owner.
 
-Each agent in a response also says `editable` (the caller may change it) and `is_default`
-(it is the caller's default agent). A person's chats run on their own copy of each agent
+Each agent in a response also says `editable` (the caller may change it), `is_default`
+(it is the caller's default agent), `follows_default` (it has no model of its own and
+uses MIZAN's default model) and `mizan_own` (it is MIZAN's own agent: the first shared
+agent, one with no owner before an owned one and Khalifah first; never a person's
+private agent). A person's chats run on their own copy of each agent
 they may see (private memory and learning, `_private_agent`), which takes the agent's
 Nafs level; the copies of one person form their Majlis team. Someone else's private agent
-is never in that team, and a chat that names it is answered by Khalifah.
+is never in that team, and a message that names it is answered by MIZAN's own agent
+while the chat keeps the agent it had.
 
 A non-admin may keep 50 agents of their own (`MAX_AGENTS_PER_USER`): each is a full agent
 in the server's memory.
@@ -43,12 +47,13 @@ in the server's memory.
 | Route | What it does |
 |---|---|
 | `GET /api/agents` | The agents you may use, each with `owner_id`, `shared`, `editable`, `is_default`, `settings`, `effective_tools`, `provider_warning`. |
-| `POST /api/agents` | `{name, type, provider?, model?, system_prompt?, settings?, shared?, capabilities?}`. Without a provider and model the server's current ones are used. `capabilities` becomes `settings.tools_allow` when that is not given. |
+| `POST /api/agents` | `{name, type, provider?, model?, follow_default?, system_prompt?, settings?, shared?, capabilities?}`. `follow_default: true` makes an agent with no model of its own: it uses MIZAN's default model and moves with it when an administrator switches providers (422 with `provider` or `model`). Without a provider and model, and without `follow_default`, the server's current ones are pinned. `capabilities` becomes `settings.tools_allow` when that is not given. |
 | `GET /api/agents/{id}` | One agent. 404 for an agent you may not see. |
 | `PUT /api/agents/{id}` | `{name?, model?, system_prompt?, settings?}`. Settings merge key by key; a key sent as `null` goes back to its default. The agent's record (tasks, success, errors, creation time, Nafs) is kept. 403 for an agent you do not own. |
 | `DELETE /api/agents/{id}` | Deletes the agent and its saved profile, so it does not come back at the next start. |
 | `POST /api/agents/{id}/model` | `{provider, model}`: the agent's own provider and model. |
-| `POST /api/agents/{id}/clone` | A copy owned by you, named "<name> (copy)". The persona is copied only when you may see it; a provider this server cannot start is replaced by the default. |
+| `DELETE /api/agents/{id}/model` | The agent goes back to MIZAN's default model (`follows_default: true`). 404 for an agent you may not see, 403 for one you do not own, 400 when no provider is ready yet. |
+| `POST /api/agents/{id}/clone` | A copy owned by you, named "<name> (copy)". The persona is copied only when you may see it; a provider this server cannot start is replaced by the default. A copy of an agent that follows MIZAN's default model follows it too. |
 | `GET /api/agents/{id}/export` | `{"format": "mizan-agent/1", "agent": {name, type, provider, model, system_prompt, settings}}`: no keys, no memory, no record. |
 | `POST /api/agents/import` | That JSON, made again as your own agent. |
 | `GET` / `PUT /api/agents/default` | `{agent_id}`: your default agent (`null`: Khalifah). |
@@ -141,7 +146,7 @@ step budget changes, whatever the stage (`tests/test_martaba.py` holds this).
 
 `PUT /api/agents/default` chooses the agent that answers:
 
-- a web or WebSocket chat that names no agent;
+- a web or WebSocket chat that names no agent and is bound to none (below);
 - the person's messages from Telegram, email and WhatsApp ([bab.md](bab.md));
 - their watchers' tasks ([muraqabah.md](muraqabah.md)), unless the watcher names its own
   `agent_id` (`POST`/`PATCH /api/muraqabah/watchers`, one the person may use; `""`
@@ -149,6 +154,29 @@ step budget changes, whatever the stage (`tests/test_martaba.py` holds this).
 
 With none chosen, or when the chosen agent was deleted or is no longer theirs, Khalifah
 answers.
+
+## The agent of a chat
+
+A chat remembers the agent that answers it (`chat_sessions.agent_id`, added in place to
+an older database). The agent that answers a message is, in order:
+
+1. the agent the message names (`agent_id` on `POST /api/chat/stream`, the WebSocket chat
+   or `POST /api/chat`), when you may use it: the chat is bound to it from then on;
+2. the agent the chat is bound to;
+3. your default agent;
+4. MIZAN's own agent.
+
+A message naming someone else's private agent is answered by MIZAN's own agent and the
+chat keeps its agent. A deleted agent counts as none, and a binding to an agent that is
+gone or no longer yours is cleared. The binding is written after the message is accepted
+(a refused or duplicate message binds nothing).
+
+`PATCH /api/chat/{id}` with `{"agent_id": "<id>"}` binds the chat to an agent you may use
+(404 for any other, and nothing changes); `{"agent_id": null}` binds it to MIZAN's own
+agent. `GET /api/chat/{id}` returns `agent_id`: the bound agent, or `null` when none is
+bound or it is gone. Every saved answer records the agent that wrote it (its `agent_id`,
+the agent you chose, not your private copy of it), and the stream's `typing` and
+`chat_complete` events carry it too.
 
 ## Starter agents
 

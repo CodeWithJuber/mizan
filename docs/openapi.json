@@ -1305,6 +1305,83 @@
       "apiKey": []
      }
     ]
+   },
+   "delete": {
+    "summary": "Follow Default Model",
+    "description": "An agent you own (administrators: any) gives up its own model and uses MIZAN's\ndefault model again, moving when the default changes. 400 when no default is ready.",
+    "operationId": "follow_default_model_api_agents__agent_id__model_delete",
+    "parameters": [
+     {
+      "name": "agent_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Agent Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
    }
   },
   "/api/tasks": {
@@ -1810,7 +1887,7 @@
    },
    "patch": {
     "summary": "Update Chat",
-    "description": "Name one of the user's chats (the chat list shows the title and searches it),\nor bind it to one of their projects so its messages work on that project.",
+    "description": "Name one of the user's chats (the chat list shows the title and searches it),\nbind it to one of their projects so its messages work on that project, or choose the\nagent that answers its messages that name none.",
     "operationId": "update_chat_api_chat__session_id__patch",
     "parameters": [
      {
@@ -1897,7 +1974,7 @@
    },
    "get": {
     "summary": "Get Chat History",
-    "description": "Newest ``limit`` messages; pass ``before=<message id>`` to page further back.\n``workspace_id`` is the project the chat is bound to (null when none).",
+    "description": "Newest ``limit`` messages; pass ``before=<message id>`` to page further back.\n``workspace_id`` is the project the chat is bound to and ``agent_id`` the agent that\nanswers it (null when none, or when that agent is gone or no longer yours).",
     "operationId": "get_chat_history_api_chat__session_id__get",
     "parameters": [
      {
@@ -31697,6 +31774,11 @@
        }
       ],
       "title": "Shared"
+     },
+     "follow_default": {
+      "type": "boolean",
+      "title": "Follow Default",
+      "default": false
      }
     },
     "type": "object",
@@ -32872,11 +32954,25 @@
       ],
       "title": "Workspace Id",
       "description": "The project this chat works on; null unbinds it."
+     },
+     "agent_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 100,
+        "minLength": 1
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Agent Id",
+      "description": "The agent that answers this chat (shared or your own); null: MIZAN's own."
      }
     },
     "type": "object",
     "title": "ChatUpdate",
-    "description": "Name a chat (``title``), bind it to one of the user's projects (``workspace_id``)\nor unbind it (``workspace_id: null``): at least one of the two."
+    "description": "Name a chat (``title``), bind it to one of the user's projects (``workspace_id``)\nor unbind it (``workspace_id: null``), or choose the agent that answers it\n(``agent_id``; null: MIZAN's own): at least one of these."
    },
    "CheckpointCreate": {
     "properties": {
