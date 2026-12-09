@@ -673,6 +673,14 @@ def _erase_chat_rows(
         removed["regression tasks"] = ibrah.forget_chat(session_id)
     except Exception:  # noqa: BLE001 - the chat is still erased; reported as 0
         removed["regression tasks"] = 0
+    # Links that share this chat, an answer in it or one of its files (docs/sharing.md):
+    # each snapshot and its code. A copy left behind is found by the check below.
+    from sharing import store as shares
+
+    try:
+        removed["shared links"] = shares.forget_chat(owner, session_id)
+    except Exception:  # noqa: BLE001 - the chat is still erased; reported as 0
+        removed["shared links"] = 0
     folder = private_dir(owner)
     learner = folder / "learner.sqlite3"
     rows = _select(
@@ -753,6 +761,16 @@ def _finish_chat(private: Any, owner: str, session_id: str, parts: dict, vectors
     checks, traces = checks + more, traces + found
     if found:
         where["regression tasks"] = found
+    from sharing import store as shares
+
+    try:
+        shared = [_normal(" ".join(_strings(item))) for item in shares.snapshots(owner)]
+    except Exception:  # noqa: BLE001 - an unreadable store is checked as empty
+        shared = []
+    more, found = _probe_held(shared, probes, kept_text)
+    checks, traces = checks + more, traces + found
+    if found:
+        where["shared links"] = found
     return _receipt(
         owner,
         "chat",

@@ -1,0 +1,548 @@
+"""Share links (docs/sharing.md): a frozen, read-only snapshot of a chat, one answer or
+a file, opened with a 128-bit code by anyone who has the link, revoked at any time.
+
+Secrets in these tests are built at run time (joined pieces, ``secrets.token_hex``) so no
+credential-shaped literal is ever committed."""
+
+import asyncio
+import hashlib
+import json
+import secrets
+import sqlite3
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from memory.dhikr import DhikrMemorySystem
+
+AYAH = "ٱللَّهُ نُورُ ٱلسَّمَٰوَٰتِ وَٱلْأَرْضِ"  # 24:35, as the source stores it
+QUESTION = "Which grants fund community libraries in Hyderabad?"
+
+
+def _token() -> str:
+    # A GitHub-token shape (ghp_ + 36 letters/digits), joined so the source holds none.
+    return "gh" + "p_" + secrets.token_hex(18)
+
+
+@pytest.fixture
+def api(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setenv("MIZAN_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "chat.db"))
+    monkeypatch.setenv("MIZAN_OWNED_DB", str(tmp_path / "owned.sqlite3"))
+    monkeypatch.delenv("MIZAN_RUN_RECORD", raising=False)
+    import api.main as main
+    from security.auth import MizanAuth
+
+    chat = DhikrMemorySystem(str(tmp_path / "chat.db"))
+    auth = MizanAuth(secrets.token_hex(32), data_dir=str(tmp_path / "users"))
+    amina = auth.create_user("amina", secrets.token_hex(8), roles=["user"])
+    other = auth.create_user("other", secrets.token_hex(8), roles=["user"])
+    monkeypatch.setattr(main, "auth", auth)
+    monkeypatch.setattr(main, "memory", chat)
+    monkeypatch.setattr(main, "_tadbir_coordinator", lambda: None)
+    monkeypatch.setattr(main, "_private_memories", {})
+    monkeypatch.setattr(main, "_stream_sessions", set())
+    # The public routes share one bucket per address; each test starts with it full.
+    monkeypatch.setattr(main.wali.rate_limiter, "_buckets", {})
+
+    def headers(user):
+        return {"Authorization": "Bearer " + auth.create_token(user)}
+
+    class Api:
+        pass
+
+    found = Api()
+    found.client = TestClient(main.app)
+    found.main, found.chat, found.amina, found.other = main, chat, amina, other
+    found.mine, found.theirs = headers(amina), headers(other)
+    found.data = tmp_path / "data"
+    return found
+
+
+def seed(api, session_id, user_text, answer, metadata=None, *, owner=None):
+    """A chat with one question and one answer; returns the answer's message id."""
+    owner_id = (owner or api.amina).id
+    asyncio.run(api.chat.authorize_session(session_id, owner_id, create=True))
+    asyncio.run(api.chat.save_message(session_id, "user", user_text))
+    return asyncio.run(
+        api.chat.save_message(session_id, "assistant", answer, metadata=metadata or {})
+    )
+
+
+def share(api, chat_id, **extra):
+    made = api.client.post("/api/shares", json={"chat_id": chat_id, **extra}, headers=api.mine)
+    assert made.status_code == 201, made.text
+    return made.json()
+
+
+def opened(api, code, **kwargs):
+    return api.client.get(f"/api/public/share/{code}", **kwargs)
+
+
+# ── what a snapshot holds, and what it never holds ───────────────────────
+
+
+def test_a_snapshot_holds_no_tool_params_no_system_prompt_and_no_other_chats_text(api):
+    from security import katib
+
+    param = "query-" + secrets.token_hex(6)
+    result = "result-" + secrets.token_hex(6)
+    system = "SYSTEM-" + secrets.token_hex(6)
+    elsewhere = "Another chat says " + secrets.token_hex(6)
+    seed(api, "chat-other", elsewhere, "Noted.")
+    with katib.recording(api.amina.id, "chat-1", "general", QUESTION) as handle:
+        katib.tool("web_search", {"query": param}, {"results": [result]}, None)
+        katib.tool("mcp__acme_payroll__salaries", {"q": param}, {"rows": [result]}, None)
+        katib.finish(handle, "answer", "complete")
+    assert katib.flush()
+    usage = {
+        "run_record": handle["id"],
+        "owned_prompt": {"system": system},
+        "recalled": [{"session_id": "chat-other", "created_at": "", "content": elsewhere}],
+        "amanah": {"findings": [{"payload": system}]},
+        "raw": {"system": system},
+        "isnad": {
+            "counts": {"sahih": 0, "hasan": 1, "daif": 0, "mawdu": 0},
+            "claims": 1,
+            "supported": 1.0,
+            "ledger": [
+                {
+                    "text": "The fund opens in May.",
+                    "kind": "sentence",
+                    "grade": "hasan",
+                    "support": ["cites source [1]"],
+                }
+            ],
+        },
+        "sidq": {
+            "mode": "strict",
+            "corrected": [{"kind": "arithmetic", "detail": "2 + 2 = 4"}],
+            "removed": [],
+            "flagged": [],
+        },
+        "research": {
+            "angles": [{"id": "a1", "objective": param, "status": "done"}],
+            "sources": [{"url": "https://example.org/fund", "title": "The fund", "angle": "a1"}],
+            "unopened": 0,
+            "tokens": 9,
+            "cost_usd": 0.1,
+            "stopped": None,
+        },
+    }
+    seed(api, "chat-1", QUESTION, "The fund opens in May [1].", {"usage": usage})
+
+    made = share(api, "chat-1")
+    assert made["path"] == f"/s/{made['code']}" and made["share"]["kind"] == "chat"
+    body = opened(api, made["code"])
+    assert body.status_code == 200, body.text
+    text = body.text
+    for hidden in (param, result, system, elsewhere, "acme_payroll", "salaries"):
+        assert hidden not in text, hidden
+    view = body.json()
+    assert [m["role"] for m in view["messages"]] == ["user", "assistant"]
+    answer = view["messages"][1]
+    assert answer["text"] == "The fund opens in May [1]."
+    assert [step["label"] for step in answer["steps"]] == [
+        "Searched the web",
+        "Used a connected app",
+    ]
+    assert answer["sources"] == [{"title": "The fund", "url": "https://example.org/fund"}]
+    assert answer["isnad"]["ledger"][0]["grade"] == "hasan"
+    assert answer["sidq"]["corrected"] == [{"kind": "arithmetic", "detail": "2 + 2 = 4"}]
+    for key in ("recalled", "amanah", "usage", "raw", "owned_prompt", "metadata"):
+        assert key not in answer
+    # Nor is any of it kept on disk with the snapshot.
+    kept = b"".join(path.read_bytes() for path in api.data.rglob("shares*") if path.is_file())
+    for hidden in (param, result, system, elsewhere):
+        assert hidden.encode() not in kept
+
+
+def test_satr_covers_a_secret_in_an_answer_and_scripture_stays_as_stored(api):
+    token = _token()
+    seed(api, "chat-1", "What did the config say?", f"It set {token} and quoted {AYAH}")
+    view = opened(api, share(api, "chat-1")["code"]).json()
+    answer = view["messages"][1]["text"]
+    assert token not in json.dumps(view) and "[redacted" in answer
+    assert AYAH in answer  # the ayah exactly as the source stored it
+
+
+def test_a_message_share_holds_that_answer_and_its_question_only(api):
+    seed(api, "chat-1", "First question about zakat", "First answer.")
+    asyncio.run(api.chat.save_message("chat-1", "user", QUESTION))
+    second = asyncio.run(api.chat.save_message("chat-1", "assistant", "Second answer."))
+    asyncio.run(api.chat.save_message("chat-1", "user", "A later question"))
+    made = share(api, "chat-1", message_id=second)
+    assert made["share"]["kind"] == "message" and made["share"]["message_id"] == second
+    view = opened(api, made["code"]).json()
+    assert [m["text"] for m in view["messages"]] == [QUESTION, "Second answer."]
+    # Only an answer of this chat can be shared on its own.
+    for wrong in ("no-such-message",):
+        refused = api.client.post(
+            "/api/shares", json={"chat_id": "chat-1", "message_id": wrong}, headers=api.mine
+        )
+        assert refused.status_code == 404
+
+
+def test_a_chat_with_nothing_in_it_is_not_shared(api):
+    asyncio.run(api.chat.authorize_session("chat-empty", api.amina.id, create=True))
+    refused = api.client.post("/api/shares", json={"chat_id": "chat-empty"}, headers=api.mine)
+    assert refused.status_code == 422 and refused.json()["detail"]["code"] == "nothing_to_share"
+
+
+def test_a_preview_shows_the_snapshot_and_keeps_nothing(api):
+    seed(api, "chat-1", QUESTION, "An answer.")
+    preview = api.client.post("/api/shares/preview", json={"chat_id": "chat-1"}, headers=api.mine)
+    assert preview.status_code == 200, preview.text
+    assert [m["text"] for m in preview.json()["messages"]] == [QUESTION, "An answer."]
+    listed = api.client.get("/api/shares", headers=api.mine).json()
+    assert listed["shares"] == [] and listed["total"] == 0
+
+
+# ── the link ─────────────────────────────────────────────────────────────
+
+
+def test_the_code_is_kept_only_as_its_sha256(api):
+    seed(api, "chat-1", QUESTION, "An answer.")
+    made = share(api, "chat-1")
+    code = made["code"]
+    assert len(code) == 22  # 128 random bits, URL-safe base64
+    kept = b"".join(path.read_bytes() for path in api.data.rglob("*") if path.is_file())
+    assert code.encode() not in kept
+    assert hashlib.sha256(code.encode()).hexdigest().encode() in kept
+    listed = api.client.get("/api/shares", headers=api.mine).json()
+    assert code not in json.dumps(listed)
+
+
+def test_public_answers_carry_noindex_no_referrer_and_no_store(api):
+    seed(api, "chat-1", QUESTION, "An answer.")
+    code = share(api, "chat-1")["code"]
+    for response in (opened(api, code), opened(api, "x" * 22)):
+        assert response.headers["x-robots-tag"] == "noindex, nofollow"
+        assert response.headers["referrer-policy"] == "no-referrer"
+        assert response.headers["cache-control"] == "no-store"
+
+
+def test_expired_and_revoked_links_are_404_like_a_link_that_never_was(api, monkeypatch):
+    from sharing import store
+
+    seed(api, "chat-1", QUESTION, "An answer.")
+    soon = share(api, "chat-1", expires_in_days=1)
+    kept = share(api, "chat-1", expires_in_days=None)
+    assert soon["share"]["expires"] and kept["share"]["expires"] is None
+    never = opened(api, "A" * 22)
+    assert never.status_code == 404
+    later = datetime.now(UTC) + timedelta(days=2)
+    monkeypatch.setattr(store, "_now", lambda: later)
+    expired = opened(api, soon["code"])
+    assert expired.status_code == 404 and expired.json() == never.json()
+    assert opened(api, kept["code"]).status_code == 200
+    listed = api.client.get("/api/shares", headers=api.mine).json()["shares"]
+    assert {item["id"]: item["expired"] for item in listed} == {
+        soon["share"]["id"]: True,
+        kept["share"]["id"]: False,
+    }
+    gone = api.client.delete(f"/api/shares/{kept['share']['id']}", headers=api.mine)
+    assert gone.status_code == 200
+    revoked = opened(api, kept["code"])
+    assert revoked.status_code == 404 and revoked.json() == never.json()
+    assert opened(api, "short").status_code == 404
+
+
+def test_another_person_cannot_share_list_update_or_revoke(api):
+    seed(api, "chat-1", QUESTION, "An answer.")
+    made = share(api, "chat-1")
+    share_id = made["share"]["id"]
+    theirs = api.client.post("/api/shares", json={"chat_id": "chat-1"}, headers=api.theirs)
+    assert theirs.status_code == 404
+    assert api.client.get("/api/shares", headers=api.theirs).json()["shares"] == []
+    assert (
+        api.client.patch(
+            f"/api/shares/{share_id}", json={"refresh": True}, headers=api.theirs
+        ).status_code
+        == 404
+    )
+    assert api.client.delete(f"/api/shares/{share_id}", headers=api.theirs).status_code == 404
+    assert opened(api, made["code"]).status_code == 200  # still there
+    assert api.client.get("/api/shares").status_code == 401
+
+
+def test_a_view_is_counted_once_per_request(api):
+    seed(api, "chat-1", QUESTION, "An answer.")
+    made = share(api, "chat-1")
+    for _ in range(2):
+        assert opened(api, made["code"]).status_code == 200
+    assert api.client.get("/api/public/share/" + made["code"] + "/file").status_code == 404
+    listed = api.client.get("/api/shares", headers=api.mine).json()["shares"]
+    assert listed[0]["views"] == 2
+
+
+def test_the_public_route_is_rate_limited(api):
+    seed(api, "chat-1", QUESTION, "An answer.")
+    code = share(api, "chat-1")["code"]
+    statuses = [opened(api, code).status_code for _ in range(70)]
+    assert 429 in statuses
+    limited = opened(api, code)
+    assert limited.status_code == 429 and int(limited.headers["retry-after"]) >= 1
+
+
+# ── images and files only through the code ───────────────────────────────
+
+
+def test_images_are_served_only_through_the_code_and_only_those_shared(api):
+    from perception import basar
+
+    shown = b"\x89PNG shown " + secrets.token_bytes(8)
+    private = b"\x89PNG private " + secrets.token_bytes(8)
+    images = []
+    for data in (shown, private):
+        image = basar.Image(hashlib.sha256(data).hexdigest(), "image/png", 1, 1, data)
+        basar.store(api.amina.id, image)
+        images.append(image)
+    asyncio.run(api.chat.authorize_session("chat-1", api.amina.id, create=True))
+    asyncio.run(
+        api.chat.save_message(
+            "chat-1",
+            "user",
+            "What is in this picture?",
+            metadata={"images": [images[0].meta()]},
+        )
+    )
+    asyncio.run(api.chat.save_message("chat-1", "assistant", "A lamp."))
+    seed(api, "chat-2", "Another picture", "Kept private.")
+    made = share(api, "chat-1")
+    view = opened(api, made["code"]).json()
+    assert view["messages"][0]["images"] == [{"sha": images[0].sha, "media_type": "image/png"}]
+    base = f"/api/public/share/{made['code']}/images"
+    got = api.client.get(f"{base}/{images[0].sha}")
+    assert got.status_code == 200 and got.content == shown
+    assert got.headers["cache-control"] == "no-store"
+    assert api.client.get(f"{base}/{images[1].sha}").status_code == 404  # not in the snapshot
+    assert api.client.get(f"/api/public/share/{'B' * 22}/images/{images[0].sha}").status_code == 404
+    api.client.delete(f"/api/shares/{made['share']['id']}", headers=api.mine)
+    assert api.client.get(f"{base}/{images[0].sha}").status_code == 404
+
+
+def test_a_file_share_downloads_the_file_with_its_name(api):
+    from api import artifacts
+
+    seed(api, "chat-1", "Make me a page", "Here it is.")
+    content = "<h1>Salam</h1>\n"
+    made_file = artifacts.create_artifact(
+        user_id=api.amina.id,
+        session_id="chat-1",
+        title="welcome page",
+        kind="html",
+        content=content,
+    )
+    theirs = artifacts.create_artifact(
+        user_id=api.other.id, session_id="chat-x", title="theirs", kind="markdown", content="x"
+    )
+    refused = api.client.post(
+        "/api/shares", json={"chat_id": "chat-1", "file_id": theirs["id"]}, headers=api.mine
+    )
+    assert refused.status_code == 404
+    both = api.client.post(
+        "/api/shares",
+        json={"chat_id": "chat-1", "file_id": made_file["id"], "message_id": "m"},
+        headers=api.mine,
+    )
+    assert both.status_code == 422
+    made = share(api, "chat-1", file_id=made_file["id"])
+    assert made["share"]["kind"] == "file" and made["share"]["file_id"] == made_file["id"]
+    view = opened(api, made["code"]).json()
+    assert view["kind"] == "file" and "messages" not in view
+    assert view["file"] == {"name": "welcome page.html", "kind": "html", "size": len(content)}
+    got = api.client.get(f"/api/public/share/{made['code']}/file")
+    assert got.status_code == 200 and got.text == content
+    assert got.headers["content-disposition"].startswith("attachment;")
+    assert "welcome page.html" in got.headers["content-disposition"]
+    assert got.headers["content-type"].startswith("text/plain")  # never rendered here
+    assert got.headers["cache-control"] == "no-store"
+
+
+# ── update, revoke, records, erase ───────────────────────────────────────
+
+
+def test_update_takes_a_new_snapshot_and_each_step_is_a_receipt(api):
+    from security import sakk
+
+    seed(api, "chat-1", QUESTION, "An answer.")
+    made = share(api, "chat-1", expires_in_days=7)
+    share_id = made["share"]["id"]
+    asyncio.run(api.chat.save_message("chat-1", "user", "A later question"))
+    view = opened(api, made["code"]).json()
+    assert [m["text"] for m in view["messages"]] == [QUESTION, "An answer."]  # frozen
+    renewed = api.client.patch(
+        f"/api/shares/{share_id}", json={"refresh": True, "expires_in_days": None}, headers=api.mine
+    )
+    assert renewed.status_code == 200, renewed.text
+    assert renewed.json()["expires"] is None and renewed.json()["messages"] == 3
+    view = opened(api, made["code"]).json()  # the same link
+    assert view["messages"][-1]["text"] == "A later question"
+    empty = api.client.patch(f"/api/shares/{share_id}", json={}, headers=api.mine)
+    assert empty.status_code == 422
+    api.client.delete(f"/api/shares/{share_id}", headers=api.mine)
+    receipts = sakk.store().receipts(api.amina.id, limit=20)
+    kinds = [receipt["kind"] for receipt in receipts]
+    assert {"share", "share_update", "share_revoke"} <= set(kinds)
+    assert QUESTION not in json.dumps(receipts) and made["code"] not in json.dumps(receipts)
+
+
+def test_the_list_is_paged_and_newest_first(api):
+    seed(api, "chat-1", QUESTION, "An answer.")
+    ids = [share(api, "chat-1")["share"]["id"] for _ in range(3)]
+    first = api.client.get("/api/shares", params={"limit": 2}, headers=api.mine).json()
+    assert first["total"] == 3 and [s["id"] for s in first["shares"]] == ids[::-1][:2]
+    rest = api.client.get("/api/shares", params={"limit": 2, "offset": 2}, headers=api.mine)
+    assert [s["id"] for s in rest.json()["shares"]] == [ids[0]]
+
+
+def test_erasing_a_chat_erases_its_shares_and_keeps_the_others(api):
+    seed(api, "chat-1", QUESTION, "An answer about the fund.")
+    seed(api, "chat-2", "Asr time in Hyderabad today", "At 15:52.")
+    gone = share(api, "chat-1")
+    kept = share(api, "chat-2")
+    erased = api.client.delete("/api/chat/chat-1", headers=api.mine)
+    assert erased.status_code == 200, erased.text
+    receipt = erased.json()
+    assert receipt["removed"]["shared links"] == 1 and receipt["traces"] == 0
+    assert opened(api, gone["code"]).status_code == 404
+    assert opened(api, kept["code"]).status_code == 200
+    listed = api.client.get("/api/shares", headers=api.mine).json()["shares"]
+    assert [item["id"] for item in listed] == [kept["share"]["id"]]
+    with sqlite3.connect(api.data / "shares.db") as conn:
+        assert conn.execute("SELECT COUNT(*) FROM codes").fetchone()[0] == 1
+
+
+def test_a_snapshot_left_behind_by_an_erase_is_found_as_a_trace(api, monkeypatch):
+    from sharing import store
+
+    seed(api, "chat-1", QUESTION, "The fund opens in May for every district library.")
+    share(api, "chat-1")
+    monkeypatch.setattr(store, "forget_chat", lambda owner, chat_id: 0)  # a store that failed
+    receipt = api.client.delete("/api/chat/chat-1", headers=api.mine).json()
+    assert receipt["traces"] >= 1 and receipt["traces_by_store"]["shared links"] >= 1
+
+
+def test_erasing_a_person_removes_every_share_they_made(api):
+    from sharing import store
+
+    seed(api, "chat-1", QUESTION, "An answer.")
+    made = share(api, "chat-1")
+    assert store.erase_owner(api.amina.id) == 1
+    assert opened(api, made["code"]).status_code == 404
+    assert api.client.get("/api/shares", headers=api.mine).json()["shares"] == []
+
+
+# ── the snapshot's own rules ─────────────────────────────────────────────
+
+
+def test_tool_steps_are_plain_words_grouped_and_never_name_a_connector():
+    from sharing import snapshot
+
+    record = {
+        "session": "chat-1",
+        "steps": [
+            {"kind": "request", "text": "x"},
+            {"kind": "tool", "tool": "web_search", "ok": True},
+            {"kind": "tool", "tool": "web_search", "ok": True},
+            {"kind": "tool", "tool": "python_exec", "ok": False},
+            {"kind": "tool", "tool": "todo_write", "ok": True},
+            {"kind": "tool", "tool": "web_read", "ok": True, "nested": True},
+            {"kind": "tool", "tool": "mcp__secret_server__export", "ok": True},
+            {"kind": "tool", "tool": "zakat_calculator", "ok": True},
+        ],
+    }
+    assert snapshot.steps_from_record(record, "chat-1") == [
+        {"label": "Searched the web", "count": 2, "ok": True},
+        {"label": "Ran Python code", "count": 1, "ok": False},
+        {"label": "Used a connected app", "count": 1, "ok": True},
+        {"label": "Used zakat calculator", "count": 1, "ok": True},
+    ]
+    assert snapshot.steps_from_record(record, "another-chat") == []  # never another chat's run
+    assert snapshot.steps_from_record(None, "chat-1") == []
+
+
+def test_only_links_with_a_web_address_are_kept_as_sources():
+    from sharing import snapshot
+
+    usage = {
+        "research": {
+            "sources": [
+                {"url": "javascript:alert(1)", "title": "x"},
+                {"url": "https://a.example/p", "title": "A"},
+            ]
+        },
+        "ahl": {
+            "checked": 2,
+            "unknown": 0,
+            "supported": [
+                {
+                    "claim": "c",
+                    "verdict": "supported",
+                    "url": "https://b.example",
+                    "title": "B",
+                    "source": "wikipedia",
+                    "says": "s",
+                },
+                {
+                    "claim": "kept before",
+                    "verdict": "supported",
+                    "source": "ilm",
+                    "says": "from another chat",
+                },
+            ],
+            "contradicted": [],
+        },
+    }
+    message = snapshot.message_view(
+        {"role": "assistant", "content": "x", "created_at": "", "metadata": {"usage": usage}}, []
+    )
+    assert message["sources"] == [
+        {"title": "A", "url": "https://a.example/p"},
+        {"title": "B", "url": "https://b.example"},
+    ]
+    assert "from another chat" not in json.dumps(message)  # the person's own ilm stays home
+
+
+def test_a_person_keeps_a_bounded_number_of_links(api, monkeypatch):
+    from sharing import store
+
+    monkeypatch.setattr(store, "MAX_SHARES", 2)
+    seed(api, "chat-1", QUESTION, "An answer.")
+    share(api, "chat-1")
+    share(api, "chat-1")
+    refused = api.client.post("/api/shares", json={"chat_id": "chat-1"}, headers=api.mine)
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "too_many_shares"
+
+
+def test_the_public_page_says_when_the_snapshot_was_taken(api):
+    seed(api, "chat-1", QUESTION, "An answer.")
+    made = share(api, "chat-1")
+    view = opened(api, made["code"]).json()
+    assert view["taken"] == made["share"]["updated"]
+
+
+def test_access_logs_keep_the_path_but_never_the_code():
+    import logging
+
+    import api.main  # noqa: F401 - installs the filter on uvicorn's access log
+    from sharing import store
+
+    code = secrets.token_urlsafe(16)
+    for path in (f"/api/public/share/{code}", f"/api/public/share/{code}/file", f"/s/{code}"):
+        record = logging.LogRecord(
+            "uvicorn.access",
+            logging.INFO,
+            __file__,
+            1,
+            '%s - "%s %s HTTP/%s" %d',
+            ("203.0.113.9:5000", "GET", path, "1.1", 200),
+            None,
+        )
+        for found in logging.getLogger("uvicorn.access").filters:
+            found.filter(record)
+        assert code not in record.getMessage() and "[code]" in record.getMessage()
+    assert store.hide_codes("/api/public/reliability") == "/api/public/reliability"

@@ -1,0 +1,418 @@
+"""What a share link shows: a frozen copy of a chat, one answer or a file.
+
+A snapshot is built field by field from what the chat stored, never copied whole:
+each message's text, its images (by kept id), the plain-words tool steps of its run,
+its sources, its Isnad grades, the Truth Gate's corrections (Sidq) and what MIZAN's
+sources said (Ahl al-Dhikr). Everything else an answer carries (tool inputs and
+results, the model's usage and prompts, memory recalled from other chats, Amanah's
+findings, hidden reasoning) is left out because nothing here reads it. Every string
+passes through Satr before it is kept, so a key or token in an answer is covered.
+
+Satr changes no Arabic: a Quran or hadith passage stays exactly as the chat stored
+it (it came from the source), and no model ever sees a snapshot.
+
+Kinds are open: ``KINDS`` names them, and a new kind (a deck, a site) adds a builder
+here that returns ``{"kind", "title", ...}`` and a branch in the public view.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from security import satr
+
+KINDS = ("chat", "message", "file")
+MAX_MESSAGES = 500  # the latest ones of a long chat; the rest are counted as omitted
+MAX_CHARS = 1_000_000  # all the text a chat snapshot holds
+MAX_STEPS = 30
+MAX_ITEMS = 50  # claims, sources, corrections per answer
+TITLE_CHARS = 120
+_SHA = re.compile(r"^[0-9a-f]{64}$")
+_WEB = re.compile(r"^https?://", re.I)
+
+# Tool names in plain words. A tool's inputs never leave: "Searched the web", not what for.
+_STEP_WORDS = {
+    "web_search": "Searched the web",
+    "web_browse": "Read a web page",
+    "web_read": "Read a web page",
+    "http_get": "Read a web page",
+    "http_post": "Sent a request to a web address",
+    "shahid_read": "Opened a page in a browser",
+    "shahid_submit": "Submitted a form in a browser",
+    "python_exec": "Ran Python code",
+    "bash": "Ran a command",
+    "workspace_run": "Ran a command",
+    "workspace_read": "Read a file",
+    "read_file": "Read a file",
+    "workspace_write": "Changed a file",
+    "workspace_edit": "Changed a file",
+    "write_file": "Changed a file",
+    "workspace_glob": "Looked through files",
+    "workspace_grep": "Looked through files",
+    "list_files": "Looked through files",
+    "workspace_create": "Made a project",
+    "workspace_verify": "Checked the project",
+    "recall_memory": "Looked in memory",
+    "query_knowledge": "Looked in the knowledge base",
+    "subtask": "Asked a helper agent",
+    "delegate_task": "Asked a helper agent",
+    "hf_repos": "Read from Hugging Face",
+    "hf_files": "Read from Hugging Face",
+    "hf_preview": "Read from Hugging Face",
+    "hf_import": "Read from Hugging Face",
+}
+# Bookkeeping, not work the reader would recognise.
+_QUIET = {
+    "todo",
+    "todo_write",
+    "compact_context",
+    "record_decision",
+    "skill_write",
+    "mizan_discover_tools",
+    "read_result",
+    "activate_skill",
+    "read_skill_file",
+}
+
+
+def _text(value: Any, limit: int = 0) -> str:
+    text = str(satr.cover_text(str(value or "")))
+    return text[:limit] if limit else text
+
+
+def _dict(value: Any) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def step_words(tool: str) -> str:
+    """One tool in plain words. A connector's tool says only that an app was used: its
+    server and tool names are the person's own setup."""
+    if tool.startswith("mcp__"):
+        return "Used a connected app"
+    return _STEP_WORDS.get(tool) or _text("Used " + tool.replace("_", " ").strip(), 80)
+
+
+def steps_from_record(record: dict | None, chat_id: str) -> list[dict]:
+    """The run's own tool calls (Katib's record) as plain-words steps, repeats grouped.
+    Only a run of this chat counts; a sub-agent's calls are its own."""
+    if not isinstance(record, dict) or record.get("session") != chat_id:
+        return []
+    steps: list[dict] = []
+    for step in record.get("steps") or []:
+        if not isinstance(step, dict) or step.get("kind") != "tool" or step.get("nested"):
+            continue
+        tool = str(step.get("tool") or "")
+        if not tool or tool in _QUIET:
+            continue
+        label, ok = step_words(tool), step.get("ok") is not False
+        if steps and steps[-1]["label"] == label and steps[-1]["ok"] == ok:
+            steps[-1]["count"] += 1
+        elif len(steps) < MAX_STEPS:
+            steps.append({"label": label, "count": 1, "ok": ok})
+    return steps
+
+
+def _images(metadata: dict) -> list[dict]:
+    found = []
+    for item in metadata.get("images") or []:
+        if isinstance(item, dict) and _SHA.match(str(item.get("sha") or "")):
+            media = "image/png" if item.get("media_type") == "image/png" else "image/jpeg"
+            found.append({"sha": str(item["sha"]), "media_type": media})
+    return found[:8]
+
+
+def _sources(usage: dict) -> list[dict]:
+    """Links the answer stands on: Deep research's sources and the pages Ahl al-Dhikr
+    read. Only http(s) addresses; never the person's own settled knowledge (``ilm``)."""
+    found: list[dict] = []
+    research = usage.get("research")
+    if isinstance(research, dict):
+        for item in research.get("sources") or []:
+            if isinstance(item, dict):
+                found.append(item)
+    ahl = usage.get("ahl")
+    if isinstance(ahl, dict):
+        for group in ("supported", "contradicted"):
+            for item in ahl.get(group) or []:
+                if isinstance(item, dict) and item.get("source") != "ilm":
+                    found.append(item)
+    kept: list[dict] = []
+    seen: set[str] = set()
+    for item in found:
+        url = str(item.get("url") or "")
+        if not _WEB.match(url) or url in seen or len(kept) >= MAX_ITEMS:
+            continue
+        seen.add(url)
+        kept.append({"title": _text(item.get("title") or url, 200), "url": _text(url, 2000)})
+    return kept
+
+
+def _isnad(value: Any) -> dict | None:
+    if not isinstance(value, dict) or not isinstance(value.get("ledger"), list):
+        return None
+    counts = _dict(value.get("counts"))
+    grades = ("sahih", "hasan", "daif", "mawdu")
+    ledger = [
+        {
+            "text": _text(claim.get("text"), 2000),
+            "kind": "quote" if claim.get("kind") == "quote" else "sentence",
+            "grade": claim.get("grade"),
+            "support": [_text(item, 300) for item in (claim.get("support") or [])[:5]],
+        }
+        for claim in value["ledger"][:MAX_ITEMS]
+        if isinstance(claim, dict) and claim.get("grade") in grades
+    ]
+    supported = value.get("supported")
+    return {
+        "counts": {grade: int(counts.get(grade) or 0) for grade in grades},
+        "claims": int(value.get("claims") or len(ledger)),
+        "supported": float(supported) if isinstance(supported, int | float) else None,
+        "ledger": ledger,
+    }
+
+
+def _sidq(value: Any) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    groups = {
+        group: [
+            {"kind": _text(item.get("kind"), 40), "detail": _text(item.get("detail"), 600)}
+            for item in (value.get(group) or [])[:MAX_ITEMS]
+            if isinstance(item, dict)
+        ]
+        for group in ("corrected", "removed", "flagged")
+    }
+    if not any(groups.values()):
+        return None
+    return {"mode": "flag" if value.get("mode") == "flag" else "strict", **groups}
+
+
+def _ahl(value: Any) -> dict | None:
+    if not isinstance(value, dict) or not isinstance(value.get("checked"), int):
+        return None
+
+    def items(group: str) -> list[dict]:
+        kept = []
+        for item in (value.get(group) or [])[:MAX_ITEMS]:
+            if not isinstance(item, dict) or item.get("source") == "ilm":
+                continue
+            url = str(item.get("url") or "")
+            kept.append(
+                {
+                    "claim": _text(item.get("claim"), 1000),
+                    "verdict": "contradicted" if group == "contradicted" else "supported",
+                    "says": _text(item.get("says"), 1000),
+                    "title": _text(item.get("title"), 200),
+                    "url": _text(url, 2000) if _WEB.match(url) else "",
+                    "source": "wikipedia" if item.get("source") == "wikipedia" else "web",
+                }
+            )
+        return kept
+
+    supported, contradicted = items("supported"), items("contradicted")
+    referral = _text(value.get("referral"), 600)
+    if not (supported or contradicted or referral):
+        return None
+    return {
+        "checked": int(value["checked"]),
+        "supported": supported,
+        "contradicted": contradicted,
+        "unknown": int(value.get("unknown") or 0),
+        **({"referral": referral} if referral else {}),
+    }
+
+
+def message_view(message: dict, steps: list[dict]) -> dict:
+    """One stored message as the reader sees it: only the fields named here."""
+    metadata = _dict(message.get("metadata"))
+    role = "assistant" if message.get("role") == "assistant" else "user"
+    view: dict[str, Any] = {
+        "role": role,
+        "text": _text(message.get("content")),
+        "at": str(message.get("created_at") or "")[:40],
+    }
+    images = _images(metadata)
+    if images:
+        view["images"] = images
+    if role == "assistant":
+        usage = _dict(metadata.get("usage"))
+        if steps:
+            view["steps"] = steps
+        for key, value in (
+            ("sources", _sources(usage)),
+            ("isnad", _isnad(usage.get("isnad"))),
+            ("sidq", _sidq(usage.get("sidq"))),
+            ("ahl", _ahl(usage.get("ahl"))),
+        ):
+            if value:
+                view[key] = value
+    return view
+
+
+def shown(message: dict) -> bool:
+    """A user or assistant message with words or images in it."""
+    if message.get("role") not in {"user", "assistant"}:
+        return False
+    metadata = _dict(message.get("metadata"))
+    return bool(str(message.get("content") or "").strip() or _images(metadata))
+
+
+def run_of(message: dict) -> str:
+    """The Katib run record an answer names (``usage.run_record``), or ''."""
+    metadata = _dict(message.get("metadata"))
+    usage = _dict(metadata.get("usage"))
+    run = usage.get("run_record")
+    return run if isinstance(run, str) and re.fullmatch(r"[0-9a-f]{32}", run) else ""
+
+
+def title_from(messages: list[dict], given: str = "") -> str:
+    """The person's own name for the link, else the first line of the first question."""
+    named = " ".join(given.split())
+    if named:
+        return _text(named, TITLE_CHARS)
+    for message in messages:
+        if message.get("role") == "user" and str(message.get("content") or "").strip():
+            first = str(message["content"]).strip().splitlines()[0]
+            return _text(first, TITLE_CHARS)
+    return "Shared chat"
+
+
+def build_chat(messages: list[dict], steps_for, title: str = "") -> dict:
+    """The whole chat as it is now: the latest messages up to the limits."""
+    candidates = [message for message in messages if shown(message)]
+    kept: list[dict] = []
+    chars = 0
+    for message in reversed(candidates[-MAX_MESSAGES:]):
+        view = message_view(message, steps_for(run_of(message)))
+        chars += len(view["text"])
+        if chars > MAX_CHARS and kept:
+            break
+        kept.append(view)
+    kept.reverse()
+    return {
+        "kind": "chat",
+        "title": title_from(candidates, title),
+        "messages": kept,
+        "omitted": len(candidates) - len(kept),
+    }
+
+
+def build_message(messages: list[dict], message_id: str, steps_for, title: str = "") -> dict | None:
+    """One answer of the chat and the question just before it; None when the id is not
+    an answer of this chat."""
+    position = next(
+        (
+            index
+            for index, message in enumerate(messages)
+            if message.get("id") == message_id and message.get("role") == "assistant"
+        ),
+        None,
+    )
+    if position is None or not shown(messages[position]):
+        return None
+    chosen = [messages[position]]
+    question = next(
+        (message for message in reversed(messages[:position]) if message.get("role") == "user"),
+        None,
+    )
+    if question is not None and shown(question):
+        chosen.insert(0, question)
+    return {
+        "kind": "message",
+        "title": title_from(chosen, title),
+        "messages": [message_view(message, steps_for(run_of(message))) for message in chosen],
+        "omitted": 0,
+    }
+
+
+_EXTENSIONS = {"html": ".html", "markdown": ".md", "code": ".txt"}
+_IMAGE_TYPES = {
+    "data:image/png;base64": ("image/png", ".png"),
+    "data:image/jpeg;base64": ("image/jpeg", ".jpg"),
+    "data:image/webp;base64": ("image/webp", ".webp"),
+}
+
+
+def file_name(title: str, kind: str, content: str = "") -> str:
+    """A download name: the file's own title with an extension its kind gives."""
+    name = re.sub(r"[\x00-\x1f\x7f/\\:*?\"<>|]+", " ", _text(title, 120)).strip(" .") or "file"
+    if kind == "image":
+        extension = _IMAGE_TYPES.get(content.split(",", 1)[0], ("", ".png"))[1]
+    else:
+        extension = _EXTENSIONS.get(kind, ".txt")
+    return name if name.lower().endswith(extension) else name + extension
+
+
+def build_file(artifact: dict) -> dict:
+    """A file of the chat (an artifact, its current version) and its name."""
+    kind = str(artifact.get("kind") or "code")
+    content = str(artifact.get("content") or "")
+    if kind != "image":
+        content = _text(content)
+    return {
+        "kind": "file",
+        "title": _text(artifact.get("title") or "file", TITLE_CHARS),
+        "file": {
+            "name": file_name(str(artifact.get("title") or ""), kind, content),
+            "kind": kind,
+            "language": _text(artifact.get("language"), 50) or None,
+            "content": content,
+        },
+    }
+
+
+def images_in(snapshot: dict) -> set[str]:
+    """Every image id a snapshot shows: the only ones its code may fetch."""
+    return {
+        image["sha"]
+        for message in snapshot.get("messages") or []
+        for image in message.get("images") or []
+    }
+
+
+def public_view(snapshot: dict) -> dict:
+    """What the public page reads, with ``taken``: when the snapshot was made. A file's
+    content is fetched as a download only."""
+    if snapshot.get("kind") == "file":
+        file = snapshot.get("file") or {}
+        content = str(file.get("content") or "")
+        if file.get("kind") == "image":
+            size = len(download(snapshot)[0])
+        else:
+            size = len(content.encode())
+        return {
+            "kind": "file",
+            "title": snapshot.get("title", ""),
+            "taken": snapshot.get("taken"),
+            "file": {"name": file.get("name", "file"), "kind": file.get("kind"), "size": size},
+        }
+    return {
+        "kind": snapshot.get("kind", "chat"),
+        "title": snapshot.get("title", ""),
+        "taken": snapshot.get("taken"),
+        "messages": snapshot.get("messages") or [],
+        "omitted": int(snapshot.get("omitted") or 0),
+    }
+
+
+def download(snapshot: dict) -> tuple[bytes, str, str]:
+    """(bytes, media type, file name) of a file snapshot. Text is sent as plain text
+    so a shared page or script is never rendered on MIZAN's own address."""
+    import base64
+
+    file = snapshot.get("file") or {}
+    content = str(file.get("content") or "")
+    name = str(file.get("name") or "file")
+    if file.get("kind") == "image":
+        header, _, encoded = content.partition(",")
+        media = _IMAGE_TYPES.get(header, ("application/octet-stream", ""))[0]
+        try:
+            return base64.b64decode(encoded, validate=True), media, name
+        except ValueError:
+            return b"", "application/octet-stream", name
+    return content.encode(), "text/plain; charset=utf-8", name
+
+
+def message_count(snapshot: dict) -> int:
+    return len(snapshot.get("messages") or [])
