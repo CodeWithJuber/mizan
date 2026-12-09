@@ -254,14 +254,15 @@ class Ledger:
         tokens: tuple[int, int],
         cost: float,
         source: str,
-    ) -> None:
+    ) -> str:
+        row_id = uuid.uuid4().hex
         with self._lock, self._connect() as conn:
             conn.execute(
                 "INSERT INTO spend (id, owner_id, day, month, model, input_tokens, "
                 "output_tokens, cost_usd, source, created, request_id, task) "
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
-                    uuid.uuid4().hex,
+                    row_id,
                     owner,
                     day,
                     month,
@@ -274,6 +275,21 @@ class Ledger:
                     _REQUEST.get(),
                     _TASK.get(),
                 ),
+            )
+        return row_id
+
+    def settle_fee(self, owner: str, row_id: str, cost: float) -> bool:
+        """Set a fee row's amount (never above what was admitted): a refund when a
+        paid action surely did not happen, or what a call admitted for its longest
+        length really cost."""
+        with self._lock, self._connect() as conn:
+            return (
+                conn.execute(
+                    "UPDATE spend SET cost_usd = MIN(cost_usd, ?) "
+                    "WHERE id = ? AND owner_id = ? AND source = 'fee'",
+                    (max(0.0, float(cost)), row_id, owner),
+                ).rowcount
+                > 0
             )
 
     def limits(self, owner: str) -> dict[str, dict[str, float | None]]:
@@ -725,10 +741,11 @@ def admit(
     return ticket
 
 
-def charge_fee(owner: str, usd: float, what: str, *, admin: bool = False) -> None:
-    """Admit and record one fixed-price paid action (a WhatsApp template), or
-    raise ``BudgetExhausted``: like a model call, it is paid for only when the
-    owner's limits leave room for it."""
+def charge_fee(owner: str, usd: float, what: str, *, admin: bool = False) -> str:
+    """Admit and record one fixed-price paid action (a WhatsApp template, a text,
+    a call admitted for its longest length), or raise ``BudgetExhausted``: like a
+    model call, it is paid for only when the owner's limits leave room for it.
+    Returns the fee's row id ("" with no ledger), for :func:`settle_fee`."""
     cost = max(0.0, float(usd))
     limits = effective_limits(owner, admin=admin)
     day, month, renews = periods(owner)
@@ -739,7 +756,7 @@ def charge_fee(owner: str, usd: float, what: str, *, admin: bool = False) -> Non
             raise BudgetExhausted(
                 period, limits[period], 0.0, renews[period], reason="unavailable", model=what
             )
-        return
+        return ""
     with _INFLIGHT_LOCK:
         inflight = _INFLIGHT.get(owner, 0.0)
     for period, column in (("day", day), ("month", month)):
@@ -749,7 +766,20 @@ def charge_fee(owner: str, usd: float, what: str, *, admin: bool = False) -> Non
         spent = store.spent(owner, period, column)
         if spent + inflight + cost > limit:
             raise BudgetExhausted(period, limit, spent, renews[period], model=what)
-    store.record(owner, day, month, what, (0, 0), cost, "fee")
+    return store.record(owner, day, month, what, (0, 0), cost, "fee")
+
+
+def settle_fee(owner: str, fee: str, usd: float) -> bool:
+    """Lower a fee charged by :func:`charge_fee` to what the action really cost
+    (0 when it surely did not happen). Never raises: accounting never breaks a reply."""
+    store = ledger()
+    if store is None or not fee:
+        return False
+    try:
+        return store.settle_fee(owner, fee, usd)
+    except Exception:  # noqa: BLE001
+        logger.exception("[IQTISAD] could not settle a fee")
+        return False
 
 
 # ── reports ──────────────────────────────────────────────────────────────

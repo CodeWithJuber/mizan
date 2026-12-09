@@ -6491,6 +6491,72 @@ async def whatsapp_unlink(user: TokenPayload = Depends(require_auth)):
     return {"unlinked": bab_store.store().unlink("whatsapp", user.user_id)}
 
 
+# ── Phone: texts and scripted calls through Twilio (docs/phone.md) ──────────
+
+
+class PhoneLinkIn(BaseModel):
+    number: str = Field(min_length=3, max_length=40)
+    region: str = Field(default="", max_length=2, pattern=r"^[A-Za-z]{0,2}$")
+
+
+class PhoneCodeIn(BaseModel):
+    code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+
+async def _phone(call: Callable[[], Any]) -> Any:
+    """One phone call into the service: a typed refusal as its status, storage
+    trouble as a 503 (never a number or a code in the log)."""
+    from phone import store as phone_store
+    from phone.service import PhoneError
+
+    try:
+        found = call()
+        return await found if asyncio.iscoroutine(found) else found
+    except PhoneError as exc:
+        raise HTTPException(exc.status, {"code": exc.code, "message": str(exc)}) from None
+    except phone_store.Unavailable:
+        logger.warning("[PHONE] storage unavailable")
+        raise HTTPException(
+            503, {"code": "unavailable", "message": "Phone storage is unavailable; try later"}
+        ) from None
+
+
+@app.get("/api/phone")
+async def phone_status(user: TokenPayload = Depends(require_auth)):
+    """Whether texts and calls are set up, your linked phone, today's count and prices."""
+    from phone import service as phone
+
+    return await _phone(lambda: asyncio.to_thread(phone.status, user.user_id))
+
+
+@app.post("/api/phone/link")
+async def phone_link(body: PhoneLinkIn, user: TokenPayload = Depends(require_auth)):
+    """Text a 6-digit code to your phone (charged as one text); it works for 10 minutes."""
+    from phone import service as phone
+
+    return await _phone(
+        lambda: phone.start_link(
+            user.user_id, body.number, body.region or None, admin="admin" in user.roles
+        )
+    )
+
+
+@app.post("/api/phone/link/confirm")
+async def phone_link_confirm(body: PhoneCodeIn, user: TokenPayload = Depends(require_auth)):
+    """Link your phone with the code it received (five wrong codes end that code)."""
+    from phone import service as phone
+
+    return await _phone(lambda: asyncio.to_thread(phone.confirm_link, user.user_id, body.code))
+
+
+@app.delete("/api/phone/link")
+async def phone_unlink(user: TokenPayload = Depends(require_auth)):
+    """Unlink your phone: texts from it are no longer read as yours."""
+    from phone import service as phone
+
+    return {"unlinked": await _phone(lambda: asyncio.to_thread(phone.unlink, user.user_id))}
+
+
 class PlaceRequest(BaseModel):
     city: str = Field(default="", max_length=120)
     lat: float | None = Field(default=None, ge=-90, le=90)
