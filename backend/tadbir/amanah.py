@@ -414,6 +414,8 @@ _UNTRUSTED = frozenset(
      "hf_repos", "shahid_read", "shahid_submit",
      # A calendar's events are written by whoever sends the person an invitation.
      "calendar_read",
+     # What is on the person's screen (app names, window titles) is anyone's text.
+     "my_computer",
      # A sub-agent's or a delegated agent's report relays what it read (pages, files):
      # data to its parent.
      "subtask", "delegate_task"}

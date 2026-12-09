@@ -881,12 +881,21 @@ class OpenAICompatibleProvider(BaseLLMProvider):
                 tool_calls = []
                 tool_results = []
                 image_parts = []
+                result_images: list[dict] = []
 
                 for block in content:
                     if isinstance(block, dict):
                         block_type = block.get("type", "")
                         if block_type == "tool_result":
                             raw_content = block.get("content", "")
+                            if isinstance(raw_content, list):
+                                # Text and images (a screenshot): a tool message holds
+                                # only text, so the images follow in a user message.
+                                parts = [p for p in raw_content if isinstance(p, dict)]
+                                raw_content = "\n".join(
+                                    str(p.get("text", "")) for p in parts if p.get("type") == "text"
+                                )
+                                result_images.extend(p for p in parts if p.get("type") == "image")
                             # Ensure content is a string
                             if not isinstance(raw_content, str):
                                 raw_content = json.dumps(raw_content) if raw_content else ""
@@ -958,6 +967,28 @@ class OpenAICompatibleProvider(BaseLLMProvider):
 
                 # Tool results are always separate messages with role="tool"
                 openai_messages.extend(tool_results)
+                if result_images:
+                    shown = [
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": f"data:{(i.get('source') or {}).get('media_type', 'image/png')};"
+                                f"base64,{(i.get('source') or {}).get('data', '')}"
+                            },
+                        }
+                        for i in result_images
+                    ]
+                    openai_messages.append(
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": "The tool results' images:"},
+                                *shown,
+                            ]
+                            if images
+                            else _NO_SIGHT,
+                        }
+                    )
             else:
                 openai_messages.append({"role": role, "content": str(content)})
 

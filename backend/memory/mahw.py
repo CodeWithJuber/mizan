@@ -706,6 +706,14 @@ def _erase_chat_rows(
     planned = azm.forget_chat(owner, session_id)
     removed["decisions"] = planned["decisions"]
     removed["hand-off notes"] = planned["handoffs"]
+    # The screenshots MIZAN took of the person's computer in this chat (my_computer).
+    from devices import computer
+
+    try:
+        removed["computer screenshots"] = computer.forget_chat(owner, session_id)
+    except Exception:  # noqa: BLE001 - the chat is still erased; reported as 0
+        logger.warning("Computer screenshots of an erased chat not erased", exc_info=True)
+        removed["computer screenshots"] = 0
     removed["debug runs"] = _delete_in(folder / "debug_runs.db", "debug_runs", "prompt", asked)
     kept = [
         "Action receipts (Sakk) stay: which tool ran and how it ended, with keyed "
