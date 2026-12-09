@@ -5043,6 +5043,72 @@ async def revoke_chat_always(session_id: str, key: str, user: TokenPayload = Dep
     return {"session_id": session_id, "revoked": key}
 
 
+# --- Per-chat connector switches (connectors/switches.py) ---
+
+
+class ChatConnectorRow(BaseModel):
+    id: str
+    name: str
+    transport: str
+    status: str
+    enabled: bool
+    usable: bool
+    tools: int
+    on: bool
+
+
+class ChatConnectorsView(BaseModel):
+    session_id: str
+    readable: bool
+    total: int
+    limit: int
+    offset: int
+    connectors: list[ChatConnectorRow]
+
+
+class ChatConnectorsBody(BaseModel):
+    off: list[str] = Field(default_factory=list, max_length=50)
+
+    @field_validator("off")
+    @classmethod
+    def _ids(cls, value: list[str]) -> list[str]:
+        if any(not item or len(item) > 64 for item in value):
+            raise ValueError("Each connector id is 1 to 64 characters")
+        return value
+
+
+@app.get("/api/chat/{session_id}/connectors", response_model=ChatConnectorsView)
+async def list_chat_connectors(
+    session_id: str,
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    user: TokenPayload = Depends(require_auth),
+):
+    """The person's connectors and whether each is on in this chat (all on until
+    switched off; ``readable`` false = the saved choices could not be read, so every
+    connector is off here until they choose again)."""
+    from connectors import switches
+
+    await authorize_session(session_id, user)
+    return switches.listing(user.user_id, session_id, limit=limit, offset=offset)
+
+
+@app.put("/api/chat/{session_id}/connectors", response_model=ChatConnectorsView)
+async def set_chat_connectors(
+    session_id: str, body: ChatConnectorsBody, user: TokenPayload = Depends(require_auth)
+):
+    """Save the complete set of connectors switched off in this chat (idempotent).
+    Every id must be one of the person's own connectors, else 422 ``unknown_connector``."""
+    from connectors import switches
+
+    await authorize_session(session_id, user)
+    try:
+        switches.replace(user.user_id, session_id, body.off)
+    except switches.UnknownConnector as exc:
+        raise HTTPException(422, {"code": exc.code, "message": str(exc)}) from exc
+    return switches.listing(user.user_id, session_id)
+
+
 @app.get("/api/chat/{session_id}")
 async def get_chat_history(
     session_id: str,

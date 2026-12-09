@@ -5505,6 +5505,199 @@
     ]
    }
   },
+  "/api/chat/{session_id}/connectors": {
+   "get": {
+    "summary": "List Chat Connectors",
+    "description": "The person's connectors and whether each is on in this chat (all on until\nswitched off; ``readable`` false = the saved choices could not be read, so every\nconnector is off here until they choose again).",
+    "operationId": "list_chat_connectors_api_chat__session_id__connectors_get",
+    "parameters": [
+     {
+      "name": "session_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Session Id"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 100,
+       "minimum": 1,
+       "default": 50,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 0,
+       "default": 0,
+       "title": "Offset"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ChatConnectorsView"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "put": {
+    "summary": "Set Chat Connectors",
+    "description": "Save the complete set of connectors switched off in this chat (idempotent).\nEvery id must be one of the person's own connectors, else 422 ``unknown_connector``.",
+    "operationId": "set_chat_connectors_api_chat__session_id__connectors_put",
+    "parameters": [
+     {
+      "name": "session_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Session Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ChatConnectorsBody"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ChatConnectorsView"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/chat/memory/summary": {
    "get": {
     "summary": "Get Conversation Memory Summary",
@@ -32734,6 +32927,109 @@
      "url"
     ],
     "title": "CalendarSourceIn"
+   },
+   "ChatConnectorRow": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "transport": {
+      "type": "string",
+      "title": "Transport"
+     },
+     "status": {
+      "type": "string",
+      "title": "Status"
+     },
+     "enabled": {
+      "type": "boolean",
+      "title": "Enabled"
+     },
+     "usable": {
+      "type": "boolean",
+      "title": "Usable"
+     },
+     "tools": {
+      "type": "integer",
+      "title": "Tools"
+     },
+     "on": {
+      "type": "boolean",
+      "title": "On"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "transport",
+     "status",
+     "enabled",
+     "usable",
+     "tools",
+     "on"
+    ],
+    "title": "ChatConnectorRow"
+   },
+   "ChatConnectorsBody": {
+    "properties": {
+     "off": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 50,
+      "title": "Off"
+     }
+    },
+    "type": "object",
+    "title": "ChatConnectorsBody"
+   },
+   "ChatConnectorsView": {
+    "properties": {
+     "session_id": {
+      "type": "string",
+      "title": "Session Id"
+     },
+     "readable": {
+      "type": "boolean",
+      "title": "Readable"
+     },
+     "total": {
+      "type": "integer",
+      "title": "Total"
+     },
+     "limit": {
+      "type": "integer",
+      "title": "Limit"
+     },
+     "offset": {
+      "type": "integer",
+      "title": "Offset"
+     },
+     "connectors": {
+      "items": {
+       "$ref": "#/components/schemas/ChatConnectorRow"
+      },
+      "type": "array",
+      "title": "Connectors"
+     }
+    },
+    "type": "object",
+    "required": [
+     "session_id",
+     "readable",
+     "total",
+     "limit",
+     "offset",
+     "connectors"
+    ],
+    "title": "ChatConnectorsView"
    },
    "ChatPreferenceValue": {
     "properties": {

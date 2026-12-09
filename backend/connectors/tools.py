@@ -3,14 +3,15 @@
 Offered: every tool of the user's enabled connectors that is not held by Amanah,
 not switched off (policy ``never``), of a connector that is not waiting for the
 person to sign in and has not just failed (``manager.offered``), plus
-``resources_list``/``resources_read`` for a server that offers resources. A
+``resources_list``/``resources_read`` for a server that offers resources, and
+not switched off in the chat the run works in (``connectors.switches``). A
 server's own instructions ride along on its tools' descriptions, so the model
 reads them only when it is offered that server's tools.
 """
 
 from __future__ import annotations
 
-from connectors import naming, store
+from connectors import naming, store, switches
 from connectors.manager import manager, offered, resolve_tool, resource_tools
 
 MAX_NOTE = 300
@@ -30,7 +31,7 @@ def user_tool_schemas(user_id: str) -> list[dict]:
         return []
     schemas = []
     for server in store.list_servers(user_id):
-        if not offered(server):
+        if not offered(server) or switches.is_off(user_id, str(server.get("id") or "")):
             continue
         note = _note(server)
         for tool in [*(server.get("tools") or []), *resource_tools(server)]:
@@ -69,5 +70,8 @@ def asks_first(user_id: str, name: str) -> bool:
 
 
 async def call(user_id: str, name: str, arguments: dict) -> dict:
+    refused: dict | None = switches.refusal(user_id, name)
+    if refused is not None:
+        return refused
     result: dict = await manager.call(user_id, name, arguments)
     return result

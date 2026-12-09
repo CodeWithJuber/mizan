@@ -3611,6 +3611,14 @@ class BaseAgent:
         denied = harness.denied_by(agent_settings.of(getattr(self, "config", None)), tool_name)
         if denied is not None:
             return harness.refusal(tool_name, denied)
+        # A connector the person switched off in this chat is refused before anyone is
+        # asked to approve it, wherever the call comes from (connectors.switches).
+        if tool_name.startswith("mcp__"):
+            from connectors import switches
+
+            switched_off = switches.refusal(current_user_id() or "", tool_name)
+            if switched_off is not None:
+                return switched_off
         from tadbir import trace
 
         # The AGI test's injected faults and fixed pages (bound only during a test run).
@@ -4790,6 +4798,12 @@ Match the requested depth and self-correct errors."""
         from workspace.context import bind_chat_session, reset_chat_session
 
         session_binding = bind_chat_session((context or {}).get("session_id"))
+        from connectors import switches as _switches
+        from security.auth import current_user_id as _run_owner
+
+        # The chat whose connector switches this run obeys; a nested run that names no
+        # chat (a sub-agent, a delegate) keeps its parent's.
+        switch_binding = _switches.bind_run(_run_owner() or "", (context or {}).get("session_id"))
         language_binding = _language_only.set(False)
         workspace_binding = _workspace_only.set(None)
         # The agent's own settings for this run: who directs the work and how much
@@ -5152,6 +5166,7 @@ Match the requested depth and self-correct errors."""
             if self.state in {"acting", "thinking"}:
                 self.state = "resting"
             reset_chat_session(session_binding)
+            _switches.reset(switch_binding)
             _language_only.reset(language_binding)
             _workspace_only.reset(workspace_binding)
             _agent_mode.reset(mode_binding)
