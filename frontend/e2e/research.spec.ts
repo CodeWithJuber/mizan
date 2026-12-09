@@ -100,9 +100,11 @@ test("confirmed deep research shows a step per angle, the answer and its researc
   expect(body.content).toBe(QUESTION);
 
   // While it works: one step per angle, working until its report comes back.
+  // The steps are open while the run works: no click needed to follow it.
   const live = page.getByRole("region", { name: "MIZAN is working" });
-  await live.getByRole("button", { name: /^Using Research / }).click();
-  for (const angle of RAN) await expect(live.getByText(`Research ${angle.objective}`, { exact: true })).toBeVisible();
+  for (const angle of RAN) {
+    await expect(live.getByRole("listitem").filter({ hasText: `Researching: ${angle.objective}` })).toBeVisible();
+  }
   await expect(live.getByLabel("running").first()).toBeVisible();
 
   // The answer names the angle that failed and the one that did not run.
@@ -113,12 +115,12 @@ test("confirmed deep research shows a step per angle, the answer and its researc
 
   // Afterwards the run folds; unfolded, each angle's step is done or failed.
   const worked = page.getByRole("region", { name: "How MIZAN worked" }).last();
-  await worked.getByRole("button", { name: /^Worked/ }).click();
+  await worked.getByRole("button", { name: /^Done/ }).click();
   for (const angle of RAN) {
-    const step = worked.getByRole("listitem").filter({ hasText: `Research ${angle.objective}` });
+    const step = worked.getByRole("listitem").filter({ hasText: `Researching: ${angle.objective}` });
     await expect(step.getByLabel(angle.status)).toBeVisible();
   }
-  await expect(worked.getByText(`Research ${NOT_RUN}`)).toHaveCount(0);
+  await expect(worked.getByText(`Researching: ${NOT_RUN}`)).toHaveCount(0);
 
   // The research sources row, folded to one line, then unfolded.
   await page.getByRole("button", { name: /research: 4 angles \(1 failed, 1 not run\), 3 sources/ }).click();

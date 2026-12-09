@@ -71,7 +71,7 @@ test("a message streams into a formatted answer with its sources", async ({ page
   await signIn(page);
   await send(page, "Compare sabr and shukr");
   await expect(page.getByLabel("MIZAN is working")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Stop generating" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Send message" })).toBeVisible({ timeout: 20_000 });
   // The chat now has its own URL and appears in the sidebar.
   await expect(page).toHaveURL(/\/chat\/session_/);
@@ -83,7 +83,7 @@ test("a message streams into a formatted answer with its sources", async ({ page
   await expect(answer.getByText("Patience in hardship")).toBeVisible();
   await expect(answer.locator("pre").getByText("console.log(i)")).toBeVisible();
   // The run folded into one line, and the sources row is there.
-  await expect(page.getByText(/Worked · 2 steps/)).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Done · 2 steps/ })).toBeVisible();
   await page.getByText("2 verified · 1 supported · 1 model's words only").click();
   await expect(page.getByText("Sources — what supports each claim")).toBeVisible();
 });
@@ -92,15 +92,15 @@ test("Stop keeps what arrived and says it stopped", async ({ page }) => {
   await signIn(page);
   await send(page, "slow answer please");
   await expect(page.locator(".prose").last()).toContainText("Sabr and shukr", { timeout: 15_000 });
-  await page.getByRole("button", { name: "Stop generating" }).click();
-  await expect(page.getByText(/Stopped · received text kept/)).toBeVisible();
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(page.getByText(/Stopped by you · received text kept/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
 });
 
 test("an approval prompt waits for Allow, then the run goes on", async ({ page }) => {
   await signIn(page);
   await send(page, "approve a file write");
-  await expect(page.getByText("Allow Write files?")).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "Write index.html" })).toBeVisible();
   await page.getByRole("button", { name: "Allow", exact: true }).click();
   await expect(page.getByRole("button", { name: "Send message" })).toBeVisible({ timeout: 20_000 });
   await expect(page.locator(".prose").last().getByRole("table")).toBeVisible();

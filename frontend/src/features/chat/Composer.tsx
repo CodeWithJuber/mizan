@@ -54,22 +54,26 @@ interface Skill {
   enabled?: boolean;
 }
 
-function Chip({ icon: Icon, label, onRemove, to }: {
+function Chip({ icon: Icon, label, onRemove, to, onClick, title }: {
   icon: typeof Plus;
   label: string;
   onRemove?: () => void;
   to?: string;
+  onClick?: () => void;
+  title?: string;
 }) {
   return (
-    <span className="inline-flex h-7 items-center gap-1.5 rounded-full border bg-background pl-2.5 pr-1 text-xs text-muted-foreground">
-      <Icon className="size-3.5 text-brand" />
-      {to ? <Link to={to} className="hover:text-foreground hover:underline">{label}</Link> : <span>{label}</span>}
+    <span title={title} className={cn("inline-flex h-7 items-center gap-1.5 rounded-full border bg-background pl-2.5 text-xs text-muted-foreground", onRemove ? "pr-0.5" : "pr-2.5")}>
+      <Icon className="size-3.5 text-brand" aria-hidden />
+      {to ? <Link to={to} className="hover:text-foreground hover:underline">{label}</Link>
+        : onClick ? <button type="button" onClick={onClick} className="rounded hover:text-foreground hover:underline focus-ring">{label}</button>
+          : <span>{label}</span>}
       {onRemove && (
         <button
           type="button"
           onClick={onRemove}
           aria-label={`Remove ${label}`}
-          className="inline-flex size-5 items-center justify-center rounded-full hover:bg-muted hover:text-foreground"
+          className="inline-flex size-6 items-center justify-center rounded-full hover:bg-muted hover:text-foreground"
         >
           <X className="size-3" />
         </button>
@@ -179,11 +183,12 @@ export function Composer() {
       <Chip key="deep" icon={Telescope} label={state.deepResearchConfirmed ? "Deep research" : "Deep research · confirm cost in +"}
         onRemove={() => actions.setAgentMode("single")} />
     ),
-    state.permissionMode !== state.defaultPermissionMode && (
-      <Chip key="mode" icon={ShieldCheck}
-        label={`${PERMISSION_LABELS[state.permissionMode].title}${state.permissionSource === "agent" ? " · set by the agent" : state.permissionSource === "project" ? " · the project's default" : ""}`}
-        onRemove={actions.resetPermissionMode} />
-    ),
+    // How much MIZAN may do on its own is always shown, the default (Full auto) included.
+    <Chip key="mode" icon={ShieldCheck}
+      label={`${PERMISSION_LABELS[state.permissionMode].title}${state.permissionSource === "agent" ? " · set by the agent" : state.permissionSource === "project" ? " · the project's default" : ""}`}
+      title={`What MIZAN may do without asking: ${PERMISSION_LABELS[state.permissionMode].hint}. Change it in +.`}
+      onClick={streaming ? undefined : () => setMenuOpen(true)}
+      onRemove={state.permissionMode !== state.defaultPermissionMode ? actions.resetPermissionMode : undefined} />,
     state.debugAllowed && state.debugOn && (
       <Chip key="debug" icon={Bug} label="Debug compare" onRemove={actions.toggleDebug} />
     ),
@@ -222,6 +227,28 @@ export function Composer() {
                 <span className="truncate">{prompt}</span>
               </button>
             ))}
+          </div>
+        )}
+        {state.steerQueue.length > 0 && (
+          <div className="mb-2 rounded-xl border bg-card px-3 py-2">
+            <p className="text-xs font-medium text-muted-foreground" aria-live="polite">
+              {state.steerQueue.length === 1 ? "1 message waits for this run" : `${state.steerQueue.length} messages wait for this run`}
+            </p>
+            <ul className="mt-1 space-y-0.5">
+              {state.steerQueue.map((item) => (
+                <li key={item.id} className="flex min-h-7 items-center gap-2 text-sm">
+                  <span className="min-w-0 flex-1 truncate" dir="auto">{item.content}</span>
+                  {item.inRun ? (
+                    <span className="shrink-0 text-xs text-muted-foreground">Added to the run</span>
+                  ) : (
+                    <Button variant="ghost" size="icon-xs" aria-label={`Remove the waiting message "${item.content.slice(0, 40)}"`}
+                      onClick={() => actions.removeQueued(item.id)}>
+                      <X />
+                    </Button>
+                  )}
+                </li>
+              ))}
+            </ul>
           </div>
         )}
         {chips.length > 0 && <div className="mb-2 flex flex-wrap gap-1.5">{chips}</div>}
@@ -311,6 +338,11 @@ export function Composer() {
                   setSlashDismissed(true);
                   return;
                 }
+              }
+              if (event.key === "Escape" && streaming) {
+                event.preventDefault();
+                actions.stopGeneration();
+                return;
               }
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
@@ -451,11 +483,6 @@ export function Composer() {
             />
             {streaming ? (
               <>
-                {state.steerWaiting > 0 && (
-                  <span className="mr-1 text-xs text-muted-foreground" aria-live="polite">
-                    {state.steerWaiting} waiting
-                  </span>
-                )}
                 {input.trim() && (
                   <Popover open={steerOpen} onOpenChange={setSteerOpen}>
                     <PopoverTrigger
@@ -481,9 +508,9 @@ export function Composer() {
                     </PopoverContent>
                   </Popover>
                 )}
-                <Button size="icon" className="rounded-full bg-foreground text-background hover:bg-foreground/85"
-                  onClick={actions.stopGeneration} aria-label="Stop generating" title="Stop generating">
-                  <Square className="size-3.5 fill-current" />
+                <Button size="sm" className="rounded-full bg-foreground px-3 text-background hover:bg-foreground/85"
+                  onClick={actions.stopGeneration} title="Stop the run (Esc)">
+                  <Square className="size-3 fill-current" aria-hidden /> Stop
                 </Button>
               </>
             ) : (
@@ -494,9 +521,10 @@ export function Composer() {
             )}
           </div>
         </div>
-        <p className="mt-1.5 hidden text-center text-[11px] text-muted-foreground sm:block">
+        {/* While a run works the hint says what Enter does now, on a phone too. */}
+        <p className={cn("mt-1.5 text-center text-xs text-muted-foreground", !streaming && "hidden sm:block")}>
           {streaming
-            ? "Enter adds your words to the run that is working · Send… for now or later · Shift+Enter for a new line"
+            ? "Enter adds your words to the run that is working · Send… for now or later · Esc stops it"
             : "Enter to send · Shift+Enter for a new line · / for commands · MIZAN can be wrong; check what matters."}
         </p>
       </div>

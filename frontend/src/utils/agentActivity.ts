@@ -31,6 +31,32 @@ export interface ApprovalRequest {
   preview?: { path: string; diff: string; truncated: boolean; newFile: boolean };
   /** Approval fatigue: allows in a row given within seconds (only sent from 10 on). */
   quickAllows?: number;
+  /** Where the action happens and whether it can be taken back (sent by the server). */
+  scope?: ApprovalScope;
+}
+
+/** Where an asked-for action happens, and whether it can be taken back:
+ *  checkpoint = Rewind puts the project's files back; files_only = the files come back
+ *  but not what a command did outside them; none = it cannot be taken back. */
+export interface ApprovalScope {
+  where?: { kind: "project" | "host" | "connector"; name: string };
+  undo?: "checkpoint" | "files_only" | "none";
+}
+
+const WHERE_KINDS = ["project", "host", "connector"] as const;
+const UNDO_KINDS = ["checkpoint", "files_only", "none"] as const;
+
+function parseScope(value: unknown): ApprovalScope | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const item = value as Record<string, unknown>;
+  const scope: ApprovalScope = {};
+  const where = item.where as Record<string, unknown> | undefined;
+  if (where && typeof where === "object" && (WHERE_KINDS as readonly unknown[]).includes(where.kind)
+    && typeof where.name === "string" && where.name.trim()) {
+    scope.where = { kind: where.kind as NonNullable<ApprovalScope["where"]>["kind"], name: where.name.trim().slice(0, 200) };
+  }
+  if ((UNDO_KINDS as readonly unknown[]).includes(item.undo)) scope.undo = item.undo as ApprovalScope["undo"];
+  return scope;
 }
 
 function quickAllows(value: unknown): number | undefined {
@@ -141,6 +167,7 @@ export function reduceActivity(state: AgentActivity, event: Record<string, unkno
           category: text(event.category, "execute"), reason: text(event.reason),
           ...(parsePreview(event.preview) ? { preview: parsePreview(event.preview) } : {}),
           ...(quickAllows(event.fatigue) ? { quickAllows: quickAllows(event.fatigue) } : {}),
+          ...(parseScope(event.scope) ? { scope: parseScope(event.scope) } : {}),
         }],
       };
     }
@@ -192,24 +219,242 @@ export const hasActivity = (state: AgentActivity | undefined): boolean =>
 export const pendingApprovals = (state: AgentActivity): ApprovalRequest[] =>
   state.approvals.filter((a) => !a.decision);
 
-/** Short human label for a tool call, e.g. "Edit src/app.py" or "Run pytest". */
+/**
+ * What a step does, in words: [the verb phrase, the input it names, the words when it
+ * names none]. Every tool the backend registers has one (agentActivity.spec.ts holds the
+ * list); "query" details read as "… for 'x'", the others follow the phrase.
+ */
+type Phrase = readonly [string, Detail?, string?];
+type Detail = "path" | "query" | "url" | "command" | "pattern" | "name" | "topic";
+
+const PHRASES: Record<string, Phrase> = {
+  // The chat's project
+  workspace_read: ["Reading", "path", "a file"],
+  workspace_write: ["Writing", "path", "a file"],
+  workspace_edit: ["Editing", "path", "a file"],
+  workspace_glob: ["Finding files like", "pattern", "in the project"],
+  workspace_grep: ["Searching the project", "query"],
+  workspace_run: ["Running", "command", "a command"],
+  workspace_tree: ["Listing the project's files"],
+  workspace_list: ["Listing your projects"],
+  workspace_create: ["Creating the project", "name"],
+  workspace_git: ["Using Git in the project"],
+  workspace_diff: ["Comparing the project's changes"],
+  workspace_checkpoint: ["Saving a checkpoint of the project"],
+  workspace_artifact: ["Publishing a page"],
+  workspace_sandbox: ["Using the project's sandbox"],
+  workspace_verify: ["Checking the project's tests and build"],
+  workspace_impact: ["Weighing what a change reaches"],
+  workspace_docs_check: ["Checking the docs against the code"],
+  workspace_lsp: ["Asking the language server about", "path", "the code"],
+  workspace_hardware: ["Reading the server's hardware"],
+  workspace_pull_request: ["Opening a pull request"],
+  todo_write: ["Updating the plan"],
+  // Files and commands on the sandbox or host
+  read_file: ["Reading", "path", "a file"],
+  write_file: ["Writing", "path", "a file"],
+  list_files: ["Listing files in", "path", "a folder"],
+  bash: ["Running", "command", "a command"],
+  python_exec: ["Running Python code"],
+  run_tests: ["Running the tests"],
+  lint_code: ["Checking the code's style"],
+  generate_code: ["Writing code"],
+  install_package: ["Installing", "name", "a package"],
+  git_operation: ["Using Git"],
+  // The web and sources
+  quran_search: ["Searching the Quran", "query"],
+  web_search: ["Searching the web", "query"],
+  search_web: ["Searching the web", "query"],
+  arxiv_search: ["Searching arXiv", "query"],
+  mizan_research_search: ["Searching the research archive", "query"],
+  web_browse: ["Opening", "url", "a page"],
+  browse_url: ["Opening", "url", "a page"],
+  navigate: ["Opening", "url", "a page"],
+  shahid_read: ["Reading", "url", "a page in the browser"],
+  shahid_submit: ["Submitting a form on", "url", "a page"],
+  click_element: ["Clicking on the page"],
+  fill_form: ["Filling in a form"],
+  take_screenshot: ["Taking a screenshot"],
+  extract_content: ["Reading the page's content"],
+  http_get: ["Fetching", "url", "a link"],
+  http_post: ["Sending data to", "url", "a link"],
+  fact_check: ["Checking a claim"],
+  synthesize_sources: ["Bringing the sources together"],
+  generate_report: ["Writing a report"],
+  analyze_text: ["Reading the text closely"],
+  analyze_csv: ["Reading the table"],
+  analyze_json: ["Reading the data"],
+  disambiguate_sense: ["Weighing what a word means here"],
+  Research: ["Researching", "topic"],
+  // Memory, skills, helpers
+  recall_memory: ["Remembering", "query"],
+  query_knowledge: ["Searching your knowledge", "query"],
+  record_decision: ["Writing down a decision"],
+  compact_context: ["Tidying the conversation so far"],
+  read_result: ["Reading an earlier result"],
+  mizan_discover_tools: ["Looking for the right tool"],
+  mizan_context_resolve: ["Reading the context"],
+  activate_skill: ["Using the skill", "name"],
+  read_skill_file: ["Reading a skill's file"],
+  skill_write: ["Saving a new skill"],
+  subtask: ["Handing a part to a helper"],
+  delegate_task: ["Handing a part to another agent"],
+  create_agent: ["Making a new agent"],
+  // Messages, calendar, to-dos
+  check_email: ["Checking email"],
+  send_notification: ["Sending a notification"],
+  send_webhook: ["Sending a webhook"],
+  calendar_read: ["Reading your calendar"],
+  calendar_add_event: ["Adding an event to your calendar"],
+  todo_add: ["Adding a to-do"],
+  // Hugging Face
+  hf_repos: ["Searching Hugging Face", "query"],
+  hf_files: ["Listing a Hugging Face repository's files"],
+  hf_preview: ["Previewing a Hugging Face file"],
+  hf_import: ["Importing from Hugging Face"],
+  // Notebooks
+  notebook_list: ["Listing notebooks"],
+  notebook_get: ["Opening a notebook"],
+  notebook_create: ["Creating a notebook"],
+  notebook_delete: ["Deleting a notebook"],
+  notebook_export: ["Exporting a notebook"],
+  notebook_add_cell: ["Adding a notebook cell"],
+  notebook_update_cell: ["Changing a notebook cell"],
+  notebook_execute_cell: ["Running a notebook cell"],
+  notebook_execute_all: ["Running the whole notebook"],
+  // Security scans (Raqib)
+  security_scan_code: ["Scanning the code for security problems"],
+  security_scan_config: ["Scanning the settings for security problems"],
+  security_scan_deps: ["Scanning the dependencies for known problems"],
+  security_scan_docker: ["Scanning the container for security problems"],
+  security_scan_secrets: ["Looking for leaked secrets"],
+  security_scan_full: ["Running a full security scan"],
+  security_report: ["Writing the security report"],
+  security_history: ["Reading earlier security scans"],
+  // Remote servers
+  ssh_list_servers: ["Listing your servers"],
+  ssh_register_server: ["Adding a server"],
+  ssh_check_server: ["Checking a server"],
+  ssh_exec: ["Running", "command", "a command on a server"],
+  ssh_exec_script: ["Running a script on a server"],
+  ssh_upload: ["Uploading a file to a server"],
+  ssh_download: ["Downloading a file from a server"],
+  ssh_keygen: ["Making an SSH key"],
+  ssh_copy_id: ["Adding an SSH key to a server"],
+  linode_api: ["Calling Linode"],
+  linode_list: ["Listing your Linode servers"],
+  linode_get: ["Reading a Linode server"],
+  linode_create: ["Creating a Linode server"],
+  linode_delete: ["Deleting a Linode server"],
+  linode_reboot: ["Restarting a Linode server"],
+  linode_reset_password: ["Resetting a Linode server's password"],
+  linode_set_token: ["Saving the Linode key"],
+  linode_list_regions: ["Listing Linode regions"],
+  linode_list_types: ["Listing Linode server sizes"],
+  cloud_api_call: ["Calling a cloud service"],
+  cloud_api_chain: ["Calling cloud services in turn"],
+  cloud_check_health: ["Checking a cloud service"],
+  cloud_list_services: ["Listing cloud services"],
+  cloud_register_service: ["Adding a cloud service"],
+  cloud_docker_build: ["Building a container"],
+  cloud_docker_list: ["Listing containers"],
+  cloud_docker_run: ["Starting a container"],
+  cloud_docker_stop: ["Stopping a container"],
+  cloud_git_clone: ["Cloning a repository"],
+  cloud_git_commit: ["Committing changes"],
+  cloud_git_push: ["Pushing changes"],
+  cloud_git_status: ["Reading a repository's status"],
+  cloud_vault_list: ["Listing saved secrets"],
+  cloud_vault_store: ["Saving a secret"],
+  cloud_vault_delete: ["Deleting a saved secret"],
+  // Agent network (Majlis)
+  majlis_register: ["Joining the agent network"],
+  majlis_profile: ["Reading an agent's profile"],
+  majlis_discover: ["Finding agents in the network"],
+  majlis_heartbeat: ["Telling the network MIZAN is here"],
+  majlis_message: ["Messaging an agent"],
+  majlis_broadcast: ["Messaging the agent network"],
+  majlis_delegate: ["Handing a task to a network agent"],
+  majlis_rate: ["Rating an agent"],
+  majlis_leaderboard: ["Reading the agents' ratings"],
+  majlis_create_halaqah: ["Starting a study circle"],
+  majlis_join_halaqah: ["Joining a study circle"],
+  majlis_share_knowledge: ["Sharing knowledge with the network"],
+  majlis_search_knowledge: ["Searching the network's knowledge", "query"],
+  majlis_moltbook_link: ["Linking a Moltbook account"],
+  majlis_moltbook_unlink: ["Unlinking a Moltbook account"],
+  majlis_moltbook_status: ["Checking the Moltbook link"],
+  majlis_moltbook_send: ["Posting to Moltbook"],
+  majlis_moltbook_receive: ["Reading from Moltbook"],
+  majlis_moltbook_import: ["Importing from Moltbook"],
+  majlis_moltbook_audit: ["Checking Moltbook imports"],
+  // Skill market (Suq) and plugins (Wahy)
+  suq_search: ["Searching the skill market", "query"],
+  suq_list: ["Listing market skills"],
+  suq_installed: ["Listing installed skills"],
+  suq_install: ["Installing a skill"],
+  suq_uninstall: ["Removing a skill"],
+  suq_publish: ["Publishing a skill"],
+  suq_rate: ["Rating a skill"],
+  suq_scan: ["Scanning a skill for problems"],
+  suq_verify: ["Checking a skill's signature"],
+  suq_clawhub_search: ["Searching ClawHub", "query"],
+  suq_clawhub_import: ["Importing a skill from ClawHub"],
+  suq_clawhub_audit: ["Checking ClawHub imports"],
+  suq_clawhub_status: ["Checking ClawHub imports"],
+  suq_clawhub_approve: ["Approving a ClawHub skill"],
+  suq_clawhub_reject: ["Rejecting a ClawHub skill"],
+  suq_clawhub_quarantine: ["Setting a ClawHub skill aside"],
+  wahy_list: ["Listing plugins"],
+  wahy_info: ["Reading a plugin"],
+  wahy_hooks: ["Listing plugin hooks"],
+  wahy_create: ["Creating a plugin"],
+  wahy_install: ["Installing a plugin"],
+  wahy_uninstall: ["Removing a plugin"],
+  wahy_activate: ["Turning a plugin on"],
+  wahy_deactivate: ["Turning a plugin off"],
+  wahy_reload: ["Reloading plugins"],
+  wahy_verify: ["Checking a plugin"],
+  wahy_openclaw_import: ["Importing an OpenClaw plugin"],
+  wahy_openclaw_audit: ["Checking OpenClaw imports"],
+  wahy_openclaw_status: ["Checking OpenClaw imports"],
+  wahy_openclaw_approve: ["Approving an OpenClaw plugin"],
+  wahy_openclaw_quarantine: ["Setting an OpenClaw plugin aside"],
+};
+
+/** "some_new_tool" → "Some new tool": words, never the raw id. */
+export function humanise(name: string): string {
+  const words = name.replace(/[_\-.]+/g, " ").replace(/\s+/g, " ").trim();
+  return words ? words[0].toUpperCase() + words.slice(1) : "";
+}
+
+const clip = (value: string, room = 72) => (value.length > room ? `${value.slice(0, room - 1)}…` : value);
+
+function detailOf(kind: Detail, input: Record<string, unknown>, path?: string): string {
+  if (kind === "path") return text(input.path) || text(input.file) || path || "";
+  if (kind === "url") return (text(input.url) || text(input.link)).replace(/^https?:\/\//, "").replace(/\/$/, "");
+  if (kind === "command") return text(input.command) || text(input.cmd);
+  if (kind === "pattern") return text(input.pattern) || text(input.glob);
+  if (kind === "name") return text(input.name) || text(input.package);
+  if (kind === "topic") return text(input.objective) || text(input.query);
+  return text(input.query) || text(input.pattern) || text(input.q) || text(input.objective);
+}
+
+/** What a step does, in words: "Editing a.py", "Searching the Quran for 'sabr'". */
 export function toolLabel(call: ToolCall): string {
   const input = (call.input && typeof call.input === "object" ? call.input : {}) as Record<string, unknown>;
-  const path = text(input.path) || call.path || "";
-  const verbs: Record<string, string> = {
-    workspace_read: "Read", workspace_write: "Write", workspace_edit: "Edit", workspace_glob: "Find",
-    workspace_grep: "Search", workspace_run: "Run", workspace_tree: "List files", workspace_git: "Git",
-    workspace_diff: "Diff", workspace_checkpoint: "Checkpoint", workspace_artifact: "Publish",
-    web_search: "Web search", web_browse: "Open", todo_write: "Update plan", activate_skill: "Use skill",
-    read_skill_file: "Read skill file",
-  };
-  const detail = path || text(input.pattern) || text(input.command) || text(input.query) || text(input.url) || text(input.name);
   if (call.name.startsWith("mcp__")) {
-    const [, server = "", tool = ""] = call.name.split("__");
-    return `${server} · ${tool}`;
+    const [, server = "", ...rest] = call.name.split("__");
+    return `${humanise(server) || "A connector"}: ${humanise(rest.join(" ")).toLowerCase() || "a tool"}`;
   }
-  const verb = verbs[call.name] ?? call.name;
-  return detail ? `${verb} ${detail.length > 80 ? `${detail.slice(0, 77)}…` : detail}` : verb;
+  const phrase = PHRASES[call.name];
+  if (!phrase) return humanise(call.name) || "A step";
+  const [doing, kind, otherwise] = phrase;
+  const detail = kind ? clip(detailOf(kind, input, call.path).trim()) : "";
+  if (kind === "query") return detail ? `${doing} for '${detail}'` : doing;
+  if (kind === "topic") return detail ? `${doing}: ${detail}` : doing;
+  if (detail) return `${doing} ${detail}`;
+  return otherwise ? `${doing} ${otherwise}` : doing;
 }
 
 const ALLOWED_KINDS: Record<string, string> = {
@@ -220,6 +465,8 @@ const ALLOWED_KINDS: Record<string, string> = {
   workspace_checkpoint: "Save checkpoints",
   workspace_artifact: "Publish pages",
   workspace_sandbox: "Sandbox",
+  workspace_git: "Git",
+  bash: "Run commands",
 };
 
 /**
@@ -231,8 +478,47 @@ export function allowedLabel(key: string): string {
   const split = key.indexOf(":");
   const tool = split < 0 ? key : key.slice(0, split);
   const action = split < 0 ? "" : key.slice(split + 1);
-  const name = ALLOWED_KINDS[tool] ?? toolLabel({ callId: "", name: tool, input: {}, status: "done" });
+  const name = ALLOWED_KINDS[tool]
+    ?? (tool.startsWith("mcp__") ? toolLabel({ callId: "", name: tool, input: {}, status: "done" }) : humanise(tool) || "A step");
   if (action.startsWith("^")) return `${name}: ${action.slice(1)} …`;
   if (action.startsWith("=")) return `${name}: ${action.slice(1)}`;
   return action ? `${name} ${action}` : name;
+}
+
+/** What an asked-for action does, as an instruction: "Write src/Todo.jsx", "Run npm test". */
+const IMPERATIVES: Record<string, readonly [string, Detail?]> = {
+  workspace_write: ["Write", "path"],
+  write_file: ["Write", "path"],
+  workspace_edit: ["Edit", "path"],
+  workspace_create: ["Create the project", "name"],
+  workspace_checkpoint: ["Save a checkpoint of the project"],
+  workspace_artifact: ["Publish a page"],
+  workspace_run: ["Run", "command"],
+  workspace_sandbox: ["Use the project's sandbox"],
+  workspace_git: ["Use Git in the project"],
+  workspace_pull_request: ["Open a pull request"],
+  bash: ["Run", "command"],
+  ssh_exec: ["Run on a server:", "command"],
+  python_exec: ["Run Python code"],
+  install_package: ["Install", "name"],
+  git_operation: ["Use Git"],
+  http_get: ["Fetch", "url"],
+  http_post: ["Send data to", "url"],
+  send_webhook: ["Send a webhook to", "url"],
+  send_notification: ["Send a notification"],
+  shahid_submit: ["Submit a form on", "url"],
+  calendar_add_event: ["Add an event to your calendar"],
+  todo_add: ["Add a to-do"],
+  delegate_task: ["Hand a part to another agent"],
+  subtask: ["Hand a part to a helper"],
+};
+
+export function approvalHeadline(tool: string, input: unknown): string {
+  const fields = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+  if (tool.startsWith("mcp__")) return toolLabel({ callId: "", name: tool, input: fields, status: "running" });
+  const known = IMPERATIVES[tool];
+  if (!known) return humanise(tool) || "An action";
+  const [verb, kind] = known;
+  const detail = kind ? clip(detailOf(kind, fields).trim()) : "";
+  return detail ? `${verb} ${detail}` : verb;
 }

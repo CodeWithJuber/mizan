@@ -26,7 +26,7 @@ import { hasResearch, writingApi } from "../writing/api";
 function LiveReply({ agentName, onNear }: { agentName: string; onNear: () => void }) {
   const text = useLiveText((state) => state.text);
   const { activity, thinkingTraces, activeThinkingId, runProgress, awaitingText } = useChatState();
-  const { decideApproval, answerElicitation } = useChatActions();
+  const { decideApproval, answerElicitation, stopGeneration } = useChatActions();
   const startedAt = useRef(Date.now());
   useEffect(onNear, [text, activity, onNear]);
   return (
@@ -45,6 +45,7 @@ function LiveReply({ agentName, onNear }: { agentName: string; onNear: () => voi
               awaitingText={awaitingText || !text}
               onDecision={decideApproval}
               onElicitation={answerElicitation}
+              onStop={stopGeneration}
             />
             {text && <StreamingMarkdown content={text} />}
           </div>
@@ -135,6 +136,18 @@ export function ChatThread() {
     return "";
   })();
   const empty = messages.length === 0 && !streaming;
+  // The request the person stopped last: its ended run needs no recovery notice.
+  const stoppedRequestId = [...messages].reverse().find((message) => message.role === "assistant")?.stopped
+    ? messages[lastAssistant]?.requestId : undefined;
+  // For a stopped or interrupted answer: the project before its request, for Rewind.
+  const rewindPointOf = (index: number) => {
+    const message = messages[index];
+    if (message.role !== "assistant" || !(message.stopped || message.interrupted)) return undefined;
+    for (let at = index - 1; at >= 0; at--) {
+      if (messages[at].role === "user") return messages[at].checkpoint;
+    }
+    return undefined;
+  };
 
   return (
     <div className="relative min-h-0 flex-1">
@@ -183,7 +196,8 @@ export function ChatThread() {
                 trace={message.thinkingMessageId ? state.thinkingTraces[message.thinkingMessageId] : undefined}
                 onEdit={message.role === "user" && !streaming ? onEdit : undefined}
                 onCompare={message.role === "user" && state.debugAllowed && state.debugOn ? onCompare : undefined}
-                onRewind={message.role === "user" && message.checkpoint && !streaming ? onRewind : undefined}
+                onRewind={!streaming && (message.role === "user" ? message.checkpoint : rewindPointOf(index)) ? onRewind : undefined}
+                rewindPoint={rewindPointOf(index)}
                 onRetry={index === lastAssistant && !streaming && retryText ? () => void actions.sendMessage(retryText) : undefined}
                 onRegression={admin && message.role === "assistant" && message.messageId && !streaming ? onRegression : undefined}
                 onSaveDocument={message.role === "assistant" && message.messageId && !streaming && hasResearch(message.meta) ? onSaveDocument : undefined}
@@ -209,7 +223,7 @@ export function ChatThread() {
           <div className="chat-message-container">
             <ChatRunStatus
               progress={null}
-              recovery={recoveryWorthShowing(state.recovery.state) ? state.recovery.state : null}
+              recovery={recoveryWorthShowing(state.recovery.state, stoppedRequestId) ? state.recovery.state : null}
               storageUnavailable={state.draftStorageFailed}
               onRefresh={() => void state.recovery.refresh()}
               onStop={actions.stopRecoveredRun}

@@ -30,6 +30,7 @@ import { PreviewableCode } from "../features/chat/CodePreview";
 import { MessageArtifacts } from "../features/chat/MessageArtifacts";
 import { SourcesAndChecks } from "../features/chat/SourcesAndChecks";
 import { RunTimeline } from "../features/chat/RunTimeline";
+import { changesMade, runOutcome } from "../features/chat/runOutcome";
 import type { ThinkingTrace } from "../types/ruh";
 // MORPH-FEAT: Arabic word tap-to-explore
 import { useMorphology } from "../hooks/useMorphology";
@@ -731,12 +732,49 @@ interface ChatMessageBubbleProps {
   onCompare?: (text: string) => void;
   /** Put the chat's project back to how it was before this message. */
   onRewind?: (checkpoint: NonNullable<ChatMessageType["checkpoint"]>) => void;
+  /** A stopped or interrupted answer: the project as it was before its request
+   *  (Rewind undoes what the run had already changed). */
+  rewindPoint?: NonNullable<ChatMessageType["checkpoint"]>;
   /** The thinking steps of this answer, shown with its tools in the run summary. */
   trace?: ThinkingTrace;
   /** Admins: turn this answer into a regression task of the AGI test (by its message id). */
   onRegression?: (messageId: string) => void;
   /** A Deep research answer: keep it as a Writing document, with its sources and grades. */
   onSaveDocument?: (messageId: string) => void;
+}
+
+/** How a stopped or interrupted run left things: what it had already changed, and Rewind. */
+function StopNote({ msg, rewindPoint, onRewind }: {
+  msg: ChatMessageType;
+  rewindPoint?: NonNullable<ChatMessageType["checkpoint"]>;
+  onRewind?: (checkpoint: NonNullable<ChatMessageType["checkpoint"]>) => void;
+}) {
+  const { files, commands } = changesMade(msg.activity);
+  const ran = commands ? `ran ${commands} command${commands === 1 ? "" : "s"}` : "";
+  return (
+    <div role="status" className="mt-2 space-y-1 text-sm text-muted-foreground">
+      <p>
+        {msg.stopped
+          ? `Stopped by you · ${msg.content.length ? "received text kept" : "no answer received"}`
+          : `Interrupted · ${msg.content.trim() ? "partial response saved" : "no answer received"}`}
+      </p>
+      {files.length > 0 ? (
+        <p>
+          It had already changed <span className="font-medium text-foreground">{files.join(", ")}</span>
+          {ran ? ` and ${ran}` : ""}.
+        </p>
+      ) : ran ? (
+        <p>It had already {ran}.</p>
+      ) : (msg.activity?.tools.length ?? 0) > 0 ? (
+        <p>Nothing was changed.</p>
+      ) : null}
+      {(files.length > 0 || commands > 0) && rewindPoint && onRewind && (
+        <Button size="sm" variant="outline" onClick={() => onRewind(rewindPoint)}>
+          <History /> Rewind these changes
+        </Button>
+      )}
+    </div>
+  );
 }
 
 export const ChatMessageBubble = memo(function ChatMessageBubble({
@@ -750,6 +788,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
   onEdit,
   onCompare,
   onRewind,
+  rewindPoint,
   trace,
   onRegression,
   onSaveDocument,
@@ -790,7 +829,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
             </p>
           )}
           <div className="mt-1 flex items-center gap-0.5 opacity-100 transition-opacity md:opacity-0 md:group-hover/msg:opacity-100 md:focus-within:opacity-100">
-            <span className="mr-1 font-mono text-[11px] text-muted-foreground">{msg.ts}</span>
+            <span className="mr-1 font-mono text-xs text-muted-foreground">{msg.ts}</span>
             <CopyMenu content={msg.content} />
             {onEdit && (
               <IconAction label="Edit and send again" onClick={() => onEdit(msg.content)}>
@@ -825,7 +864,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
                 {resolveAgentName(msg.agent, agents, agentName)}
               </span>
             </div>
-            <RunTimeline activity={msg.activity} trace={trace} />
+            <RunTimeline activity={msg.activity} trace={trace} outcome={runOutcome(msg)} />
             {msg.content.trim() && (
               <ChatMessageContent content={msg.content} onExploreWord={onExploreWord} />
             )}
@@ -838,15 +877,8 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
             {/* Pictures MIZAN made for this answer (Shahid's screenshot) */}
             <ChatImages images={msg.images} align="start" />
             <MessageArtifacts ids={msg.artifacts} />
-            {msg.stopped && (
-              <p role="status" className="mt-2 text-xs text-muted-foreground">
-                Stopped · {msg.content.length ? "received text kept" : "no answer received"}
-              </p>
-            )}
-            {msg.interrupted && (
-              <p role="status" className="mt-2 text-xs text-muted-foreground">
-                Interrupted · {msg.content.trim() ? "partial response saved" : "no answer received"}
-              </p>
+            {(msg.stopped || msg.interrupted) && (
+              <StopNote msg={msg} rewindPoint={rewindPoint} onRewind={onRewind} />
             )}
             {msg.held && <HeldActions items={msg.held} />}
             <SourcesAndChecks meta={msg.meta} cognitive={msg.cognitive} debug={debug} />
@@ -873,7 +905,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
                   <FlaskConical />
                 </IconAction>
               )}
-              <span className="ml-1 font-mono text-[11px] text-muted-foreground">{msg.ts}</span>
+              <span className="ml-1 font-mono text-xs text-muted-foreground">{msg.ts}</span>
             </div>
           </div>
         </div>
