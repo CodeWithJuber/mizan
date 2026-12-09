@@ -59,6 +59,7 @@ const RuhModelPage = lazy(() => import("../pages/RuhModelPage"));
 const CookbookPage = lazy(() => import("../pages/CookbookPage"));
 const PerceptionPage = lazy(() => import("../pages/PerceptionPage"));
 const PluginsPage = lazy(() => import("../pages/PluginsPage"));
+const HelpPage = lazy(() => import("../pages/HelpPage"));
 
 /** Pages written before the router take `api` (and sometimes a log line). */
 function WithApi({ page: Page }: { page: React.ComponentType<{ api: ReturnType<typeof useApi>; addTerminalLine?: typeof addTerminalLine }> }) {
@@ -152,11 +153,11 @@ export const router = createBrowserRouter([
       { path: "code/:projectId/settings", element: <ProjectSettingsPage /> },
       {
         path: "agents",
-        element: <SectionLayout title="Agents" tabs={[{ to: "/agents", label: "Your agents", end: true }, { to: "/agents/standup", label: "Standup" }, { to: "/agents/majlis", label: "Majlis" }]} />,
+        element: <SectionLayout title="Agents" tabs={[{ to: "/agents", label: "Your agents", end: true }, { to: "/agents/standup", label: "Standup" }, { to: "/agents/majlis", label: "Majlis", admin: true }]} />,
         children: [
           { index: true, element: <AgentsPage /> },
           { path: "standup", ...page(<StandupPage />) },
-          { path: "majlis", ...page(<WithApi page={MajlisPage} />) },
+          { path: "majlis", element: <RequireAdmin to="/agents"><WithApi page={MajlisPage} /></RequireAdmin> },
         ],
       },
       {
@@ -166,23 +167,23 @@ export const router = createBrowserRouter([
             title="Library"
             tabs={[
               { to: "/library/memory", label: "Memory" },
-              { to: "/library/knowledge", label: "Knowledge" },
+              { to: "/library/knowledge", label: "Knowledge", admin: true },
               { to: "/library/documents", label: "Documents" },
               { to: "/library/writing", label: "Writing" },
               { to: "/library/inbox", label: "Inbox" },
-              { to: "/library/notebooks", label: "Notebooks" },
+              { to: "/library/notebooks", label: "Notebooks", admin: true },
             ]}
           />
         ),
         children: [
           { index: true, element: <Navigate to="memory" replace /> },
           { path: "memory", element: <MemoryPage /> },
-          { path: "knowledge", element: <KnowledgePage /> },
+          { path: "knowledge", element: <RequireAdmin to="/library/memory"><KnowledgePage /></RequireAdmin> },
           { path: "documents", element: <DocumentsPage /> },
           { path: "writing", element: <WritingPage /> },
           { path: "writing/:docId", element: <WritingEditorPage /> },
           { path: "inbox", element: <InboxPage /> },
-          { path: "notebooks", ...page(<WithApi page={NotebookPage} />) },
+          { path: "notebooks", element: <RequireAdmin to="/library/memory"><WithApi page={NotebookPage} /></RequireAdmin> },
         ],
       },
       {
@@ -194,8 +195,8 @@ export const router = createBrowserRouter([
               { to: "/automations/watchers", label: "Watchers" },
               { to: "/automations/calendar", label: "Calendar" },
               { to: "/automations/schedules", label: "Schedules & webhooks" },
-              { to: "/automations/tasks", label: "Tasks" },
-              { to: "/automations/queue", label: "Queue" },
+              { to: "/automations/tasks", label: "Tasks", admin: true },
+              { to: "/automations/queue", label: "Queue", admin: true },
             ]}
           />
         ),
@@ -204,8 +205,8 @@ export const router = createBrowserRouter([
           { path: "watchers", ...page(<WithApi page={WatchersPage} />) },
           { path: "calendar", element: <CalendarPage /> },
           { path: "schedules", ...page(<WithApi page={AutomationPage} />) },
-          { path: "tasks", element: <TasksPage /> },
-          { path: "queue", element: <QueuePage /> },
+          { path: "tasks", element: <RequireAdmin to="/automations/watchers"><TasksPage /></RequireAdmin> },
+          { path: "queue", element: <RequireAdmin to="/automations/watchers"><QueuePage /></RequireAdmin> },
         ],
       },
       {
@@ -252,6 +253,7 @@ export const router = createBrowserRouter([
           },
         ],
       },
+      { path: "help", element: <HelpPage /> },
       { path: "*", element: <NotFound /> },
     ],
   },

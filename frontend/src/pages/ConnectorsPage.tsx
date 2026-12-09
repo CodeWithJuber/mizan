@@ -266,8 +266,9 @@ export default function ConnectorsPage() {
                   <Plug className="size-6 text-brand" aria-hidden /> Connectors
                 </h2>
                 <p className="page-description">
-                  MCP servers whose tools your agent can use (GitHub, Notion, databases, search and more) and outside
-                  AG-UI agents it can ask. Their tools still pass permission checks and your approval mode.
+                  Apps and services your agents can use for you, such as GitHub, Notion, databases and search (MCP
+                  servers), and outside agents they can ask (AG-UI). Their tools still ask you as your approval mode
+                  says.
                 </p>
               </div>
               {!showAdd && (

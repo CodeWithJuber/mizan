@@ -2,6 +2,7 @@
  * Writing (docs/writing.md): your documents, last changed first. Each opens in
  * the editor at /library/writing/<id>; a new one starts empty.
  */
+import { PageTitle } from "../app/PageTitle";
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -51,9 +52,12 @@ export default function WritingPage() {
   return (
     <div className="page-body space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <p className="page-description max-w-2xl">
-          Your own documents in Markdown. Select a passage to ask MIZAN to rewrite, shorten, continue or explain it, or to find its sources; nothing changes until you accept it.
-        </p>
+        <div className="min-w-0">
+          <PageTitle>Writing</PageTitle>
+          <p className="page-description max-w-2xl">
+            Your own documents in Markdown. Select a passage to ask MIZAN to rewrite, shorten, continue or explain it, or to find its sources; nothing changes until you accept it.
+          </p>
+        </div>
         {documents.length > 0 && newButton}
       </div>
 

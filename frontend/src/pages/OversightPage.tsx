@@ -7,6 +7,7 @@
  * unattended run (Waqf), resume what a circuit breaker paused, give the second decision
  * on dual-control actions, and answer people's questions (escalations).
  */
+import { PageTitle } from "../app/PageTitle";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -83,7 +84,7 @@ export default function OversightPage() {
   return (
     <div className="page-body mx-auto w-full max-w-3xl space-y-6">
       <header>
-        <h1 className="text-lg font-semibold">Oversight</h1>
+        <PageTitle as="h1" term="Waqf" className="text-lg">Oversight</PageTitle>
         <p className="text-sm text-muted-foreground">
           What people decide, and how to stop MIZAN. A pause stops runs before their next step; only a person resumes them.
         </p>

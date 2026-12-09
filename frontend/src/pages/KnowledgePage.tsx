@@ -1,4 +1,5 @@
 /** Knowledge: feed MIZAN web pages, YouTube videos and PDFs. */
+import { PageTitle } from "../app/PageTitle";
 import { useEffect, useState } from "react";
 import { FileUp, Link2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -83,6 +84,12 @@ export default function KnowledgePage() {
 
   return (
     <div className="page-body">
+      <div>
+        <PageTitle>Knowledge</PageTitle>
+        <p className="page-description">
+          Web pages, videos and PDFs stored on the server so MIZAN can answer from them. Administrators only.
+        </p>
+      </div>
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="card space-y-3">
           <h2 className="flex items-center gap-2 font-semibold"><Link2 className="size-4 text-brand" /> From a link</h2>

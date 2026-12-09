@@ -4,6 +4,7 @@
  * in the document, the value in the words, and that the numbers add up. What does not
  * pass waits for the person: correct a value (checked again) or confirm what is shown.
  */
+import { PageTitle } from "../app/PageTitle";
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -286,9 +287,12 @@ export default function DocumentsPage() {
 
   return (
     <div className="page-body space-y-4">
-      <p className="page-description">
-        Invoices read into fields. Every value must be in the document's own words and the numbers must add up; what does not pass waits for you.
-      </p>
+      <div>
+        <PageTitle>Documents</PageTitle>
+        <p className="page-description">
+          Invoices read into fields. Every value must be in the document's own words and the numbers must add up; what does not pass waits for you.
+        </p>
+      </div>
       <Upload
         onDone={(doc) => {
           void queryClient.invalidateQueries({ queryKey: ["documents", "list"] });

@@ -14,6 +14,9 @@ const api = vi.hoisted(() => ({
 }));
 
 vi.mock("../hooks/useApi", () => ({ useApi: () => api }));
+// Stored knowledge records are an administrator's (`/api/memory/*`).
+const who = vi.hoisted(() => ({ admin: true }));
+vi.mock("../app/auth", () => ({ useIsAdmin: () => who.admin }));
 // The other panels on this page have their own specs and servers.
 vi.mock("../components/DaftarPanel", () => ({ default: () => null }));
 vi.mock("../components/LearningConsent", () => ({ LearningConsent: () => null }));
@@ -26,6 +29,24 @@ describe("MemoryPage", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    who.admin = true;
+  });
+
+  it("names itself in plain words with its MIZAN name beside", async () => {
+    api.get.mockResolvedValue({ results: [] });
+    render(<MemoryPage />);
+    expect(screen.getByRole("heading", { name: "Memory · Daftar" })).toBeTruthy();
+    await screen.findByText("No knowledge records stored yet");
+  });
+
+  it("shows a person who is not an administrator their own parts only, with no error", () => {
+    who.admin = false;
+    render(<MemoryPage />);
+    expect(screen.getByRole("heading", { name: "Memory · Daftar" })).toBeTruthy();
+    expect(screen.queryByText("Knowledge records")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(api.get).not.toHaveBeenCalled();
+    expect(api.post).not.toHaveBeenCalled();
   });
 
   it("opens with the stored knowledge records", async () => {

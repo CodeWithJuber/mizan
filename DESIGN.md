@@ -66,7 +66,8 @@ go down (`npm run lint` checks it).
 - **Heavy parts load on demand:** CodeMirror, xterm, Sandpack, recharts, Shiki, KaTeX and
   the Writing editor (TipTap) load with the route or answer that needs them; the entry bundle stays under
   `frontend/.size-limit.json`.
-- **Layout:** six-item sidebar, a page header with `page-description`, content in
+- **Layout:** six-item sidebar plus Help, a page header with `page-description` (a
+  heading in plain words with MIZAN's name muted beside it, `app/PageTitle.tsx`), content in
   `page-body`; chat messages sit in `.chat-message-container` and the composer is centred
   at `max-w-3xl`.
 
@@ -93,8 +94,8 @@ exists so gold text passes on the light page); a visible `focus-visible` ring on
 interactive element; tap targets at least 24×24 px; a label on every input; alt text on
 images; keyboard reachable menus and dialogs; `aria-live="polite"` for run status (the
 run timeline, the composer) and toasts. axe runs in the Playwright specs for agents,
-coding, connectors, the smoke pages, Standup, the Cookbook (contrast included) and
-Writing, on desktop and phone.
+coding, connectors, the smoke pages, Standup, the Cookbook (contrast included),
+Writing, Help (contrast included) and a member's Memory page, on desktop and phone.
 
 ## References
 

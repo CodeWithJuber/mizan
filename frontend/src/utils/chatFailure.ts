@@ -22,6 +22,23 @@ export function messageUsage(event: Record<string, unknown>): MessageUsageMeta |
   return Object.keys(usage).length ? usage : undefined;
 }
 
+/** Whose spending limit stopped the run, when the server says (`budget.scope`). */
+function budgetScope(event: Record<string, unknown>): "person" | "server" | undefined {
+  const budget = event.budget;
+  if (event.code !== "budget_exhausted" || !record(budget)) return undefined;
+  return budget.scope === "server" || budget.scope === "person" ? budget.scope : undefined;
+}
+
+/** A server-wide limit is not the person's: say whose it is. */
+function serverLimitMessage(event: Record<string, unknown>): string {
+  const budget = record(event.budget) ? event.budget : {};
+  const word = budget.period === "month" ? "monthly" : "daily";
+  return (
+    `The server's ${word} limit for model calls is reached for everyone, so MIZAN did not send this to the model. ` +
+    "This is not your own limit. MIZAN's own tools (Quran, hadith, calculations, dates) still work."
+  );
+}
+
 /** Preserve answer bytes separately from a terminal failure notice. */
 export function chatFailureFields(
   event: Record<string, unknown>,
@@ -31,14 +48,17 @@ export function chatFailureFields(
     : typeof event.content === "string" ? event.content : "";
   const content = !saved || buffered.startsWith(saved) ? buffered : saved;
   const code = typeof event.code === "string" ? event.code : undefined;
-  const message = typeof event.message === "string" && event.message.trim()
+  const scope = budgetScope(event);
+  const message = scope === "server"
+    ? serverLimitMessage(event)
+    : typeof event.message === "string" && event.message.trim()
     ? event.message
     : code === "output_budget_exhausted"
       ? "The model reached its output limit before producing an answer. Try a smaller request or another model."
       : "The response could not be completed. Any partial text is preserved.";
   const meta = messageUsage(event);
   return {
-    content, error: { code, message }, meta, model: meta?.model,
+    content, error: { code, message, ...(scope ? { scope } : {}) }, meta, model: meta?.model,
     requestId: typeof event.request_id === "string" ? event.request_id : undefined,
     messageId: typeof event.message_id === "string" ? event.message_id : undefined,
   };

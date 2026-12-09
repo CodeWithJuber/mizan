@@ -184,25 +184,28 @@ export default function DaftarPanel({ api }: { api: ApiClient }) {
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-1" role="tablist" aria-label="Kinds">
-          {KINDS.map((item) => {
-            const count = item.key ? ledger.counts[item.key] ?? 0 : Object.values(ledger.counts).reduce((a, b) => a + (b ?? 0), 0);
-            return (
-              <button
-                key={item.key || "all"}
-                role="tab"
-                aria-selected={kind === item.key}
-                className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
-                  kind === item.key
-                    ? "bg-mizan-gold/10 text-mizan-gold border-mizan-gold/20"
-                    : "text-muted-foreground border-transparent hover:bg-gray-100 dark:hover:bg-zinc-800"
-                }`}
-                onClick={() => setKind(item.key)}
-              >
-                {item.label} {count > 0 && <span className="font-mono">{count}</span>}
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap gap-1">
+          {/* A tablist holds tabs only (the search box sits beside it), or screen readers lose the tabs. */}
+          <div className="flex flex-wrap gap-1" role="tablist" aria-label="Kinds">
+            {KINDS.map((item) => {
+              const count = item.key ? ledger.counts[item.key] ?? 0 : Object.values(ledger.counts).reduce((a, b) => a + (b ?? 0), 0);
+              return (
+                <button
+                  key={item.key || "all"}
+                  role="tab"
+                  aria-selected={kind === item.key}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+                    kind === item.key
+                      ? "bg-mizan-gold/10 text-mizan-gold border-mizan-gold/20"
+                      : "text-muted-foreground border-transparent hover:bg-gray-100 dark:hover:bg-zinc-800"
+                  }`}
+                  onClick={() => setKind(item.key)}
+                >
+                  {item.label} {count > 0 && <span className="font-mono">{count}</span>}
+                </button>
+              );
+            })}
+          </div>
           <span className="flex-1" />
           <input
             className="input text-sm py-1.5 w-full sm:w-56"

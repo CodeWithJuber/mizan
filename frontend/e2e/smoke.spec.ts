@@ -134,13 +134,14 @@ test("every main page opens without an error", async ({ page }) => {
     ["/settings/account", /Settings/],
     ["/settings/appearance", /Appearance/],
     ["/settings/developer/system", /Settings/],
+    ["/help", /What MIZAN can do/],
   ];
   for (const [path, heading] of pages) {
     await page.goto(path);
     await expect(page.getByRole("heading", { name: heading }).first()).toBeVisible();
     // Lazy pages render after the heading: give them a moment to fail.
     await page.waitForLoadState("networkidle");
-    await expect(page.getByText("Something went wrong"), path).toHaveCount(0);
+    await expect(page.getByText("This page stopped working"), path).toHaveCount(0);
   }
 });
 

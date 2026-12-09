@@ -7,6 +7,20 @@ import { createHash, randomUUID } from "node:crypto";
 
 const PORT = Number(process.env.MOCK_PORT || 8765);
 const TOKEN = "e2e-token";
+// A second person, without the administrator role. Their token is built at run time,
+// so no literal in the file looks like a credential.
+const member = { user_id: "u2", username: "member", roles: [], token: ["e2e", "member"].join("-") };
+// The routes only an administrator may call, as backend/api/main.py's _ADMIN_PREFIXES
+// lists them; writes to these too. A member gets the server's 403 envelope.
+const ADMIN_PREFIXES = [
+  "/api/status", "/api/cookbook", "/api/harness", "/api/integrations", "/api/nafs", "/api/settings", "/api/security",
+  "/api/plugins", "/api/training", "/api/automation", "/api/channels", "/api/gateway", "/api/doctor", "/api/events",
+  "/api/tasks", "/api/memory", "/api/queue", "/api/federation", "/api/plan", "/api/perception", "/api/knowledge", "/api/shura",
+];
+const ADMIN_WRITE_PREFIXES = ["/api/providers", "/api/preferences", "/api/skills", "/api/sandbox", "/api/memory"];
+const adminOnly = (path, method) =>
+  ADMIN_PREFIXES.some((p) => path.startsWith(p)) ||
+  (!["GET", "HEAD", "OPTIONS"].includes(method) && ADMIN_WRITE_PREFIXES.some((p) => path.startsWith(p)));
 
 // Agent settings as the server sends them: every key, null = the server's default.
 const settingsDefaults = () => ({
@@ -1122,12 +1136,24 @@ const server = http.createServer(async (req, res) => {
   if (path === "/api/auth/login" && method === "POST") {
     const body = await readBody(req);
     if (body.password !== "secret") return json(res, 401, { detail: "Invalid credentials" });
+    if (body.username === member.username) {
+      return json(res, 200, { token: member.token, user_id: member.user_id, username: member.username, roles: member.roles });
+    }
     return json(res, 200, { token: TOKEN, user_id: "u1", username: body.username, roles: ["admin"] });
   }
   const auth = req.headers.authorization || "";
-  if (path.startsWith("/api/") && auth !== `Bearer ${TOKEN}`) return json(res, 401, { detail: "Not authenticated" });
+  const isMember = auth === `Bearer ${member.token}`;
+  if (path.startsWith("/api/") && auth !== `Bearer ${TOKEN}` && !isMember) return json(res, 401, { detail: "Not authenticated" });
 
-  if (path === "/api/auth/me") return json(res, 200, { user_id: "u1", username: "tester", roles: ["admin"], credential: "token", issued_at: null, expires_at: null });
+  if (path === "/api/auth/me") {
+    return isMember
+      ? json(res, 200, { user_id: member.user_id, username: member.username, roles: member.roles, credential: "token", issued_at: null, expires_at: null })
+      : json(res, 200, { user_id: "u1", username: "tester", roles: ["admin"], credential: "token", issued_at: null, expires_at: null });
+  }
+  if (isMember && adminOnly(path, method)) {
+    const message = "Administrator role required";
+    return json(res, 403, { detail: message, error: { code: "forbidden", status: 403, message } });
+  }
   if (path === "/api/auth/logout") return json(res, 200, { ok: true });
   if (path === "/api/agents" || path.startsWith("/api/agents/")) return agentRoutes(req, res, path, method);
   if (path === "/api/providers") return json(res, 200, { providers: [{ name: "anthropic", configured: true, display: "Anthropic", models: [] }], default_model: "claude-haiku-5-5" });

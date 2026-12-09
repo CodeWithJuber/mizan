@@ -3,15 +3,20 @@ import { Suspense } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import { cn } from "@/lib/utils";
 import { SidebarTrigger } from "@/components/ui/sidebar";
+import { useIsAdmin } from "./auth";
 import { PageFallback } from "./PageFallback";
 
 export interface SectionTab {
   to: string;
   label: string;
   end?: boolean;
+  /** Only administrators can use the page: others are not offered its tab. */
+  admin?: boolean;
 }
 
 export function SectionLayout({ title, tabs }: { title: string; tabs: SectionTab[] }) {
+  const admin = useIsAdmin();
+  const shown = tabs.filter((tab) => admin || !tab.admin);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="shrink-0 border-b px-4 pt-3 sm:px-6">
@@ -20,7 +25,7 @@ export function SectionLayout({ title, tabs }: { title: string; tabs: SectionTab
           <h1 className="text-lg font-semibold tracking-tight sm:text-xl">{title}</h1>
         </div>
         <nav className="-mb-px mt-2 flex gap-1 overflow-x-auto" aria-label={`${title} pages`}>
-          {tabs.map((tab) => (
+          {shown.map((tab) => (
             <NavLink
               key={tab.to}
               to={tab.to}

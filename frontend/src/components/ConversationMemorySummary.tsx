@@ -147,7 +147,7 @@ export function ConversationMemorySummary() {
           <p>{summary.stored_chat_messages} saved messages across {summary.owned_sessions} conversations.</p>
           <p className="mt-1 text-xs text-gray-500">
             New chats can recall up to {summary.recall_limit} recent or relevant statements from your other conversations.
-            This is separate from the knowledge records below and does not train model weights.
+            It does not train model weights.
           </p>
         </>
       ) : <p>Loading chat memory…</p>}

@@ -3446,6 +3446,7 @@ async def _chat_turn(
         execution_stage = "context_preparation"
         lease.update(phase=execution_stage)
         terminal_status = "error"
+        finished_answer = ""
         trace = thinking_stream.create_trace(message_id)
         artifact_ids: list[str] = []  # delivered, in order; kept on the message
 
@@ -3861,6 +3862,7 @@ async def _chat_turn(
             )
             session["history"].append({"role": "assistant", "content": final})
             persisted, terminal_status = True, "complete"
+            finished_answer = final
             # A project MIZAN made in a chat without one becomes the chat's project, so
             # the next message ("add dark mode") works on it.
             chat_workspace = workspace_id
@@ -3973,6 +3975,20 @@ async def _chat_turn(
                     logger.warning("Chat reader unavailable for message %s", message_id)
         finally:
             lease.update(status=terminal_status)
+            if (
+                channel.detached
+                and agui is None
+                and terminal_status in ("complete", "error")
+                and not lease.stop_requested
+            ):
+                # Its reader left before the end: tell the owner once (docs/bab.md).
+                notice = asyncio.create_task(
+                    _notify_run_finished(
+                        user.user_id, req.session_id, terminal_status, finished_answer
+                    )
+                )
+                _run_notices.add(notice)
+                notice.add_done_callback(_run_notices.discard)
             try:
                 ledger.update(user.user_id, request_id, terminal_status)
                 thinking_stream.complete(message_id)
@@ -6501,6 +6517,46 @@ async def _bab_project(owner_id: str, session_id: str, name: str) -> str:
     return f"This conversation now works in your project {found[0].get('name', '')}."
 
 
+async def _push_preview(owner_id: str) -> bool:
+    """Whether the person chose to see a notice's words on the lock screen."""
+    preferences = await memory.get_chat_preferences(owner_id)
+    return any(
+        item["key"] == "push_preview" and str(item["value"]).lower() == "on" for item in preferences
+    )
+
+
+# Run-finished pushes in flight, kept so the event loop does not drop them.
+_run_notices: set[asyncio.Task] = set()
+
+
+async def _notify_run_finished(owner_id: str, session_id: str, status: str, answer: str) -> None:
+    """One Web Push to a web chat run's owner when the run ended with no one reading
+    it: the notice opens the chat, and its words show only with ``push_preview: on``."""
+    from urllib.parse import quote
+
+    from gateway import push
+    from gateway import store as bab_store
+
+    if status == "complete":
+        start = " ".join(answer.split())
+        text = "Your answer is ready" + (f": {start[:200]}" if start else ".")
+    else:
+        text = "Your request ended with an error. Open the chat to see what happened."
+    try:
+        await push.notify(
+            bab_store.store(),
+            owner_id,
+            "MIZAN",
+            text,
+            f"/chat/{quote(session_id, safe='')}",
+            preview=await _push_preview(owner_id),
+            tag=f"chat-{session_id}",
+        )
+    except Exception as exc:  # noqa: BLE001 - the answer is saved in the chat all the same
+        # The kind only: a push error can carry a device's endpoint address.
+        logger.warning("Run-finished push not sent: %s", type(exc).__name__)
+
+
 async def _bab_notify(owner_id: str, text: str, metadata: dict) -> None:
     """Send a notice to the owner's devices (Web Push), linked Telegram and Slack
     (with buttons for held actions there) and linked WhatsApp."""
@@ -6508,18 +6564,13 @@ async def _bab_notify(owner_id: str, text: str, metadata: dict) -> None:
     from gateway import store as bab_store
 
     try:
-        preferences = await memory.get_chat_preferences(owner_id)
-        preview = any(
-            item["key"] == "push_preview" and str(item["value"]).lower() == "on"
-            for item in preferences
-        )
         await push.notify(
             bab_store.store(),
             owner_id,
             "MIZAN",
             text,
             f"/chat/{muraqabah_session(owner_id)}",
-            preview=preview,
+            preview=await _push_preview(owner_id),
             tag="muraqabah",
         )
     except Exception as exc:  # noqa: BLE001 - the notice is still in the MIZAN chat

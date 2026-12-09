@@ -5,6 +5,7 @@
  * administrators also see every user's spend and can set their limits.
  */
 
+import { PageTitle } from "../app/PageTitle";
 import { useCallback, useEffect, useState } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import type { ApiClient } from "../types";
@@ -236,7 +237,7 @@ export default function SpendingPanel({ api }: { api: ApiClient }) {
 .dark .iqtisad-viz { --spend-bar: #3987e5; --spend-grid: #3f3f46; }
 `}</style>
       <div>
-        <h3 className="text-lg font-semibold text-foreground">Spending</h3>
+        <PageTitle term="Iqtisad" className="text-lg">Spending</PageTitle>
         <p className="text-sm text-muted-foreground">
           Every paid model call is checked against your limits before it is sent, and its answer
           length is capped to what is left, so no call can overspend. Prices are the providers'

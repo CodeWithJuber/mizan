@@ -1,26 +1,33 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
-import { useRouteError } from "react-router-dom";
+import { Link, useRouteError } from "react-router-dom";
 import { TriangleAlert } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { reloadIfStale } from "../utils/staleBuild";
 
-function Failure({ error, onRetry }: { error?: unknown; onRetry?: () => void }) {
+/** A failed page: one plain sentence and two ways on, Reload and Go to chat. The
+ * error itself is folded away for someone reporting it. */
+function Failure({ error }: { error?: unknown }) {
   const message = error instanceof Error ? `${error.name}: ${error.message.slice(0, 200)}` : "";
   return (
     <div className="flex flex-1 items-center justify-center p-8">
       <div className="w-full max-w-md space-y-5 text-center">
-        <div className="mx-auto flex size-14 items-center justify-center rounded-full bg-destructive/10">
-          <TriangleAlert className="size-7 text-destructive" />
+        <div className="mx-auto flex size-14 items-center justify-center rounded-full bg-muted">
+          <TriangleAlert className="size-7 text-destructive" aria-hidden />
         </div>
         <div>
-          <h2 className="text-lg font-semibold">Something went wrong</h2>
-          <p className="mt-1 text-sm text-muted-foreground">Try again, or reload the page.</p>
-          {message && <p className="mt-2 break-words font-mono text-xs text-muted-foreground">{message}</p>}
+          <h2 className="text-lg font-semibold">This page stopped working</h2>
+          <p className="mt-1 text-sm text-muted-foreground">Reload the page, or go to the chat and carry on there.</p>
         </div>
         <div className="flex justify-center gap-2">
-          {onRetry && <Button onClick={onRetry}>Try again</Button>}
-          <Button variant="outline" onClick={() => window.location.reload()}>Reload</Button>
+          <Button onClick={() => window.location.reload()}>Reload</Button>
+          <Link to="/chat" className={buttonVariants({ variant: "outline" })}>Go to chat</Link>
         </div>
+        {message && (
+          <details className="text-left text-xs text-muted-foreground">
+            <summary className="cursor-pointer py-1">Details for a report</summary>
+            <p className="mt-1 break-words font-mono">{message}</p>
+          </details>
+        )}
       </div>
     </div>
   );
@@ -46,7 +53,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode; resetKey?: s
   }
 
   render() {
-    if (this.state.error) return <Failure error={this.state.error} onRetry={() => this.setState({ error: null })} />;
+    if (this.state.error) return <Failure error={this.state.error} />;
     return this.props.children;
   }
 }

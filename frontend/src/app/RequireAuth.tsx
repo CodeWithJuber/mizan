@@ -18,11 +18,11 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
-/** Administrator pages; others are sent to their own settings. */
-export function RequireAdmin({ children }: { children: ReactNode }) {
+/** Administrator pages; others are sent to `to` (their own settings unless named). */
+export function RequireAdmin({ children, to = "/settings/account" }: { children: ReactNode; to?: string }) {
   const { isLoading } = useMe();
   const admin = useIsAdmin();
   if (isLoading) return null;
-  if (!admin) return <Navigate to="/settings/account" replace />;
+  if (!admin) return <Navigate to={to} replace />;
   return <>{children}</>;
 }

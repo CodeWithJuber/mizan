@@ -3,6 +3,7 @@
  * Skills management and MizanHub browser
  */
 
+import { PageTitle } from "../app/PageTitle";
 import { useState, useEffect, useCallback } from "react";
 import { PageProps, Skill } from "../types";
 import { SkeletonCard } from "../components/Skeleton";
@@ -251,9 +252,9 @@ export default function SkillsPage({ api, addTerminalLine }: PageProps) {
     <div className="page-wrapper">
       <div className="page-header">
         <div>
-          <h2 className="page-title">Skills</h2>
+          <PageTitle term="Hikmah" className="page-title">Skills</PageTitle>
           <p className="page-description">
-            حِكْمَة (Hikmah) — Capabilities management
+            Ways of working MIZAN can use for a task, each with the tools it brings.
           </p>
         </div>
         <input

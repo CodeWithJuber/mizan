@@ -4,6 +4,7 @@
  * gives you the chain, your digest key and MIZAN's signed proof to check
  * anywhere with scripts/verify_sakk.py. Receipts hold no words of yours.
  */
+import { PageTitle } from "../app/PageTitle";
 import { useCallback, useEffect, useState } from "react";
 import { config } from "../config";
 import type { ApiClient } from "../types";
@@ -63,7 +64,7 @@ export default function SakkPanel({ api }: { api: ApiClient }) {
   return (
     <div className="space-y-4">
       <div>
-        <h3 className="text-lg font-semibold text-foreground">Receipts</h3>
+        <PageTitle term="Sakk" className="text-lg">Receipts</PageTitle>
         <p className="text-sm text-muted-foreground">
           Every action MIZAN takes or holds for you is written here, chained to the one before it, so nothing can be
           changed, removed or reordered later without the chain showing it. Receipts keep no words of yours: only the

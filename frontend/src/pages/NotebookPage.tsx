@@ -4,6 +4,7 @@
  * "Read! In the name of your Lord who created" — 96:1
  */
 
+import { PageTitle } from "../app/PageTitle";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { PageProps, Notebook } from "../types";
 import { useToast } from "../components/Toast";
@@ -320,9 +321,9 @@ export default function NotebookPage({ api, addTerminalLine }: PageProps) {
       <div className="page-wrapper">
         <div className="page-header">
           <div>
-            <h2 className="page-title">Notebooks</h2>
+            <PageTitle term="Kitab" className="page-title">Notebooks</PageTitle>
             <p className="page-description">
-              كِتَاب (Kitab) — Interactive computation
+              Pages of code cells run on the server, one after another. Administrators only.
             </p>
           </div>
           <button

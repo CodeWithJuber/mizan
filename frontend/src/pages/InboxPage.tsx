@@ -5,6 +5,7 @@
  * person presses Send and confirms the recipient. A message's text is read from the
  * server when it is opened and shown as plain text only.
  */
+import { PageTitle } from "../app/PageTitle";
 import { useState, type FormEvent } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, BellPlus, FileText, Mail, PenLine, RefreshCw, Send, Trash2 } from "lucide-react";
@@ -542,10 +543,13 @@ export default function InboxPage() {
 
   return (
     <div className="page-body space-y-4">
-      <p className="page-description">
-        Your own mail, read-only. MIZAN sorts it, and summarises or drafts a reply when you ask. It sends nothing
-        unless you press Send and confirm the recipient. A message's text is read when you open it and kept nowhere.
-      </p>
+      <div>
+        <PageTitle>Inbox</PageTitle>
+        <p className="page-description">
+          Your own mail, read-only. MIZAN sorts it, and summarises or drafts a reply when you ask. It sends nothing
+          unless you press Send and confirm the recipient. A message's text is read when you open it and kept nowhere.
+        </p>
+      </div>
       {accounts.isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
       {accounts.isError && (
         <div role="alert" className="card space-y-2 p-4 text-sm">

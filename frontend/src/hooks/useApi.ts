@@ -20,8 +20,20 @@ export class ApiError extends Error {
   }
 }
 
-/** What went wrong, from the server's error envelope (`detail` + `error.message`). */
-export function apiErrorMessage(data: Record<string, unknown>): string {
+/** What a person who is not an administrator reads for an admin-only route. */
+export const ADMIN_ONLY = "Only an administrator can open this.";
+
+// The server's own words for a role refusal (`enforce_api_access` and older routes).
+const ROLE_REFUSAL = /^(administrator role required|admin access required|forbidden)$/i;
+
+/** What went wrong, from the server's error envelope (`detail` + `error.message`).
+ * A 403 for a role reads as {@link ADMIN_ONLY}, never as a failed connection; a 403
+ * that names another reason keeps it. */
+export function apiErrorMessage(data: Record<string, unknown>, status?: number): string {
+  if (status === 403) {
+    const said = typeof data.detail === "string" ? data.detail.trim() : "";
+    if (!said || ROLE_REFUSAL.test(said)) return ADMIN_ONLY;
+  }
   if (typeof data.detail === "string" && data.detail) return data.detail;
   // A validation error lists where and why: name the first few fields.
   if (Array.isArray(data.detail)) {
@@ -49,7 +61,7 @@ async function handleResponse(res: Response): Promise<Record<string, unknown>> {
     // non-JSON body — keep empty
   }
   if (!res.ok) {
-    const msg = apiErrorMessage(data) || (isRestarting(res) ? RESTART_MESSAGE : `Request failed (${res.status})`);
+    const msg = apiErrorMessage(data, res.status) || (isRestarting(res) ? RESTART_MESSAGE : `Request failed (${res.status})`);
     throw new ApiError(res.status, msg, data.detail);
   }
   return data;

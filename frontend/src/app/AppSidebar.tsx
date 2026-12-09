@@ -1,12 +1,12 @@
 /**
- * The sidebar: a new chat, the six places, the person's chats (searchable,
+ * The sidebar: a new chat, the six places and Help, the person's chats (searchable,
  * grouped by date) and their account. On a phone it is a drawer.
  */
 import { useDeferredValue, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
-  Bot, Code2, Ellipsis, Library, LoaderCircle, LogOut, MessageSquare, Monitor, Moon, PencilLine,
+  Bot, CircleQuestionMark, Code2, Ellipsis, Library, LoaderCircle, LogOut, MessageSquare, Monitor, Moon, PencilLine,
   Settings, SquarePen, Sun, Trash2, Workflow,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -37,6 +37,7 @@ const PLACES = [
   { to: "/library/memory", label: "Library", icon: Library, match: "/library" },
   { to: "/automations/watchers", label: "Automations", icon: Workflow, match: "/automations" },
   { to: "/settings/account", label: "Settings", icon: Settings, match: "/settings" },
+  { to: "/help", label: "Help", icon: CircleQuestionMark, match: "/help" },
 ];
 
 function ChatItem({ row, active, running }: { row: ChatSessionRow; active: boolean; running: boolean }) {

@@ -4,6 +4,7 @@
  * (phone); each day shows its Hijri date (Umm al-Qura) under the Gregorian one and,
  * where the person set a place, the prayer times as quiet blocks from Muraqabah.
  */
+import { PageTitle } from "../app/PageTitle";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -512,9 +513,12 @@ export default function CalendarPage() {
   const outside = data && (range.from < data.covered.from || range.to > data.covered.to) && data.sources.length > 0;
   return (
     <div className="page-body space-y-4">
-      <p className="page-description">
-        Your calendars and to-dos in one place. Feeds are read-only; MIZAN adds an event or a to-do for you only when you allow it.
-      </p>
+      <div>
+        <PageTitle term="Taqwim">Calendar</PageTitle>
+        <p className="page-description">
+          Your calendars and to-dos in one place. Feeds are read-only; MIZAN adds an event or a to-do for you only when you allow it.
+        </p>
+      </div>
       <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
         <section aria-labelledby="calendar-title" className="card min-w-0 space-y-3 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">

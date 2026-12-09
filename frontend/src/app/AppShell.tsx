@@ -7,6 +7,7 @@ import { ChatProvider } from "../features/chat/ChatProvider";
 import { useRealtimeSocket } from "../realtime/socket";
 import { AppSidebar } from "./AppSidebar";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { OfflineBanner } from "./OfflineBanner";
 import { PageFallback } from "./PageFallback";
 
 function readSidebarCookie(): boolean {
@@ -40,6 +41,7 @@ export function AppShell() {
           </a>
           <AppSidebar />
           <SidebarInset id="main" className="min-h-0 overflow-hidden">
+            <OfflineBanner />
             <ErrorBoundary resetKey={pathname}>
               <Suspense fallback={<PageFallback />}>
                 <Outlet />

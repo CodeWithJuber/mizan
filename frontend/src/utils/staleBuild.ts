@@ -1,7 +1,7 @@
 /**
  * After a deploy, a tab opened before it still runs the old build. When it
  * opens a page for the first time it asks for that page's code file, which the
- * new build no longer has, and the page would fail ("Something went wrong").
+ * new build no longer has, and the page would fail ("This page stopped working").
  * Vite reports exactly this as the `vite:preloadError` event; the tab then
  * reloads once to get the new build. At most one reload per minute, so a file
  * that is truly missing shows the error instead of reloading in a loop.

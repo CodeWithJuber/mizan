@@ -6,6 +6,7 @@ import {
   cloneElement,
   memo,
 } from "react";
+import { SpendingLimitNotice } from "../features/chat/SpendingLimitNotice";
 import type { ReactNode } from "react";
 import type {
   ChatMessage as ChatMessageType,
@@ -829,7 +830,9 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
             {msg.content.trim() && (
               <ChatMessageContent content={msg.content} onExploreWord={onExploreWord} />
             )}
-            {msg.error && (
+            {msg.error?.code === "budget_exhausted" ? (
+              <SpendingLimitNotice error={msg.error} />
+            ) : msg.error && (
               <p role="alert" className="mt-2 break-words rounded-lg border border-destructive/30 bg-destructive/8 px-3 py-2 text-sm text-destructive">
                 {msg.error.message}
               </p>

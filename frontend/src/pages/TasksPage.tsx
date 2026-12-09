@@ -1,4 +1,5 @@
 /** Tasks: give the selected agent a background job and watch its output. */
+import { PageTitle } from "../app/PageTitle";
 import { useState } from "react";
 import { Play } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -33,6 +34,12 @@ export default function TasksPage() {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 p-4 sm:p-6">
+      <div>
+        <PageTitle>Tasks</PageTitle>
+        <p className="page-description">
+          Send a task straight to an agent and read its output line by line. Administrators only.
+        </p>
+      </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border bg-neutral-950 text-neutral-200">
         <div className="flex items-center gap-2 border-b border-white/10 px-4 py-2.5 text-xs text-neutral-400">
           <span className="font-mono">mizan ~ %</span>

@@ -5,6 +5,7 @@
  * "Useful" and "Not now" on each notice teach MIZAN when to interrupt you.
  */
 
+import { PageTitle } from "../app/PageTitle";
 import { useCallback, useEffect, useState } from "react";
 import type { ApiClient } from "../types";
 import { useToast } from "../components/Toast";
@@ -96,9 +97,10 @@ export default function WatchersPage({ api }: { api: ApiClient }) {
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
       <div className="px-5 py-3 border-b border-border">
-        <h2 className="page-title">Watchers · مراقبة</h2>
+        <PageTitle term="Muraqabah" className="page-title">Watchers</PageTitle>
         <p className="page-description">
-          Things MIZAN does for you on a schedule, quiet during salah, learning when to interrupt you
+          Things MIZAN does for you on a schedule or when a page changes. Notices wait during salah, and MIZAN learns
+          when to interrupt you.
         </p>
       </div>
 

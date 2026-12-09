@@ -1,4 +1,5 @@
-/** Memory: the person's Daftar ledger, what MIZAN may learn, chat memory and stored knowledge records. */
+/** Memory: the person's Daftar ledger, what MIZAN may learn, chat memory and (administrators)
+ * the stored knowledge records (`/api/memory/*`), which others never see as an error. */
 import { useEffect, useState } from "react";
 import { Brain, Plus, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -9,6 +10,8 @@ import { LearningConsent } from "../components/LearningConsent";
 import { ReaderLessons } from "../components/ReaderLessons";
 import { addToast } from "../components/Toast";
 import { confirmDialog } from "@/components/ui/confirm";
+import { useIsAdmin } from "../app/auth";
+import { PageTitle } from "../app/PageTitle";
 import { useApi } from "../hooks/useApi";
 import type { Memory } from "../types";
 
@@ -23,6 +26,7 @@ const EMPTY = { content: "", memory_type: "semantic", importance: 0.7, tags: "" 
 
 export default function MemoryPage() {
   const api = useApi();
+  const admin = useIsAdmin();
   const [memories, setMemories] = useState<Memory[]>([]);
   const [query, setQuery] = useState("");
   const [type, setType] = useState("all");
@@ -44,9 +48,9 @@ export default function MemoryPage() {
   };
 
   useEffect(() => {
-    void load("", "all");
+    if (admin) void load("", "all");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [admin]);
 
   const save = async () => {
     try {
@@ -89,12 +93,19 @@ export default function MemoryPage() {
 
   return (
     <div className="page-body">
+      <div>
+        <PageTitle term="Daftar">Memory</PageTitle>
+        <p className="page-description">
+          What MIZAN keeps about you: your notes, preferences, chat summaries and what it learned. You can correct,
+          export or forget any of it.
+        </p>
+      </div>
       <DaftarPanel api={api} />
       <LearningConsent />
       <ReaderLessons />
       <ConversationMemorySummary />
 
-      <section className="space-y-3">
+      {admin && <section className="space-y-3">
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="mr-auto text-base font-semibold">Knowledge records</h2>
           <form
@@ -209,7 +220,7 @@ export default function MemoryPage() {
             ))}
           </div>
         )}
-      </section>
+      </section>}
     </div>
   );
 }

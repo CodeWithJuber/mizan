@@ -129,8 +129,14 @@ MIZAN gets its own mailbox and answers mail from the address each user links
 MIZAN is installable as an app (`manifest.webmanifest`, icons). It sends standard Web Push to every device where you turned notifications on, even when the app is closed. It uses VAPID (RFC 8292) and end-to-end encrypted payloads (RFC 8291), sent with `pywebpush` (MPL-2.0). The code is in `backend/gateway/push.py`.
 
 - **Turning it on:** MIZAN → Channels → **Notifications on this device** → Turn on. The browser asks for permission, and MIZAN keeps the subscription for this device only. **Test** sends one notice. On iPhone, add MIZAN to the Home Screen first.
-- **What sends:** watcher notices, including the ones that hold an action for you.
-- **The lock screen:** shows only "MIZAN has a new notice". To show the text, set the chat preference `push_preview: on`. Pressing a notice opens the watcher chat.
+- **What sends:** watcher notices, including the ones that hold an action for you, and a chat's answer that finished while you were not reading it (below).
+- **The lock screen:** shows only "MIZAN has a new notice". To show the text, set the chat preference `push_preview: on`. Pressing a notice opens the watcher chat, or the chat whose answer it announces.
+- **When a long answer is ready:** a web chat's run keeps going after you close the tab or lose the connection. When it ends while no screen is reading it (the stream's reader detached), MIZAN sends one notice to your devices (`_notify_run_finished` in `backend/api/main.py`):
+  - it opens `/chat/<id>` and is tagged `chat-<id>`, so a second one for the same chat replaces the first;
+  - with `push_preview: on` it reads "Your answer is ready: " and the first 200 characters of the answer, or "Your request ended with an error. Open the chat to see what happened."; otherwise "MIZAN has a new notice";
+  - nothing is sent when you pressed Stop, when the run was watched to its end, when you have no device on, or for an AG-UI run (`/api/agui`, whose client reads the run itself);
+  - a push that cannot be sent is logged and never changes the answer, which is saved first.
+- **Offered after a long wait:** when a run took longer than 60 seconds on a browser that can show notices and has them off, the chat asks "Want a notice when a long answer is ready?" with **Turn on** (the same steps as the Channels card, `turnOnPush` in `frontend/src/utils/push.ts`) and **Not now**, which this browser remembers (`mizan_push_offer` in local storage) (`features/chat/PushOffer.tsx`).
 - **Where MIZAN sends:**
   - only to known push services over HTTPS: Google FCM, Mozilla, Apple, Microsoft WNS;
   - a subscription to any other address is refused, so MIZAN never posts to an address a browser chose;

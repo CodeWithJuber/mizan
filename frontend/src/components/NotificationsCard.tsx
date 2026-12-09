@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ApiClient } from "../types";
 import { useToast } from "./Toast";
-import { currentSubscription, keyBytes, pushState, registerWorker, type PushState } from "../utils/push.ts";
+import { currentSubscription, pushState, turnOnPush, type PushState } from "../utils/push.ts";
 
 export function NotificationsCard({ api }: { api: ApiClient }) {
   const { addToast } = useToast();
@@ -21,17 +21,10 @@ export function NotificationsCard({ api }: { api: ApiClient }) {
   const turnOn = async () => {
     setBusy(true);
     try {
-      if ((await Notification.requestPermission()) !== "granted") {
+      if (!(await turnOnPush(api))) {
         await refresh();
         return;
       }
-      const registration = (await registerWorker()) ?? (await navigator.serviceWorker.ready);
-      const { public_key } = (await api.get("/bab/push/key")) as { public_key: string };
-      const subscription = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: keyBytes(public_key),
-      });
-      await api.post("/bab/push/subscription", subscription.toJSON() as Record<string, unknown>);
       addToast({ type: "success", title: "Notifications are on for this device" });
     } catch (error) {
       addToast({ type: "error", title: "Notifications not turned on", description: (error as Error).message });

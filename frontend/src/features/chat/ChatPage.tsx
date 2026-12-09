@@ -13,6 +13,7 @@ import { useChatActions, useChatState } from "./ChatProvider";
 import { ChatHeader } from "./ChatHeader";
 import { ChatThread } from "./ChatThread";
 import { Composer } from "./Composer";
+import { PushOffer } from "./PushOffer";
 
 const UNSET = Symbol("unset");
 
@@ -54,6 +55,7 @@ export default function ChatPage() {
     <div className="flex h-full min-h-0 flex-col">
       <ChatHeader />
       <ChatThread />
+      <PushOffer />
       <ContinueRun />
       <Composer />
     </div>

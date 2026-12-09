@@ -269,7 +269,8 @@ export interface ChatMessage {
   /** Server cancellation/partial history without evidence of a user Stop action. */
   interrupted?: boolean;
   /** Terminal failure notice, separate from preserved partial answer text. */
-  error?: { code?: string; message: string };
+  /** `scope` on a spending limit: the person's own, or the server's for everyone. */
+  error?: { code?: string; message: string; scope?: "person" | "server" };
   /** Tool steps, plan and approvals observed while this reply ran. */
   activity?: import("./utils/agentActivity").AgentActivity;
   /** Actions an unattended run (a watcher) held for the owner's approval. */
