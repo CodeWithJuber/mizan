@@ -1287,15 +1287,17 @@ class BaseAgent:
         cls, approvals: Any, rule: str | None, tool_name: str, read_only: bool, params: dict
     ) -> bool:
         """The permission mode wants a person for this call. A project's allow rule
-        stands in for the mode, except for a tool the admin made always ask, and for a
-        command the shell computes or redirects outside auto mode (a rule cannot vouch
-        for text it never saw)."""
+        stands in for the mode, except for a tool the admin made always ask, a change
+        while a recorded skill replays, and a command the shell computes or redirects
+        outside auto mode (a rule cannot vouch for text it never saw)."""
         if rule != "allow":
             return bool(approvals.needs_approval(tool_name, read_only, params))
-        from security.approvals import always_ask_tools
+        from security.approvals import always_ask_tools, asks_first
 
-        return tool_name in always_ask_tools() or (
-            approvals.mode != "auto" and cls._opaque(tool_name, params)
+        return (
+            tool_name in always_ask_tools()
+            or asks_first(tool_name, read_only, params)
+            or (approvals.mode != "auto" and cls._opaque(tool_name, params))
         )
 
     @staticmethod

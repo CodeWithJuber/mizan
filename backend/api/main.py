@@ -672,6 +672,9 @@ _PUBLIC_API = {
 _PUBLIC_API_PREFIXES = ("/api/workspaces/preview/",)
 # Read-only pages anyone may see (the reliability scorecard, signed Sakk roots).
 _OPEN_API_PREFIXES = ("/api/public/",)
+# Writes under an admin-only write prefix that every person makes on their own things
+# (the Skill Recorder's drafts of their own runs: docs/skill-recorder.md).
+_OWNER_WRITES = ("/api/skills/drafts", "/api/skills/recordings")
 _ADMIN_PREFIXES = (
     "/api/status",
     "/api/cookbook",
@@ -732,7 +735,7 @@ async def enforce_api_access(request: HTTPConnection):
                 "/api/sandbox",
                 "/api/memory",
             )
-        )
+        ) and not path.startswith(_OWNER_WRITES)
     if administrative and not principal.has_role("admin"):
         raise HTTPException(403, "Administrator role required")
     binding = bind_principal(principal)
@@ -10603,6 +10606,232 @@ async def execute_skill(
         return result
     except Exception as e:
         raise HTTPException(500, f"Skill execution error: {str(e)}") from e
+
+
+# === SKILL RECORDER (Tadwin): a run or a browser recording into a reviewed skill ===
+# docs/skill-recorder.md. Every route is the caller's own (another person's run or draft
+# is a 404), open to every signed-in person (``_OWNER_WRITES``). A draft is not a skill
+# until its person saves it.
+
+from agent_skills.recorder import Recording as SkillRecording  # noqa: E402
+
+
+class SkillDraftFromRun(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    run_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class SkillDraftInputChange(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    name: str = Field(min_length=1, max_length=40)
+    rename: str | None = Field(None, max_length=40)
+    label: str | None = Field(None, max_length=80)
+    remove: bool = False
+
+
+class SkillDraftStepChange(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    n: int = Field(ge=1, le=100)
+    asks_first: bool | None = None
+    remove: bool = False
+
+
+class SkillDraftChange(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    name: str | None = Field(None, max_length=64)
+    description: str | None = Field(None, max_length=1024)
+    when_to_use: str | None = Field(None, max_length=500)
+    parameters: list[SkillDraftInputChange] | None = Field(None, max_length=40)
+    steps: list[SkillDraftStepChange] | None = Field(None, max_length=100)
+
+
+class SkillDraftOut(BaseModel):
+    id: str
+    name: str
+    description: str
+    when_to_use: str
+    source: dict
+    request: str
+    parameters: list[dict]
+    steps: list[dict]
+    preview: dict
+    findings: list[dict]
+    created: float
+    updated: float
+
+
+class SkillDraftPage(BaseModel):
+    items: list[SkillDraftOut]
+    total: int
+    limit: int
+    offset: int
+
+
+class SkillDraftSaved(BaseModel):
+    name: str
+    digest: str
+    held: bool
+
+
+class SkillDraftDeleted(BaseModel):
+    deleted: bool
+
+
+def _draft_error(status: int, code: str, message: str) -> HTTPException:
+    return HTTPException(status, {"code": code, "message": message})
+
+
+def _draft_id(draft_id: str) -> str:
+    import re
+
+    if not re.fullmatch(r"[0-9a-f]{32}", draft_id):
+        raise HTTPException(404, "Draft not found")
+    return draft_id
+
+
+async def _skill_drafts(work: Any, *args: Any, **kwargs: Any) -> Any:
+    """A draft-store call off the event loop, its refusals as typed errors."""
+    import sqlite3
+
+    from agent_skills import drafts
+
+    try:
+        return await asyncio.to_thread(work, *args, **kwargs)
+    except drafts.DraftError as exc:
+        status = 409 if exc.code in {"name_taken", "too_many_drafts"} else 422
+        raise _draft_error(status, exc.code, exc.message) from None
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        logger.warning("[RECORDER] draft store unavailable: %s", type(exc).__name__)
+        raise _draft_error(
+            503, "store_unavailable", "Your skill drafts cannot be read right now; try again."
+        ) from None
+
+
+def _skill_prose(user: TokenPayload):
+    """The person's own default agent's model names the skill (their budget); a model
+    that cannot answer leaves the prose MIZAN made from their words."""
+    from tadbir.lisan import Lisan
+
+    async def ask(system: str, text: str, tokens: int, task: str) -> str:
+        template = await _default_agent_for(user.user_id)
+        if template is None:
+            raise RuntimeError("no agent")
+        agent = await chat_agent_for(user, template)
+        binding = bind_principal(user)
+        try:
+            return str(await Lisan(agent).ask(system, text, tokens, task=task))
+        finally:
+            reset_principal(binding)
+
+    return ask
+
+
+def _recorder_rate(user: TokenPayload) -> None:
+    key = f"user:{user.user_id}"
+    if not _chat_messages.check(key):
+        raise HTTPException(429, "Too many requests; wait a moment",
+                            headers=_rate_headers(_chat_messages, key))  # fmt: skip
+
+
+@app.post("/api/skills/drafts", response_model=SkillDraftOut)
+async def create_skill_draft(req: SkillDraftFromRun, user: TokenPayload = Depends(require_auth)):
+    """A draft skill from one of the caller's finished runs (its Katib record)."""
+    from agent_skills import drafts, recorder
+    from memory import stateless
+
+    _recorder_rate(user)
+    with await owner_consent(user.user_id):
+        learns = stateless.learns()
+    if not learns:
+        raise _draft_error(
+            409, "learning_off", "Learning is off for you, so MIZAN keeps nothing from your runs."
+        )
+    try:
+        draft = await asyncio.to_thread(recorder.from_run, user.user_id, req.run_id)
+    except recorder.NotRecordable as exc:
+        raise _draft_error(409, exc.code, exc.message) from None
+    if draft is None:
+        raise HTTPException(404, "Run not found")
+    draft = await recorder.with_prose(draft, _skill_prose(user))
+    return await _skill_drafts(drafts.create, user.user_id, draft)
+
+
+@app.post("/api/skills/recordings", response_model=SkillDraftOut)
+async def record_skill(req: SkillRecording, user: TokenPayload = Depends(require_auth)):
+    """A draft skill from browser steps the caller's paired device recorded: a field
+    names its parameter, never what was typed (a ``value`` is refused, 422)."""
+    from agent_skills import drafts, recorder
+
+    _recorder_rate(user)
+    try:
+        draft = recorder.from_recording(req)
+    except recorder.NotRecordable as exc:
+        raise _draft_error(422, exc.code, exc.message) from None
+    draft = await recorder.with_prose(draft, _skill_prose(user))
+    return await _skill_drafts(drafts.create, user.user_id, draft)
+
+
+@app.get("/api/skills/drafts", response_model=SkillDraftPage)
+async def list_skill_drafts(
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=10_000),
+    user: TokenPayload = Depends(require_auth),
+):
+    from agent_skills import drafts
+
+    items, total = await _skill_drafts(drafts.page, user.user_id, limit=limit, offset=offset)
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+@app.get("/api/skills/drafts/{draft_id}", response_model=SkillDraftOut)
+async def get_skill_draft(draft_id: str, user: TokenPayload = Depends(require_auth)):
+    from agent_skills import drafts
+
+    found = await _skill_drafts(drafts.get, user.user_id, _draft_id(draft_id))
+    if found is None:
+        raise HTTPException(404, "Draft not found")
+    return found
+
+
+@app.patch("/api/skills/drafts/{draft_id}", response_model=SkillDraftOut)
+async def change_skill_draft(
+    draft_id: str, req: SkillDraftChange, user: TokenPayload = Depends(require_auth)
+):
+    """The caller's edits: name, description, when to use it, inputs (rename, label,
+    remove) and steps (remove; a step that changes something always asks first)."""
+    from agent_skills import drafts
+
+    changes = req.model_dump(exclude_none=True)
+    changed = await _skill_drafts(drafts.update, user.user_id, _draft_id(draft_id), changes)
+    if changed is None:
+        raise HTTPException(404, "Draft not found")
+    return changed
+
+
+@app.post("/api/skills/drafts/{draft_id}/save", response_model=SkillDraftSaved)
+async def save_skill_draft(draft_id: str, user: TokenPayload = Depends(require_auth)):
+    """Write the draft as the caller's skill. One Amanah finds an instruction in waits
+    for their Trust, as any such skill does."""
+    from agent_skills import drafts
+
+    saved = await _skill_drafts(drafts.save, user.user_id, _draft_id(draft_id))
+    if saved is None:
+        raise HTTPException(404, "Draft not found")
+    wali.audit.log("skill_recorded", {"name": saved["name"], "held": saved["held"]})
+    return saved
+
+
+@app.delete("/api/skills/drafts/{draft_id}", response_model=SkillDraftDeleted)
+async def delete_skill_draft(draft_id: str, user: TokenPayload = Depends(require_auth)):
+    from agent_skills import drafts
+
+    if not await _skill_drafts(drafts.delete, user.user_id, _draft_id(draft_id)):
+        raise HTTPException(404, "Draft not found")
+    return {"deleted": True}
 
 
 # === GATEWAY (Bab) ===

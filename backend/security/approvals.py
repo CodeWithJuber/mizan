@@ -284,6 +284,8 @@ class ApprovalContext:
         category = tool_category(tool_name, read_only_hint, params)
         if tool_name in always_ask_tools():
             return True
+        if category != "read" and _ask_first.get():
+            return True  # a recorded skill's replay: every change asks, an Always too
         if category == "read" or allowed_always(tool_name, params, self.always):
             return False
         if self.unattended:
@@ -316,6 +318,25 @@ def bind_approvals(context: ApprovalContext | None) -> Iterator[None]:
 
 def current_approvals() -> ApprovalContext | None:
     return _context.get()
+
+
+# A recorded skill replaying (agent_skills/replay.py): MIZAN acts on a past decision, so
+# every call that changes something asks the person now, whatever the chat's mode.
+_ask_first: ContextVar[bool] = ContextVar("mizan_ask_first", default=False)
+
+
+@contextmanager
+def asking_first() -> Iterator[None]:
+    before = _ask_first.set(True)
+    try:
+        yield
+    finally:
+        _ask_first.reset(before)
+
+
+def asks_first(tool_name: str, read_only_hint: bool = False, params: dict | None = None) -> bool:
+    """This call changes something while a recorded skill replays (docs/skill-recorder.md)."""
+    return _ask_first.get() and tool_category(tool_name, read_only_hint, params) != "read"
 
 
 @dataclass

@@ -269,6 +269,9 @@ def recording(
             "steps": [],
         }
         first: dict = {"text": words}
+        if not stateless.learns():
+            # learning: off: a skill is never drafted from it (agent_skills/recorder.py).
+            first["learns"] = False
         if harness_profile:
             first["harness_profile"] = {
                 "name": str(harness_profile.get("name") or ""),
