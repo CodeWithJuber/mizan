@@ -59,7 +59,7 @@ Pillow>=13.0.0,<14
 
 # Knowledge Ingestion
 pymupdf>=2.0,<3
-youtube-transcript-api>=1.2.4,<2
+youtube-transcript-api>=1.2.6,<2
 
 # Optional: Gateway Channels
 # python-telegram-bot>=22.8,<23
