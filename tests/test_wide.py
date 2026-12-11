@@ -730,6 +730,24 @@ async def test_parallel_helpers_never_pass_the_run_cap(data_dir, monkeypatch, as
     assert iqtisad.ledger().spent(OWNER, "day", iqtisad.periods(OWNER)[0]) <= 0.10 + 1e-9
 
 
+async def test_spend_passes_the_estimate_but_never_the_cap_the_card_states_not_even_for_an_admin(
+    data_dir, monkeypatch, as_owner
+):
+    """The estimate is a guess (rows may cost more than the rows learned from); the cap
+    the card states is what a run can never pass, with or without a spending limit."""
+    monkeypatch.setenv("MIZAN_WIDE_PARALLEL", "2")
+    monkeypatch.setenv("MIZAN_WIDE_RUN_USD", "0.20")
+    shown = run.price(OWNER, admin=True, count=3, model="test-model")
+    assert shown["remaining_usd"] is None and shown["refused"] is False  # no limit of theirs
+    assert shown["estimate_usd"] == pytest.approx(0.15) and shown["cap_usd"] == 0.20
+    made = start(["A", "B", "C", "D", "E"], cap=shown["cap_usd"])
+    await work(Helpers(paid=1500, delay=0.01), made["id"])  # about $0.06 a row, not $0.05
+    spent = store.get(OWNER, made["id"])["cost_usd"]
+    assert spent > 3 * shown["per_item_usd"]  # three rows cost more than three guesses
+    assert spent <= shown["cap_usd"] + 1e-9
+    assert iqtisad.ledger().spent(OWNER, "day", iqtisad.periods(OWNER)[0]) <= 0.20 + 1e-9
+
+
 async def test_a_spending_limit_stops_the_rest(data_dir, monkeypatch):
     monkeypatch.setenv("MIZAN_WIDE_PARALLEL", "1")
     made = start(["A", "B", "C", "D"])

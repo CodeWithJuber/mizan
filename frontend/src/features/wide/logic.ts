@@ -313,12 +313,16 @@ export function money(usd: number | null | undefined): string {
   return `$${usd.toFixed(2)}`;
 }
 
-/** The estimate in one sentence a person reads before Start. */
+/**
+ * The estimate and the cap, said apart: the estimate is a guess ("About"), the cap is a
+ * promise ("never more than"), whoever you are: an administrator has no spending limit
+ * of their own, but the run's cap holds for them too.
+ */
 export function estimateWords(estimate: Estimate): string {
   const each = `${estimate.items} item${estimate.items === 1 ? "" : "s"} × ${money(estimate.per_item_usd)}`;
-  const left = estimate.remaining_usd === null ? "no spending limit applies" : `${money(estimate.remaining_usd)} left`;
-  const short = estimate.covered < estimate.items ? `, enough for about ${estimate.covered} of them` : "";
-  return `About ${money(estimate.estimate_usd)} (${each}); this run stops at ${money(estimate.cap_usd)}${short}; ${left}.`;
+  const short = estimate.covered < estimate.items ? `, and that pays for about ${estimate.covered} of the ${estimate.items} items` : "";
+  const left = estimate.remaining_usd === null ? "No spending limit of yours applies; this cap does." : `${money(estimate.remaining_usd)} left of your limit.`;
+  return `About ${money(estimate.estimate_usd)} (${each}), a guess from what earlier rows cost. This run never costs more than ${money(estimate.cap_usd)}: it stops there, even if the guess was low${short}. ${left}`;
 }
 
 /** The items a search found rather than the person named, in one plain sentence ("" when none). */

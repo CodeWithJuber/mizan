@@ -43,7 +43,7 @@ test("a table is planned, checked, started, followed live, retried and exported"
 
   const card = await plan(page, REQUEST);
   for (const name of ["Stripe", "Plaid", "Ghost Co"]) await expect(card.getByRole("listitem").filter({ hasText: name })).toBeVisible();
-  await expect(card.getByText("About $0.15 (3 items × $0.05); this run stops at $2.00; no spending limit applies.")).toBeVisible();
+  await expect(card.getByText("About $0.15 (3 items × $0.05), a guess from what earlier rows cost. This run never costs more than $2.00: it stops there, even if the guess was low. No spending limit of yours applies; this cap does.")).toBeVisible();
   await expect(card.getByText(/found by a search/)).toHaveCount(0); // the person named every item
 
   // A column added on the card is saved before Start.

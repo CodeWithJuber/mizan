@@ -207,16 +207,25 @@ describe("the plan", () => {
       .toEqual([{ name: "Funding", type: "number", description: "USD" }]);
   });
 
-  it("puts the estimate in one sentence with the cap and the money left", () => {
+  it("says the estimate is about, and the cap is never exceeded, to a person with a limit", () => {
     const words = estimateWords({ items: 3, per_item_usd: 0.05, estimate_usd: 0.15, cap_usd: 2, remaining_usd: 0.1, covered: 3, refused: true });
-    expect(words).toBe("About $0.15 (3 items × $0.05); this run stops at $2.00; $0.10 left.");
-    expect(estimateWords({ items: 1, per_item_usd: 0.05, estimate_usd: 0.05, cap_usd: 2, remaining_usd: null, covered: 1, refused: false }))
-      .toMatch(/1 item × \$0\.05.*no spending limit applies/);
+    expect(words).toBe(
+      "About $0.15 (3 items × $0.05), a guess from what earlier rows cost. This run never costs more than $2.00: it stops there, even if the guess was low. $0.10 left of your limit.",
+    );
+  });
+
+  it("says the same to an administrator, whose own limit does not apply but whose run's cap does", () => {
+    const words = estimateWords({ items: 1, per_item_usd: 0.05, estimate_usd: 0.05, cap_usd: 2, remaining_usd: null, covered: 1, refused: false });
+    expect(words).toContain("About $0.05 (1 item × $0.05)");
+    expect(words).toContain("This run never costs more than $2.00: it stops there, even if the guess was low.");
+    expect(words).toContain("No spending limit of yours applies; this cap does.");
   });
 
   it("says how many items the cap pays for when it is fewer than all", () => {
     expect(estimateWords({ items: 50, per_item_usd: 0.05, estimate_usd: 2.5, cap_usd: 2, remaining_usd: null, covered: 40, refused: false }))
-      .toBe("About $2.50 (50 items × $0.05); this run stops at $2.00, enough for about 40 of them; no spending limit applies.");
+      .toBe(
+        "About $2.50 (50 items × $0.05), a guess from what earlier rows cost. This run never costs more than $2.00: it stops there, even if the guess was low, and that pays for about 40 of the 50 items. No spending limit of yours applies; this cap does.",
+      );
   });
 
   it("reads the server's error, with its code", () => {

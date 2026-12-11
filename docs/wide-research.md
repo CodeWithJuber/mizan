@@ -77,8 +77,15 @@ The card shows the items, the columns and the cost:
   agent's model. Until 3 rows have been paid for with a model, one row is priced at
   $0.05. After that, Iqtisad's calibration of real rows is used (`wide:item:<model>`).
 - **The run's cap** is `MIZAN_WIDE_RUN_USD` ($2.00), never more than the money you have
-  left today and this month. When the cap pays for fewer items than there are, the card
-  says how many ("enough for about 40 of them").
+  left today and this month. The estimate is a guess (it can be low: a row may cost more
+  than the rows learned from) and the cap is the promise, so the card says both apart:
+  "About $0.15 (3 items × $0.05), a guess from what earlier rows cost. This run never
+  costs more than $2.00: it stops there, even if the guess was low. $0.10 left of your
+  limit." An administrator has no spending limit of their own, and is told so ("No
+  spending limit of yours applies; this cap does."): the cap holds for them too, and no
+  spend passes it (Iqtisad admits each call against it). When the cap pays for fewer
+  items than there are, the card says how many ("and that pays for about 40 of the 50
+  items").
 - **Start is refused** (402 `wide_over_budget`) when the estimate is more than the money
   you have left. The message names both numbers ("This run would cost about $0.15 and
   you have $0.10 left"), and nothing is queued.
