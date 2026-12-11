@@ -454,52 +454,88 @@ HOST_SHELL = {"bash": "command", "python_exec": "code"}
 
 @dataclass(frozen=True)
 class Options:
-    """What one program may be given: subcommands (None: it has none), short flags (one
-    letter each, clustered), long flags, and which flags take a value (the next word)."""
+    """What one program may be given, read the way getopt reads it (``_read_options``).
+
+    ``short`` are one-letter flags that take no value; ``values`` are the flags that take
+    one (``-n``, ``--header``): a short one takes the rest of its cluster (``-n5``) or the
+    next word, a long one ``=value`` or the next word. ``long`` are the long flags by exact
+    name (an abbreviation or a prefix is not listed, so it asks). ``inline`` are long flags
+    whose value is only ever written ``--flag=value`` (the next word is never theirs).
+    ``allowed`` limits a value flag to the values listed, ``no_at`` refuses a value that
+    starts with ``@`` (curl reads such a value from a file). ``digits``: a bare ``-5`` is
+    a count. ``sub`` are the subcommands (None: the program has none); ``positionals`` is
+    how many words that are not options it may be given, ``sub_positionals`` per
+    subcommand. Anything not listed asks."""
 
     sub: frozenset[str] | None = None
     short: str = ""
     long: frozenset[str] = frozenset()
     values: frozenset[str] = frozenset()
-    positionals: int | None = None  # at most this many words that are not options
+    positionals: int | None = None
+    inline: frozenset[str] = frozenset()
+    allowed: dict[str, frozenset[str]] = field(default_factory=dict)
+    no_at: frozenset[str] = frozenset()
+    digits: bool = False
+    sub_positionals: dict[str, int] = field(default_factory=dict)
 
 
-def _o(sub: str = "", short: str = "", long: str = "", values: str = "", positionals=None):
+def _o(
+    sub: str = "",
+    short: str = "",
+    long: str = "",
+    values: str = "",
+    positionals: int | None = None,
+    inline: str = "",
+    allowed: dict[str, str] | None = None,
+    no_at: str = "",
+    digits: bool = False,
+    sub_positionals: dict[str, int] | None = None,
+) -> Options:
+    value_flags = frozenset(values.split())
     return Options(
         frozenset(sub.split()) if sub else None,
         short,
-        frozenset(long.split()),
-        frozenset(values.split()),
+        frozenset(long.split()) | frozenset(v for v in value_flags if v.startswith("--")),
+        value_flags,
         positionals,
+        frozenset(inline.split()),
+        {flag: frozenset(vals.split()) for flag, vals in (allowed or {}).items()},
+        frozenset(no_at.split()),
+        digits,
+        dict(sub_positionals or {}),
     )
 
 
 _GIT = _o(
     sub="status log diff show branch",
-    short="sbpnqvra",
+    short="sbpqvra",
     long=(
         "--short --branch --porcelain --oneline --stat --name-only --name-status --graph "
-        "--no-color --cached --staged --list --all --remotes --show-current --abbrev-commit "
-        "--pretty --format --max-count"
+        "--no-color --cached --staged --list --all --remotes --show-current --abbrev-commit"
     ),
-    values="-n",
+    values="-n --max-count --author --committer --since --until --after --before --grep",
+    inline="--pretty --format",
+    digits=True,
+    # ``git branch name`` creates a branch: it lists, and takes no word that names one.
+    sub_positionals={"branch": 0},
 )
 _GREP = _o(
-    short="EFiwxvcnlLhHorRsqaIm",
+    short="EFiwxvclLhHorRsqaIn",
     long=(
         "--ignore-case --line-number --recursive --count --files-with-matches --invert-match "
-        "--word-regexp --include --exclude --color --hidden --files --no-ignore --glob --type"
+        "--word-regexp --hidden --files --no-ignore"
     ),
-    values="-e -m -A -B -C -g -t -f",
+    values="-e -m -A -B -C -g -t -f --include --exclude --glob --type",
+    inline="--color",
 )
 # program -> its options. One table; anything not here, or any option not listed, asks.
 LOCAL_PROGRAMS: dict[str, Options] = {
     "ls": _o(short="aAlhtrRSd1FisL", long="--all --almost-all --human-readable --color --classify --recursive --reverse --directory"),
     "cat": _o(short="nbsAET", long="--number --show-all"),
-    "head": _o(short="nqcv", values="-n -c"),
-    "tail": _o(short="nqcv", values="-n -c"),
+    "head": _o(short="qv", values="-n -c", digits=True),
+    "tail": _o(short="qv", values="-n -c", digits=True),
     "wc": _o(short="lwcmL", long="--lines --words --bytes --chars"),
-    "sort": _o(short="nrukfbdiMhV", long="--numeric-sort --reverse --unique", values="-k -t"),
+    "sort": _o(short="nrufbdiMhV", long="--numeric-sort --reverse --unique", values="-k -t"),
     "diff": _o(short="urNqwBbiy", long="--unified --brief", values="-U"),
     "echo": _o(short="neE"),
     "pwd": _o(),
@@ -525,13 +561,16 @@ FIND_VALUES = FIND_PRIMARIES - {"-print", "-a", "-o", "-not", "-empty"}
 FETCH = {
     "curl": _o(
         short="sSIfi",
-        long="--silent --show-error --head --fail --compressed --include --header --max-time --user-agent",
-        values="-H -m -A -X --header --max-time --user-agent",
+        long="--silent --show-error --head --fail --compressed --include",
+        values="-H -m -A -X --header --max-time --user-agent --request",
+        allowed={"-X": "GET HEAD", "--request": "GET HEAD"},
+        no_at="-H --header",
     ),
     "wget": _o(
         short="qSn",
-        long="--quiet --server-response --spider --no-verbose --header --timeout --user-agent",
+        long="--quiet --server-response --spider --no-verbose",
         values="-T -U --header --timeout --user-agent",
+        no_at="--header",
     ),
 }  # fmt: skip
 _SYSTEM_DIRS = ("/bin/", "/usr/bin/", "/usr/local/bin/")
@@ -554,60 +593,97 @@ def _program_name(head: str) -> str | None:
     return head
 
 
-def _options_bad(name: str, spec: Options, rest: list[str]) -> str | None:
-    """Why ``rest`` holds something the table does not list for ``name`` (None: nothing)."""
-    words = list(rest)
+def _read_options(
+    name: str, spec: Options, words: list[str]
+) -> tuple[list[tuple[str, str | None]], str | None]:
+    """Parse the words after a program name the way getopt does, against what the table
+    lists for it: ``(flags, why)``. ``flags`` are ``(flag, value)`` pairs (a short flag as
+    ``-x``, a long one by its name, a bare count as ``-#``); ``why`` is the first thing
+    that is not in the table (None: all of it is). Nothing is filtered out of the words
+    first, so a number is read as the value of the option before it or as a word, never
+    dropped (D-0288)."""
+    flags: list[tuple[str, str | None]] = []
+    words = list(words)
+    sub = ""
     if spec.sub is not None:
         if not words or words[0] not in spec.sub:
-            return f"{name} {words[0] if words else ''} is not a read-only subcommand".strip()
-        words = words[1:]
+            return (
+                flags,
+                f"{name} {words[0] if words else ''} is not a read-only subcommand".strip(),
+            )
+        sub = words.pop(0)
     positional = 0
     index = 0
-    while index < len(words):
+    count = len(words)
+    while index < count:
         word = words[index]
         index += 1
         if word == "--":
-            positional += len(words) - index
+            positional += count - index  # after it every word is a word, never an option
             break
         if word.startswith("--"):
-            flag = word.split("=", 1)[0]
-            if flag not in spec.long:
-                return f"{name} {flag} is not an option the table lists"
-            if flag in spec.values and "=" not in word:
-                index += 1
+            flag, equals, attached = word.partition("=")
+            if flag in spec.values:
+                if equals:
+                    value = attached
+                elif index < count:
+                    value = words[index]
+                    index += 1
+                else:
+                    return flags, f"{name} {flag} is given no value"
+                flags.append((flag, value))
+            elif flag in spec.inline:
+                flags.append((flag, attached if equals else None))
+            elif flag in spec.long:
+                if equals:
+                    return flags, f"{name} {flag} takes no value"
+                flags.append((flag, None))
+            else:
+                return flags, f"{name} {flag} is not an option the table lists"
         elif word.startswith("-") and len(word) > 1:
-            for at, char in enumerate(word[1:], 1):
-                if char.isdigit():
-                    continue
-                if char not in spec.short and f"-{char}" not in spec.values:
-                    return f"{name} -{char} is not an option the table lists"
-                if f"-{char}" in spec.values:
-                    if at == len(word) - 1:
-                        index += 1  # its value is the next word
+            if spec.digits and re.fullmatch(r"-[0-9]+", word):
+                flags.append(("-#", word[1:]))
+                continue
+            for at, letter in enumerate(word[1:], 1):
+                option = f"-{letter}"
+                if option in spec.values:
+                    value = word[at + 1 :]  # the rest of the cluster is its value
+                    if not value:
+                        if index >= count:
+                            return flags, f"{name} {option} is given no value"
+                        value = words[index]
+                        index += 1
+                    flags.append((option, value))
                     break
+                if letter not in spec.short:
+                    return flags, f"{name} {option} is not an option the table lists"
+                flags.append((option, None))
         else:
             positional += 1
-    if spec.positionals is not None and positional > spec.positionals:
-        return f"{name} is given more than it may be"
-    return None
+    for flag, given in flags:
+        limit = spec.allowed.get(flag)
+        if limit is not None and given not in limit:
+            return flags, f"{name} {flag} {given} is not a value the table lists"
+        if flag in spec.no_at and (given or "").startswith("@"):
+            return flags, f"{name} reads {flag} from a file"
+    cap = spec.sub_positionals.get(sub, spec.positionals)
+    if cap is not None and positional > cap:
+        return flags, f"{name} is given more than it may be"
+    return flags, None
+
+
+def _options_bad(name: str, spec: Options, rest: list[str]) -> str | None:
+    """Why ``rest`` holds something the table does not list for ``name`` (None: nothing)."""
+    return _read_options(name, spec, rest)[1]
 
 
 def _fetch_bad(name: str, rest: list[str]) -> str | None:
     """Why a curl or wget is more than a plain fetch of an address (None: it is one)."""
-    if name == "wget" and "--spider" not in rest:
-        return "wget writes what it fetches to a file"
-    bad = _options_bad(name, FETCH[name], rest)
+    flags, bad = _read_options(name, FETCH[name], rest)
     if bad:
         return bad
-    for at, word in enumerate(rest):
-        if word in {"-X", "--request"} and rest[at + 1 : at + 2] not in (["GET"], ["HEAD"]):
-            return f"{name} sends something other than a GET"
-        if (
-            word in {"-H", "--header"}
-            and rest[at + 1 : at + 2][:1]
-            and rest[at + 1].startswith("@")
-        ):
-            return f"{name} reads its headers from a file"
+    if name == "wget" and ("--spider", None) not in flags:
+        return "wget writes what it fetches to a file"
     return None
 
 
@@ -639,6 +715,9 @@ def _shell_unreadable(command: str) -> str | None:
         return "it opens a network socket through the shell"
     if re.search(r"[<>]", _SAFE_REDIRECTS.sub(" ", command)):
         return "it writes to a file or redirects input in a way the reader does not allow"
+    # The redirections the line allows go before the words are read, so a word is never
+    # dropped to make them fit (``2>&1`` and a file name are not words of the program).
+    command = _SAFE_REDIRECTS.sub(" ", command)
     if shell.segments(shell.normalize(command)) is None:
         return "it cannot be split into commands"
     try:
@@ -648,7 +727,7 @@ def _shell_unreadable(command: str) -> str | None:
     if not runs or len(runs) > _MAX_SEGMENTS:
         return "it has no commands the reader can count"
     for words in runs:
-        words = [w for w in words if not set(w) <= set("<>&0123456789")]
+        words = [w for w in words if set(w) != {"&"}]  # a lone ``&`` is a separator
         name = _program_name(words[0]) if words else None
         if name is None:
             return "a program it runs is not a plain name"
