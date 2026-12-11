@@ -197,11 +197,18 @@ a person is held).
     `WARM_SECONDS`, never for a table the sources answer); if either is still missing,
     **no helper text cell is kept** (`sources_not_loaded`: "MIZAN's Quran and hadith
     sources are not loaded, so text from the web is not kept"), while numbers, dates, links
-    and yes-or-no readings may stay, each only as **the one sentence that holds its value**,
-    at most 240 characters (`plan.LONE_SENTENCE`) and never with Arabic script
-    (`plan.lone_sentence`): the page's own ayah or hadith beside such a value is never
-    stored in the quote, and a cell whose sentence is longer or holds Arabic script is
-    dropped with the same note; the card says so before Start (`found.sources`);
+    and yes-or-no readings may stay, each only as **the one clause that holds its value**
+    (`plan.lone_sentence`): the sentence of the kept span that holds the value (a yes
+    or no: the one sentence that names the item, by the item's distinctive words, so an
+    ayah placed first is never stored; none names it: dropped), cut at `; , - : —` and
+    the Arabic and Urdu comma (a comma or colon inside a number is no break), and cut
+    to a window of at most `CLAUSE_LETTERS` = 80 characters around the value on a word
+    boundary. The bound is a judgement: about one line of a card, longer than any
+    value clause in the tests, shorter than the ayahs and hadiths it must not carry.
+    A clause with Arabic script, or none that holds the value, is dropped with the same
+    note. Known limit: an ayah or hadith sentence that shares the value's own clause
+    ("Stripe raised 2010 dollars and Allah is the Light") keeps up to 80 characters of
+    it; the card says so before Start (`found.sources`);
   - a link the helper never fetched (a search only listed it), a quote the page does not
     hold, or no sentence around it that holds the value and is about the item: **not
     verified** (`not_verified`). With no item to bind to, nothing is verified;

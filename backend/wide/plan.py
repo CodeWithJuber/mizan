@@ -603,26 +603,77 @@ def evidence(
 # wording, so a non-text cell keeps only the one sentence that holds its value, at most
 # this many characters and never with Arabic script: a bound that holds an ayah's or a
 # hadith's text only by chance and shows nothing around it.
-LONE_SENTENCE = 240
+CLAUSE_LETTERS = 80
 _ARABIC_SCRIPT = re.compile("[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufeff]")
+# Where a sentence breaks into clauses: ; — : (not in a link or a time) and the comma, the
+# Arabic and Urdu comma included (not inside a number: 9,400 or "15 March, 2010").
+_CLAUSE_BREAK = re.compile(r"(?<!\d)[,\u060c]|[;\u061b\u2014\u2013]|(?<!\d):(?!\d|//)|\s-\s")
 
 
-def lone_sentence(kept: Evidence, value: Any, kind: str) -> str | None:
-    """The one sentence of the kept span that holds the value (a yes or no: the one
-    that speaks of nothing but the item's own sentence, the first), or None when it is
-    longer than ``LONE_SENTENCE`` or holds Arabic script."""
-    sentences = page_sentences(kept.quote)
-    chosen = next(
-        (
-            sentence
-            for sentence in sentences
-            if kind == "yes-no" or in_sentence(value, kind, sentence)
-        ),
-        None,
-    )
-    if chosen is None or len(chosen) > LONE_SENTENCE or _ARABIC_SCRIPT.search(chosen):
-        return None
-    return chosen
+def _around(clause: str, at: int) -> str:
+    """At most ``CLAUSE_LETTERS`` characters of the clause around position ``at``, cut
+    at word boundaries."""
+    if len(clause) <= CLAUSE_LETTERS:
+        return clause.strip()
+    start = max(0, min(at - CLAUSE_LETTERS // 3, len(clause) - CLAUSE_LETTERS))
+    end = start + CLAUSE_LETTERS
+    if start and not clause[start - 1].isspace():
+        start = clause.find(" ", start) + 1 or start
+    if end < len(clause) and not clause[end].isspace():
+        end = clause.rfind(" ", start, end) if " " in clause[start:end] else end
+    return clause[start:end].strip()
+
+
+def _where(value: Any, kind: str, clause: str, item: str) -> int:
+    """Where the value (or, for a yes or no, the item) is written in the clause."""
+    text = _ascii_digits(clause)
+    if kind == "number":
+        for start, _end, read in _numbers_at(text):
+            if read == Decimal(str(value)):
+                return start
+    elif kind == "yes-no":
+        first = next((w for w in re.findall(r"\w+", item) if len(w) > 2), "")
+        return max(text.casefold().find(first.casefold()), 0) if first else 0
+    elif kind == "url":
+        plain = re.sub(r"^https?://(www\.)?", "", str(value), flags=re.IGNORECASE).rstrip("/")
+        return max(text.casefold().find(plain.casefold()), 0)
+    else:
+        year = re.search(r"\d{4}", str(value))
+        if year:
+            return max(text.find(year.group()), 0)
+    return 0
+
+
+def lone_sentence(kept: Evidence, value: Any, kind: str, item: str = "") -> str | None:
+    """Without MIZAN's sources, the one clause of the kept span that holds the value (a
+    yes or no: that names the item), at most ``CLAUSE_LETTERS`` characters around it,
+    or None when no clause does or it holds Arabic script. Cut at ; , — : and the Arabic
+    comma, so what a page writes beside the value in the same sentence is not stored
+    (an ayah in the value's own clause still would be: the known limit)."""
+    for sentence in page_sentences(kept.quote):
+        if kind == "yes-no":
+            holds = _speaks_of(item, sentence)
+        else:
+            holds = in_sentence(value, kind, sentence)
+        if not holds:
+            continue
+        for clause in _CLAUSE_BREAK.split(sentence):
+            if kind == "yes-no":
+                holds = _speaks_of(item, clause)
+            else:
+                holds = in_sentence(value, kind, clause)
+            if not holds:
+                continue
+            chosen = _around(clause, _where(value, kind, clause, item))
+            if kind != "yes-no" and not in_sentence(value, kind, chosen):
+                return None
+            if kind == "yes-no" and not _speaks_of(item, chosen):
+                chosen = clause.strip()[:CLAUSE_LETTERS]
+                if not _speaks_of(item, chosen):
+                    return None
+            return None if _ARABIC_SCRIPT.search(chosen) else chosen
+        return None  # the value runs across clauses ("15 March, 2010 - 2012"): not kept
+    return None
 
 
 def scripture(text: str) -> bool:
@@ -814,7 +865,7 @@ def check_row(
         elif amanah.neutralize(kept.quote)[1]:
             note = "flagged"
         if not note and kept is not None and not ready:
-            lone = lone_sentence(kept, value, column["type"])
+            lone = lone_sentence(kept, value, column["type"], item)
             if lone is None:
                 note = "sources_not_loaded"
             else:

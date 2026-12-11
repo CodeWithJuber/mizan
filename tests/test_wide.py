@@ -2186,7 +2186,7 @@ def test_without_the_sources_a_non_text_cell_keeps_only_its_own_sentence(
 
 
 @pytest.mark.parametrize(("column", "value", "sentence"), N1_CASES)
-def test_without_the_sources_a_cell_whose_sentence_is_arabic_or_long_keeps_no_quote(
+def test_without_the_sources_a_cell_whose_sentence_is_arabic_or_long_keeps_no_arabic_quote(
     no_sources, column, value, sentence
 ):
     arabic = (
@@ -2195,9 +2195,10 @@ def test_without_the_sources_a_cell_whose_sentence_is_arabic_or_long_keeps_no_qu
     )
     got = _one_cell(column, value, arabic, page=arabic)
     assert got["found"] is False and got["note"] == "sources_not_loaded"
+    # A long sentence is cut to a window around the value (fifth review), not dropped.
     long = f"{sentence[:-1]} and " + "plenty of other words " * 14 + "."
     got = _one_cell(column, value, long, page=long)
-    assert got["found"] is False and got["note"] == "sources_not_loaded"
+    assert got["found"] is True and len(got["quote"]) <= plan.CLAUSE_LETTERS
 
 
 def test_with_the_sources_a_cell_keeps_its_whole_quoted_span():
@@ -2323,6 +2324,67 @@ def test_a_spelling_of_quran_reads_like_quran(name):
 @pytest.mark.parametrize("name", ["Kernel", "Coran Bakery", "Karen", "Cure", "Korean"])
 def test_the_spelling_fold_does_not_make_ordinary_names_scripture(name):
     assert not plan.asks_for_scripture({"name": name, "type": "text", "description": ""}), name
+
+
+# ── fifth review ──────────────────────────────────────────────────────────
+
+YES_NO = {"name": "Public", "type": "yes-no", "description": "Listed"}
+
+
+@pytest.mark.parametrize(
+    "page",
+    [
+        f"{LIGHT.split('.')[0]}. Stripe is a private company.",
+        "Stripe is a private company. " + LIGHT.split(".")[0] + ".",
+        f"{LIGHT.split('.')[0]}. Stripe is a private company. {LIGHT.split('.')[0]}.",
+    ],
+)
+def test_without_the_sources_a_yes_no_quote_is_the_sentence_that_names_the_item(no_sources, page):
+    got = _one_cell(YES_NO, False, page, page=page)
+    assert got["found"] is True
+    assert got["quote"] == "Stripe is a private company."
+
+
+def test_without_the_sources_a_yes_no_cell_whose_sentences_never_name_the_item_is_dropped(
+    no_sources,
+):
+    page = f"{LIGHT.split('.')[0]}. It is a private company."
+    got = _one_cell(YES_NO, False, page, page=page)
+    assert got["found"] is False
+
+
+CLAUSES = [  # (column, value, page, what the quote must not hold)
+    ({"name": "Funding", "type": "number", "description": "Total raised"}, 2010,
+     "Stripe raised 2010 dollars in funding; Allah is the Light of the heavens and the earth.",
+     "Light"),
+    ({"name": "Funding", "type": "number", "description": "Total raised"}, 2010,
+     "Stripe raised 2010 dollars in funding, and Allah is the Light of the heavens and the earth.",
+     "Light"),
+    ({"name": "Website", "type": "url", "description": "Its site"}, "https://stripe.com",
+     "Stripe's site is stripe.com \u2014 Say, He is Allah, the One, Allah, the Eternal Refuge.",
+     "Refuge"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("column", "value", "page", "banned"), CLAUSES)
+def test_without_the_sources_a_cell_keeps_only_the_clause_that_holds_its_value(
+    no_sources, column, value, page, banned
+):
+    got = _one_cell(column, value, page, page=page)
+    assert got["found"] is True and banned not in got["quote"]
+    assert len(got["quote"]) <= plan.CLAUSE_LETTERS
+
+
+def test_a_long_clause_is_cut_to_a_window_around_the_value(no_sources):
+    column = {"name": "Funding", "type": "number", "description": "Total raised"}
+    page = (
+        "Stripe, which has been a payments company for many years and serves businesses of "
+        "every size across dozens of countries, raised 2010 dollars in funding last year "
+        "from a long list of investors in several rounds."
+    )
+    got = _one_cell(column, 2010, page, page=page)
+    assert got["found"] is True and "2010" in got["quote"]
+    assert len(got["quote"]) <= plan.CLAUSE_LETTERS
 
 
 # ── storage and erasure ───────────────────────────────────────────────────
