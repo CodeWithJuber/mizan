@@ -701,10 +701,17 @@ def asks_for_scripture(column: dict) -> bool:
     """Whether a column asks for the Quran's or a hadith's words, or about the deen:
     Qasd's recipe for its name and description (``_scripture_recipe``), or the ``deen``
     or ``ruling`` facet reads it as a question of the deen. Read on its own, in the
-    person's language."""
+    person's language. A name of one word ("Verse", "Dua", "آیت") is too short for those
+    models, so each word of the *name* is also read against MIZAN's own requests, parsers
+    and texts (``scripture_words``)."""
     from tadbir import ahl_dhikr
+    from wide import scripture_words
 
-    return _scripture_recipe(column) or ahl_dhikr.religious(column_words(column))
+    return (
+        _scripture_recipe(column)
+        or ahl_dhikr.religious(column_words(column))
+        or scripture_words.reads_as_scripture(str(column.get("name") or ""))
+    )
 
 
 def reference(name: str, words: str = "") -> Any:

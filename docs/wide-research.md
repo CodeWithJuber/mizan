@@ -240,9 +240,18 @@ Outside a table about the deen, a helper's Quran or hadith words are never kept 
 Iqtibas and the hadith index are loaded (otherwise only a column that asks for scripture
 refuses it), only from four words on (a hadith five), and an ayah or hadith reworded
 beyond those indexes' words is not recognised; Qasd reads a bare one-word column name
-("Verse", "Hadith", "Surah", "Dua", "Tafsir") as conversation, so such a column is
-caught by its values or items only (give it a description: "An ayah that relates to
-it"); a bare name such as "Company mission" may read as scripture and a column such as
+("Verse", "Dua") as conversation, so each word of a column's *name* is also read against
+MIZAN's own material (`wide/scripture_words.py`): the words used far more in its Quran,
+hadith and worship requests than in its other requests (log rate ratio, one-sided 95%,
+read through stems), the words its own surah, ayah and hadith parsers recognise, and,
+once the sources are loaded, the words the Quran's English text and the six books use
+at least ten times as often as English does. A word the seeds never use in any script
+(Roman "Sunnat", Devanagari "तफसीर", Urdu "سنت", Arabic "سنة") is missed there; give the
+column a description. Measured with the real editions on 56 spellings in five scripts:
+49 read; of 206 ordinary column names (SQL columns across MIZAN, CSV headers of
+shipped tools, scikit-learn datasets and this suite's entity columns) 7 are refused:
+"text", "Quote of the CEO", "Prayer room", "Sunnah Foods owner", "Fasting" and, by
+Qasd's recipe, "Company mission" and "Mission statement"; a bare name such as "Company mission" may read as scripture and a column such as
 "Belief" as about the deen, which stops a table about companies before Start (the message
 says why: rename the column or describe it); an item named like a surah without its
 article or a number ("Ibrahim") is an ordinary name.

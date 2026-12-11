@@ -1502,7 +1502,9 @@ def test_without_the_sources_no_free_text_cell_is_kept(no_sources, name, item, t
     row = {key: cell(text, "https://blog.example/post", text)}
     page = {research.normal("https://blog.example/post"): f"{item} says: {text}"}
     checked = plan.check_row(report(row), columns, page, item=item, others=["Other"])
-    assert checked["cells"][key] == NOT_LOADED
+    # A column whose own name is the deen's ("Verse") keeps the more specific refusal.
+    refused = {"value": None, "found": False, "note": "scripture", "grade": "daif"}
+    assert checked["cells"][key] == (refused if name in {"Verse", "Hadith", "Dua"} else NOT_LOADED)
     assert checked["found"] == 0 and checked["dropped"] == 1
 
 
@@ -1571,6 +1573,293 @@ def test_the_run_the_card_shows_says_whether_the_sources_are_read(data_dir, no_s
     assert made["sources"]["ready"] is False
     assert plan.SOURCES_MISSING in made["sources"]["message"]
     assert store.get(OWNER, made["id"])["sources"] == made["sources"]
+
+
+# ── third review: one-word scripture column names (B2) ────────────────────
+
+SCRIPTURE_NAMES = {
+    "english": [
+        "Verse",
+        "Ayah",
+        "Ayat",
+        "Hadith",
+        "Dua",
+        "Surah",
+        "Tafsir",
+        "Tafseer",
+        "Quranic reference",
+    ],
+    "roman": ["Hadees", "hadis", "Aayat", "Dua", "Tafseer", "Surah"],
+    "devanagari": ["आयत", "हदीस", "दुआ", "सूरह", "सूरत"],
+    "urdu": ["آیت", "حدیث", "دعا", "سورت", "تفسیر"],
+    "arabic": ["سورة", "آية", "الحديث", "تفسير", "دعاء", "الآية"],
+}
+ORDINARY_COLUMNS = (
+    "about",
+    "access_count",
+    "account_id",
+    "agent_id",
+    "all_day",
+    "applications",
+    "arm",
+    "artifact_id",
+    "at",
+    "attempts",
+    "batch",
+    "beta",
+    "calls",
+    "capabilities",
+    "category",
+    "certainty",
+    "channel",
+    "chat_id",
+    "checked",
+    "code",
+    "columns",
+    "confidence",
+    "config",
+    "consolidated",
+    "content",
+    "context",
+    "cost_usd",
+    "covered_count",
+    "covered_last_id",
+    "crc32",
+    "created",
+    "created_at",
+    "current_version",
+    "cusum",
+    "data",
+    "day",
+    "decided_via",
+    "deen",
+    "details",
+    "digest",
+    "display",
+    "doc_id",
+    "domain",
+    "due",
+    "duration_ms",
+    "enabled",
+    "end_key",
+    "endpoint",
+    "episode",
+    "error",
+    "error_count",
+    "estimate",
+    "event_type",
+    "expires",
+    "family",
+    "fingerprint",
+    "head",
+    "id",
+    "imap_host",
+    "importance",
+    "in_reply_to",
+    "ip_address",
+    "key",
+    "kind",
+    "label",
+    "language",
+    "last_modified",
+    "last_poll",
+    "last_run",
+    "last_uid",
+    "learning_iterations",
+    "leaves",
+    "length",
+    "licence",
+    "markdown",
+    "media_type",
+    "memory_type",
+    "message",
+    "message_id",
+    "metadata",
+    "method",
+    "model",
+    "month",
+    "monthly_usd",
+    "nafs_level",
+    "name",
+    "next_due",
+    "notes",
+    "origin",
+    "outcome",
+    "output_tokens",
+    "owner",
+    "owner_id",
+    "params_sha256",
+    "pattern",
+    "payload",
+    "person",
+    "priority",
+    "prompt",
+    "properties",
+    "provider",
+    "quality_score",
+    "quarantined_at",
+    "reason",
+    "recency",
+    "recipient",
+    "related_ids",
+    "remind",
+    "request",
+    "request_id",
+    "request_json",
+    "resource",
+    "response",
+    "result",
+    "reviewed_by",
+    "role",
+    "run",
+    "run_id",
+    "runs",
+    "schema",
+    "scope",
+    "secret",
+    "seen",
+    "sender_address",
+    "seq",
+    "session_id",
+    "severity",
+    "sha256",
+    "signature",
+    "size",
+    "skipped",
+    "smtp_host",
+    "source",
+    "source_agent",
+    "source_id",
+    "status",
+    "stopped_by",
+    "stored_at",
+    "subject",
+    "success",
+    "success_rate",
+    "summary",
+    "tags",
+    "target_id",
+    "task",
+    "task_id",
+    "text",
+    "thread",
+    "timestamp",
+    "title",
+    "total_tasks",
+    "trigger",
+    "trigger_count",
+    "type",
+    "uid",
+    "updated",
+    "updated_at",
+    "url",
+    "user_id",
+    "value",
+    "vector",
+    "verifier",
+    "version",
+    "watcher_id",
+    "why",
+    "workspace_id",
+    "written",
+    "codename",
+    "series",
+    "release",
+    "eol",
+    "eol-lts",
+    "eol-elts",
+    "eol-server",
+    "eol-esm",
+    "eol-legacy",
+    "Weight Waist Pulse",
+    "Company mission",
+    "Mission statement",
+    "Founders",
+    "Funding",
+    "Notes",
+    "Summary",
+    "Headquarters",
+    "Description",
+    "Product",
+    "Slogan",
+    "Quote of the CEO",
+    "Reference customer",
+    "Prayer room",
+    "Sunnah Foods owner",
+    "Tagline",
+    "Core values",
+    "Vision",
+    "Sacred",
+    "Origin",
+    "Fasting",
+    "Price",
+    "Name",
+    "Country",
+    "City",
+    "Website",
+    "Revenue",
+    "Employees",
+    "Age",
+    "Salary",
+)
+# The names of this list are the ones MIZAN's own tables and files give columns (SQL column
+# names across the backend, the CSV headers shipped with the distribution tools and
+# scikit-learn's datasets) plus the ordinary entity columns this suite uses. Each is a
+# plain name that must not be taken for scripture; the seven below are refused and say why.
+REFUSED_ORDINARY = {
+    "text": 'a word of MIZAN\'s own Quran requests ("quran text")',
+    "Quote of the CEO": "\"quote\" is used in the Quran's and hadith's text",
+    "Prayer room": '"prayer" is the deen\'s own word',
+    "Sunnah Foods owner": '"sunnah" is the deen\'s own word',
+    "Fasting": "fasting is a worship request (read once the sources are loaded)",
+    "Company mission": "Qasd's own recipe reads it as a request (third review item 5 names the column)",
+    "Mission statement": "the same recipe",
+}
+
+
+@pytest.mark.parametrize(
+    "script,name",
+    [(script, name) for script, names in SCRIPTURE_NAMES.items() for name in names],
+)
+def test_a_one_word_scripture_column_name_is_read_as_scripture(script, name):
+    from wide import plan
+
+    assert plan.asks_for_scripture({"name": name, "type": "text", "description": ""}), (
+        script,
+        name,
+    )
+
+
+def test_ordinary_column_names_are_not_taken_for_scripture():
+    from wide import plan
+
+    refused = {
+        name
+        for name in ORDINARY_COLUMNS
+        if plan.asks_for_scripture({"name": name, "type": "text", "description": ""})
+    }
+    assert len(ORDINARY_COLUMNS) >= 200
+    assert refused <= set(REFUSED_ORDINARY), sorted(refused - set(REFUSED_ORDINARY))
+    assert len(refused) <= 7
+
+
+def test_words_only_the_sources_use_are_read_when_they_are_loaded(monkeypatch):
+    """ "Scripture" and "Sunnah" are in no request seed: the words MIZAN's own texts use far
+    more than English does are the deen's, once those texts are loaded."""
+    from collections import Counter
+
+    from wide import scripture_words as words
+
+    assert words.reading("Sunnah") is None
+    monkeypatch.setattr(words, "_counts", lambda: (Counter({"sunnah": 200, "revenue": 100}), 10**6))
+    assert words.reading("Sunnah") == "texts"
+    assert words.reading("Revenue") is None
+
+
+def test_a_name_that_only_contains_a_scripture_word_is_still_scripture():
+    from wide import plan
+
+    assert plan.asks_for_scripture({"name": "Ayah text", "type": "text", "description": ""})
 
 
 # ── storage and erasure ───────────────────────────────────────────────────
