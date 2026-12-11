@@ -1,8 +1,10 @@
-import { ShieldCheck, Star, TriangleAlert } from "lucide-react";
+import { MessageSquare, ShieldCheck, Star, TriangleAlert } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import type { Agent, AgentMartaba } from "../types";
 import { AGENT_AVATAR_MAX, agentSettingsFrom, agentTools, textLength } from "../utils/agentSettings.ts";
+import { levelWords, roleWords } from "../features/agents/words";
 
 export const NAFS_LEVELS: Record<
   number,
@@ -17,14 +19,13 @@ export const NAFS_LEVELS: Record<
   7: { latin: "Kamila", color: "#a78bfa", desc: "Perfected" },
 };
 
-const STATE_COLORS: Record<string, string> = {
-  resting: "bg-gray-100 dark:bg-zinc-700/30 text-muted-foreground",
-  thinking: "bg-blue-100 dark:bg-blue-500/15 text-blue-600 dark:text-blue-400",
-  acting:
-    "bg-amber-100 dark:bg-amber-500/15 text-amber-600 dark:text-amber-400",
-  learning:
-    "bg-emerald-100 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
-  error: "bg-red-100 dark:bg-red-500/15 text-red-600 dark:text-red-400",
+// The agent's state as a pill in the semantic tokens, always with its word.
+const STATE_TONES: Record<string, string> = {
+  resting: "bg-muted text-muted-foreground",
+  thinking: "bg-info/10 text-info",
+  acting: "bg-warning/10 text-foreground",
+  learning: "bg-success/10 text-success",
+  error: "border border-destructive/40 text-destructive",
 };
 
 /** The agent's own avatar (an emoji or a few letters), else its initial. */
@@ -56,42 +57,29 @@ export function martabaRecord(martaba: AgentMartaba): string {
 
 interface AgentCardProps {
   agent: Agent;
-  selected: boolean;
-  onClick: () => void;
+  /** Start a new chat this agent answers. */
+  onChat?: () => void;
 }
 
-export function AgentCard({ agent, selected, onClick }: AgentCardProps) {
+export function AgentCard({ agent, onChat }: AgentCardProps) {
   const nafs = NAFS_LEVELS[agent.nafs_level] || NAFS_LEVELS[1];
   const tools = agentTools(agent);
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      onClick();
-    }
-  };
+  const role = roleWords(agent.role);
+  const level = levelWords(agent.nafs_level);
+  const level7 = Math.min(7, Math.max(1, agent.nafs_level || 1));
 
   return (
-    <div
-      className={`card-hover cursor-pointer ${selected ? "ring-2 ring-mizan-gold/40 border-mizan-gold/30" : ""}`}
-      onClick={onClick}
-      onKeyDown={handleKeyDown}
-      role="button"
-      tabIndex={0}
-      aria-pressed={selected}
-      aria-label={`Agent ${agent.name}, ${nafs.desc}, ${agent.state}`}
-    >
-      <div className="flex items-start gap-3 mb-3">
+    <article className="card flex h-full flex-col" aria-label={`Agent ${agent.name}`}>
+      <div className="mb-3 flex items-start gap-3">
         <AgentAvatar agent={agent} className="size-10 text-sm" />
-        <div className="flex-1 min-w-0">
-          <div className="font-semibold text-sm text-foreground truncate">
-            {agent.name}
-          </div>
-          <div className="text-xs text-muted-foreground font-mono uppercase tracking-wide">
-            {agent.role}
-          </div>
-          {(agent.is_default || agent.shared !== undefined || agent.martaba) && (
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-sm font-semibold text-foreground">{agent.name}</div>
+          <div className="text-xs text-muted-foreground" title={role.term ?? undefined}>{role.plain}</div>
+          {(agent.is_default || agent.mizan_own || agent.shared !== undefined || agent.martaba) && (
             <div className="mt-1 flex flex-wrap gap-1">
+              {agent.mizan_own && (
+                <Badge variant="secondary" title="Answers when you have chosen no other agent">MIZAN's own</Badge>
+              )}
               {agent.is_default && (
                 <Badge>
                   <Star /> Default
@@ -110,58 +98,40 @@ export function AgentCard({ agent, selected, onClick }: AgentCardProps) {
             </div>
           )}
         </div>
-        <span
-          className={`text-xs px-2 py-0.5 rounded-full font-medium ${STATE_COLORS[agent.state] || STATE_COLORS.resting}`}
-        >
+        <span className={cn("rounded-full px-2 py-0.5 text-xs font-medium", STATE_TONES[agent.state] || STATE_TONES.resting)}>
           {agent.state}
         </span>
       </div>
 
-      <div className="flex items-center gap-2 mb-2">
-        <span
-          className="text-xs text-muted-foreground min-w-[60px]"
-          title={`Trust tier ${agent.nafs_level}/7`}
-        >
-          Level {agent.nafs_level}
+      <div className="mb-2 flex items-center gap-2">
+        <span className="min-w-[72px] text-xs text-muted-foreground" title={level.term}>
+          {level.plain}
         </span>
-        <div className="flex-1 h-1.5 bg-gray-200 dark:bg-zinc-700 rounded-full overflow-hidden">
-          <div
-            className="h-full rounded-full transition-all"
-            style={{
-              width: `${(agent.nafs_level / 7) * 100}%`,
-              background: nafs.color,
-            }}
-          />
+        <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
+          <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${(level7 / 7) * 100}%` }} />
         </div>
-        <span className="text-xs text-muted-foreground/80 italic whitespace-nowrap">
-          {nafs.desc}
-        </span>
+        <span className="whitespace-nowrap text-xs italic text-muted-foreground">{nafs.desc}</span>
       </div>
 
       {/* Internal Ruh workload counter — backend sends 0-100 already. */}
       {agent.ruh_energy != null && (
-        <div className="flex items-center gap-2 mb-3">
+        <div className="mb-3 flex items-center gap-2">
           <span
-            className="text-xs text-muted-foreground min-w-[60px]"
-            title="Internal task/idle counter; not training progress, CPU usage, or capability."
+            className="min-w-[72px] text-xs text-muted-foreground"
+            title="Ruh: an internal task/idle counter; not training progress, CPU usage, or capability."
           >
-            Ruh workload
+            Workload
           </span>
-          <div className="flex-1 h-1 bg-gray-200 dark:bg-zinc-700 rounded-full overflow-hidden">
+          <div className="h-1 flex-1 overflow-hidden rounded-full bg-muted">
             <div
-              className="h-full rounded-full transition-all"
-              style={{
-                width: `${Math.min(100, agent.ruh_energy)}%`,
-                background:
-                  agent.ruh_energy > 60
-                    ? "#10b981"
-                    : agent.ruh_energy > 30
-                      ? "#f59e0b"
-                      : "#ef4444",
-              }}
+              className={cn(
+                "h-full rounded-full transition-all",
+                agent.ruh_energy > 60 ? "bg-success" : agent.ruh_energy > 30 ? "bg-warning" : "bg-destructive",
+              )}
+              style={{ width: `${Math.min(100, agent.ruh_energy)}%` }}
             />
           </div>
-          <span className="text-xs text-muted-foreground/80 font-mono tabular-nums whitespace-nowrap">
+          <span className="whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground">
             {agent.ruh_energy.toFixed(0)}/100
           </span>
         </div>
@@ -169,58 +139,52 @@ export function AgentCard({ agent, selected, onClick }: AgentCardProps) {
 
       <div className="grid grid-cols-3 gap-2">
         {[
+          { label: "Tasks", value: agent.total_tasks, good: undefined as boolean | undefined, title: "Tasks it has done" },
           {
-            label: "Tasks",
-            value: agent.total_tasks,
-            color: undefined as boolean | undefined,
+            label: "Success", value: `${(agent.success_rate * 100).toFixed(0)}%`, good: agent.success_rate > 0.7,
+            title: "Share of its tasks that succeeded",
           },
-          {
-            label: "Success",
-            value: `${(agent.success_rate * 100).toFixed(0)}%`,
-            color: agent.success_rate > 0.7,
-          },
-          {
-            label: "Wisdom",
-            value: agent.hikmah_count,
-            color: undefined as boolean | undefined,
-          },
-        ].map((s) => (
-          <div
-            key={s.label}
-            className="text-center py-1.5 px-1 bg-muted/50 rounded border border-border/60"
-          >
+          { label: "Lessons", value: agent.hikmah_count, good: undefined, title: "Hikmah: lessons it learned from its work" },
+        ].map((stat) => (
+          <div key={stat.label} className="rounded border border-border/60 bg-muted/50 px-1 py-1.5 text-center" title={stat.title}>
             <span
-              className={`block font-mono text-sm ${s.color === false ? "text-red-500" : s.color ? "text-emerald-600 dark:text-emerald-400" : "text-foreground"}`}
+              className={cn(
+                "block font-mono text-sm",
+                // A high rate stays in the text colour: --success on this tint is under 4.5:1.
+                stat.good === false ? "text-destructive" : "text-foreground",
+              )}
             >
-              {s.value}
+              {stat.value}
             </span>
-            <span className="block text-xs text-muted-foreground/80 uppercase tracking-wider">
-              {s.label}
-            </span>
+            <span className="block text-xs text-muted-foreground">{stat.label}</span>
           </div>
         ))}
       </div>
 
       {tools.length > 0 && (
-        <div className="flex flex-wrap gap-1 mt-2" title={tools.join(", ")}>
+        <div className="mt-2 flex flex-wrap gap-1" title={tools.join(", ")}>
           {tools.slice(0, 4).map((t) => (
             <span key={t} className="tool-tag">
               {t}
             </span>
           ))}
           {tools.length > 4 && (
-            <span className="text-xs px-1.5 py-0.5 bg-muted rounded text-muted-foreground font-mono">
-              +{tools.length - 4}
-            </span>
+            <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">+{tools.length - 4}</span>
           )}
         </div>
       )}
 
       {agent.model && (
         <div className="mt-2 flex items-center gap-1.5">
-          <span className="text-xs px-2 py-0.5 bg-muted border border-border rounded text-muted-foreground font-mono truncate">
-            {agent.model}
-          </span>
+          {agent.follows_default ? (
+            <span className="truncate rounded border border-border bg-muted px-2 py-0.5 text-xs text-muted-foreground" title={`Now ${agent.model}`}>
+              MIZAN's default model
+            </span>
+          ) : (
+            <span className="truncate rounded border border-border bg-muted px-2 py-0.5 font-mono text-xs text-muted-foreground">
+              {agent.model}
+            </span>
+          )}
         </div>
       )}
 
@@ -236,6 +200,14 @@ export function AgentCard({ agent, selected, onClick }: AgentCardProps) {
           <span className="min-w-0 wrap-break-word">{agent.provider_warning}</span>
         </p>
       )}
-    </div>
+
+      {onChat && (
+        <div className="mt-auto pt-3">
+          <Button variant="outline" size="sm" className="w-full" onClick={onChat}>
+            <MessageSquare /> Chat with this agent<span className="sr-only"> ({agent.name})</span>
+          </Button>
+        </div>
+      )}
+    </article>
   );
 }

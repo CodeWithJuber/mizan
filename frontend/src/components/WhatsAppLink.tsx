@@ -108,7 +108,7 @@ export function WhatsAppLink({ api }: { api: ApiClient }) {
       {code && !status.linked && (
         <div className="text-xs space-y-1">
           {code.url ? (
-            <a className="text-sky-600 dark:text-sky-400 underline break-all" href={code.url} target="_blank" rel="noreferrer">
+            <a className="text-brand underline break-all" href={code.url} target="_blank" rel="noreferrer">
               Open WhatsApp with the message ready
             </a>
           ) : (

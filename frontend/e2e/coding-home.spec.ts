@@ -144,7 +144,8 @@ test("the coding home has no serious accessibility problems", async ({ page }) =
   await page.goto("/code");
   await expect(page.getByRole("heading", { name: "Your coding sessions" })).toBeVisible();
   await page.waitForLoadState("networkidle");
-  const results = await new AxeBuilder({ page }).disableRules(["color-contrast"]).analyze();
+  // Colour contrast included.
+  const results = await new AxeBuilder({ page }).analyze();
   const serious = results.violations.filter((v) => v.impact === "critical" || v.impact === "serious");
   expect(serious.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`)).toEqual([]);
 });

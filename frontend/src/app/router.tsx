@@ -35,6 +35,7 @@ const WritingPage = lazy(() => import("../pages/WritingPage"));
 // The editor (TipTap) loads with its route only.
 const WritingEditorPage = lazy(() => import("../pages/WritingEditorPage"));
 const InboxPage = lazy(() => import("../pages/InboxPage"));
+const SharedLinksPage = lazy(() => import("../pages/SharedLinksPage"));
 const NotebookPage = lazy(() => import("../pages/NotebookPage"));
 const WatchersPage = lazy(() => import("../pages/WatchersPage"));
 const CalendarPage = lazy(() => import("../pages/CalendarPage"));
@@ -44,6 +45,7 @@ const QueuePage = lazy(() => import("../pages/QueuePage"));
 const SecurityPage = lazy(() => import("../pages/SecurityPage"));
 const AppearancePage = lazy(() => import("../pages/AppearancePage"));
 const ChannelsPage = lazy(() => import("../pages/ChannelsPage"));
+const ConnectedAppsPage = lazy(() => import("../pages/ConnectedAppsPage"));
 const ConnectorsPage = lazy(() => import("../pages/ConnectorsPage"));
 const SkillsPage = lazy(() => import("../pages/SkillsPage"));
 const SpendingPanel = lazy(() => import("../components/SpendingPanel"));
@@ -170,6 +172,7 @@ export const router = createBrowserRouter([
               { to: "/library/writing", label: "Writing" },
               { to: "/library/inbox", label: "Inbox" },
               { to: "/library/notebooks", label: "Notebooks" },
+              { to: "/library/shared", label: "Shared links" },
             ]}
           />
         ),
@@ -182,6 +185,7 @@ export const router = createBrowserRouter([
           { path: "writing/:docId", element: <WritingEditorPage /> },
           { path: "inbox", element: <InboxPage /> },
           { path: "notebooks", ...page(<WithApi page={NotebookPage} />) },
+          { path: "shared", element: <SharedLinksPage /> },
         ],
       },
       {
@@ -215,6 +219,7 @@ export const router = createBrowserRouter([
           { path: "account", ...page(<WithApi page={SecurityPage} />) },
           { path: "appearance", element: <AppearancePage /> },
           { path: "channels", ...page(<WithApi page={ChannelsPage} />) },
+          { path: "apps", ...page(<WithApi page={ConnectedAppsPage} />) },
           { path: "connectors", ...page(<WithApi page={ConnectorsPage} />) },
           { path: "skills", ...page(<WithApi page={SkillsPage} />) },
           { path: "spending", element: <SpendingRoute /> },

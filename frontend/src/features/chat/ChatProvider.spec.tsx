@@ -69,6 +69,7 @@ function Probe({ onActions }: { onActions: (actions: ChatActions) => void }) {
       <output data-testid="session">{state.sessionId}</output>
       <output data-testid="streaming">{String(state.streaming)}</output>
       <output data-testid="waiting">{state.steerWaiting}</output>
+      <ul aria-label="queued">{state.steerQueue.map((item) => <li key={item.id} data-id={item.id}>{item.content}</li>)}</ul>
       <output data-testid="recovery">{state.recovery.state?.state ?? "none"}</output>
       <ul>{state.messages.map((message) => <li key={String(message.id)}>{message.content}</li>)}</ul>
     </div>
@@ -211,5 +212,27 @@ describe("ChatProvider", () => {
     expect(screen.getByTestId("waiting").textContent).toBe("0");
     await act(async () => { streams[1].finish("Second answer"); });
     expect(await screen.findByText("Second answer")).toBeTruthy();
+  });
+
+  it("lists a message waiting for the run, and a removed one is never sent", async () => {
+    renderChat();
+    await waitFor(() => expect(historyReads("session_a")).toHaveLength(1));
+    let first: Promise<void> | undefined;
+    act(() => { first = actions.sendMessage("first question"); });
+    await waitFor(() => expect(streams).toHaveLength(1));
+    act(() => actions.setInput("never mind this"));
+    await act(async () => { await actions.steerMessage("later"); });
+    const queued = screen.getByRole("list", { name: "queued" });
+    expect(queued.textContent).toBe("never mind this");
+    const id = Number((queued.firstElementChild as HTMLElement).dataset.id);
+    act(() => actions.removeQueued(id));
+    expect(screen.getByRole("list", { name: "queued" }).textContent).toBe("");
+    expect(screen.getByTestId("waiting").textContent).toBe("0");
+    await act(async () => {
+      streams[0].finish("First answer");
+      await first;
+    });
+    expect(await screen.findByText("First answer")).toBeTruthy();
+    expect(streams).toHaveLength(1);
   });
 });
