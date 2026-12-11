@@ -563,6 +563,7 @@ async function stream(req, res) {
       approval_id: approvalId, tool: "send_sms", input: { to: "Mum", text: "On my way home" }, category: "execute",
       reason: `Text ${MUM.display} (Mum) from MIZAN's number: “${sent}” — 1 part, $0.0083. A text is always asked first, in every mode.`,
       preview: { kind: "phone_text", to: MUM.display, name: "Mum", text: sent, segments: 1, encoding: "GSM-7", cost_usd: 0.0083 },
+      always_asks: true,
     });
     for (let i = 0; i < 100 && approvals.get(approvalId) === null && !run.stopped; i++) await sleep(100);
     const decision = approvals.get(approvalId) ?? "expired";

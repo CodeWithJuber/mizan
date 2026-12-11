@@ -145,3 +145,26 @@ def test_a_chat_is_still_asked_when_the_always_store_cannot_be_opened(monkeypatc
     assert context.always == set()
     assert context.needs_approval("workspace_run")
     assert "always" in caplog.text.lower()
+
+
+async def test_the_prompt_says_when_always_would_not_cover_the_tool(data, monkeypatch):
+    # A tool asked every time (a text, a call, a pull request, or one the administrator
+    # named) gets no "Always in this chat": the card is told so, the button is not shown.
+    monkeypatch.setenv("MIZAN_ALWAYS_ASK_TOOLS", "deploy_site")
+    context = chat_context("alice", "chat-1", "ask")
+    seen: dict[str, bool] = {}
+
+    async def sink(kind, payload):
+        if kind == "approval_request":
+            seen[payload["tool"]] = payload.get("always_asks", False)
+            approvals.broker.resolve(context.user_id, payload["approval_id"], "deny")
+
+    with events.bind_event_sink(sink), bind_approvals(context):
+        for tool in ("send_sms", "place_call", "deploy_site", "workspace_run"):
+            await request_approval(context, tool, {"command": "npm test"})
+    assert seen == {
+        "send_sms": True,
+        "place_call": True,
+        "deploy_site": True,
+        "workspace_run": False,
+    }

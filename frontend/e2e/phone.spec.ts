@@ -25,7 +25,10 @@ async function noSeriousViolations(page: Page, scope: string) {
 
 test("a phone is linked by a texted code, and every text and call is listed with its cost", async ({ page }) => {
   await signIn(page);
-  await page.goto("/settings/phone");
+  // Reached from the settings menu, on a phone too (the menu scrolls sideways there).
+  await page.goto("/settings/account");
+  await page.getByRole("navigation", { name: "Settings" }).getByRole("link", { name: "Phone", exact: true }).click();
+  await expect(page).toHaveURL(/\/settings\/phone$/);
   await expect(page.getByRole("heading", { name: "Phone", exact: true })).toBeVisible();
   await expect(page.getByText(/A text costs \$0\.0083 a part/)).toBeVisible();
   await noSeriousViolations(page, "main");
@@ -96,10 +99,15 @@ test("a text asked in a chat shows the number, the words and the cost, and is se
   await message.fill("text my mum I am on my way home");
   await message.press("Enter");
 
-  const card = page.getByRole("alert").filter({ hasText: "always asked first" });
-  await expect(card).toContainText("+44 7700 900123 (Mum)");
-  await expect(card).toContainText("On my way home");
-  await expect(card).toContainText("$0.0083");
+  const card = page.getByRole("alert").filter({ hasText: "Text Mum" });
+  const rows = card.getByRole("group", { name: "What would be sent" });
+  await expect(rows).toContainText("+44 7700 900123 (Mum)");
+  await expect(rows).toContainText("On my way home");
+  await expect(rows).toContainText("sent with MIZAN. Reply STOP to opt out.");
+  await expect(rows).toContainText("1 part · $0.0083");
+  // Asked every time: no Always for a text, and the card says why.
+  await expect(card.getByRole("button", { name: "Always in this chat" })).toHaveCount(0);
+  await expect(card).toContainText("MIZAN asks for this every time, in every mode");
   await noSeriousViolations(page, '[role="alert"]');
   await card.getByRole("button", { name: "Allow", exact: true }).click();
   await expect(page.getByText("Sent to Mum (+44 7700 900123).")).toBeVisible({ timeout: 20_000 });

@@ -4,6 +4,7 @@
  * costs, the link steps and the server's typed refusals.
  */
 import { errorOf as typedError, type ApiError } from "../inbox/logic";
+import type { PhonePreview } from "../../utils/agentActivity";
 
 export interface Linked {
   number: string;
@@ -228,4 +229,52 @@ export function when(iso: string | null | undefined): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
   return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
+/** An approval card's title for a text or a call: who it goes to, by name if given. */
+export function cardTitle(phone: PhonePreview): string {
+  return `${phone.kind === "phone_call" ? "Call" : "Text"} ${phone.name || phone.to}`;
+}
+
+/** What the server's reason says besides the card's own words (they start "Text <number>"
+ *  or "Call <number>", `service.text_card`/`calls.card`): a finding such as Amanah's is
+ *  kept, the words the rows already show are not repeated. A reason that does not hold
+ *  the card's words is kept whole, so the card never says less than the server did. */
+export function reasonBesides(reason: string, phone: PhonePreview): string {
+  const at = reason.indexOf(`${phone.kind === "phone_call" ? "Call" : "Text"} ${phone.to}`);
+  return (at < 0 ? reason : reason.slice(0, at)).trim();
+}
+
+export interface CardRow {
+  label: string;
+  value: string;
+  /** Kept as written, line breaks and all (the words of a text or a call). */
+  block?: boolean;
+}
+
+const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
+
+/** What an approval card shows of a text or a call, row by row: the number, every word
+ *  as it is sent or said, and the cost (a call's at its longest). */
+export function cardRows(phone: PhonePreview): CardRow[] {
+  const to = { label: "To", value: phone.name ? `${phone.to} (${phone.name})` : phone.to };
+  if (phone.kind === "phone_text") {
+    return [
+      to,
+      { label: "The text, as it is sent", value: phone.text, block: true },
+      { label: "Cost", value: `${plural(phone.segments, "part")} · ${money(phone.costUsd)}` },
+    ];
+  }
+  return [
+    to,
+    { label: "It says first", value: phone.disclosure, block: true },
+    { label: "Then it says", value: phone.script, block: true },
+    ...(phone.questions.length
+      ? [{ label: "It asks", value: phone.questions.map((q, index) => `${index + 1}. ${q}`).join("\n"), block: true }]
+      : []),
+    {
+      label: "Length and cost",
+      value: `At most ${plural(phone.maxMinutes, "minute")} · up to ${money(phone.maxCostUsd)} (${money(phone.minuteUsd)} a minute)`,
+    },
+  ];
 }

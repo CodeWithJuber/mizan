@@ -575,6 +575,8 @@ async def request_decision(
                 "expires_in": int(timeout),
                 **({"preview": preview} if preview else {}),
                 **({"scope": scope} if scope else {}),
+                # Asked every time, in every mode: the card offers no "Always in this chat".
+                **({"always_asks": True} if tool_name in always_ask_tools() else {}),
                 # Approval fatigue: the prompt suggests "Always" or a project rule.
                 **({"fatigue": {"quick_allows": streak}} if streak >= FATIGUE_STREAK else {}),
             },

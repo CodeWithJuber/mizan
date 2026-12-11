@@ -49,7 +49,13 @@ Settings → Phone (`frontend/src/pages/PhonePage.tsx`, `features/phone/`).
   kept with the held action, and if what would be sent when it is allowed differs
   in any of them, nothing is sent and MIZAN asks again with a new card
   (`changed_since_shown`; D-0208). A seal the model writes into the arguments is
-  replaced by the card's own.
+  replaced by the card's own. In the chat the card shows these as rows: **To**,
+  **The text, as it is sent** (every word, line breaks kept) and **Cost** (parts
+  and price); for a call **It says first** (the disclosure), **Then it says**,
+  **It asks** (numbered) and **Length and cost** (`preview` on the
+  `approval_request` event, `features/phone/logic.ts` `cardRows`). It offers no
+  **Always in this chat** (`always_asks`), since a text or a call is asked every
+  time.
 - **Never a number from outside text.** The recipient is a number the person typed
   in the chat or a contact they named there; a number read on a page, in an email,
   a document, a tool result or a text that came in never chooses who MIZAN texts or

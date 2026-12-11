@@ -108,7 +108,11 @@ are held for the owner when no one is watching the run:
   [skill-recorder.md](skill-recorder.md#running-a-saved-recorded-skill)).
 
 With no approval context (an internal caller that binds none), each is refused
-instead of asked. The prompt's `reason` says which of them asked.
+instead of asked. The prompt's `reason` says which of them asked. For the tools of
+the first four (`approvals.always_ask_tools()`: `ALWAYS_ASK` and
+`MIZAN_ALWAYS_ASK_TOOLS`), `approval_request` carries `always_asks: true` and the
+card offers no **Always in this chat**, since it would never be used; it says that
+MIZAN asks every time instead.
 
 Two more guards act on every tool call, whatever the mode:
 

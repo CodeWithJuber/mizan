@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  callCost, codeReady, digits, duration, errorOf, heard, linkStep, money, priceLine, readiness, statusTone,
-  statusWords, textKind, usageLine, type Call, type PhoneStatus,
+  callCost, cardRows, cardTitle, reasonBesides, codeReady, digits, duration, errorOf, heard, linkStep, money, priceLine, readiness,
+  statusTone, statusWords, textKind, usageLine, type Call, type PhoneStatus,
 } from "./logic";
+import type { PhonePreview } from "../../utils/agentActivity";
 
 const STATUS: PhoneStatus = {
   enabled: true, texts: true, calls: true, number: "+15550100", number_display: "+1 555 0100",
@@ -125,5 +126,60 @@ describe("errorOf", () => {
   });
   it("says the status when the body says nothing", () => {
     expect(errorOf(null, 503).message).toMatch(/status 503/);
+  });
+});
+
+describe("a text's or a call's approval card", () => {
+  const text: PhonePreview = {
+    kind: "phone_text", to: "+44 7700 900123", name: "Mum", segments: 2, encoding: "UCS-2", costUsd: 0.0166,
+    text: "On my way home\n- Alice Khan, sent with MIZAN. Reply STOP to opt out.",
+  };
+  const call: PhonePreview = {
+    kind: "phone_call", to: "+44 7700 900456", name: "", disclosure: "This is an AI assistant calling for Alice.",
+    script: "Are you open on Sunday?", questions: ["What time do you open?", "Can I book?"], language: "en-GB",
+    maxMinutes: 5, minuteUsd: 0.014, maxCostUsd: 0.07,
+  };
+
+  it("names who is texted or called, by name and number", () => {
+    expect(cardTitle(text)).toBe("Text Mum");
+    expect(cardTitle(call)).toBe("Call +44 7700 900456");
+  });
+
+  it("shows a text's number, every word as sent with its signature, and its cost", () => {
+    expect(cardRows(text)).toEqual([
+      { label: "To", value: "+44 7700 900123 (Mum)" },
+      { label: "The text, as it is sent", value: text.text, block: true },
+      { label: "Cost", value: "2 parts · $0.0166" },
+    ]);
+  });
+
+  it("shows what a call says first, its script, each question and its most cost", () => {
+    expect(cardRows(call)).toEqual([
+      { label: "To", value: "+44 7700 900456" },
+      { label: "It says first", value: "This is an AI assistant calling for Alice.", block: true },
+      { label: "Then it says", value: "Are you open on Sunday?", block: true },
+      { label: "It asks", value: "1. What time do you open?\n2. Can I book?", block: true },
+      { label: "Length and cost", value: "At most 5 minutes · up to $0.07 ($0.014 a minute)" },
+    ]);
+  });
+
+  it("leaves out the questions when a call asks none, and says one part and one minute", () => {
+    const rows = cardRows({ ...call, questions: [], maxMinutes: 1, maxCostUsd: 0.014 });
+    expect(rows.map((row) => row.label)).not.toContain("It asks");
+    expect(rows[rows.length - 1]?.value).toBe("At most 1 minute · up to $0.014 ($0.014 a minute)");
+    const one = cardRows({ ...text, segments: 1, costUsd: 0.0083 });
+    expect(one[one.length - 1]?.value).toBe("1 part · $0.0083");
+  });
+
+  it("keeps what the reason says besides the card's own words, such as a finding in outside text", () => {
+    const card = `Text +44 7700 900123 (Mum) from MIZAN's number: “${text.text}” — 2 parts, $0.0166. A text is always asked first, in every mode.`;
+    const finding = "Content read earlier in this run tried to instruct the AI. MIZAN asks before any action that changes something: confirm this is what you want.";
+    expect(reasonBesides(card, text)).toBe("");
+    expect(reasonBesides(`${finding} ${card}`, text)).toBe(finding);
+    const called = "Call +44 7700 900456 from MIZAN's number for Alice. It first says: …";
+    expect(reasonBesides(called, call)).toBe("");
+    // A reason that does not hold the card's own words is shown whole: never less than the server said.
+    expect(reasonBesides("This project's rules ask before this action", text)).toBe("This project's rules ask before this action");
+    expect(reasonBesides("", text)).toBe("");
   });
 });
