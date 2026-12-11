@@ -396,43 +396,89 @@ def preview(owner: str, workspace_id: str, site_id: str) -> tuple[str, int, dict
     return token, left, _public(row)
 
 
-class _Words(html.parser.HTMLParser):
-    """The words a page shows: its text nodes and the alt, title and label text of its
-    elements, one per line; never a script or a style."""
+# Every text file a site can publish holds words a visitor reads or a script writes; a
+# quotation of the Quran or a hadith in any of them is checked (``check_site_scripture``).
+TEXT_SUFFIXES = {
+    ".html",
+    ".htm",
+    ".js",
+    ".mjs",
+    ".css",
+    ".svg",
+    ".json",
+    ".md",
+    ".txt",
+    ".xml",
+}
+_MARKUP = {".html", ".htm", ".svg", ".xml"}
+_ESCAPES = re.compile(r"\\u\{([0-9a-fA-F]{1,6})\}|\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})")
+_CSS_ESCAPE = re.compile(r"\\([0-9a-fA-F]{1,6})\s?")
+# Where a script, a JSON file or a stylesheet starts a new statement or list entry: a
+# reference and the Arabic beside it then read as separate lines, as on a page.
+_BREAKS = re.compile(r"[\n;{}`]+|(?<=[\"']),")
 
-    _SHOWN = ("alt", "title", "aria-label", "placeholder")
+
+class _Words(html.parser.HTMLParser):
+    """Every place a markup file holds words, one per line: text nodes, the value of every
+    attribute (alt, title, ``data-*``, a meta tag's ``content`` …), comments, and the text
+    of scripts and styles."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.lines: list[str] = []
-        self._silent = 0
 
     def handle_starttag(self, tag: str, attrs) -> None:
-        if tag in ("script", "style"):
-            self._silent += 1
-        for name, value in attrs:
-            if name in self._SHOWN and value and value.strip():
-                self.lines.append(value.strip())
+        self.lines.extend(value.strip() for _name, value in attrs if value and value.strip())
 
-    def handle_endtag(self, tag: str) -> None:
-        if tag in ("script", "style") and self._silent:
-            self._silent -= 1
+    def handle_startendtag(self, tag: str, attrs) -> None:
+        self.handle_starttag(tag, attrs)
 
     def handle_data(self, data: str) -> None:
-        if not self._silent and data.strip():
+        if data.strip():
             self.lines.append(data.strip())
 
+    def handle_comment(self, data: str) -> None:
+        self.handle_data(data)
 
-def text_of(page: bytes) -> str:
-    """The words of one HTML page (``_Words``), a line each."""
-    reader = _Words()
-    reader.feed(page.decode("utf-8", "replace"))
-    reader.close()
-    return "\n".join(reader.lines)
+
+def _code(match: re.Match[str]) -> str:
+    try:
+        return chr(int(next(group for group in match.groups() if group), 16))
+    except (ValueError, OverflowError):
+        return str(match.group())
+
+
+def _unescaped(text: str, suffix: str) -> str:
+    """Escapes a script, a JSON file or a stylesheet writes letters with (``\\u0642``,
+    ``\\x41``, a CSS ``\\642``) read as the letters."""
+    text = _ESCAPES.sub(_code, text)
+    return _CSS_ESCAPE.sub(_code, text) if suffix == ".css" else text
+
+
+def text_of(page: bytes, suffix: str = ".html") -> str:
+    """The words of one file the site publishes, a line each where the file has places for
+    them (markup), else its lines broken at statement and entry ends, so a reference and
+    the Arabic beside it in a script or a JSON file are separate lines as in a page."""
+    raw = page.decode("utf-8", "replace")
+    if suffix in _MARKUP:
+        reader = _Words()
+        reader.feed(raw)
+        reader.close()
+        # a script's text is code: its escapes and its quotes break lines as in a script
+        return "\n".join(
+            part
+            for line in reader.lines
+            for part in _BREAKS.split(_unescaped(line, ".js"))
+            if part.strip()
+        )
+    text = _unescaped(raw, suffix)
+    if suffix in {".md", ".txt"}:
+        return text
+    return "\n".join(part for part in _BREAKS.split(text) if part.strip())
 
 
 def page_texts(owner: str, workspace_id: str, site_id: str) -> dict[str, str]:
-    """The words of each HTML page of one of the owner's drafts, by path."""
+    """The words of each text file of one of the owner's drafts, by path (``text_of``)."""
     key = _key(owner)
     with _lock(key):
         conn, row = _mine(key, workspace_id, site_id)
@@ -442,8 +488,9 @@ def page_texts(owner: str, workspace_id: str, site_id: str) -> dict[str, str]:
     folder = _blobs(key)
     found: dict[str, str] = {}
     for path, entry in sorted(manifest.items()):
-        if Path(path).suffix.lower() in (".html", ".htm"):
-            found[path] = text_of((folder / str(entry["sha"])).read_bytes())
+        suffix = Path(path).suffix.lower()
+        if suffix in TEXT_SUFFIXES:
+            found[path] = text_of((folder / str(entry["sha"])).read_bytes(), suffix)
     return found
 
 

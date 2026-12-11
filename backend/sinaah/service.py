@@ -169,18 +169,37 @@ async def make_image(
 
 
 async def check_site_scripture(owner: str, workspace_id: str, site_id: str) -> None:
-    """Refuse a publish when a page quotes the Quran or a hadith differently from MIZAN's
-    source (``SpecError("site_quote_altered")``, naming the page and the reference), and
-    publish nothing when the check cannot run (``SourceUnavailable``)."""
+    """Refuse a publish when a file of the site quotes the Quran or a hadith differently
+    from MIZAN's source (``SpecError("site_quote_altered")``, naming the file and the
+    reference), holds more quotations than a check reads (``site_too_many_quotations``),
+    or cannot be checked (``SourceUnavailable``: the indexes are not loaded, or a source
+    cannot be read). Every text file the site publishes is read (``sites.TEXT_SUFFIXES``),
+    every reference in it, and a run of Quranic words given with no reference is read
+    against its nearest ayah; a failure to read anything publishes nothing."""
     from tadbir import muhasaba
 
-    await scripture._checked()  # the indexes must be loaded: else nothing is published
-    pages = await asyncio.to_thread(sites.page_texts, owner, workspace_id, site_id)
-    for path, text in pages.items():
-        for found in await muhasaba.scripture(text):
-            raise SpecError(
-                "site_quote_altered",
-                f"The page {path} quotes {found['reference']} differently from MIZAN's "
-                "source, so nothing was published. Change the page to the source's words "
-                "(or remove the quotation), build the project again and publish a new draft.",
-            )
+    found = await scripture._checked()  # the indexes must be loaded: else nothing is published
+    files = await asyncio.to_thread(sites.page_texts, owner, workspace_id, site_id)
+    with muhasaba.sources():
+        for path, text in files.items():
+            try:
+                findings = await muhasaba.scripture(text, strict=True, index=found.quran)
+            except muhasaba.SourceDown as down:
+                raise scripture.SourceUnavailable(
+                    "scripture_check_unavailable",
+                    f"MIZAN could not read the source of {down.label} to check {path}.",
+                ) from down
+            except muhasaba.TooManyQuotations as many:
+                raise SpecError(
+                    "site_too_many_quotations",
+                    f"The file {path} has {many.count} Quran or hadith quotations, more than "
+                    f"the {muhasaba.STRICT_LIMIT} MIZAN checks in one file, so nothing was "
+                    "published. Split the file or take some quotations out.",
+                ) from many
+            for finding in findings:
+                raise SpecError(
+                    "site_quote_altered",
+                    f"The file {path} quotes {finding['reference']} differently from MIZAN's "
+                    "source, so nothing was published. Change it to the source's words (or "
+                    "remove the quotation), build the project again and publish a new draft.",
+                )

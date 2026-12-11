@@ -126,7 +126,7 @@ export const writingApi = {
   assist: (id: string, request: { action: WritingAction; selection: string; before?: string; after?: string }) =>
     call<WritingSuggestion>(`/${encodeURIComponent(id)}/assist`, json("POST", request)),
   /** Quotations that differ from the source: listed, never changed. */
-  quotes: (id: string) => call<{ altered: AlteredQuote[] }>(`/${encodeURIComponent(id)}/quotes`),
+  quotes: (id: string) => call<{ altered: AlteredQuote[]; unchecked?: string[] }>(`/${encodeURIComponent(id)}/quotes`),
   ayah: (ref: string) => call<{ markdown: string; reference: string }>("/insert/quran", json("POST", { ref })),
   fromChat: (chatId: string, messageId: string) =>
     call<WritingDoc>("/from-chat", json("POST", { chat_id: chatId, message_id: messageId })),

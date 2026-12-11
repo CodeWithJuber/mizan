@@ -109,7 +109,7 @@ def _cited_lines(text: str) -> list[tuple[Any, list[int]]]:
     on the same line."""
     groups: list[tuple[Any, list[int]]] = []
     for index, line in enumerate(text.splitlines()):
-        found = quran.parse_reference(line) or hadith.parse_reference(line)
+        found = quran.parse_citation(line) or hadith.parse_reference(line)
         if found is not None:
             groups.append((found, []))
         if muqabala.fold_arabic(line) and groups:
@@ -121,6 +121,32 @@ def _cited_lines(text: str) -> list[tuple[Any, list[int]]]:
 # an ayah before it is read as a quote of that ayah.
 LEAST_SHARED = 4
 MAX_PASSAGES = 4  # unreferenced passages read against the source per answer
+# A strict check (a page about to be published) reads every reference and every
+# unreferenced passage of a text up to this many, and refuses a text with more rather than
+# skipping the rest.
+STRICT_LIMIT = 100
+
+
+class SourceDown(RuntimeError):
+    """A strict check could not read the source of a quoted passage: it proves nothing."""
+
+    def __init__(self, label: str):
+        super().__init__(f"the source of {label} could not be read")
+        self.label = label
+
+
+class TooManyQuotations(RuntimeError):
+    """A strict check was asked about more quotations than ``STRICT_LIMIT``."""
+
+    def __init__(self, count: int):
+        super().__init__(f"{count} quotations, more than the {STRICT_LIMIT} a check reads")
+        self.count = count
+
+
+def _label(reference: Any) -> str:
+    return str(getattr(reference, "label", reference))
+
+
 _sources: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
     "muhasaba_sources", default=None
 )
@@ -163,21 +189,30 @@ def _index() -> iqtibas.Quotes | None:
     return quotes if quotes is not None and quotes.mushaf else None
 
 
-async def _read(text: str, lines: list[int], reference: Any) -> tuple[str, str, dict] | None:
-    """The quote check of these lines of the text against the reference's source."""
+async def _read(
+    text: str, lines: list[int], reference: Any, strict: bool = False
+) -> tuple[str, str, dict] | None:
+    """The quote check of these lines of the text against the reference's source. An
+    unreadable source is None, or ``SourceDown`` when ``strict``."""
     try:
         label, source = await _source(reference)
     except Exception as exc:  # noqa: BLE001 - an unreachable source proves nothing
         logger.debug("Muhasaba could not read the source: %s", exc)
+        if strict:
+            raise SourceDown(_label(reference)) from exc
         return None
     if not source:
+        if strict:
+            raise SourceDown(_label(reference))
         return None
     quoted = "\n".join(f"> {line}" for line in source.splitlines() if line.strip())
     every = text.splitlines()
     return label, source, muqabala.quote_check("\n".join(every[i] for i in lines), quoted)
 
 
-async def scripture(text: str) -> list[dict]:
+async def scripture(
+    text: str, *, strict: bool = False, index: iqtibas.Quotes | None = None
+) -> list[dict]:
     """Quoted Quran or hadith text that differs from MIZAN's source.
 
     A passage given under a reference is checked against that reference (not
@@ -185,13 +220,21 @@ async def scripture(text: str) -> list[dict]:
     at least ``LEAST_SHARED`` consecutive words with an ayah, and is mostly
     that ayah (more than half of its words, and they more than half of the
     passage), is checked against the ayah (or consecutive ayahs) it quotes;
-    MIZAN finds them in its own Quran text (``iqtibas``)."""
+    MIZAN finds them in its own Quran text (``iqtibas``).
+
+    ``strict`` is for a text about to be published: every reference and every unreferenced
+    passage is read (more than ``STRICT_LIMIT`` raises ``TooManyQuotations``), a source
+    that cannot be read raises ``SourceDown``, and ``index`` (the Quran text the caller
+    holds) is read against when given."""
     if len(muqabala.fold_arabic(text)) < 4:
         return []
     findings: list[dict] = []
     read: set[int] = set()  # lines whose Arabic was read as a quote of a reference
-    for reference, indexes in _cited_lines(text)[:4]:
-        result = await _read(text, indexes, reference)
+    cited = _cited_lines(text)
+    if strict and len(cited) > STRICT_LIMIT:
+        raise TooManyQuotations(len(cited))
+    for reference, indexes in cited if strict else cited[:4]:
+        result = await _read(text, indexes, reference, strict)
         if result is None:
             continue
         label, source, check = result
@@ -200,7 +243,7 @@ async def scripture(text: str) -> list[dict]:
         if check["status"] not in {"differs", "close"}:
             continue
         findings.append(_finding(label, source, check, quoted or indexes))
-    return findings + await _unreferenced(text, read)
+    return findings + await _unreferenced(text, read, strict=strict, index=index)
 
 
 def _finding(label: str, source: str, check: dict, lines: list[int], **extra: Any) -> dict:
@@ -231,15 +274,21 @@ def _mostly(check: dict, stretch: muqabala.Stretch) -> bool:
     return 2 * matched > len(stretch.words) and 2 * matched > int(check.get("words", 0))
 
 
-async def _unreferenced(text: str, read: set[int]) -> list[dict]:
+async def _unreferenced(
+    text: str, read: set[int], *, strict: bool = False, index: iqtibas.Quotes | None = None
+) -> list[dict]:
     """Quotes of the Quran given with no reference that differ from the ayah."""
-    index = _index()
+    index = index or _index()
     if index is None:
+        if strict and any(len(st.words) >= LEAST_SHARED for st in muqabala.stretches(text)):
+            raise SourceDown("the Quran text")
         return []
     findings: list[dict] = []
     passages = 0
     for stretch in muqabala.stretches(text):
-        if passages >= MAX_PASSAGES:
+        if passages >= (STRICT_LIMIT if strict else MAX_PASSAGES):
+            if strict:
+                raise TooManyQuotations(passages + 1)
             break
         if read.intersection(stretch.lines) or len(stretch.words) < LEAST_SHARED:
             continue
@@ -247,7 +296,7 @@ async def _unreferenced(text: str, read: set[int]) -> list[dict]:
         if reference is None:
             continue
         passages += 1
-        result = await _read(text, list(stretch.lines), reference)
+        result = await _read(text, list(stretch.lines), reference, strict)
         if result is None or not _mostly(result[2], stretch):
             continue
         read.update(stretch.lines)

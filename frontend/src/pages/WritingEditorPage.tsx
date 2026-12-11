@@ -225,7 +225,13 @@ function DocumentEditor({ doc }: { doc: WritingDoc }) {
     try {
       if (!checked && (format === "docx" || format === "pdf")) {
         // Passages that differ from the source are shown first; the export keeps the person's words.
-        const { altered } = await writingApi.quotes(doc.id).catch(() => ({ altered: [] as AlteredQuote[] }));
+        const { altered, unchecked = [] } = await writingApi
+          .quotes(doc.id)
+          .catch(() => ({ altered: [] as AlteredQuote[], unchecked: [] as string[] }));
+        if (unchecked.length) {
+          // A quotation that could not be compared with the source is said, not skipped.
+          addToast({ type: "info", title: "Some quotations were not checked", description: unchecked.join(" ") });
+        }
         if (needsChoice(format, altered)) {
           setQuotes({ format, altered });
           return;

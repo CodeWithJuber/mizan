@@ -7509,16 +7509,27 @@ async def restore_writing(doc_id: str, version_id: str, user: TokenPayload = Dep
     return restored
 
 
-async def _altered_quotes(markdown: str) -> list[dict]:
-    """Passages of a document given under a Quran or hadith reference that differ from
-    MIZAN's source: the reference, the source's text, what the document gives and where.
-    Nothing is changed; an unreadable source proves nothing, so it lists nothing."""
+async def _quote_check(markdown: str) -> tuple[list[dict], list[str]]:
+    """(altered, unchecked): passages of a document given under a Quran or hadith reference
+    (in any of the usual written forms), or as a run of Quranic words with none, that
+    differ from MIZAN's source, each with the reference, the source's text, what the
+    document gives and where; and the reasons a quotation could not be checked (a source
+    that cannot be read, more quotations than a check reads). Nothing is changed."""
+    from sinaah import scripture
     from tadbir import muhasaba
 
+    held = await scripture.sources()
     lines = markdown.splitlines()
-    with muhasaba.sources():
-        findings = await muhasaba.scripture(markdown)
-    return [
+    try:
+        with muhasaba.sources():
+            findings = await muhasaba.scripture(
+                markdown, strict=True, index=held.quran if held else None
+            )
+    except muhasaba.SourceDown as down:
+        return [], [f"The source of {down.label} could not be read."]
+    except muhasaba.TooManyQuotations as many:
+        return [], [f"{many.count} quotations, more than the {muhasaba.STRICT_LIMIT} MIZAN checks."]
+    altered = [
         {
             "reference": found["reference"],
             "source": found["source"],
@@ -7530,6 +7541,7 @@ async def _altered_quotes(markdown: str) -> list[dict]:
         for found in findings
         if found.get("kind") == "quote"
     ]
+    return altered, []
 
 
 @app.get("/api/writing/{doc_id}/quotes")
@@ -7538,7 +7550,8 @@ async def writing_quotes(doc_id: str, user: TokenPayload = Depends(require_auth)
     MIZAN's source does, each with the source's text so you can choose to replace it.
     Nothing is replaced for you."""
     doc = await _own_writing(user.user_id, doc_id)
-    return {"altered": await _altered_quotes(doc["markdown"])}
+    altered, unchecked = await _quote_check(doc["markdown"])
+    return {"altered": altered, "unchecked": unchecked}
 
 
 @app.get("/api/writing/{doc_id}/export")
@@ -7561,10 +7574,12 @@ async def export_writing(
     if format in printer.MEDIA_TYPES:  # made in a bounded process of its own
         # The person's own words are exported as they are; a quotation that differs from the
         # source is named in a header (and listed by GET .../quotes), never changed.
-        altered = await _altered_quotes(doc["markdown"])
+        altered, unchecked = await _quote_check(doc["markdown"])
         if altered:
             labels = "; ".join(dict.fromkeys(found["reference"] for found in altered))
             headers["X-Altered-Quotes"] = labels.encode("ascii", "ignore").decode()
+        if unchecked:
+            headers["X-Unchecked-Quotes"] = "; ".join(unchecked).encode("ascii", "ignore").decode()
         try:
             made = await printer.made(format, doc["title"], doc["markdown"], owner=user.user_id)
         except printer.TooLong as exc:

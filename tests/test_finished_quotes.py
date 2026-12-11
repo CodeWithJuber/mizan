@@ -38,16 +38,17 @@ def code(response) -> str:
     return response.json()["detail"]["code"]
 
 
-def test_page_text_is_its_text_nodes_and_alt_text_without_scripts(api):
+def test_page_text_is_every_place_a_file_holds_words(api):
     from sinaah import sites
 
     html = (
-        '<p>One</p><script>var hidden = "x"</script><style>p{}</style>'
-        '<img alt="An ayah, Quran 112:1" src="a.png"><a title="Tip">link</a>'
+        '<p>One</p><script>var shown = "from a script"</script><style>p{}</style>'
+        '<img alt="An ayah, Quran 112:1" src="a.png"><a title="Tip" data-verse="V">link</a>'
+        '<meta name="description" content="About">'
     )
     text = sites.text_of(html.encode())
-    assert "One" in text and "An ayah, Quran 112:1" in text and "Tip" in text
-    assert "hidden" not in text and "p{}" not in text
+    for word in ("One", "from a script", "An ayah, Quran 112:1", "Tip", "V", "About", "p"):
+        assert word in text
 
 
 def test_an_altered_ayah_on_a_page_refuses_the_publish_and_names_it(api):
@@ -89,6 +90,166 @@ def test_without_the_indexes_nothing_is_published(api, monkeypatch):
     assert refused.status_code == 503 and code(refused) == "scripture_check_unavailable"
     assert "nothing was published" in refused.json()["detail"]["message"].lower()
     assert sites_tests.receipts(api, "site_publish") == []
+
+
+# ── nothing is skipped: every reference, every place, every file ──────────────
+
+
+def refuses_altered(api, files: dict[str, bytes], where: str | None = None):
+    workspace = project(api, files=files)
+    site = draft(api, workspace).json()["site"]
+    refused = publish(api, workspace, site)
+    assert refused.status_code == 422, refused.text
+    assert code(refused) == "site_quote_altered"
+    if where:
+        assert where in refused.json()["detail"]["message"]
+
+
+def publishes(api, files: dict[str, bytes]):
+    workspace = project(api, files=files)
+    site = draft(api, workspace).json()["site"]
+    done = publish(api, workspace, site)
+    assert done.status_code == 200, done.text
+
+
+def test_a_source_that_cannot_be_read_stops_the_publish(api, monkeypatch):
+    from tadbir import quran
+
+    async def down(reference, language):
+        raise quran.QuranUnavailable("the source is down")
+
+    monkeypatch.setattr(quran, "fetch", down)
+    workspace = built(api, PAGE_ALTERED)
+    site = draft(api, workspace).json()["site"]
+    refused = publish(api, workspace, site)
+    assert refused.status_code == 503 and code(refused) == "scripture_check_unavailable"
+    message = refused.json()["detail"]["message"]
+    assert "112:1" in message and "nothing was published" in message.lower()
+    assert sites_tests.receipts(api, "site_publish") == []
+
+
+def test_every_reference_on_a_page_is_checked_not_the_first_four(api):
+    right = "".join(f"<p>Quran 112:1</p><p>{RIGHT}</p>" for _ in range(4))
+    page = f"<!doctype html><title>t</title>{right}<p>Quran 112:1</p><p>{ALTERED}</p>"
+    refuses_altered(api, {"dist/index.html": page.encode()}, "index.html")
+
+
+def test_a_page_with_more_references_than_the_bound_is_refused_not_skipped(api, monkeypatch):
+    from tadbir import muhasaba
+
+    monkeypatch.setattr(muhasaba, "STRICT_LIMIT", 3)
+    page = "<!doctype html><title>t</title>" + f"<p>Quran 112:1</p><p>{RIGHT}</p>" * 4
+    workspace = project(api, files={"dist/index.html": page.encode()})
+    site = draft(api, workspace).json()["site"]
+    refused = publish(api, workspace, site)
+    assert refused.status_code == 422 and code(refused) == "site_too_many_quotations"
+    message = refused.json()["detail"]["message"]
+    assert "index.html" in message and "3" in message
+
+
+def test_the_bound_is_stated():
+    from tadbir import muhasaba
+
+    assert muhasaba.STRICT_LIMIT == 100
+
+
+ALTERED_TEXT = {
+    "script text": b'<!doctype html><script>const q = "Quran 112:1: %s";</script>',
+    "json in a script": b'<!doctype html><script type="application/json">'
+    b'{"ref": "Quran 112:1", "text": "%s"}</script>',
+    "a data attribute": b'<!doctype html><div data-verse="Quran 112:1 %s">x</div>',
+    "a meta tag": b'<!doctype html><meta name="description" content="Quran 112:1 %s">',
+    "a style": b'<!doctype html><style>p::after { content: "Quran 112:1 %s"; }</style>',
+    "an html comment": b"<!doctype html><!-- Quran 112:1 %s -->",
+    "an entity": b"<!doctype html><p>Quran 112:1</p><p>&#1602;&#1604; &#1607;&#1608; "
+    b"&#1585;&#1576;&#1610; &#1571;&#1581;&#1583;</p>",
+}
+
+
+@pytest.mark.parametrize("name", list(ALTERED_TEXT))
+def test_an_altered_ayah_is_found_wherever_a_page_holds_text(api, name):
+    page = ALTERED_TEXT[name]
+    page = page % ALTERED.encode() if b"%s" in page else page
+    refuses_altered(api, {"dist/index.html": page}, "index.html")
+
+
+def escaped(text: str) -> bytes:
+    return "".join(f"\\u{ord(c):04x}" if ord(c) > 127 else c for c in text).encode()
+
+
+TEXT_FILES = {
+    "dist/assets/app.js": b'export const verse = "Quran 112:1 %s";',
+    "dist/assets/app.mjs": b'export default "Quran 112:1 %s";',
+    "dist/assets/escaped.js": b'var v = "Quran 112:1 ' + escaped(ALTERED) + b'";',
+    "dist/assets/site.css": b'p::before { content: "Quran 112:1 %s"; }',
+    "dist/assets/logo.svg": b'<svg xmlns="http://www.w3.org/2000/svg"><text>Quran 112:1</text>'
+    b"<text>%s</text></svg>",
+    "dist/assets/data.json": b'{"ref": "Quran 112:1", "text": "%s"}',
+    "dist/assets/escaped.json": b'{"ref": "Quran 112:1", "text": "' + escaped(ALTERED) + b'"}',
+    "dist/assets/notes.md": b"Quran 112:1\n\n%s\n",
+    "dist/assets/notes.txt": b"Quran 112:1\n%s\n",
+    "dist/assets/feed.xml": b"<feed><entry>Quran 112:1</entry><entry>%s</entry></feed>",
+}
+
+
+@pytest.mark.parametrize("path", list(TEXT_FILES))
+def test_an_altered_ayah_in_any_text_file_the_site_publishes_is_found(api, path):
+    body = TEXT_FILES[path]
+    body = body % ALTERED.encode() if b"%s" in body else body
+    refuses_altered(
+        api, {"dist/index.html": PAGE_RIGHT.encode(), path: body}, path.split("dist/")[1]
+    )
+
+
+def test_a_correct_ayah_in_a_script_or_a_data_file_publishes(api):
+    publishes(
+        api,
+        {
+            "dist/index.html": PAGE_RIGHT.encode(),
+            "dist/assets/app.js": f'var v = "Quran 112:1 {RIGHT}";'.encode(),
+            "dist/assets/data.json": f'{{"ref": "Quran 112:1", "text": "{RIGHT}"}}'.encode(),
+        },
+    )
+
+
+def test_a_binary_file_is_not_read_as_text(api):
+    publishes(
+        api,
+        {"dist/index.html": PAGE_RIGHT.encode(), "dist/assets/a.png": b"\x89PNG\r\n\x1a\n" * 50},
+    )
+
+
+UNREFERENCED = "قل هو الله أحد الله الصمد لم يلد ولم يكن"
+UNREFERENCED_RIGHT = "قل هو الله أحد الله الصمد لم يلد ولم يولد"
+
+
+def test_a_run_of_quranic_words_with_no_reference_is_checked_against_its_ayah(api):
+    refuses_altered(
+        api, {"dist/index.html": f"<!doctype html><p>{UNREFERENCED}</p>".encode()}, "index.html"
+    )
+
+
+def test_the_same_run_correctly_given_publishes(api):
+    publishes(api, {"dist/index.html": f"<!doctype html><p>{UNREFERENCED_RIGHT}</p>".encode()})
+
+
+CITATIONS = [
+    "Q 112:1",
+    "Q. 112:1",
+    "Al-Ikhlas 112:1",
+    "Surah Al-Ikhlas, 1",
+    "(112:1)",
+    "[112:1]",
+    "﴿112:1﴾",
+    "Quran ١١٢:١",
+    "Surah Al-Ikhlas verse 1",
+]
+
+
+@pytest.mark.parametrize("citation", CITATIONS)
+def test_the_usual_ways_of_writing_a_reference_are_read(api, citation):
+    page = f"<!doctype html><p>{citation}</p><blockquote>{ALTERED}</blockquote>"
+    refuses_altered(api, {"dist/index.html": page.encode()}, "index.html")
 
 
 # ── a Writing export ──────────────────────────────────────────────────────
@@ -139,3 +300,26 @@ def test_another_person_cannot_check_a_document(api):
     assert (
         api.client.get(f"/api/writing/{doc}/quotes", headers=api.headers["bob"]).status_code == 404
     )
+
+
+@pytest.mark.parametrize("citation", CITATIONS)
+def test_the_export_marks_a_quote_under_any_reference_form(api, citation):
+    doc = make_doc(api, f"{citation}\n\n{ALTERED}\n")
+    (found,) = api.client.get(f"/api/writing/{doc}/quotes", headers=api.headers["alice"]).json()[
+        "altered"
+    ]
+    assert found["given"] == ALTERED and found["source"] == RIGHT
+
+
+def test_a_source_that_cannot_be_read_is_said_not_silent(api, monkeypatch):
+    from tadbir import quran
+
+    async def down(reference, language):
+        raise quran.QuranUnavailable("down")
+
+    monkeypatch.setattr(quran, "fetch", down)
+    doc = make_doc(api)
+    listed = api.client.get(f"/api/writing/{doc}/quotes", headers=api.headers["alice"]).json()
+    assert listed["altered"] == [] and listed["unchecked"]
+    out = api.client.get(f"/api/writing/{doc}/export?format=docx", headers=api.headers["alice"])
+    assert out.status_code == 200 and "x-unchecked-quotes" in out.headers

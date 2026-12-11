@@ -16,26 +16,46 @@ IKHLAS_1_PLAIN = "قل هو الله أحد"
 IKHLAS_1_EN = 'Say, "He is Allah, [who is] One,'
 
 
+# Al-Ikhlas 112:2-4 in the same edition (read 11 Dec 2026), for the tests that quote a run.
+IKHLAS_AYAHS = {
+    1: IKHLAS_1,
+    2: "ٱللَّهُ ٱلصَّمَدُ",
+    3: "لَمْ يَلِدْ وَلَمْ يُولَدْ",
+    4: "وَلَمْ يَكُن لَّهُۥ كُفُوًا أَحَدٌۢ",
+}
+
+
 def offline_quran(monkeypatch) -> list:
-    """``quran.fetch`` answers 112:1 from the text above; every reference asked is kept."""
+    """``quran.fetch`` answers Al-Ikhlas (112:1-4) from the text above; every reference
+    asked is kept as (surah, first ayah, language)."""
     from tadbir import quran
 
     asked: list = []
 
     async def fetch(reference, language):
         asked.append((reference.surah, reference.start, language))
-        if (reference.surah, reference.start) != (112, 1):
-            raise quran.QuranUnavailable("only 112:1 is offline")
+        if reference.surah != 112:
+            raise quran.QuranUnavailable("only Al-Ikhlas is offline")
+        first = reference.start or 1
+        last = reference.end or (reference.start or 4)
+        if reference.start is None:
+            last = 4
+        numbers = [n for n in IKHLAS_AYAHS if first <= n <= last]
+        if not numbers:
+            raise quran.QuranUnavailable("no such ayah offline")
         return {
-            "reference": "Quran 112:1",
+            "reference": f"Quran 112:{first}" if first == last else f"Quran 112:{first}-{last}",
             "surah": 112,
             "surah_name": "Al-Ikhlas",
             "surah_arabic": "الإخلاص",
-            "ayahs": [{"number": 1, "arabic": IKHLAS_1, "translation": IKHLAS_1_EN}],
+            "ayahs": [
+                {"number": n, "arabic": IKHLAS_AYAHS[n], "translation": IKHLAS_1_EN}
+                for n in numbers
+            ],
             "translation": "Saheeh International",
             "source": "quran.com",
-            "shown": (1, 1),
-            "requested": 1,
+            "shown": (first, last),
+            "requested": last - first + 1,
             "total": 4,
         }
 
