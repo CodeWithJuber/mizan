@@ -450,6 +450,8 @@ class Lisan:
     ) -> str:
         """A program over the project's files; files are shown as fenced data."""
         system = self._instruction("project_program", INSTRUCTIONS["project_program"])
+        # A project's files may come from anywhere (an upload, a clone): outside text.
+        amanah.outside("the project's files")
         shown = "\n\n".join(
             amanah.fence(f"{path}\n{preview}", f"file {path}") for path, preview in files.items()
         )
@@ -463,6 +465,7 @@ class Lisan:
 
     async def page_program(self, request: str, page: str) -> str:
         system = self._instruction("page_program", INSTRUCTIONS["page_program"])
+        amanah.outside("page")
         reply = await self.ask(
             system,
             f"Question:\n{request}\n\nThe page (its start):\n" + amanah.fence(page[:6000], "page"),
@@ -583,6 +586,8 @@ class Lisan:
         language: str,
         computed: dict | None = None,
     ) -> str:
+        # Pages and search results: outside text, however they reached MIZAN.
+        amanah.outside("sources")
         # One page gets more room; several share it.
         each = 6000 if len(sources) == 1 else 3000
         numbered = "\n\n".join(

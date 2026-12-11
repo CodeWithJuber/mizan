@@ -85,7 +85,10 @@ async def suggest(
     """A model's suggestion for one action, checked before it is shown."""
     from tadbir import fahm
 
-    text, found = draft(selection, before, after)
+    # The document is read as outside data (fenced in ``draft``): no link the reply
+    # holds is opened, as in a chat run that read outside text (Sidq).
+    with amanah.bind() as run:
+        text, found = draft(selection, before, after)
     reply = await lisan.writing(action, text)
     findings: dict[str, Any] = {}
     if str(getattr(lisan, "last_stop", "") or "") in ("max_tokens", "length"):
@@ -99,6 +102,7 @@ async def suggest(
         _ledger(reply, own),
         language=fahm.detect_language(reply),
         max_citation=_cited(own),
+        check_links=not amanah.read_outside(run),
     )
     findings["sidq"] = report
     return {"suggestion": reply.strip(), "findings": findings, "sources": []}

@@ -357,6 +357,7 @@ FENCE_RULE = (
 
 def guard(text: str, source: str) -> tuple[str, list[dict]]:
     """Neutralize and fence untrusted text; record any findings as taint."""
+    outside(source)
     clean, findings = neutralize(text)
     said = _payload(text, clean, planted=_spanned(findings)) if findings else []
     for finding in findings:
@@ -369,6 +370,7 @@ def guard(text: str, source: str) -> tuple[str, list[dict]]:
 
 def guard_value(value: Any, source: str) -> tuple[Any, list[dict]]:
     """Neutralize every string inside a tool result (no fences: it stays valid JSON)."""
+    outside(source)
     found: list[dict] = []
 
     def walk(item: Any, depth: int = 0) -> Any:
@@ -587,18 +589,50 @@ def scrub(answer: str, words: list[str]) -> tuple[str, int]:
 
 # ── Taint for one run ────────────────────────────────────────────────────
 
+
+class Record(list):
+    """One run's taint record: the findings (a list, as before) and where outside
+    text entered the run (``outside``), whether or not anything was found in it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.outside: list[str] = []
+
+
 _taint: ContextVar[list[dict] | None] = ContextVar("mizan_amanah_taint", default=None)
 
 
 @contextmanager
-def bind() -> Iterator[list[dict]]:
+def bind() -> Iterator[Record]:
     """A fresh taint record for one run (one request to an agent)."""
-    record: list[dict] = []
+    record = Record()
     token = _taint.set(record)
     try:
         yield record
     finally:
         _taint.reset(token)
+
+
+def outside(source: str) -> None:
+    """This run read outside text: a page, a connector's or a sub-agent's result, a
+    file, pasted text, an image, an earlier chat's hand-off, a webhook's payload.
+    Set where such text enters (``guard``, ``guard_value``, every tool call of an
+    ``untrusted`` tool), whoever asked for it. MIZAN's own facts and the person's
+    own request are fenced too (``fence``) but never set it."""
+    record = _taint.get()
+    if isinstance(record, Record) and source not in record.outside and len(record.outside) < 20:
+        record.outside.append(str(source)[:60])
+
+
+def read_outside(record: list[dict] | None = None) -> bool:
+    """Whether the run (``record``, else the one bound now) read outside text. A
+    finding implies it. With no run to ask, the answer is yes: nothing can say
+    what was read, so whatever depends on "no" (Sidq opening a link the model
+    wrote, which would carry the link's data out) does not happen."""
+    run = _taint.get() if record is None else record
+    if not isinstance(run, Record):
+        return True
+    return bool(run) or bool(run.outside)
 
 
 def taint(findings: list[dict]) -> None:

@@ -17,7 +17,10 @@ shown, with the same proofs and no model call:
   receipt ("I ran the code") is removed, a citation to a source that does not
   exist loses its marker
 - **links MIZAN never found**: opened (public addresses only); a link that
-  does not open is removed
+  does not open is removed. Only in a run that read no outside text
+  (``check_links``, from ``amanah.read_outside``): a page, a file or pasted text
+  can ask the model for a link carrying the person's data, and opening it would
+  deliver that data from MIZAN's own server. Such a link stays as Isnad graded it
 - **a hadith cited to the wrong book**: a quote given as Bukhari or Muslim that
   none of their narrations says, while another of the six books does
   (``hadith_index``), is reported with where it is
@@ -39,6 +42,7 @@ from .express import phrase
 
 MODES = ("strict", "flag", "off")
 MAX_LINKS = 5
+LINKS_SKIPPED = "outside text was read"
 _LINK = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)|(https?://[^\s<>)\]]+)")
 _CITE = re.compile(r"\s?\[(\d{1,2})\]")
 _SENTENCE_END = re.compile(r"(?<=[.!?۔؟])\s+")
@@ -135,7 +139,10 @@ async def gate(
         if "did not find" in reasons:
             unchecked += [m[1] or m[2] for m in _LINK.findall(sentence)]
 
-    if check_links and unchecked:
+    if unchecked and not check_links:
+        # Not resolved, not requested: the report says so and why.
+        report["links"] = {"checked": 0, "skipped": LINKS_SKIPPED}
+    elif unchecked:
         dead = await dead_links(list(dict.fromkeys(url.rstrip(").,") for url in unchecked)))
         report["links"] = {"checked": min(len(unchecked), MAX_LINKS), "dead": dead}
         for url in dead:
@@ -146,7 +153,12 @@ async def gate(
                 report["flagged"].append({"kind": "link", "detail": url})
 
     if not (report["corrected"] or report["removed"] or report["flagged"]):
-        return text, {"mode": current, "passed": True}
+        skipped = report.get("links", {}).get("skipped")
+        return text, {
+            "mode": current,
+            "passed": True,
+            **({"links": report["links"]} if skipped else {}),
+        }
     note_key = "sidq_corrected" if report["corrected"] or report["removed"] else "sidq_flagged"
     count = len(report["corrected"]) + len(report["removed"]) + len(report["flagged"])
     # Shown under the answer (usage.sidq), never added to its text; a channel

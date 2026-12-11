@@ -2836,13 +2836,19 @@ class BaseAgent:
         report["held"] = report["checks"] - report["failed"]
         result["nazm"] = report
 
-    async def _truth_gate(self, result: dict) -> None:
-        """Sidq: correct or remove what MIZAN can prove wrong before the answer is shown."""
+    async def _truth_gate(self, result: dict, *, outside: bool | None = None) -> None:
+        """Sidq: correct or remove what MIZAN can prove wrong before the answer is shown.
+
+        ``outside``: whether the run read outside text (``amanah.read_outside`` of its
+        record). Then no link the model wrote is opened: a page or a file can ask for
+        one carrying the person's data, and opening it would deliver the data. Not
+        given, the run bound now is asked, and no run bound reads as "it did".
+        """
         text = result.get("result")
         if not isinstance(text, str) or not text.strip():
             return
         try:
-            from tadbir import fahm, sidq
+            from tadbir import amanah, fahm, sidq
 
             ledger = (result.get("isnad") or {}).get("ledger")
             checked, report = await sidq.gate(
@@ -2850,6 +2856,7 @@ class BaseAgent:
                 ledger,
                 language=fahm.detect_language(text),
                 max_citation=text.count("](http"),
+                check_links=not (amanah.read_outside() if outside is None else outside),
             )
         except Exception:  # noqa: BLE001 - the gate never loses the answer
             logger.debug("Truth Gate skipped", exc_info=True)
@@ -3545,6 +3552,19 @@ class BaseAgent:
 
         standup.looped()
 
+    @staticmethod
+    def _mark_outside(task: Any) -> None:
+        """Outside text that arrives with the request: text the person pasted (and a
+        webhook's payload, which comes fenced as pasted material) and images bound to
+        the turn. Tool results, hand-offs and sub-agents mark the run where they enter."""
+        from perception import basar
+        from tadbir import amanah
+
+        if isinstance(task, str) and amanah.pasted(task):
+            amanah.outside("pasted text")
+        if basar.current():
+            amanah.outside("an image")
+
     async def _execute_tool_safe(self, tool_name: str, params: dict) -> Any:
         """Execute a tool through every check, then write its Sakk receipt.
 
@@ -3627,6 +3647,12 @@ class BaseAgent:
             research.note_opened(tool_name, params, result)
             # A sub-agent's files: what its own calls read or changed, never its words.
             subagents.note(tool_name, params, result)
+            from tadbir import amanah
+
+            if amanah.untrusted(tool_name):
+                # Outside text entered this run, whoever called the tool (the model,
+                # a recipe, Majlis, a replay): no link the model writes is opened.
+                amanah.outside(tool_name)
             if not _evaluation_only.get() and not _language_only.get():
                 from security import sakk
                 from tadbir import athar, tabayyun
@@ -4928,6 +4954,7 @@ Match the requested depth and self-correct errors."""
             ):
                 if not stack:
                     khatimah.before_run(task, context)
+                self._mark_outside(task)
                 task, refused_by_hook = await self._prompt_hook(task)
                 research_meta: dict | None = None
                 if refused_by_hook:
@@ -5058,7 +5085,7 @@ Match the requested depth and self-correct errors."""
             ):
                 # The model's own words (a coding handoff's included) are checked
                 # even when MIZAN verified the files.
-                await self._truth_gate(result)
+                await self._truth_gate(result, outside=amanah.read_outside(taint_record))
                 await self._ahl_dhikr(result, task, (context or {}).get("history"))
             result.setdefault("orchestrator", "language_model")
             for key in (
@@ -6954,9 +6981,11 @@ Match the requested depth and self-correct errors."""
                 _SUBTASK_DEPTH.reset(depth)
         report = str(result.get("result") or result.get("error") or "")
         found = (result.get("amanah") or {}) if isinstance(result.get("amanah"), dict) else {}
-        if found.get("ignored"):
-            from tadbir import amanah
+        from tadbir import amanah
 
+        # The report relays what the sub-agent read: this run read outside text too.
+        amanah.outside("subtask")
+        if found.get("ignored"):
             # The sub-agent read outside text that tried to instruct the AI: this run
             # is tainted as if it had read it itself (a change it chooses then asks).
             amanah.taint(
@@ -7041,6 +7070,10 @@ Match the requested depth and self-correct errors."""
                 return {"error": f"Delegation to {target_agent.name} failed: {e}"}
             finally:
                 _DELEGATE_DEPTH.reset(depth)
+        from tadbir import amanah
+
+        # The delegated agent's report relays what it read: outside text for this run.
+        amanah.outside("delegate_task")
         text = str(result.get("result", result.get("error", "")))
         return {
             "delegated_to": target_agent.name,

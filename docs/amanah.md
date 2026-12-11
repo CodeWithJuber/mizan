@@ -68,6 +68,18 @@ These figures are honest about the limits:
 
 Workspace files (the user's own project) are scanned through the agent's normal flow but never rewritten, so a marker can never end up in a user's file.
 
+## Outside text in a run
+
+Besides its findings, each run's record (`amanah.bind()`, a `Record`) says whether the run **read outside text** at all, found an instruction or not: `amanah.outside(source)` marks it, `amanah.read_outside(record)` asks. A finding implies it, and with no run bound the answer is yes. It is marked where outside text enters, whoever asked for it:
+
+- every call of a tool `amanah.untrusted` names (pages, search, `http_get`, `read_file`, recall, connector tools `mcp__*`, skill files, Hugging Face reads, Shahid, calendar events, `subtask`, `delegate_task`), in `_execute_tool_safe`, the one place every call passes: the model loop, Tadbir's recipes, Majlis and replays alike;
+- `guard` and `guard_value`, which exist only for outside text (an earlier chat's hand-off, a project's conventions and file excerpts, research reports, a run record, email, documents);
+- a sub-agent's or delegated agent's report, in its parent's run;
+- the request itself: text the person pasted (`amanah.pasted`, which also reads a webhook payload's fence) and images bound to the turn;
+- Lisan's prompts that carry a page, search sources or a project's files.
+
+A plain `fence` does not mark it: MIZAN's own facts ("MIZAN's tools"), the person's own request, MIZAN's checks and a program's error output are fenced too, and a tool result fenced again (a stub, a recap, `read_result`) was marked when the tool ran. Sidq opens a link the model wrote only in a run that did not read outside text ([sidq.md](sidq.md#when-links-are-checked)).
+
 ## What the user sees
 
 - **In chat:** when an answer's run removed anything, a shield line appears under the message, for example "Amanah: ignored 2 instructions aimed at the AI in web browse". It expands to the kinds and short excerpts. MIZAN's own web answers also say so in the user's language.
