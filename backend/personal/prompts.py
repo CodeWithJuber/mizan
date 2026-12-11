@@ -63,6 +63,14 @@ def _checked(name: str, text: str) -> tuple[str, str]:
         raise PromptError(
             "prompt_too_long", 422, f"A saved prompt holds {MAX_TEXT} characters at most"
         )
+    from security import satr
+
+    if satr.secrets_in(text):
+        raise PromptError(
+            "prompt_has_secret",
+            422,
+            "This prompt holds a password, key or token: take it out and use a {{variable}}",
+        )
     return name, text
 
 

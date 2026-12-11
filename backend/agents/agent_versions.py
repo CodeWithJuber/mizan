@@ -95,14 +95,19 @@ def diff(before: dict | None, after: dict) -> list[dict]:
     return changes
 
 
-def _row(row: sqlite3.Row) -> dict:
+def _row(row: sqlite3.Row, *, raw: bool = False) -> dict:
+    """A version as shown. A secret that crept into a persona is covered by Satr in what
+    is listed; ``raw`` (a restore) gives the definition as it was kept."""
+    from security import satr
+
+    fields, changes = json.loads(row["fields"]), json.loads(row["diff"])
     return {
         "version": row["version"],
         "at": row["at"],
         "by": row["by"],
         "action": row["action"],
-        "fields": json.loads(row["fields"]),
-        "diff": json.loads(row["diff"]),
+        "fields": fields if raw else satr.cover(fields),
+        "diff": changes if raw else satr.cover(changes),
         "restored_from": row["restored_from"],
     }
 
@@ -178,7 +183,30 @@ def get(owner: str | None, agent_id: str, version: int) -> dict | None:
         row = conn.execute(
             "SELECT * FROM versions WHERE agent_id = ? AND version = ?", (agent_id, version)
         ).fetchone()
-    return _row(row) if row else None
+    return _row(row, raw=True) if row else None
+
+
+def erase_all(owner: str | None) -> int:
+    """The person's account is deleted: every agent's history of theirs goes, with the
+    database file itself (``secure_delete`` leaves no words in its free pages)."""
+    path = _path(owner)
+    with _lock:
+        if not path.exists():
+            return 0
+        count = 0
+        try:
+            conn = sqlite3.connect(path, timeout=10)
+            try:
+                count = int(
+                    conn.execute("SELECT COUNT(DISTINCT agent_id) FROM versions").fetchone()[0]
+                )
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            pass
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            Path(f"{path}{suffix}").unlink(missing_ok=True)
+    return count
 
 
 def forget(owner: str | None, agent_id: str) -> int:

@@ -499,3 +499,66 @@ def test_saved_prompts_are_paged_changed_and_removed_by_their_owner_only(data_di
     assert prompts.remove("bob", made[1]["id"]) is False
     assert prompts.remove("alice", made[1]["id"]) is True
     assert prompts.listing("alice")[1] == 2
+
+
+# ── Satr on what is stored or shown, and erasing with the account ────────
+
+
+def a_token() -> str:
+    """A GitHub-shaped token built at run time: no secret-shaped literal in the tests."""
+    import secrets
+
+    return "ghp_" + secrets.token_hex(20)
+
+
+def test_a_saved_prompt_holding_a_secret_is_refused(data_dir):
+    from personal import prompts
+
+    with pytest.raises(prompts.PromptError) as refused:
+        prompts.add("alice", "deploy", f"Deploy with the token {a_token()} and report back")
+    assert refused.value.code == "prompt_has_secret"
+    assert prompts.listing("alice") == ([], 0)
+    kept = prompts.add("alice", "deploy", "Deploy with the token {{token}} and report back")
+    with pytest.raises(prompts.PromptError):
+        prompts.update("alice", kept["id"], name=None, text=f"Use {a_token()} to deploy")
+
+
+def test_a_secret_in_a_file_is_covered_before_the_model_or_the_citation_sees_it(data_dir):
+    from agents.base import _knowledge_block, cite_knowledge
+
+    token = a_token()
+    passage = {
+        "id": "p1",
+        "file": "notes.md",
+        "file_id": "f1",
+        "scope": "me",
+        "page": None,
+        "passage": f"The deploy key is {token}. The oven is cleaned on Friday.",
+    }
+    shown = _knowledge_block([passage])
+    assert token not in shown and "oven is cleaned on Friday" in shown
+    [cited] = cite_knowledge([passage])
+    assert token not in cited["passage"] and "oven" in cited["passage"]
+
+
+def test_an_agents_history_shows_secrets_covered_but_restores_the_definition(data_dir):
+    from agents import agent_versions
+
+    token = a_token()
+    before = {"name": "A", "system_prompt": "You help.", "settings": {}, "shared": False}
+    after = {**before, "system_prompt": f"You help. The key is {token}"}
+    agent_versions.record("alice", "a1", before, after, by="alice", action="edited")
+    listed, _ = agent_versions.listing("alice", "a1")
+    assert token not in str(listed)
+    assert agent_versions.get("alice", "a1", 2)["fields"]["system_prompt"].endswith(token)
+
+
+def test_an_account_takes_its_agents_history_with_it(data_dir):
+    from agents import agent_versions
+
+    agent_versions.record("alice", "a1", None, {"name": "A"}, by="alice", action="created")
+    agent_versions.record("bob", "b1", None, {"name": "B"}, by="bob", action="created")
+    assert agent_versions.erase_all("alice") == 1
+    assert agent_versions.listing("alice", "a1") == ([], 0)
+    assert agent_versions.listing("bob", "b1")[1] == 1
+    assert agent_versions.erase_all("alice") == 0
