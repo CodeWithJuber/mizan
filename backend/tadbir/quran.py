@@ -108,6 +108,9 @@ NAMED_AYAHS = {
     "ayetelkursi": (2, 255),
     "آيةالكرسي": (2, 255),
     "آیتالکرسی": (2, 255),
+    # Ayat al-Kursi by its English name.
+    "throneverse": (2, 255),
+    "verseofthethrone": (2, 255),
 }
 
 TRANSLATIONS = {

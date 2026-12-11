@@ -12,9 +12,16 @@ from pathlib import Path
 
 import pytest
 
-from tests.finished_files import IKHLAS_1, offline_quran, signed_in_api
+from tests.finished_files import IKHLAS_1, offline_quran, scripture_sources, signed_in_api
 
 ROOT = Path(__file__).parent.parent
+
+
+@pytest.fixture(autouse=True)
+def _scripture_sources(monkeypatch):
+    """The scripture check's sources, read (``tests/finished_files.py``): without
+    them nothing is made (``scripture.sources``)."""
+    scripture_sources(monkeypatch)
 
 
 @pytest.fixture

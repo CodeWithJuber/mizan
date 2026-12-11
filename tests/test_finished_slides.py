@@ -16,8 +16,16 @@ from tests.finished_files import (
     keep_picture,
     offline_quran,
     quran_index,
+    scripture_sources,
     signed_in_api,
 )
+
+
+@pytest.fixture(autouse=True)
+def _scripture_sources(monkeypatch):
+    """The scripture check's sources, read (``tests/finished_files.py``): without
+    them nothing is made (``scripture.sources``)."""
+    scripture_sources(monkeypatch)
 
 
 @pytest.fixture

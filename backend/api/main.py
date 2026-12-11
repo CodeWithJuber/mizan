@@ -378,7 +378,15 @@ async def lifespan(app: FastAPI):
     # message that quotes the Quran is recognised from the first chat; best effort.
     from tadbir import iqtibas
 
-    iqtibas_task = asyncio.create_task(iqtibas.warm()) if iqtibas.enabled() else None
+    async def warm_scripture() -> None:
+        # Finished files check every file's words against the same editions and
+        # the hadith books (`sinaah.scripture`), read once they are here.
+        from sinaah import scripture
+
+        await iqtibas.warm()
+        await scripture.warm()
+
+    iqtibas_task = asyncio.create_task(warm_scripture()) if iqtibas.enabled() else None
 
     async def self_review() -> None:
         # Muhasaba: MIZAN re-checks the answers the model gave in words and

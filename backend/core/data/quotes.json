@@ -1,0 +1,41 @@
+{
+ "format": "mizan-quotes/1",
+ "quran": {
+  "cutoff": 13.6844,
+  "fit_recall": 0.98,
+  "fit_refused": 0.202,
+  "recall": 0.984,
+  "heldout_refused": 0.0043,
+  "unread_refused": 0.0019,
+  "walks_refused": 0.412,
+  "positives": 1500,
+  "negatives": 3000,
+  "heldout": 468,
+  "unread": 2141,
+  "walks": 1500
+ },
+ "hadith": {
+  "cutoff": 6.8368,
+  "fit_recall": 0.98,
+  "fit_refused": 0.004,
+  "recall": 0.9813,
+  "heldout_refused": 0.0064,
+  "unread_refused": 0.0042,
+  "walks_refused": 0.0,
+  "positives": 1500,
+  "negatives": 3000,
+  "heldout": 468,
+  "unread": 2141,
+  "walks": 1500
+ },
+ "editions_sha256": "91b4e7d1f271374f81ce7b2f45f3fa4ac134e543ac5801340902c6739f6f05e2",
+ "hadith_sha256": "759cc3436f1dc6565c45f07f74a8f9a812aadef1fc255635e26d061c31ea44c7",
+ "ordinary_sha256": "dd8679476cdfcdfaafc0b6a15138535636e4a8d3ccc08a5f9c7098387f219623",
+ "seed": 7,
+ "floor": 5.0,
+ "cache": 0.1,
+ "topic": {
+  "hadith": 0.5
+ },
+ "recall_target": 0.98
+}

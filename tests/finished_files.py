@@ -1,5 +1,6 @@
 """Shared helpers for the finished-files tests (docs/files.md): a signed-in API,
-MIZAN's Quran source offline with a real ayah, and a person's kept image."""
+MIZAN's Quran source offline with a real ayah, the Quran and hadith texts the
+scripture check reads, and a person's kept image."""
 
 from __future__ import annotations
 
@@ -42,19 +43,86 @@ def offline_quran(monkeypatch) -> list:
     return asked
 
 
-def quran_index(monkeypatch) -> None:
-    """Iqtibas's Quran text, holding Al-Ikhlas only, as if its editions were read."""
-    from tadbir import fihris, iqtibas
+# Al-Fatiha 1:1 and Al-Ikhlas 112:1-4 in the five editions Fihris keeps, as
+# api.alquran.cloud gives them (quran-simple-clean, en.transliteration, en.sahih,
+# ur.jalandhry, hi.hindi; read 11 Dec 2026).
+QURAN_ROWS = {
+    "ar": [
+        (1, 1, "بسم الله الرحمن الرحيم"),
+        (112, 1, "بسم الله الرحمن الرحيم قل هو الله أحد"),
+        (112, 2, "الله الصمد"),
+        (112, 3, "لم يلد ولم يولد"),
+        (112, 4, "ولم يكن له كفوا أحد"),
+    ],
+    "tr": [
+        (1, 1, "Bismillaahir Rahmaanir Raheem"),
+        (112, 1, "Qul huwal laahu ahad"),
+        (112, 2, "Allah hus-samad"),
+        (112, 3, "Lam yalid wa lam yoolad"),
+        (112, 4, "Wa lam yakul-lahu kufuwan ahad"),
+    ],
+    "en": [
+        (1, 1, "In the name of Allah, the Entirely Merciful, the Especially Merciful."),
+        (112, 1, 'Say, "He is Allah, [who is] One,'),
+        (112, 2, "Allah, the Eternal Refuge."),
+        (112, 3, "He neither begets nor is born,"),
+        (112, 4, 'Nor is there to Him any equivalent."'),
+    ],
+    "ur": [
+        (1, 1, "شروع الله کا نام لے کر جو بڑا مہربان نہایت رحم والا ہے"),
+        (112, 1, "کہو کہ وہ (ذات پاک جس کا نام) الله (ہے) ایک ہے"),
+        (112, 2, "معبود برحق جو بےنیاز ہے"),
+        (112, 3, "نہ کسی کا باپ ہے اور نہ کسی کا بیٹا"),
+        (112, 4, "اور کوئی اس کا ہمسر نہیں"),
+    ],
+    "hi": [
+        (1, 1, "अल्लाह के नाम से जो रहमान व रहीम है।"),
+        (112, 1, "(ऐ रसूल) तुम कह दो कि ख़ुदा एक है"),
+        (112, 2, "ख़ुदा बरहक़ बेनियाज़ है"),
+        (112, 3, "न उसने किसी को जना न उसको किसी ने जना,"),
+        (112, 4, "और उसका कोई हमसर नहीं"),
+    ],
+}
+# Two narrations as hadith-api's English editions give them (eng-bukhari,
+# eng-ibnmajah; read 11 Dec 2026).
+HADITHS = [
+    (
+        "bukhari",
+        1,
+        "Narrated 'Umar bin Al-Khattab: I heard Allah's Messenger (ﷺ) saying, \"The reward "
+        "of deeds depends upon the intentions and every person will get the reward according "
+        "to what he has intended. So whoever emigrated for worldly benefits or for a woman to "
+        "marry, his emigration was for what he emigrated for",
+    ),
+    (
+        "ibnmajah",
+        66,
+        "It was narrated from Anas bin Malik that:\"The Messenger of Allah (ﷺ) said: 'None of "
+        'you truly believes until he loves for his brother" or he said "for his neighbor, '
+        "what he loves for himself",
+    ),
+]
 
-    rows = {
-        "ar": [(112, 1, IKHLAS_1_PLAIN), (112, 2, "الله الصمد")],
-        "tr": [(112, 1, "Qul huwa Allahu ahad"), (112, 2, "Allahu alssamad")],
-        "en": [(112, 1, "Say He is Allah One"), (112, 2, "Allah the Eternal Refuge")],
-        "ur": [(112, 1, "کہو کہ وہ اللہ ایک ہے"), (112, 2, "معبود برحق جو بےنیاز ہے")],
-        "hi": [(112, 1, "कहो वह अल्लाह एक है"), (112, 2, "अल्लाह निरपेक्ष है")],
-    }
-    built = iqtibas.build({view: rows[view] for view in fihris.EDITIONS})
-    monkeypatch.setattr(iqtibas, "available", lambda: built)
+
+def scripture_sources(monkeypatch):
+    """MIZAN's Quran editions and hadith books, holding only the rows above, as if
+    they were read (``scripture.sources``); the built sources."""
+    from sinaah import quotes, scripture
+    from tadbir import iqtibas
+
+    quran = iqtibas.build(QURAN_ROWS)
+    built = scripture.Sources(quran, quotes.holdings(quran, HADITHS))
+
+    async def sources():
+        return built
+
+    monkeypatch.setattr(scripture, "sources", sources)
+    return built
+
+
+def quran_index(monkeypatch) -> None:
+    """MIZAN's Quran and hadith texts as if their editions were read (the rows above)."""
+    scripture_sources(monkeypatch)
 
 
 def picture(width: int = 40, height: int = 30, colour: str = "gold") -> bytes:

@@ -2,16 +2,19 @@
 
 The model writes what to draw (``spec.ImageSpec``); ``scripture.refuse_in_image``
 refuses a prompt that holds or names Quran or hadith text before anything is paid for.
-OpenRouter draws it: one chat-completions request asking for an image, sent with
-``OPENROUTER_API_KEY`` to the model ``MIZAN_IMAGE_MODEL``, after Iqtisad has admitted
-its fixed fee (``MIZAN_IMAGE_FEE_USD``, ``service.make_image``). It is sent once and
-never retried, so it is charged once.
+OpenRouter's Images API draws it: the model ``MIZAN_IMAGE_MODEL`` is looked up in the
+provider's live list of image models first (:func:`check_model`, so a model it no
+longer offers is refused before any fee is held), then one request is sent with
+``OPENROUTER_API_KEY`` after Iqtisad has admitted the held fee (``MIZAN_IMAGE_FEE_USD``,
+``service.make_image``). It is sent once and never retried, so it is charged once: the
+provider's own ``usage.cost`` when the answer gives one, else the held fee.
 
 The answer is outside data, read with bounds: at most :data:`MAX_ANSWER_BYTES`,
-parsed off the event loop, and only an inline ``data:image/...;base64`` picture is
-taken; a link in it is never fetched, and its words are never shown. The picture is
-then prepared as a chat image is (``perception/basar.py``: decoded with a pixel
-limit, re-encoded without its metadata).
+parsed off the event loop, and only inline bytes (``b64_json``) of a PNG, JPEG or WebP
+picture are taken; a link in it is never fetched (the provider's links are signed and
+expire), SVG and GIF are refused, and its words are never shown. The picture is then
+prepared as a chat image is (``perception/basar.py``: decoded with a pixel limit,
+re-encoded without its metadata).
 """
 
 from __future__ import annotations
@@ -20,22 +23,37 @@ import asyncio
 import base64
 import binascii
 import json
+import logging
 import math
 import os
+import time
+from dataclasses import dataclass
 
 import httpx
 
-ENDPOINT = "https://openrouter.ai/api/v1/chat/completions"
+ENDPOINT = "https://openrouter.ai/api/v1/images"
+MODELS = "https://openrouter.ai/api/v1/images/models"
 DEFAULT_MODEL = "google/gemini-2.5-flash-image"
-DEFAULT_FEE_USD = 0.04
+# The hold before sending; the provider's own cost is charged when it gives one.
+DEFAULT_FEE_USD = 0.06
 MAX_ANSWER_BYTES = 20 * 1024 * 1024
+MAX_LIST_BYTES = 2 * 1024 * 1024
+LIST_SECONDS = 3600.0
 TIMEOUT = httpx.Timeout(120.0, connect=10.0)
+LIST_TIMEOUT = httpx.Timeout(15.0, connect=5.0)
 WALL_SECONDS = 150.0
+# What MIZAN keeps; SVG (a document that can carry scripts) and GIF are refused.
+MEDIA_TYPES = {"image/png", "image/jpeg", "image/webp"}
 # MIZAN's own line after every prompt: the provider is asked to draw no scripture.
 GUARD = "Do not write any Quran verse, hadith or other scripture text in the image."
 
+logger = logging.getLogger(__name__)
+
 # Tests hand an offline transport here; None is the network.
 TRANSPORT: httpx.AsyncBaseTransport | None = None
+
+# The provider's image models as last read: (when, ids).
+_LISTED: tuple[float, frozenset[str]] | None = None
 
 
 class ImageFailed(RuntimeError):
@@ -47,6 +65,16 @@ class ImageFailed(RuntimeError):
         self.code = code
         self.message = message
         self.charged = charged
+        # What the person was charged for it (``service.make_image`` sets it).
+        self.fee_usd = 0.0
+
+
+@dataclass(frozen=True)
+class Drawn:
+    """A picture as the provider sent it, and what it says the picture cost."""
+
+    data: bytes
+    cost_usd: float | None
 
 
 def model() -> str:
@@ -54,7 +82,7 @@ def model() -> str:
 
 
 def fee() -> float:
-    """What one picture costs the person, in USD; a value that is not a finite,
+    """What is held for one picture, in USD; a value that is not a finite,
     non-negative number is ignored for the default."""
     try:
         value = float(os.getenv("MIZAN_IMAGE_FEE_USD", "").strip() or DEFAULT_FEE_USD)
@@ -76,41 +104,141 @@ def key() -> str:
     return found
 
 
-def _picture(body: bytes) -> bytes:
-    """The first inline picture of a chat-completions answer."""
-    try:
-        answer = json.loads(body)
-        images = answer["choices"][0]["message"].get("images") or []
-        url = str(images[0]["image_url"]["url"]) if images else ""
-    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
-        raise ImageFailed(
-            "image_failed", "The image service sent an answer MIZAN cannot read."
-        ) from None
-    head, _, data = url.partition(",")
-    if not (head.startswith("data:image/") and head.endswith(";base64")):
-        raise ImageFailed("image_failed", "The image service answered without a picture.")
-    try:
-        return base64.b64decode(data, validate=True)
-    except (binascii.Error, ValueError):
-        raise ImageFailed(
-            "image_failed", "The image service sent a picture MIZAN cannot read."
-        ) from None
-
-
-async def _ask(prompt: str, credential: str) -> bytes:
-    body = {
-        "model": model(),
-        "messages": [{"role": "user", "content": f"{prompt}\n\n{GUARD}"}],
-        "modalities": ["image", "text"],
-    }
-    headers = {
+def _headers(credential: str) -> dict[str, str]:
+    return {
         "Authorization": f"Bearer {credential}",
         "HTTP-Referer": os.getenv("OPENROUTER_REFERER", "https://github.com/CodeWithJuber/mizan"),
         "X-Title": "MIZAN",
     }
+
+
+def _ids(body: bytes) -> frozenset[str]:
+    """The model ids of the provider's list (``{"data": [{"id": …}, …]}``)."""
+    listed = json.loads(body)
+    rows = listed.get("data") if isinstance(listed, dict) else listed
+    if not isinstance(rows, list):
+        raise ValueError("no list of models")
+    return frozenset(
+        str(row["id"]) for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)
+    )
+
+
+async def _read_list(credential: str) -> frozenset[str]:
+    async with (
+        httpx.AsyncClient(timeout=LIST_TIMEOUT, transport=TRANSPORT) as client,
+        client.stream("GET", MODELS, headers=_headers(credential)) as response,
+    ):
+        if response.status_code >= 400:
+            raise ValueError(f"HTTP {response.status_code}")
+        read = bytearray()
+        async for chunk in response.aiter_bytes():
+            read += chunk
+            if len(read) > MAX_LIST_BYTES:
+                raise ValueError("the list was too large")
+    return await asyncio.to_thread(_ids, bytes(read))
+
+
+_UNLISTED = (
+    "The image model this server is set to use is not offered by the image service "
+    "now, so no picture was made and nothing was charged: an administrator chooses "
+    "another (MIZAN_IMAGE_MODEL) under Settings → Developer → System settings."
+)
+_NO_LIST = (
+    "MIZAN could not read the image service's list of models just now, so no picture "
+    "was made and nothing was charged. Try again in a few minutes."
+)
+
+
+async def check_model(credential: str) -> str:
+    """The model to draw with, once the provider's live list holds it; else
+    ``ImageFailed`` (nothing charged) with the reason in the log for the
+    administrator. The list is read on the server and kept for an hour."""
+    global _LISTED
+    wanted = model()
+    now = time.monotonic()
+    if _LISTED is None or now - _LISTED[0] > LIST_SECONDS:
+        try:
+            ids = await _read_list(credential)
+        except (OSError, ValueError, KeyError, TypeError, httpx.HTTPError) as error:
+            logger.warning("images: the provider's model list could not be read: %s", error)
+            raise ImageFailed("image_unavailable", _NO_LIST, charged=False) from None
+        _LISTED = (now, ids)
+    if wanted not in _LISTED[1]:
+        logger.warning(
+            "images: MIZAN_IMAGE_MODEL is not in the provider's list of %d image models",
+            len(_LISTED[1]),
+        )
+        raise ImageFailed("image_unavailable", _UNLISTED, charged=False)
+    return wanted
+
+
+def _cost(answer: dict) -> float | None:
+    """The provider's ``usage.cost``, when it is a finite non-negative number."""
+    usage = answer.get("usage")
+    cost = usage.get("cost") if isinstance(usage, dict) else None
+    if isinstance(cost, bool) or not isinstance(cost, int | float):
+        return None
+    return float(cost) if math.isfinite(cost) and cost >= 0 else None
+
+
+_MAGIC = (
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+)
+
+
+def _sniffed(data: bytes) -> str:
+    for head, media_type in _MAGIC:
+        if data.startswith(head):
+            return media_type
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return ""
+
+
+def _picture(body: bytes) -> Drawn:
+    """The first picture of an Images API answer, as inline bytes."""
+    try:
+        answer = json.loads(body)
+        first = answer["data"][0]
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise ImageFailed(
+            "image_failed", "The image service sent an answer MIZAN cannot read."
+        ) from None
+    if not isinstance(first, dict):
+        raise ImageFailed("image_failed", "The image service sent an answer MIZAN cannot read.")
+    inline = first.get("b64_json")
+    if not isinstance(inline, str) or not inline:
+        # A link only (it expires, and MIZAN never fetches one) or no picture at all.
+        raise ImageFailed("image_failed", "The image service answered without the picture's bytes.")
+    declared = str(first.get("media_type") or "").lower()
+    if declared and declared not in MEDIA_TYPES:
+        raise ImageFailed(
+            "image_failed",
+            "The image service sent a kind of picture MIZAN does not keep (only PNG, "
+            "JPEG and WebP).",
+        )
+    try:
+        data = base64.b64decode(inline, validate=True)
+    except (binascii.Error, ValueError):
+        raise ImageFailed(
+            "image_failed", "The image service sent a picture MIZAN cannot read."
+        ) from None
+    if _sniffed(data) not in MEDIA_TYPES:
+        raise ImageFailed("image_failed", "The image service sent a picture MIZAN cannot read.")
+    return Drawn(data, _cost(answer))
+
+
+async def _ask(prompt: str, credential: str, drawing: str) -> bytes:
+    body = {
+        "model": drawing,
+        "prompt": f"{prompt}\n\n{GUARD}",
+        "n": 1,
+        "response_format": "b64_json",
+    }
     async with (
         httpx.AsyncClient(timeout=TIMEOUT, transport=TRANSPORT) as client,
-        client.stream("POST", ENDPOINT, json=body, headers=headers) as response,
+        client.stream("POST", ENDPOINT, json=body, headers=_headers(credential)) as response,
     ):
         if response.status_code >= 400:
             # Refused outright: nothing was drawn, so nothing is charged.
@@ -127,10 +255,11 @@ async def _ask(prompt: str, credential: str) -> bytes:
     return bytes(read)
 
 
-async def draw(prompt: str, credential: str) -> bytes:
-    """Ask the provider once for a picture of ``prompt``; its bytes as sent."""
+async def draw(prompt: str, credential: str, drawing: str | None = None) -> Drawn:
+    """Ask the provider once for a picture of ``prompt`` with the model ``drawing``
+    (checked by :func:`check_model`); its bytes as sent and its stated cost."""
     try:
-        body = await asyncio.wait_for(_ask(prompt, credential), WALL_SECONDS)
+        body = await asyncio.wait_for(_ask(prompt, credential, drawing or model()), WALL_SECONDS)
     except ImageFailed:
         raise
     except (httpx.ConnectError, httpx.ConnectTimeout):

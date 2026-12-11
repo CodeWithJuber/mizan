@@ -96,7 +96,9 @@ class SinaahFilesSkill(SkillBase):
 
         made = await self._make(ImageSpec, service.make_image, params, "image")
         if "file" in made:
-            made["image"] = made["file"].pop("image")
+            # The fee first, so the run's timeline shows what the picture cost.
+            fee = made["file"].pop("fee", None)
+            made = {"fee": fee, **made, "image": made["file"].pop("image")}
         return made
 
     async def _make(self, model, make, params: dict, what: str) -> dict:
@@ -126,7 +128,10 @@ class SinaahFilesSkill(SkillBase):
         except store.TooLarge as exc:
             return {"error": str(exc), "code": exc.code}
         except images.ImageFailed as exc:
-            return {"error": exc.message, "code": exc.code}
+            failed: dict = {"error": exc.message, "code": exc.code}
+            if exc.fee_usd:
+                failed["fee"] = {"usd": round(exc.fee_usd, 6)}
+            return failed
         except iqtisad.BudgetExhausted as exc:
             return {"error": str(exc), "code": "budget_exhausted", "budget": exc.public()}
         except OSError:

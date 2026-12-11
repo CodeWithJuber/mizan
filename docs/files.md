@@ -33,7 +33,8 @@ renders the file on the server:
 A spec MIZAN will not render is refused with a typed code and a message the model and
 the person can act on: `invalid_spec` (the tool) or 422 (the route), `scripture_written`,
 `image_not_found`, `hadith_not_found`, `not_a_reference`, `formula_cycle`,
-`formula_too_large`, `scripture_in_image`.
+`formula_too_large`, `scripture_in_image`, `deen_in_image`; and when the scripture check
+cannot run, `scripture_check_unavailable` (503 from a route).
 
 ## Quran and hadith only from the source
 
@@ -45,18 +46,75 @@ hadith comes with its grade.
 
 Before anything is rendered, `sinaah/scripture.refuse_written` reads every line the
 model wrote (titles, bullets, notes, chart labels, alt text, a workbook's headers, text
-cells and formulas) and refuses the whole spec
-with `scripture_written` when:
+cells and formulas) and refuses the whole spec with `scripture_written` when:
 
 - it uses letters only the mushaf writes (`muqabala.MUSHAF_ONLY`);
 - it gives Arabic under a Quran or hadith reference, as Muhasaba reads a quote;
-- a run of at least four consecutive Arabic words is the Quran's own text, once Iqtibas
-  has read the editions (`iqtibas.available()`; until then only the first two rules
-  apply).
+- a run of at least four consecutive Arabic words is the Quran's own text (Iqtibas's
+  editions);
+- a span of a line is held word for word by one of the sources' views and weighs as a
+  quote (below): the Arabic with or without vowels, its transliteration (read letter by
+  letter, since people join and split its words freely), Saheeh International's English,
+  Jalandhry's Urdu, the Hindi, or the English of the six hadith books.
 
-The refusal names where it found the passage and says to give the reference instead.
-When a source cannot be read, no file is made (503 `quran_unavailable` or
-`hadith_unavailable`).
+Naming a passage in a deck or a sheet is allowed ("Ayat al-Kursi", "Bukhari 1" in a
+bullet): there the rule is by reference. The refusal names where it found the passage
+and says to give the reference instead.
+
+**How a quote is weighed** (`sinaah/quotes.py`, as Iqtibas weighs one in a chat
+message). The evidence that a span is a quote is log P(span | drawn from the view) −
+log P(span | not a quote): the log of how often the view holds it over the places it
+could start, plus how surprising the span is when it is not a quote. Not quoting, a
+person writes ordinary speech: Witten–Bell word bigrams over Iqtibas's sentences and one
+half of Amanah's licensed texts, backed off to each word's frequency in its language
+(Gharib) and with a cache of the words the text said before (Kuhn & De Mori 1990). For
+the hadith books they may also write about the books' subject, and nothing tells which,
+so the two are weighed alike (`TOPIC` = ½): the books' own words and word pairs, so a
+name ("Umar ibn al-Khattab"), a place or a term the narrations use often is no evidence
+by itself. The Quran's views are read against ordinary speech alone: they are small, so
+their own pairs chain back into their text and explain a quote away (with them, no
+cut-off let fewer than 7% of fresh spans through). A text's strongest span is the best
+of as many tries as it has words, so log(words) is taken from it (Bonferroni). A span
+the cut-off misses is scripture let through, so that is bounded first: each kind's
+cut-off is the highest that still finds 98% of 1,500 spans of the sources as a person
+might ask for them (4–12 words of an ayah in any view, 6–12 of a narration, bare or in a
+request such as "Calligraphy of … on a wall"). What it refuses is then measured on text
+it never saw: the other half of Amanah's texts and walks through the sources' own word
+pairs (speech about the subject, the hardest case, since chained pairs often say a run
+the source holds too). Cut-offs and measurements are kept in
+`backend/core/data/quotes.json` (`cd backend && python -m sinaah.quotes --fit`, which
+needs the editions and the books in `$MIZAN_DATA_DIR`). Measured on 11 Dec 2026:
+
+| | Quran | Hadith |
+|---|---|---|
+| Cut-off (evidence in nats) | 13.68 | 6.84 |
+| Fitted spans found (1,500) | 98.0% | 98.0% |
+| Fresh spans found (another 1,500, never fitted on) | 98.4% | 98.1% |
+| Amanah's held-out file refused (468 texts) | 0.43% | 0.64% |
+| Amanah rows never read refused (2,141 texts) | 0.19% | 0.42% |
+| Walks through the sources' word pairs refused (1,500) | 41.2% | 0% |
+
+Then against the real sources, with prompts and lines written for the test (not data
+anyone else wrote): 70 ordinary image prompts (a mug, a chart background, a landscape,
+…), none refused as a passage (one, a doctor talking to a patient, refused by the deen
+rule under Images); six real quotes (Saheeh International's English, two transliterations,
+the Arabic, two narrations' English), all six refused; the review's seven image prompts,
+all seven refused; 25 deck lines about Islamic history and practice, four refused, each
+sharing a run with a narration or a translation ("the last ten nights of Ramadan",
+"migrated from Mecca to Medina", "Fajr, Dhuhr, Asr, Maghrib and Isha", "The companions of
+the Prophet compiled the Quran"). Such a line can be reworded, or the passage it echoes
+given by reference.
+
+**Fail closed.** The check needs the Quran's editions (Iqtibas, `MIZAN_IQTIBAS`), the
+six books (the hadith index, `MIZAN_HADITH_INDEX`) and the fitted cut-offs. They are read
+once, at startup (`scripture.warm`, after Iqtibas's own warm-up) or by the first file
+after; a file waits at most 20 seconds for a read in progress, and a read that failed is
+tried again after two minutes. When they cannot be read (switched off, not downloaded and
+not fetchable, or still being read), no deck, sheet or image is made: the tool answers
+`scripture_check_unavailable` and the routes 503, in plain words, and the reason goes to
+the server's log for the administrator. A passage given by reference is inserted only when
+its source can be read (503 `quran_unavailable` or `hadith_unavailable`). A person's own
+Writing document is not checked (below).
 
 ## Slide decks
 
@@ -127,30 +185,64 @@ code can read and write tables and `.xlsx` files there too.
 a `title` (≤ 200 characters) and a `prompt` (3 to 2,000), and MIZAN does the rest
 (`sinaah/service.make_image`, `sinaah/images.py`):
 
-1. **No scripture in a picture.** `scripture.refuse_in_image` refuses the prompt with
-   `scripture_in_image`, and the reason, when it holds a passage as `refuse_written`
-   reads one (above) or names one to be drawn: a Quran reference or a surah or ayah by
-   name ("Ayat al-Kursi", "Surah Ikhlas"), or a hadith reference ("Bukhari 1"). A
-   generated picture can never be checked against the source, so the refusal offers a
-   slide deck or a document with the passage by reference instead. Every prompt sent
-   also ends with MIZAN's own line asking for no scripture text in the picture. A bare
-   `2:255` with no word saying it is the Quran is not read as a reference (it may be a
-   time), and an English translation of a verse is not recognised.
+1. **No scripture, and nothing about the deen, in a picture.** `scripture.refuse_in_image`
+   reads the title and the prompt before anything else. It refuses with
+   `scripture_in_image`, and the reason, when they:
+   - hold a passage as `refuse_written` reads one (above: any view, any script, with or
+     without vowels, an English translation or a transliteration included);
+   - name one: a Quran reference anywhere (`quran.parse_reference`'s forms, "Surah
+     Ikhlas", "Ayat al-Kursi", "the Throne Verse", and a bare `24:35` when a word in the
+     prompt says it is the Quran: "verse", "ayah", "surah", "Quran"), a surah as the
+     surah index names it ("Al-Fatiha", "An-Nas"), or a hadith reference ("Bukhari 1");
+   - are read by Fahm as a request for the Quran or a hadith: that family decisive (more
+     probable than every other reading together, and more than before the words were
+     read), with Iqtibas's weight on the Quran family, as `fahm.understand` reads a chat
+     message ("Bismillah ir-Rahman ir-Rahim").
+
+   It refuses with `deen_in_image` when Qasd's `deen` facet reads the prompt as about the
+   deen. That rule is **broad on purpose**: it is meant also to keep MIZAN from being asked
+   to depict Allah, the prophets (peace be upon them), the angels or the companions, and it
+   refuses some harmless prompts with them (once in the measurement, a doctor
+   talking to a patient). The refusal says what to ask for instead: the picture without
+   that subject (a geometric pattern, a building, a landscape, an object), and a passage in
+   a slide deck or a Writing document by its reference, where MIZAN inserts the source's
+   words. The facet is not a list of subjects, and it was taught questions, not picture
+   requests: measured on 11 Dec 2026 with ten prompts written for the test that depict
+   Allah, a prophet, an angel or the companions, it refused two (Musa parting the sea, the
+   night journey); "A portrait of the Prophet Muhammad" and "A picture of Allah on a
+   throne" were not refused. Teaching the facet picture requests is open (its seeds are
+   the owner's decision, `docs/fahm.md`). Every prompt sent still ends with MIZAN's own
+   line asking for no scripture text in the picture. A refused prompt holds no fee and sends nothing, and when
+   the check cannot run no picture is made (`scripture_check_unavailable`, above).
 2. **Ready before paying.** No OpenRouter key on the server: `image_unavailable`. Less
-   than 10 MB left of the person's file space: `file_too_large`. Nothing is charged.
-3. **The fee, admitted first.** Iqtisad holds `MIZAN_IMAGE_FEE_USD` (default 0.04, an
-   admin setting) against the person's daily and monthly limits before anything is sent
+   than 10 MB left of the person's file space: `file_too_large`. The model
+   (`MIZAN_IMAGE_MODEL`, an admin setting; empty is MIZAN's default image model) must be in
+   the provider's live list of image models (`GET https://openrouter.ai/api/v1/images/models`,
+   read on the server, at most 2 MB, kept an hour): a model it no longer lists, or a list
+   that cannot be read, is `image_unavailable` with the reason in the log. Nothing is held
+   or charged.
+3. **The fee, held first.** Iqtisad holds `MIZAN_IMAGE_FEE_USD` (default 0.06, an admin
+   setting) against the person's daily and monthly limits before anything is sent
    (`iqtisad.hold_fee`, `docs/iqtisad.md`). No room: the tool answers `budget_exhausted`
    with when the budget renews, and the provider is never asked.
-4. **Asked once.** One OpenRouter chat-completions request for an image
-   (`modalities: ["image", "text"]`) to `MIZAN_IMAGE_MODEL` (an admin setting; empty is
-   MIZAN's default image model). It is never retried, so a picture is charged once. A
-   request the provider refuses outright (an HTTP error) or that never reached it
-   releases the fee; anything else (a timeout, an answer with no picture) keeps it,
-   since the provider may have made and billed it (`image_failed` either way).
-5. **The answer is data.** Read up to 20 MB and parsed off the event loop; only an
-   inline `data:image/…;base64` picture is taken, a link is never fetched, and the
-   provider's words are never shown.
+4. **Asked once.** One request to OpenRouter's Images API (`POST
+   https://openrouter.ai/api/v1/images` with the model, the prompt, `n: 1` and
+   `response_format: "b64_json"`, the request and answer OpenRouter documents as of 11 Dec
+   2026). It
+   is never retried, so a picture is charged once: the provider's own `usage.cost` when
+   the answer gives a finite number (uncapped: a cost above the hold is charged and
+   logged), else the held fee. A request the provider refuses outright (an HTTP error) or
+   that never reached it releases the fee; anything else (a timeout, an answer with no
+   picture's bytes) keeps the held fee, since the provider may have made and billed it
+   (`image_failed` either way). The tool's result names the `fee` first (`usd`, and
+   `held_usd` when a picture was made), so the run's timeline shows what it cost, in
+   every permission mode: in `auto` a picture is made, and charged, without asking.
+5. **The answer is data.** Read up to 20 MB and parsed off the event loop; only the
+   inline bytes (`b64_json`) of the first picture are taken, when its declared type and
+   its own first bytes say PNG, JPEG or WebP. SVG (a document that can carry scripts) and
+   GIF are refused. A link is never fetched (the provider's links are signed and expire
+   after 24 hours), so an answer that gives only a link is `image_failed`, charged its
+   held fee. The provider's words are never shown.
 6. **Kept like a chat image.** The picture is prepared as Basar prepares an attached one
    (`perception/basar.py`: decoded with a 40-megapixel limit, re-encoded as JPEG, or PNG
    when it has transparency, at most 1568 px, its metadata dropped) and kept twice for
@@ -163,7 +255,9 @@ Making an image is an edit (`security/approvals.EDIT_TOOLS`): it runs in `auto` 
 instruction in outside text, a `make_image` the model chose waits for a person. The
 alternative provider was OpenAI's Images API (`OPENAI_API_KEY`); OpenRouter was chosen
 because a MIZAN server needs its key or Anthropic's to run at all, and Anthropic draws
-no images.
+no images. Within OpenRouter, the Images API replaced a chat-completions request with an
+image modality on 11 Dec 2026: its answer is the picture's bytes and their type, not a
+message to search, and it states what the picture cost.
 
 ## Documents: Word and PDF from Writing
 
@@ -174,6 +268,18 @@ source's text, and the `.docx` keeps it to the code point. Arabic and Urdu read 
 left in both forms, and both are made in a bounded process of their own. How each is
 made, its limits and its error codes are in `docs/writing.md` (Export). These downloads
 are not kept as files: each export is made fresh from the document as it is.
+
+**Why python-docx (11 Dec 2026).** The `.docx` is written by python-docx (MIT; 1.2.0,
+released 16 Jun 2025, about 153 million downloads a month). Its upkeep is slow: Snyk
+rates its maintenance inactive, with hundreds of open issues and pull requests, though
+issues are still filed and the maintainer opened one on 30 Jun 2026. It is kept, at its
+pinned version, because MIZAN only writes `.docx` with it and never parses a file a person
+gives, so its open bugs in reading documents do not reach MIZAN. Rejected: Pandoc
+(converting the Markdown), a second program of its own in the image with less control
+over right-to-left runs; and LibreOffice run headless, far heavier and slow to start for
+one document. If python-docx stops working, the fallback is to write the few parts MIZAN
+uses (`word/document.xml`, styles, relationships, content types) by hand with `zipfile`
+and lxml, which python-pptx installs as well.
 
 ## Where files are kept
 

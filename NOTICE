@@ -159,11 +159,13 @@ contributors, MIT License; https://github.com/python-openxml/python-docx) writes
 Writing's documents as .docx (backend/writing/word.py). PyMuPDF (Artifex
 Software, GNU AGPL-3.0; https://github.com/pymupdf/PyMuPDF), which MIZAN already
 uses to read PDFs, lays out their PDFs (backend/writing/printer.py) and embeds
-subsets of the fonts that come inside it (among them Noto Naskh Arabic, Noto
-Nastaliq Urdu and Noto Serif by Google, and Charis SIL by SIL International,
-under the SIL Open Font License 1.1, and URW's Nimbus fonts under the licence
-MuPDF ships them with). None is part of this repository: pip installs them from
-PyPI (pyproject.toml), and MIZAN imports them unmodified.
+subsets of the fonts that come inside it, all under the SIL Open Font License
+1.1: Noto Naskh Arabic, Noto Nastaliq Urdu and Noto Serif by Google; Charis SIL
+by SIL International (MuPDF's resources/fonts/sil/OFL.txt); and the Nimbus
+fonts by (URW)++ Design & Development, OFL-1.1 as Debian's copyright file for
+MuPDF records it (https://launchpad.net/ubuntu/+source/mupdf/+copyright, read
+11 Dec 2026). None is part of this repository: pip installs them from PyPI
+(pyproject.toml), and MIZAN imports them unmodified.
 
 The sandbox image (docker/Dockerfile.workspace-runtime) also installs pandas
 (the pandas development team, BSD-3-Clause; https://github.com/pandas-dev/pandas)

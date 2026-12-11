@@ -740,15 +740,24 @@ class Fee:
     what: str
     settled: bool = field(default=False)
 
-    def charge(self) -> None:
+    def charge(self, usd: float | None = None) -> float:
+        """Charge it once: ``usd`` when the provider stated what it cost (uncapped:
+        a cost above the hold is charged and logged), else the held price. Returns
+        what was charged (0 when it was settled before)."""
         if self.settled:
-            return
+            return 0.0
         self.settled = True
         _unreserve(self.owner, self.usd)
+        charged = self.usd if usd is None else max(0.0, float(usd))
+        if charged > self.usd:
+            logger.warning(
+                "iqtisad: %s cost %.4f USD, above the %.4f held", self.what, charged, self.usd
+            )
         store = ledger()
         if store is not None:
             day, month, _renews = periods(self.owner)
-            store.record(self.owner, day, month, self.what, (0, 0), self.usd, "fee")
+            store.record(self.owner, day, month, self.what, (0, 0), charged, "fee")
+        return charged
 
     def release(self) -> None:
         if not self.settled:

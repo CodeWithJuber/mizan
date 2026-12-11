@@ -48,7 +48,7 @@ def _pictures(owner: str, deck: Deck) -> dict[int, slides.Picture]:
 
 async def make_slides(owner: str, deck: Deck, *, session_id: str = "") -> dict:
     """A deck as ``.pptx`` and a self-contained HTML deck, kept for ``owner``."""
-    scripture.refuse_written(deck)
+    await scripture.refuse_written(deck)
     pictures = await asyncio.to_thread(_pictures, owner, deck)
     passages = await scripture.gather(deck)
 
@@ -73,7 +73,7 @@ async def make_spreadsheet(owner: str, book: Workbook, *, session_id: str = "") 
     """A workbook as ``.xlsx``, kept for ``owner``, with every formula's value as
     MIZAN computed it (``computed``: sheet → cell → value), so the answer states
     those numbers and not the model's."""
-    scripture.refuse_written(book)
+    await scripture.refuse_written(book)
 
     def render() -> dict:
         computed = {sheet.name: formulas.compute(sheet) for sheet in book.sheets}
@@ -97,38 +97,43 @@ async def make_image(
 ) -> dict:
     """A picture of ``spec.prompt`` from the image provider, kept for ``owner`` as a
     chat image (Basar) and as a file. Everything that can refuse it is checked before
-    the fee is held; the fee is charged once, or released when the provider refused
-    the request outright (``images.ImageFailed.charged``)."""
+    the fee is held (the scripture check, the key, room in the person's files, the
+    model in the provider's live list); the fee is charged once (the provider's
+    stated cost, else the held fee), or released when the provider refused the
+    request outright (``images.ImageFailed.charged``). What was charged is returned
+    as ``fee`` so the run's timeline shows it."""
     from api import iqtisad
     from perception import basar
 
-    scripture.refuse_in_image(spec)
+    await scripture.refuse_in_image(spec)
     credential = images.key()
     if await asyncio.to_thread(store.room, owner) < basar.MAX_BYTES:
         raise store.TooLarge(
             f"Your files are close to the {store.MAX_OWNER_BYTES // (1024 * 1024)} MB you "
             "may keep; delete some on the Files page before making an image."
         )
-    model = images.model()
+    model = await images.check_model(credential)
     fee = iqtisad.hold_fee(owner, images.fee(), f"image:{model}", admin=admin)
     try:
-        drawn = await images.draw(spec.prompt, credential)
+        drawn = await images.draw(spec.prompt, credential, model)
     except images.ImageFailed as failed:
         if failed.charged:
-            fee.charge()
+            failed.fee_usd = fee.charge()
         else:
             fee.release()
         raise
     except BaseException:
         fee.charge()  # it may have been drawn upstream
         raise
-    fee.charge()
+    charged = {"usd": round(fee.charge(drawn.cost_usd), 6), "held_usd": fee.usd}
     try:
-        picture = await asyncio.to_thread(basar.prepare, drawn)
+        picture = await asyncio.to_thread(basar.prepare, drawn.data)
     except basar.ImageError:
-        raise images.ImageFailed(
+        unreadable = images.ImageFailed(
             "image_failed", "The image service sent a picture MIZAN cannot read."
-        ) from None
+        )
+        unreadable.fee_usd = charged["usd"]
+        raise unreadable from None
     form = "png" if picture.media_type == "image/png" else "jpg"
 
     def keep() -> dict:
@@ -140,6 +145,10 @@ async def make_image(
             session_id=session_id,
             forms={form: (picture.data, plain_name(spec.title, form))},
         )
-        return {**made, "image": {"sha": picture.sha, "media_type": picture.media_type}}
+        return {
+            **made,
+            "image": {"sha": picture.sha, "media_type": picture.media_type},
+            "fee": charged,
+        }
 
     return await asyncio.to_thread(keep)

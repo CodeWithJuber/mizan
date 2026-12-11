@@ -314,13 +314,15 @@ SETTINGS: tuple[Setting, ...] = (
             "provider reports.", "refuse", ("refuse", "allow")),
     Setting("MIZAN_IMAGE_MODEL", "Model", "Images: OpenRouter model", "text",
             "The OpenRouter model that draws the pictures people ask for (make_image). It "
-            "is used with the OpenRouter key; without one no image is made. Empty: MIZAN's "
-            "default image model.", ""),
-    Setting("MIZAN_IMAGE_FEE_USD", "Model", "Images: fee per picture (USD)", "float",
-            "What one picture costs the person who asked for it. Each is admitted by their "
-            "spending limits before it is sent and charged once; one the provider refuses "
-            "outright costs nothing. Set it to at least what the image model costs you.",
-            "0.04", minimum=0, maximum=5),
+            "is used with the OpenRouter key; without one no image is made. A model the "
+            "image service no longer lists is refused before anything is charged. Empty: "
+            "MIZAN's default image model.", ""),
+    Setting("MIZAN_IMAGE_FEE_USD", "Model", "Images: fee held per picture (USD)", "float",
+            "What is held from the person's spending limits for one picture before it is "
+            "sent. It is then charged once: what the provider says the picture cost, else "
+            "this amount; one the provider refuses outright costs nothing. Set it to at "
+            "least what the image model costs you.",
+            "0.06", minimum=0, maximum=5),
     Setting("MIZAN_LISAN_MODELS", "Model", "Models for code work (Wazn)", "text",
             "Optional comma-separated model IDs, cheapest first. MIZAN sends code work to the "
             "cheapest model whose verified success is high enough and moves one step up after "
