@@ -31,10 +31,10 @@ export const DATA_WORDS = {
 
 export const COMMAND_WORDS = {
   eyebrow: "MIZAN asks before it runs this",
-  title: "MIZAN wants to run a command it cannot read in full",
+  title: "MIZAN wants to run a command it cannot show stays on this machine",
   why:
-    "MIZAN has read outside text in this run. This command builds its program or its address in a way " +
-    "MIZAN cannot read, and a host shell has no network limits of its own, so it asks every time.",
+    "MIZAN has read outside text in this run. This is not a short read-only command MIZAN knows, or it is code, " +
+    "and a host shell has no network limits of its own, so it asks every time.",
   sent: "The command",
 };
 

@@ -1,0 +1,6 @@
+{
+  "address": "A command MIZAN cannot show stays on this host: make is not a program known to stay on this host",
+  "host": "the host shell",
+  "kind": "command",
+  "data": "make test"
+}

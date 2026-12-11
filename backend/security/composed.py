@@ -314,13 +314,15 @@ def addresses_in(text: str, limit: int = MAX_READ) -> list[str]:
     text = text[:limit]
     found: dict[str, None] = {}
     position = 0
-    while len(found) < MAX_ADDRESSES:
+    counted = 0  # addresses, not the variants trailing marks give each
+    while counted < MAX_ADDRESSES:
         start = _START.search(text, position)
         if start is None:
             break
         stop = _STOP.search(text, start.end())
         end = stop.start() if stop else len(text)
         position = end
+        counted += 1
         run = text[start.start() : end]
         if end == start.end() or len(run) > MAX_ADDRESS:
             continue  # nothing after the scheme, or not an address anyone writes
@@ -328,7 +330,7 @@ def addresses_in(text: str, limit: int = MAX_READ) -> list[str]:
         joined = _joined(text, end, run)
         if joined is not None:
             _add(found, joined)
-    return list(found)[:MAX_ADDRESSES]
+    return list(found)
 
 
 def _strings(value: Any, limit: int = _MAX_STRINGS, budget: int = TOTAL_READ) -> Iterator[str]:
@@ -438,52 +440,61 @@ def command_addresses(text: str) -> list[str]:
     return list(found)[:MAX_ADDRESSES]
 
 
-# ── What the reader cannot see ───────────────────────────────────────────
+# ── What may run unasked on the host ─────────────────────────────────────
 
 # The administrators' host shell and python run on this host with no egress layer (a
-# non-administrator's run in a sandbox whose only exit is an allowlist proxy), so for
-# them the lexical reader above is the only guard. What it cannot read in full asks.
+# non-administrator's run in a sandbox whose only exit is an allowlist proxy). So after
+# outside text was read, the rule is turned around: a command runs unasked only when the
+# reader reads it whole as simple commands with literal arguments, and each program is
+# either on the short table below (programs that do not reach the network) or a network
+# client whose every address the reader found (then the exact-address rule applies).
+# Anything else asks: a list of what is unsafe cannot be completed.
 HOST_SHELL = {"bash": "command", "python_exec": "code"}
-# Network programs the reader does not model: any use asks.
-OPAQUE_CLIENTS = frozenset(
-    {
-        "openssl", "socat", "aria2c", "lynx", "w3m", "links", "elinks", "tftp", "whois",
-        "nmap", "mosh", "rsh", "rlogin", "finger", "ssh-keyscan", "ncat", "netcat", "nc",
-        "telnet", "ftp", "sftp", "openvpn", "wireguard", "tor", "proxychains",
-    }
-)  # fmt: skip
-INTERPRETERS = frozenset(
-    {"python", "python3", "node", "nodejs", "perl", "ruby", "php", "deno", "bun", "lua", "awk"}
-)
-_INLINE = frozenset({"-c", "-e", "-p", "-E", "--eval", "-r", "-x"})
-_NET_MODULES = re.compile(
-    r"socket|ssl|http\.client|urllib|requests|httpx|aiohttp|urlopen|smtplib|ftplib|telnetlib|"
-    r"paramiko|open_connection|websocket|pycurl|subprocess|os\.system|os\.popen|__import__|"
-    r"importlib|\beval\b|\bexec\b|compile\(|ctypes|pexpect|asyncssh"
-)
-_RAW = ("socket", "create_connection", "HTTPConnection", "HTTPSConnection", "open_connection")
-_RAW_MORE = ("SMTP", "FTP", "telnetlib", "paramiko", "asyncssh", "pexpect", "pycurl", "ssl.")
-_REQUESTS = ("requests.", "httpx.", "urllib.request.", "aiohttp.", "urllib3.")
-_VERBS = frozenset({"get", "post", "put", "delete", "patch", "head", "request", "urlopen", "fetch"})
-_SHELL_CALLS = frozenset(
-    {
-        "os.system", "os.popen", "subprocess.run", "subprocess.call", "subprocess.Popen",
-        "subprocess.check_output", "subprocess.check_call", "subprocess.getoutput",
-    }
-)  # fmt: skip
+# program -> the subcommands it may be given (None: any arguments). One table.
+LOCAL_PROGRAMS: dict[str, frozenset[str] | None] = {
+    **dict.fromkeys(
+        (
+            "ls", "cat", "grep", "rg", "head", "tail", "wc", "sort", "uniq", "diff", "echo",
+            "pwd", "stat", "file", "cd", "true", "false", "basename", "dirname", "realpath",
+            "which", "whoami", "uname", "du", "df", "id", "cut", "tr", "find",
+        ),
+        None,
+    ),
+    "git": frozenset({"status", "log", "diff", "show", "branch"}),
+    "pip": frozenset({"list", "show", "freeze", "check"}),
+    "pip3": frozenset({"list", "show", "freeze", "check"}),
+}  # fmt: skip
+# Arguments that make an otherwise local program run another one.
+RUNS_PROGRAMS = {
+    "find": ("-exec", "-execdir", "-ok", "-okdir"),
+    "rg": ("--pre", "--hostname-bin"),
+    "sort": ("--compress-program",),
+    "git": ("--ext-diff", "--open-files-in-pager", "--textconv", "-c", "--exec-path"),
+}
+# Network clients the reader reads whole: each address (or bare host) must be found.
+READ_CLIENTS = frozenset({"curl", "wget"})
+_SYSTEM_DIRS = ("/bin/", "/usr/bin/", "/usr/local/bin/")
+_PYTHON = re.compile(r"^python[0-9.]*$")
 
 
-def _expands(word: str) -> bool:
-    return "$" in word or "`" in word or "<(" in word or ">(" in word
+def _program_name(head: str) -> str | None:
+    """The program a command word names when it is a bare name or one in a system
+    directory, else None (``./cat``, a glob, a path of the project's)."""
+    if head.startswith(_SYSTEM_DIRS):
+        head = head.rsplit("/", 1)[1]
+    if not re.fullmatch(r"[A-Za-z0-9._+-]+", head):
+        return None
+    return head
 
 
-def _shell_unreadable(command: str, depth: int = 0) -> str | None:
-    """Why a shell command line cannot be read in full (None: it can). Reuses the
-    shell reader's tokens (``security/shell.py``) and fails closed on what it leaves out."""
-    import os
-
+def _shell_unreadable(command: str) -> str | None:
+    """Why a shell command line may reach the network without the reader seeing where
+    (None: it reads it whole, and every program is local or a client with its addresses
+    found). Reuses the shell reader's tokens (``security/shell.py``)."""
     from security import shell
 
+    if any(mark in command for mark in ("$", "`", "<(", ">(", "<<")):
+        return "an argument is computed by the shell, or text is fed to a program"
     if "/dev/tcp/" in command or "/dev/udp/" in command:
         return "it opens a network socket through the shell"
     if shell.segments(shell.normalize(command)) is None:
@@ -492,100 +503,28 @@ def _shell_unreadable(command: str, depth: int = 0) -> str | None:
         runs = shell.simple_commands(command)
     except (ValueError, RecursionError):
         return "it nests too deep to read"
-    for words in runs[:_MAX_SEGMENTS]:
-        run = shell.program(words)
-        skipped = words[: len(words) - len(run)]
-        if any(os.path.basename(word) == "xargs" for word in skipped):
-            return "xargs runs what it is given"
-        if not run:
+    if not runs or len(runs) > _MAX_SEGMENTS:
+        return "it has no commands the reader can count"
+    for words in runs:
+        name = _program_name(words[0]) if words else None
+        if name is None:
+            return "a program it runs is not a plain name"
+        rest = words[1:]
+        if name in READ_CLIENTS:
+            if not command_addresses(" ".join(words)):
+                return f"{name} is given no address the reader can see"
             continue
-        head = run[0]
-        name = os.path.basename(head)
-        if _expands(head):
-            return "the program it runs is computed by the shell"
-        if name in shell.SHELLS or name in {"eval", "exec", "source", "."}:
-            return "it starts another shell or evaluates text"
-        if name in INTERPRETERS and any(arg in _INLINE for arg in run[1:]):
-            return "it runs a program given inline"
-        if name in OPAQUE_CLIENTS:
-            return f"{name} is a network program the reader does not model"
-        if name in NET_CLIENTS and any(_expands(arg) for arg in run[1:]):
-            return "an argument of a network program is computed by the shell"
-        if name in {"curl", "wget"} and any(
-            arg in {"-K", "--config"} or arg.startswith(("-K", "--config")) for arg in run[1:]
-        ):
-            return "the address is in a config file"
-    return None
-
-
-def _dotted(node: Any) -> str:
-    import ast
-
-    names = []
-    while isinstance(node, ast.Attribute):
-        names.append(node.attr)
-        node = node.value
-    if isinstance(node, ast.Name):
-        names.append(node.id)
-    return ".".join(reversed(names))
-
-
-def _python_unreadable(code: str) -> str | None:
-    """Why python source reaches the network in a way the reader cannot see as a literal
-    address (None: it does not, or every address is a literal)."""
-    import ast
-
-    if not _NET_MODULES.search(code):
-        return None
-    try:
-        tree = ast.parse(code)
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return "it cannot be parsed"
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module:
-            if node.module.split(".")[0] in {"requests", "httpx", "aiohttp", "urllib3", "socket"}:
-                return "it imports network calls by name"
-            if node.module in {"urllib.request", "http.client"}:
-                return "it imports network calls by name"
-        if isinstance(node, ast.Name) and node.id in {"eval", "exec", "compile", "__import__"}:
-            return "it evaluates text or imports by name"
-        if isinstance(node, ast.Attribute) and node.attr in {"import_module"}:
-            return "it imports by name"
-        if not isinstance(node, ast.Call):
+        if name in LOCAL_PROGRAMS or _PYTHON.match(name):
+            allowed = LOCAL_PROGRAMS.get(name)
+            if _PYTHON.match(name):
+                if rest not in (["--version"], ["-V"]):
+                    return f"{name} runs code or a script"
+            elif allowed is not None and (not rest or rest[0] not in allowed):
+                return f"{name} {rest[0] if rest else ''} is not a read-only subcommand".strip()
+            if any(arg.startswith(RUNS_PROGRAMS.get(name, ())) for arg in rest):
+                return f"{name} is told to run another program"
             continue
-        name = _dotted(node.func)
-        if any(mark in name for mark in _RAW) or any(name.startswith(m) for m in _RAW_MORE):
-            return "it opens a socket or connection by host name"
-        if name in _SHELL_CALLS:
-            first = node.args[0] if node.args else None
-            if isinstance(first, ast.Constant) and isinstance(first.value, str):
-                text = first.value
-            elif isinstance(first, ast.List | ast.Tuple) and all(
-                isinstance(x, ast.Constant) and isinstance(x.value, str) for x in first.elts
-            ):
-                text = " ".join(str(x.value) for x in first.elts)  # type: ignore[attr-defined]
-            else:
-                return "it runs a command it builds"
-            why = _shell_unreadable(text)
-            if why:
-                return why
-            continue
-        reaches = (
-            any(name.startswith(prefix) for prefix in _REQUESTS)
-            or name.rsplit(".", 1)[-1] == "urlopen"
-            or (name.rsplit(".", 1)[-1] in _VERBS and "requests" in code)
-        )
-        if reaches:
-            target = node.args[0] if node.args else None
-            for keyword in node.keywords:
-                if keyword.arg in {"url", "address"}:
-                    target = keyword.value
-            if not (
-                isinstance(target, ast.Constant)
-                and isinstance(target.value, str)
-                and normalise(target.value) is not None
-            ):
-                return "the address of a request is not a literal in the source"
+        return f"{name} is not a program known to stay on this host"
     return None
 
 
@@ -601,7 +540,9 @@ def unreadable(tool_name: str, params: Any) -> str | None:
         return None
     value = value[:MAX_READ]
     if tool_name == "python_exec":
-        return _python_unreadable(value)
+        # Python cannot be read safely: it always asks an administrator (the addresses
+        # the reader does find in it are still read: ``note_written``, ``requested``).
+        return "python can reach the network in ways no reader can follow"
     return _shell_unreadable(value)
 
 
@@ -1040,7 +981,11 @@ def judge(tool_name: str, params: Any, always: set[str] | None = None) -> Verdic
             text = str(params.get(HOST_SHELL[tool_name]) or "")
             shown = text if len(text) <= PAYLOAD_LIMIT else text[:PAYLOAD_LIMIT] + "…"
             return Verdict(
-                ask=f"A command MIZAN cannot read in full: {why}", why="command", data=shown
+                ask=f"A command MIZAN cannot show stays on this host: {why}",
+                # An honest label for the card: the frontend drops a card with no host.
+                host="the host shell",
+                why="command",
+                data=shown,
             )
     addresses = requested(tool_name, params)
     if not addresses or not outside_read():
@@ -1103,9 +1048,9 @@ DATA_REFUSED = (
     "it. Ask for it in your message, or run it in a chat."
 )
 COMMAND_REASON = (
-    "MIZAN has read outside text in this run and wants to run a command it cannot read in "
-    "full: the program or the address it reaches is built by the shell, a nested shell or "
-    "code. An administrator's shell has no network limits of its own, so MIZAN asks first. "
+    "MIZAN has read outside text in this run and wants to run a command it cannot show "
+    "stays on this host: it is not a short, read-only command MIZAN knows, or it is code. "
+    "An administrator's shell has no network limits of its own, so MIZAN asks first. "
     "The command is shown below as text."
 )
 COMMAND_REFUSED = (
