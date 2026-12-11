@@ -306,7 +306,7 @@ fn pair_click_type_screenshot_and_stop() {
         assert_eq!(mode, 0o600);
     }
 
-    // A used code is refused with a plain sentence.
+    // A code MIZAN does not know is refused with a plain sentence.
     let mut again = helper(&place.join("other.json"), &["pair", "--server", &server])
         .stdin(Stdio::piped())
         .stderr(Stdio::piped())
