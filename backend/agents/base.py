@@ -1216,9 +1216,10 @@ class BaseAgent:
         from phone import gate as phone_gate
 
         if tool_name in phone_gate.TOOLS:
-            return phone_gate.preview(
+            card: dict | None = phone_gate.preview(
                 current_user_id() or "", tool_name, params, admin=request_has_role("admin")
             )
+            return card
         if tool_name == "workspace_pull_request":
             try:
                 from workspace import github

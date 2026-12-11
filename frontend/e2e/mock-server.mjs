@@ -483,6 +483,34 @@ async function stream(req, res) {
   const slow = /slow/i.test(content);
   const needsApproval = /approve/i.test(content);
   send("status", { status: "accepted" });
+  if (/text my mum/i.test(content)) {
+    // send_sms is always asked (approvals.ALWAYS_ASK): the card names the number, every
+    // word as sent and the cost; the text is sent (and listed on Settings → Phone) only on Allow.
+    const sent = `On my way home\n- ${phone.name || "Tester"}, sent with MIZAN. Reply STOP to opt out.`;
+    const approvalId = "ap-" + rid;
+    approvals.set(approvalId, null);
+    send("approval_request", {
+      approval_id: approvalId, tool: "send_sms", input: { to: "Mum", text: "On my way home" }, category: "execute",
+      reason: `Text ${MUM.display} (Mum) from MIZAN's number: “${sent}” — 1 part, $0.0083. A text is always asked first, in every mode.`,
+      preview: { kind: "phone_text", to: MUM.display, name: "Mum", text: sent, segments: 1, encoding: "GSM-7", cost_usd: 0.0083 },
+    });
+    for (let i = 0; i < 100 && approvals.get(approvalId) === null && !run.stopped; i++) await sleep(100);
+    const decision = approvals.get(approvalId) ?? "expired";
+    send("approval_resolved", { approval_id: approvalId, decision });
+    const allowed = decision === "allow";
+    if (allowed) {
+      phone.texts.unshift({
+        id: String(phone.texts.length + 1).padStart(32, "s"), kind: "out", chat_id: sid, ...MUM, name: "Mum", body: sent,
+        segments: 1, cost_usd: 0.0083, status: "queued", created: new Date().toISOString(),
+      });
+    }
+    const text = allowed ? `Sent to Mum (${MUM.display}).` : "Not sent: you did not allow it.";
+    send("stream", { chunk: text, message_id: "m-" + rid });
+    active.delete(sid);
+    chat.messages.push({ id: nextId++, role: "assistant", content: text, created_at: new Date().toISOString(), metadata: { request_id: rid, message_id: "m-" + rid } });
+    send("chat_complete", { response: text, agent: "Khalifah", message_id: "m-" + rid, usage: { model: "claude-haiku-5-5", input_tokens: 300, output_tokens: 20, cost_usd: 0.0004 } });
+    return res.end();
+  }
   if (/drop the line/i.test(content)) {
     // The first words reach the page, then the stream ends without its last event (a
     // dropped socket behind the dev proxy stays open: the page's 45 s watchdog, covered
@@ -1132,6 +1160,134 @@ async function writingRoutes(req, res, url) {
   return json(res, 405, { detail: "Not here" });
 }
 
+// Phone (docs/phone.md): texts and calls are set up; one contact, one delivered text,
+// one ended call with its spoken answers and one still ringing. A 6-digit code of all
+// zeros is wrong; any other links the phone. The chat's "text my mum" adds a text once allowed.
+const phoneDay = (day, time) => `2026-12-${day}T${time}:00+00:00`;
+const PHONE_SETUP = {
+  enabled: true, texts: true, calls: true, number: "+15005550006", number_display: "+1 500-555-0006",
+  sms_usd: 0.0083, call_minute_usd: 0.014, call_max_minutes: 5, daily_limit: 10,
+};
+const MUM = { number: "+447700900123", display: "+44 7700 900123" };
+function freshPhone() {
+  const clinic = { number: "+12025550147", display: "+1 202-555-0147", name: "Clinic", on_behalf: "Tester", language: "en-US", chat_id: "" };
+  return {
+    name: "",
+    linked: null,
+    pending: null,
+    tries: 0,
+    contacts: [{ id: "c".repeat(32), name: "Mum", ...MUM, created: phoneDay("01", "09:00") }],
+    texts: [{
+      id: "t".repeat(32), kind: "out", chat_id: "", ...MUM, name: "Mum",
+      body: "Home by eight\n- Tester, sent with MIZAN. Reply STOP to opt out.", segments: 1, cost_usd: 0.0083,
+      status: "delivered", created: phoneDay("10", "08:15"),
+    }],
+    calls: [
+      {
+        id: "r".repeat(32), ...clinic, script: "I am calling to ask about the opening hours tomorrow.",
+        questions: ["Are you open tomorrow?"], status: "ringing", duration_s: null, reserved_usd: 0.07, cost_usd: 0,
+        created: phoneDay("11", "09:59"), ended: null,
+        answers: [],
+      },
+      {
+        id: "e".repeat(32), ...clinic, script: "I am calling to ask about Saturday opening hours.",
+        questions: ["Are you open this Saturday?", "Until what time?"], status: "completed", duration_s: 75,
+        reserved_usd: 0.07, cost_usd: 0.028, created: phoneDay("09", "10:00"), ended: phoneDay("09", "10:01"),
+        answers: [
+          { step: 0, question: "Are you open this Saturday?", answer: "Yes, we are open", confidence: 0.91, at: phoneDay("09", "10:00") },
+          { step: 1, question: "Until what time?", answer: "Until one o'clock", confidence: 0.84, at: phoneDay("09", "10:01") },
+        ],
+      },
+    ],
+  };
+}
+let phone = freshPhone();
+const phoneStatus = () => ({
+  ...PHONE_SETUP, linked: phone.linked, code_waiting: Boolean(phone.pending),
+  used_today: phone.texts.filter((t) => t.kind !== "reply").length + phone.calls.length,
+  name: phone.name, name_suggested: "tester",
+});
+const phoneRefused = (res, status, code, message) => json(res, status, { detail: { code, message }, error: { code, status, message } });
+function phoneNumber(raw) {
+  const digits = String(raw || "").replace(/[^\d]/g, "");
+  return String(raw || "").trim().startsWith("+") && digits.length >= 8 && digits.length <= 15 ? `+${digits}` : null;
+}
+function phonePage(url, items) {
+  const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") || 50)));
+  const offset = Math.max(0, Number(url.searchParams.get("offset") || 0));
+  return { items: items.slice(offset, offset + limit), total: items.length, limit, offset };
+}
+async function phoneApi(req, res, url, method) {
+  const path = url.pathname;
+  if (path === "/api/phone" && method === "GET") return json(res, 200, phoneStatus());
+  if (path === "/api/phone" && method === "PATCH") {
+    const name = String((await readBody(req)).name || "").trim().slice(0, 60);
+    if (!name) return phoneRefused(res, 422, "invalid_name", "Give a name to sign with");
+    phone.name = name;
+    return json(res, 200, { name });
+  }
+  if (path === "/api/phone/contacts" && method === "GET") return json(res, 200, phonePage(url, phone.contacts));
+  if (path === "/api/phone/contacts" && method === "POST") {
+    const body = await readBody(req);
+    const number = phoneNumber(body.number);
+    if (!number) return phoneRefused(res, 400, "invalid_number", "That is not a phone number: write it with + and the country code");
+    const name = String(body.name || "").trim();
+    if (phone.contacts.some((c) => c.name.toLowerCase() === name.toLowerCase())) {
+      return phoneRefused(res, 409, "contact_exists", "You already have a contact with this name");
+    }
+    const contact = { id: String(phone.contacts.length + 1).padStart(32, "c"), name, number, display: String(body.number).trim(), created: new Date().toISOString() };
+    phone.contacts.push(contact);
+    phone.contacts.sort((a, b) => a.name.localeCompare(b.name));
+    return json(res, 201, contact);
+  }
+  const contact = /^\/api\/phone\/contacts\/([^/]+)$/.exec(path);
+  if (contact && method === "DELETE") {
+    const at = phone.contacts.findIndex((c) => c.id === contact[1]);
+    if (at < 0) return phoneRefused(res, 404, "not_found", "No such contact");
+    phone.contacts.splice(at, 1);
+    return json(res, 200, { removed: true });
+  }
+  if (path === "/api/phone/texts" && method === "GET") return json(res, 200, phonePage(url, phone.texts));
+  if (path === "/api/phone/calls" && method === "GET") {
+    return json(res, 200, phonePage(url, phone.calls.map(({ answers: _answers, ...rest }) => rest)));
+  }
+  const oneCall = /^\/api\/phone\/calls\/([^/]+)$/.exec(path);
+  if (oneCall && method === "GET") {
+    const found = phone.calls.find((c) => c.id === oneCall[1]);
+    return found ? json(res, 200, found) : phoneRefused(res, 404, "not_found", "No such call");
+  }
+  if (path === "/api/phone/link" && method === "POST") {
+    const number = phoneNumber((await readBody(req)).number);
+    if (!number) return phoneRefused(res, 400, "invalid_number", "That is not a phone number: write it with + and the country code");
+    phone.pending = number;
+    phone.tries = 0;
+    phone.texts.unshift({
+      id: String(phone.texts.length + 1).padStart(32, "k"), kind: "code", chat_id: "", number, display: number,
+      name: "", body: "", segments: 1, cost_usd: 0.0083, status: "sent", created: new Date().toISOString(),
+    });
+    return json(res, 200, { sent: true, to: `+${number.slice(1, 3)} ••• ••• ${number.slice(-3)}`, expires_in: 600 });
+  }
+  if (path === "/api/phone/link/confirm" && method === "POST") {
+    const code = String((await readBody(req)).code || "");
+    if (!phone.pending) return phoneRefused(res, 404, "no_code", "No code is waiting: ask for one first");
+    if (phone.tries >= 5) return phoneRefused(res, 429, "too_many_tries", "Too many wrong codes: ask for a new one");
+    if (!/^\d{6}$/.test(code) || /^0+$/.test(code)) {
+      phone.tries += 1;
+      return phoneRefused(res, 400, "wrong_code", "That code is not right: check the text and try again");
+    }
+    const number = phone.pending;
+    phone.linked = { number, display: `+${number.slice(1, 3)} ${number.slice(3, 7)} ${number.slice(7)}`, linked: new Date().toISOString() };
+    phone.pending = null;
+    return json(res, 200, phoneStatus());
+  }
+  if (path === "/api/phone/link" && method === "DELETE") {
+    const was = Boolean(phone.linked);
+    phone.linked = null;
+    return json(res, 200, { unlinked: was });
+  }
+  return json(res, 405, { detail: "Not here" });
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
   const path = url.pathname;
@@ -1175,6 +1331,11 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { ok: true });
   }
   if (path === "/api/documents" || path.startsWith("/api/documents/")) return documentsApi(req, res, path, method);
+  if (path === "/api/e2e/phone/reset" && method === "POST") {
+    phone = freshPhone();
+    return json(res, 200, { ok: true });
+  }
+  if (path === "/api/phone" || path.startsWith("/api/phone/")) return phoneApi(req, res, url, method);
   if (path === "/api/e2e/automation/reset" && method === "POST") {
     jobCopies = freshJobCopies();
     scheduledJobs = freshScheduledJobs();
