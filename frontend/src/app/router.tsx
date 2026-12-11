@@ -3,11 +3,12 @@
  * visit opens first, starts downloading as soon as the shell runs.
  */
 import { lazy, Suspense, type ReactNode } from "react";
-import { createBrowserRouter, Link, Navigate, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { createBrowserRouter, Link, Navigate, Outlet, useLocation, useNavigate, type RouteObject } from "react-router-dom";
 import { useApi } from "../hooks/useApi";
 import { useSocketStatus } from "../realtime/socket";
 import { addTerminalLine } from "../realtime/terminal";
 import { AppShell } from "./AppShell";
+import { RequireAdminPage } from "./adminOnly";
 import { RequireAdmin, RequireAuth } from "./RequireAuth";
 import { useIsAdmin } from "./auth";
 import { RouteError } from "./ErrorBoundary";
@@ -129,7 +130,7 @@ function Home() {
 
 const page = (element: ReactNode) => ({ element });
 
-export const router = createBrowserRouter([
+export const routes: RouteObject[] = [
   {
     path: "/login",
     errorElement: <RouteError />,
@@ -181,12 +182,12 @@ export const router = createBrowserRouter([
         children: [
           { index: true, element: <Navigate to="memory" replace /> },
           { path: "memory", element: <MemoryPage /> },
-          { path: "knowledge", element: <KnowledgePage /> },
+          { path: "knowledge", element: <RequireAdminPage><KnowledgePage /></RequireAdminPage> },
           { path: "documents", element: <DocumentsPage /> },
           { path: "writing", element: <WritingPage /> },
           { path: "writing/:docId", element: <WritingEditorPage /> },
           { path: "inbox", element: <InboxPage /> },
-          { path: "notebooks", ...page(<WithApi page={NotebookPage} />) },
+          { path: "notebooks", ...page(<RequireAdminPage><WithApi page={NotebookPage} /></RequireAdminPage>) },
           { path: "shared", element: <SharedLinksPage /> },
         ],
       },
@@ -209,8 +210,8 @@ export const router = createBrowserRouter([
           { path: "watchers", ...page(<WithApi page={WatchersPage} />) },
           { path: "calendar", element: <CalendarPage /> },
           { path: "schedules", ...page(<WithApi page={AutomationPage} />) },
-          { path: "tasks", element: <TasksPage /> },
-          { path: "queue", element: <QueuePage /> },
+          { path: "tasks", element: <RequireAdminPage><TasksPage /></RequireAdminPage> },
+          { path: "queue", element: <RequireAdminPage><QueuePage /></RequireAdminPage> },
         ],
       },
       {
@@ -263,7 +264,9 @@ export const router = createBrowserRouter([
       { path: "*", element: <NotFound /> },
     ],
   },
-]);
+];
+
+export const router = createBrowserRouter(routes);
 
 
 function SettingsOutlet() {

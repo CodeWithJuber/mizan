@@ -171,6 +171,15 @@ desktop and phone, with axe).
   backups, an administrator's shared notes), asks for the username typed and
   the password again, and shows a 409 or 503 in the server's words; on success the person is
   signed out and sent to `/login`.
+- **Pages for administrators, opened by their address**: someone who is not an administrator and
+  types `/automations/tasks`, `/automations/queue`, `/library/knowledge` or `/library/notebooks`
+  sees "Only an administrator can open this" with a way back to the chat, never the page's form
+  or "unavailable" (the server refuses them all, `_ADMIN_PREFIXES`). Settings → Channels and
+  Agents → Majlis also hold what everyone uses (their own links to Telegram, Slack, email and
+  WhatsApp, and what MIZAN learned), so they keep those and show the same state where the
+  administrators' part would be (the channel bot cards, the agent, halaqah, knowledge and
+  leaderboard tabs). The Developer pages still send a person to their own settings. One list,
+  keyed on the paths (`app/adminOnly.tsx`), and a test holds the router to it (D-0269).
 - **Settings → Developer → Security** (`/settings/developer/accounts`, administrators only;
   others are sent to Settings → Account): the console that used to be Settings → Account
   (the overview, tokens and the audit log) and, when `MIZAN_SIGNUP=invite`, **Invite
