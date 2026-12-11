@@ -1915,16 +1915,17 @@ def test_a_name_that_only_contains_a_scripture_word_is_still_scripture():
 @pytest.mark.parametrize(
     ("written", "surah"),
     [
-        ("Fatiha", 1), ("Al-Fateha", 1), ("Al-Fatehah", 1), ("Alfatihah", 1), ("alfatiha", 1),
-        ("Ikhlas", 112), ("Yasin", 36), ("Ya-Sin", 36), ("Maryam", 19), ("Al-Ikhlaas", 112),
-        ("An-Noor", 24), ("Surah Yaseen", 36),
+        ("Surah Fatiha", 1), ("Surah Al-Fateha", 1), ("Al-Fatehah", 1), ("Alfatihah", 1),
+        ("alfatiha", 1), ("Surah Ikhlas", 112), ("Surah Yasin", 36), ("Surah Ya-Sin", 36),
+        ("Sura Maryam", 19), ("Al-Ikhlaas", 112), ("An-Noor", 24), ("Surah Yaseen", 36),
+        ("Surah Yusuf", 12), ("Yusuf 12:4", 12), ("Maryam 19", 19), ("سورة يوسف", 12),
+        ("सूरह यासीन", 36), ("الفاتحة", 1),
     ],
 )  # fmt: skip
 def test_a_surah_named_as_people_spell_it_is_a_surah_reference(written, surah):
-    from tadbir import quran
 
     found = plan.reference(written)
-    assert found == quran.Reference(surah, None, None), written
+    assert found is not None and found.surah == surah, written
 
 
 @pytest.mark.parametrize(
@@ -1938,10 +1939,24 @@ def test_a_surah_named_as_people_spell_it_is_a_surah_reference(written, surah):
         "Yasin Holdings",
         "Sad",
         "Nas",
+        # Fourth review: a bare surah name is a person's name or a word until a reference
+        # context (the word surah, an ayah number, n:m) says it is the surah.
+        "Ibrahim", "Yusuf", "Maryam", "Luqman", "Taha", "Yasin", "Fatiha", "Ikhlas", "Younus",
+        "Hud", "Muhammad", "يوسف", "यासीन",
     ],
-)
+)  # fmt: skip
 def test_a_name_that_is_not_only_a_surah_stays_an_ordinary_name(name):
     assert plan.reference(name) is None, name
+
+
+def test_one_item_named_for_a_prophet_does_not_make_the_table_about_the_deen():
+    columns = plan.check_columns([
+        {"name": "Birthplace", "type": "text", "description": ""},
+        {"name": "Occupation", "type": "text", "description": ""},
+    ])  # fmt: skip
+    people = person("Ibrahim", "Sara", "Yusuf", "Luqman", "Maryam", "Taha", "John")
+    assert plan.reading(NEUTRAL, columns, people) is None
+    assert plan.reading(NEUTRAL, columns, person("Surah Yusuf", "Sara")) is not None
 
 
 # ── third review: a translation Fihris finds as an ayah (B4) ──────────────

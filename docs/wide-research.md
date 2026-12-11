@@ -226,8 +226,8 @@ A table about the deen is read as Ahl al-Dhikr reads a question
 (`wide.plan.reading`): from the request (or a Quran or hadith reference in it), each
 column's name and description (each column on its own, not only with the request), and
 each item that names a Quran or hadith reference or a surah by the source's own name
-(`quran.named_surah`: "Al-Fatiha", "An-Nas", "Al-Baqarah 255", "Al-Baqarah 2:255", a name
-in Arabic script; a bare "Noor" or "Ibrahim" is an ordinary name).
+(`quran.named_surah`: "Al-Fatiha", "An-Nas", "Al-Baqarah 255", "Al-Baqarah 2:255",
+"Surah Yusuf", "سورة يوسف"; a bare "Noor", "Ibrahim" or "Yusuf" is an ordinary name).
 The reading is kept with the run (`run.deen`) and read again whenever its items or
 columns change. Such a table:
 
@@ -280,11 +280,15 @@ over-refused name above is named the same way). A table is about the deen as a w
 by its request or by an item that names a reference, and a table whose every column
 reads that way starts no helper at all (409 `wide_deen` when none of them asks for an
 ayah's or a hadith's text). An item that is only a surah's name is a
-surah reference when it has four letters or more or the article ("Fatiha", "Al-Fateha",
-"Alfatihah", "Yasin", "Ya-Sin", "Maryam", "Ibrahim"; vowels, doubled letters and a joined
-article are folded), so a table of people called Maryam is read as about the deen; a
-name of three letters or fewer without the article ("Sad", "Nas", "Noor") and any item
-with more words ("Noor Ahmed", "Ibrahim Ltd") is an ordinary name.
+surah reference only with a reference context (fourth review): the word *surah* or
+*sura* in any script ("Surah Yusuf", "Sura Maryam", "सूरह यासीन", "سورة يوسف"), an ayah
+number or `n:m` ("Yusuf 12:4", "Maryam 19"), or the article that marks a surah's own name
+("Al-Fatiha", "Alfatihah", "الفاتحة"); the loose spellings (vowels, doubled letters, a
+joined article) are read only then. A bare "Ibrahim", "Yusuf", "Maryam", "Luqman", "Taha"
+or "Yasin" is a person's name or a word, so one such item no longer makes a table about
+the deen. Not caught: a real list of bare surah names ("Fatiha", "Ikhlas") is researched
+on the web like any names; write "Surah Ikhlas". An article name that is also a name
+("Al-Hadid", a company) reads as the surah when it is the whole item.
 - **Never training data:** what the helpers read (pages, found items, their reports) is
   outside text, so it is never a training candidate, even for a person with
   `training: on` (`stateless.no_training` around the helpers).

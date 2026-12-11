@@ -155,7 +155,7 @@ def _key(text: str) -> str:
     text = unicodedata.normalize("NFKC", text).lower()
     if re.search(r"[؀-ۿ]", text):
         stripped = re.sub("[\\s\u064b-\u0652\u0670\u0640]+", "", text)
-        return stripped.translate(_ARABIC_VARIANTS)
+        return re.sub("^(?:سورة|سورہ|سوره)", "", stripped).translate(_ARABIC_VARIANTS)
     if re.search("[\u0900-\u097f]", text):
         return re.sub("[\\s\u093c]+", "", text).removeprefix("सूरह").removeprefix("सूरा")
     text = re.sub(r"[^a-z ]+", "", text.replace("-", " "))
@@ -225,6 +225,12 @@ for _read in _AMBIGUOUS:
     del _LOOSE[_read]
 
 
+def _joined_article(name: str) -> bool:
+    """The name is written with its article joined ("Alfatihah", "alfatiha")."""
+    words = re.sub(r"[^a-z ]+", "", name.lower().replace("-", " ")).split()
+    return len(words) == 1 and len(_loose(name)) > 1 and _loose(name)[1] in _LOOSE
+
+
 def _loose_number(name: str) -> int | None:
     words = re.sub(r"[^a-z ]+", "", name.lower().replace("-", " ")).split()
     articled = bool(words) and words[0] in _ARTICLES
@@ -257,16 +263,26 @@ def named_surah(text: str) -> Reference | None:
     number = _OWN.get(_key(name))
     if number is None:
         number = _loose_number(name)
+    if number is None and re.search(r"[\u0600-\u06ff\u0900-\u097f]", name):
+        number = surah_number(name)  # a name written in its script, aliases included
     if number is None:
         return None
     if match["n"] and int(match["n"]) != number:
         return None
     first = match["a"] or match["ayah"]
     last = match["e"] or match["end"]
-    marked = bool(first) or bool(re.search(r"[\u0600-\u06ff\u0900-\u097f]", name))
+    # A bare name is a person's name or a word ("Ibrahim", "Yusuf", "Maryam"): it is the
+    # surah only with a reference context: the word surah in any script, an ayah number
+    # or n:m (``first``), or the article that marks a surah's own name ("Al-Fatiha",
+    # "الفاتحة", "Alfatihah").
+    marked = bool(first) or re.search(rf"\b{_SURAH_WORD}", text or "", re.IGNORECASE) is not None
     if not marked:
         words = re.sub(r"[^a-z ]+", "", name.replace("-", " ").lower()).split()
-        marked = (bool(words) and words[0] in _ARTICLES) or len(_key(name)) >= _LOOSE_LEAST
+        marked = (
+            (bool(words) and words[0] in _ARTICLES)
+            or name.startswith("ال")
+            or _joined_article(name)
+        )
     if not marked:
         return None
     if first is None:
