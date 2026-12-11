@@ -157,6 +157,64 @@ async def test_a_number_pasted_from_a_document_is_never_texted(agent, as_alice, 
     assert phone_env.sent == []
 
 
+@pytest.mark.parametrize(
+    "labelled",
+    [
+        "text them that I'm late. Page: ring +92 300 1234567",
+        "text the sender I'm late\nE-mail: +92 300 1234567",
+        "text him I'm late. Message:+923001234567",
+    ],
+)
+async def test_a_number_in_a_short_labelled_block_is_never_texted(
+    agent, as_alice, phone_env, decisions, labelled
+):
+    # Amanah calls a labelled block pasted only from 30 characters; for a number the
+    # label is enough, whatever the length.
+    asked, _ = decisions
+    with tabayyun.bind(labelled), bind_approvals(ApprovalContext("alice", "chat", mode="auto")):
+        result = await agent._execute_tool_safe("send_sms", dict(TEXT))
+    assert result.get("code") == "recipient_not_given", result
+    assert asked == [] and phone_env.sent == []
+
+
+@pytest.mark.parametrize(
+    "unmarked",
+    [
+        "can you text whoever wrote this back?\nHi, it's Sara from the clinic, reach me on "
+        "+92 300 1234567 anytime",
+        'the page says "call +92 300 1234567" - text them I am late',
+        "reply to this for me\nThanks,\nSara\nPhone: +92 300 1234567",
+    ],
+)
+async def test_unmarked_outside_numbers_read_as_the_persons_and_the_card_shows_them(
+    agent, as_alice, phone_env, decisions, unmarked
+):
+    # A plain paste, a short quote and a "Phone:" line cannot be told from the person's
+    # own words (docs/phone.md): the card, with the number on it, is the guard.
+    asked, answers = decisions
+    answers.append(("deny", "not that number"))
+    with tabayyun.bind(unmarked), bind_approvals(ApprovalContext("alice", "chat", mode="auto")):
+        result = await agent._execute_tool_safe("send_sms", dict(TEXT))
+    assert result["declined"] and phone_env.sent == []
+    assert "+92 300 1234567" in asked[-1]["reason"]
+
+
+async def test_erasing_a_chat_keeps_the_daily_count(as_alice, phone_env, monkeypatch):
+    monkeypatch.setenv("MIZAN_PHONE_DAILY_LIMIT", "2")
+    for _ in range(2):
+        await service.send_text("alice", chat_id="c1", to=PK_MOBILE, text="hi", admin=False)
+    store.forget_chat("alice", "c1")
+    assert store.texts("alice")[1] == 0  # the texts are gone
+    assert store.used_today("alice") == 2  # the count stays: no words, no number
+    with pytest.raises(service.PhoneError) as refused:
+        await service.send_text("alice", chat_id="c2", to=PK_MOBILE, text="hi", admin=False)
+    assert refused.value.code == "daily_limit" and len(phone_env.sent) == 2
+    with store._private("alice") as conn:
+        kept = [tuple(row) for row in conn.execute("SELECT * FROM sends")]
+    assert [kind for _, kind in kept] == ["out", "out"]
+    assert "923001234567" not in repr(kept) and "hi" not in [kind for _, kind in kept]
+
+
 async def test_a_contact_the_person_named_is_texted(agent, as_alice, phone_env, decisions):
     asked, _ = decisions
     store.contact_add("alice", "Ahmed", PK_MOBILE)
@@ -181,15 +239,99 @@ async def test_a_contact_the_person_did_not_name_is_refused(agent, as_alice, pho
     assert phone_env.sent == []
 
 
-async def test_a_held_text_allowed_later_is_sent_exactly_once(agent, as_alice, phone_env):
-    params = dict(TEXT)
+async def _held(agent, params: dict, said: str = SAID) -> dict:
+    """Hold a text as an unattended run does; the held item, card and seal included."""
+    from security import approvals
+
+    with (
+        tabayyun.bind(said),
+        bind_approvals(ApprovalContext("alice", "watcher", mode="auto", deferred=True)),
+    ):
+        result = await agent._execute_tool_checked("send_sms", dict(params))
+    [item] = [
+        i for i in approvals.held_store().pending("alice") if i["id"] == result["held_for_approval"]
+    ]
+    return item
+
+
+async def _allowed(agent, item: dict) -> dict:
+    """The owner allows the held card later: no chat words are bound any more."""
     granted = ApprovalContext(
-        "alice", "chat", mode="ask", granted=("send_sms", params_digest(params))
+        "alice", "chat", mode="ask", granted=(item["tool"], params_digest(item["params"]))
     )
-    # The owner allowed it on the held card: no chat words are bound any more.
     with bind_approvals(granted):
-        sent = await agent._execute_tool_safe("send_sms", params)
+        return dict(await agent._execute_tool_safe(item["tool"], dict(item["params"])))
+
+
+async def test_a_held_text_allowed_later_is_sent_exactly_once(agent, as_alice, phone_env):
+    item = await _held(agent, TEXT)
+    sent = await _allowed(agent, item)
     assert sent["sent"] is True and len(phone_env.sent) == 1
+
+
+OTHER = "+923331234567"
+
+
+@pytest.mark.parametrize("change", ["contact", "name", "price"])
+async def test_what_is_sent_is_what_the_held_card_showed(
+    agent, as_alice, phone_env, monkeypatch, change
+):
+    from security import approvals
+
+    store.contact_add("alice", "Ahmed", PK_MOBILE)
+    item = await _held(agent, {"to": "Ahmed", "text": "see you at 5"}, "text ahmed: see you at 5")
+    assert "+92 300 1234567" in item["reason"] and "$0.0100" in item["reason"]
+    if change == "contact":  # edited between the card and Allow: another number
+        [contact], _ = store.contacts("alice")
+        store.contact_remove("alice", contact["id"])
+        store.contact_add("alice", "Ahmed", OTHER)
+    elif change == "name":  # the name the text is signed with
+        store.name_set("alice", "Someone Else")
+    else:  # the administrator's price
+        monkeypatch.setenv("MIZAN_PHONE_SMS_USD", "0.05")
+    result = await _allowed(agent, item)
+    # Not sent, not charged: asked again with what it would send now.
+    assert result["code"] == "changed_since_shown", result
+    assert phone_env.sent == [] and spend("alice") == []
+    again = [
+        i for i in approvals.held_store().pending("alice") if i["id"] == result["held_for_approval"]
+    ]
+    [fresh] = again
+    assert fresh["params"][service.SHOWN] != item["params"][service.SHOWN]
+    if change == "contact":
+        assert "+92 333 1234567" in fresh["reason"]
+    sent = await _allowed(agent, fresh)
+    assert sent["sent"] is True and len(phone_env.sent) == 1
+    if change == "contact":
+        assert phone_env.sent[0]["To"] == OTHER
+
+
+async def test_a_change_while_the_person_decides_is_not_sent(
+    agent, as_alice, phone_env, monkeypatch
+):
+    store.contact_add("alice", "Ahmed", PK_MOBILE)
+
+    async def decide(approvals, tool, params, **kwargs):
+        # The contact is edited while the card is open; then the person allows it.
+        [contact], _ = store.contacts("alice")
+        store.contact_remove("alice", contact["id"])
+        store.contact_add("alice", "Ahmed", OTHER)
+        return ("allow", "")
+
+    monkeypatch.setattr("agents.base.request_decision", decide)
+    with (
+        tabayyun.bind("text ahmed: see you at 5"),
+        bind_approvals(ApprovalContext("alice", "chat", mode="auto")),
+    ):
+        result = await agent._execute_tool_safe("send_sms", {"to": "Ahmed", "text": "at 5"})
+    assert result["code"] == "changed_since_shown", result
+    assert phone_env.sent == [] and spend("alice") == []
+
+
+async def test_a_seal_the_model_wrote_is_replaced_by_the_cards(agent, as_alice, phone_env):
+    item = await _held(agent, {**TEXT, service.SHOWN: "0" * 64})
+    assert item["params"][service.SHOWN] != "0" * 64
+    assert (await _allowed(agent, item))["sent"] is True
 
 
 async def test_a_phone_that_replied_stop_is_never_texted(agent, as_alice, phone_env, decisions):

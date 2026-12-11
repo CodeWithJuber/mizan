@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import secrets
 import sqlite3
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -97,6 +97,53 @@ async def test_a_second_code_within_a_minute_is_refused(phone_env):
         await service.start_link("alice", PK_MOBILE, admin=False)
     assert refused.value.code == "too_soon"
     assert len(phone_env.sent) == 1
+
+
+async def test_no_more_than_three_codes_an_hour_reach_one_number_from_all_accounts(
+    phone_env, monkeypatch
+):
+    monkeypatch.setattr(service, "RESEND_AFTER", timedelta(0))
+    refused = []
+    for owner in ("u1", "u2", "u3"):
+        for _ in range(5):
+            before = spend(owner)
+            try:
+                await service.start_link(owner, PK_MOBILE, admin=False)
+            except service.PhoneError as error:
+                refused.append(error.code)
+                assert error.status == 429
+                assert spend(owner) == before  # a refused code costs nothing
+    to_stranger = [item for item in phone_env.sent if item["To"] == PK_MOBILE]
+    assert len(to_stranger) == service.CODES_PER_HOUR == 3
+    assert refused == ["too_many_codes"] * 12
+    # Another number is not held back by this one's limit.
+    await service.start_link("u4", "+923001234568", admin=False)
+    assert phone_env.sent[-1]["To"] == "+923001234568"
+
+
+async def test_no_more_than_five_codes_a_day_reach_one_number(phone_env, monkeypatch):
+    monkeypatch.setattr(service, "RESEND_AFTER", timedelta(0))
+    earlier = store.now_text(datetime.now(UTC) - timedelta(hours=5))
+    with store._shared() as conn:  # four codes went to this number this morning
+        conn.executemany(
+            "INSERT INTO codes_sent VALUES (?,?)", [(store.digest(PK_MOBILE), earlier)] * 4
+        )
+    await service.start_link("u1", PK_MOBILE, admin=False)  # the fifth today
+    with pytest.raises(service.PhoneError) as refused:
+        await service.start_link("u2", PK_MOBILE, admin=False)
+    assert refused.value.code == "too_many_codes" and "a day" in str(refused.value)
+    assert len(phone_env.sent) == 1 and spend("u2") == []
+
+
+async def test_one_person_asks_for_at_most_three_codes_an_hour(phone_env, monkeypatch):
+    monkeypatch.setattr(service, "RESEND_AFTER", timedelta(0))
+    for tail in range(3):
+        await service.start_link("alice", f"+92300123456{tail}", admin=False)
+    before = spend("alice")
+    with pytest.raises(service.PhoneError) as refused:
+        await service.start_link("alice", "+923001234569", admin=False)
+    assert refused.value.code == "too_many_codes"
+    assert len(phone_env.sent) == 3 and spend("alice") == before
 
 
 @pytest.mark.parametrize(
@@ -241,9 +288,16 @@ async def test_account_deletion_erases_the_persons_phone_and_no_one_elses(phone_
     alice_file = store._folder("alice") / "phone.sqlite3"
     assert alice_file.exists()
 
+    from gateway import store as bab_store
+
+    assert bab_store.store().link_for_owner("sms", "alice") is not None
+
     store.erase("alice")
 
     assert not alice_file.exists()
+    # Bab's own row too: a text from that phone maps to no one any more.
+    assert bab_store.store().link_for_owner("sms", "alice") is None
+    assert bab_store.store().link("sms", store.digest(PK_MOBILE)) is None
     assert store.linked("alice") is None and store.owner_of(PK_MOBILE) is None
     assert store.pending_sent("alice") is None
     assert store.call_of(ref) is None

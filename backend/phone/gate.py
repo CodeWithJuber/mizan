@@ -6,7 +6,12 @@ messages and their answers to MIZAN's questions, never text they pasted, a page,
 a file or a tool's result) or to a contact of theirs they named in it. A call or
 text the owner allowed from a held card was checked when it was held, so only the
 rest is checked again (``granted``). Everything else (the number's kind, STOP, the
-daily limit, money) is checked here and again when it is sent."""
+daily limit, money) is checked here and again when it is sent.
+
+The card is sealed into the call (``service.SHOWN``: a digest of the number, every
+word and the price), so what is sent is what the person was shown: when any of it
+differs at send time (a contact edited, the name or a price changed), nothing is
+sent and the person is asked again (D-0093)."""
 
 from __future__ import annotations
 
@@ -22,9 +27,22 @@ NOT_GIVEN = (
     "in it, never one from a page, a file or pasted text: say who, in your own words"
 )
 
+CHANGED = (
+    "What this would send changed since you were shown it (the number, the words or the "
+    "price), so it was not sent: MIZAN asks you again with what it would send now"
+)
+
 _DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹०१२३४५६७८९", "0123456789" * 3)
 # Phone-like runs in the person's words: digits with spaces, dots, dashes, brackets.
 _SPANS = re.compile(r"\+?\d[\d ().-]{1,}\d")
+# Labelled outside text ("Page: …", "E-mail: …"): taken out whatever its length,
+# where Amanah takes out only 30 characters or more. Fences and ``>`` blocks are
+# taken out at any length already; a plain paste, a short quote or a "Phone: …"
+# line cannot be told from the person's own words, and the card is the guard.
+_LABELLED = re.compile(
+    r"(?i)\b(?:tool\s+)?(?:output|result|page|e-?mail|message|review|text|document|"
+    r"content|article|transcript|comment|post)\s*:[^\n]*"
+)
 
 
 def own_words() -> str:
@@ -46,7 +64,7 @@ def own_words() -> str:
     for part in parts:
         for region in amanah.pasted(part):
             part = part.replace(region, " ")
-        kept.append(part)
+        kept.append(_LABELLED.sub(" ", part))
     return "\n".join(kept).translate(_DIGITS)
 
 
@@ -114,19 +132,25 @@ def _card(tool_name: str, prepared: dict[str, Any]) -> str:
 
 def check(
     owner: str, tool_name: str, params: dict, *, granted: bool, admin: bool
-) -> tuple[dict | None, str]:
-    """(refusal, the card's words) for a phone tool; (None, "") for any other."""
+) -> tuple[dict | None, str, str]:
+    """(refusal, the card's words, the card's seal) for a phone tool; (None, "", "")
+    for any other. A call the owner allowed is refused (``changed_since_shown``) when
+    what it would send now is not what its card showed."""
     if tool_name not in TOOLS:
-        return None, ""
+        return None, "", ""
     try:
         prepared = _prepare(owner, tool_name, params, admin=admin)
     except service.PhoneError as error:
-        return {"error": str(error), "code": error.code}, ""
+        return {"error": str(error), "code": error.code}, "", ""
     except store.Unavailable:
-        return {"error": "Phone storage is unavailable; try again later", "code": "unavailable"}, ""
+        refusal = {"error": "Phone storage is unavailable; try again later", "code": "unavailable"}
+        return refusal, "", ""
     if not granted and not given(prepared):
-        return {"error": NOT_GIVEN, "code": "recipient_not_given"}, ""
-    return None, _card(tool_name, prepared)
+        return {"error": NOT_GIVEN, "code": "recipient_not_given"}, "", ""
+    card, seal = _card(tool_name, prepared), service.seal(prepared)
+    if granted and not service.same_seal(params.get(service.SHOWN), seal):
+        return {"error": CHANGED, "code": "changed_since_shown"}, card, seal
+    return None, card, seal
 
 
 def preview(owner: str, tool_name: str, params: dict, *, admin: bool) -> dict | None:

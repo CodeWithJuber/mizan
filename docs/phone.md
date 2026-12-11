@@ -21,7 +21,12 @@ Settings → Phone (`frontend/src/pages/PhonePage.tsx`, `features/phone/`).
   guessed from an account name (D-0089).
 - **Link their phone** with a 6-digit code MIZAN texts to it (one text, charged).
   The code works for 10 minutes; five wrong tries end it; a new one may be asked
-  for after a minute. Only a keyed hash of it (HMAC-SHA256) is kept. **Unlink** stops it at once.
+  for after a minute. At most 3 codes an hour and 5 a day go to one number, from all
+  accounts together, and one person asks for at most 3 an hour and 5 a day, so MIZAN
+  cannot be used to flood a stranger with codes (`too_many_codes`, 429; a refused
+  request is charged nothing and sends nothing; D-0094). Only a keyed hash of the
+  code (HMAC-SHA256) is kept, and of the number only its keyed hash and the time
+  for that count. **Unlink** stops it at once.
 - **Text MIZAN** from the linked phone: the text is a turn of their own MIZAN chat
   and the answer comes back as a text they pay for (see Texts that come in).
 - **Keep contacts**: names they may say in a chat ("text Mum I am on my way").
@@ -39,11 +44,24 @@ Settings → Phone (`frontend/src/pages/PhonePage.tsx`, `features/phone/`).
   there is no one to ask. The card names the number (and the contact), every word
   as it will be sent or said, and the price (a call: its longest length and most
   cost). A held text or call is checked again in full when it is allowed, hours
-  later if need be.
+  later if need be, and the card is sealed: the SHA-256 of what it showed (the
+  number a contact name gave, every word with the signature name, the price) is
+  kept with the held action, and if what would be sent when it is allowed differs
+  in any of them, nothing is sent and MIZAN asks again with a new card
+  (`changed_since_shown`; D-0093). A seal the model writes into the arguments is
+  replaced by the card's own.
 - **Never a number from outside text.** The recipient is a number the person typed
   in the chat or a contact they named there; a number read on a page, in an email,
   a document, a tool result or a text that came in never chooses who MIZAN texts or
-  calls (`gate.py`, D-0089).
+  calls (`gate.py`, D-0089). What counts as the person's own words is their chat
+  messages and answers with outside text taken out: Amanah's fences around a text
+  that came in or a webhook's values, ```` ``` ```` and `---` blocks and `>` lines at any
+  length, a labelled block ("Page:", "E-mail:", "Message:", "Document:", "Text:" and
+  the other labels Amanah reads) to the end of its line at any length, and a quote
+  of 30 characters or more. What cannot be told from the person's own words counts
+  as theirs: a plain paste with no quote marks, a quote shorter than 30 characters,
+  and a line such as "Phone: +92 …" (an email signature). For those the card is the
+  guard: it shows the number before anything is sent.
 - **Never emergency, premium-rate or shared-cost numbers**, MIZAN's own number, or a
   phone that replied STOP (`numbers.allowed`, `phonenumbers` metadata).
 - **Calls only from 08:00 to 21:00 where the phone is**, in every time zone the
@@ -51,7 +69,10 @@ Settings → Phone (`frontend/src/pages/PhonePage.tsx`, `features/phone/`).
   for outside those hours is refused, not held, so a held call allowed at night
   never rings (D-0091).
 - **A daily limit per person**: `MIZAN_PHONE_DAILY_LIMIT` texts and calls across the
-  last 24 hours, link codes counted, MIZAN's replies to the person's own phone not.
+  last 24 hours, link codes and MIZAN's replies to texts from the person's phone
+  counted, for administrators too. The count is kept apart from the texts (a time and
+  a kind each: no words, no number), so erasing a chat with Mahw does not lower it
+  (D-0094).
 - **Paid before it is sent**: the price is admitted by Iqtisad first
   (`budget_exhausted` when the limits leave no room) and refunded when Twilio
   surely did not send it.
@@ -84,8 +105,16 @@ A call is TwiML MIZAN serves for that call alone (D-0091):
 (`MIZAN_PHONE_CALL_MAX_MINUTES`, 5) is admitted before dialing and Twilio ends the
 call there (`TimeLimit`); when Twilio reports the call ended, the charge is settled
 once to the minutes it lasted (started minutes × `MIZAN_PHONE_CALL_MINUTE_USD`,
-never above what was admitted). A call that never answers costs nothing; one whose
-end Twilio never reports stays charged at its admitted most. Calls need
+never above what was admitted). A call that never answers costs nothing. Each call not yet settled is
+also kept in `phone.db` (`owed`: its reference, owner, fee row, most cost, Twilio's
+call SID and when its longest length ends; no number, no words). When Twilio's
+report has not come 10 minutes after the call's longest length (ring time
+included), MIZAN asks Twilio how it went (`GET …/Calls/{sid}.json`, its `status` and
+`duration`) and settles it the same way; a call Twilio cannot tell about yet is
+asked again every 30 minutes. A call whose chat Mahw erased while it rang hangs up
+at Twilio's next fetch of its words and is settled from its report all the same, so
+no call stays charged at its most. Only a call whose placing Twilio never answered
+(no SID) stays charged at its most until its report comes. Calls need
 `MIZAN_PUBLIC_URL` on https: Twilio fetches the call's words from it.
 
 ## Texts that come in
@@ -99,24 +128,44 @@ sorted form fields with the auth token) and its `AccountSid` is the configured o
 - Only a linked phone reaches MIZAN; any other gets no answer and costs nothing.
 - **A text is data, not a command.** Who sent a text cannot be proven (a sender
   number can be forged), so its words reach the chat fenced as data under the
-  person's own note saying so, no MIZAN recipe or replay runs on it, and every
-  change it leads to is held for the person in the app, where an "Always" does not
-  cover it (D-0090). Its words are never training data.
-- The answer is sent back as a text (at most 4 parts), charged to the person.
+  person's own note saying so, no MIZAN recipe or replay runs on it, and nothing is
+  learned or kept from its turn (`learning: off` for it; never training data). In
+  orchestration `mizan` the model answers in words with no tool at all. Otherwise
+  the turn denies by default (D-0093): a tool runs on a text alone only if it is on
+  a short list of local reads that neither carry data out nor change anything
+  (`approvals.UNPROVEN_READS`: `mizan_discover_tools`, `recall_memory`,
+  `query_knowledge`, `read_result`, `calendar_read`, `disambiguate_sense`).
+  Everything else is held for the person in the app with its exact parameters, as
+  an unattended run holds an action, and runs only if they allow it there: every web
+  read or search, `http_get`/`http_post`, the browser, every connector tool, files
+  and projects, memory, decisions (`record_decision` keeps nothing), skills,
+  watchers, schedules, sub-agents and every send. An "Always" given in the app, a
+  read-only hint or a project's allow rule does not cover a text.
+- **Past the daily limit, no turn.** Each text that starts a turn counts toward the
+  daily limit at once (its reply), and the longest reply (4 parts) must fit the
+  person's spending limits first (Iqtisad, administrators too). Past either, the text
+  is not read or answered and no model is asked; one notice a day says so in the
+  phone's chat in the app. A flood of texts, forged or not, cannot run up cost.
+- The answer is sent back as a text (at most 4 parts), charged to the person, only
+  to the linked phone: never to a number or address a text names.
 
 ## What is kept, and forgetting
 
 Per person in `private/<sha256(owner)>/phone.sqlite3` (`secure_delete`): contacts,
 texts sent (a link code's text without the code), calls placed and each call's
-answers. Every number is sealed with the connectors key. A shared `phone.db` keeps
-the links, waiting codes (keyed hashes only), opted-out phones and each call's reference
-for Twilio's callbacks. Nothing logs a number, a code or a message.
+answers, and the daily count (a time and a kind each). Every number is sealed with
+the connectors key. A shared `phone.db` keeps the links, waiting codes (keyed hashes
+only), when codes went to each number (its keyed hash), opted-out phones, each call's
+reference for Twilio's callbacks and what each unsettled call owes (no number, no
+words). Nothing logs a number, a code or a message.
 
 - **Mahw**: deleting a chat erases the texts and calls it asked for, with each
   call's answers, and searches for traces (`phone texts`, `phone calls`,
-  `call answers`).
-- **Account deletion** erases the person's file, link, codes and call references
-  (`phone.store.erase`).
+  `call answers`). The daily count stays, and a call still ringing keeps only what
+  it owes until it is settled.
+- **Account deletion** erases the person's file, link (in `phone.db` and Bab's
+  `bab.db` "sms" row, so a text from that phone maps to no one), codes, call
+  references and what their calls owe (`phone.store.erase`).
 - **Receipts**: each link, text, call and call end is a Sakk receipt with digests of
   the number and the words and the price, never the content.
 
@@ -142,7 +191,9 @@ Settings → Developer → System settings → Phone ([admin-settings.md](admin-
    country's rules.
 
 `GET /api/phone` tells a person whether texts and calls are set up; the page says what
-is missing.
+is missing. The account SID must be Twilio's shape (`AC` and 32 lowercase hexadecimal
+characters): MIZAN puts nothing else into a Twilio address (`bad_account`). It reads
+at most 64 KB of any Twilio answer.
 
 ## API
 
@@ -161,7 +212,7 @@ Errors carry a typed code (`phone_off`, `calls_off`, `name_missing`,
 `recipient_missing`, `no_such_contact`, `invalid_number`, `emergency`,
 `premium_rate`, `shared_cost`, `own_number`, `opted_out`, `quiet_hours`, `scripture`,
 `daily_limit`, `budget_exhausted`, `wrong_code`, `code_expired`, `too_many_tries`,
-`too_soon`, …).
+`too_soon`, `too_many_codes`, `changed_since_shown`, `bad_account`, …).
 
 ## Next
 

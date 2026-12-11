@@ -541,6 +541,11 @@ SUBTASK_PREFIX = (
     + subagents.REPORT_FORMAT
     + "\n\nTask: "
 )
+# A run a text message started (its sender can be forged): what the held card says.
+_UNPROVEN_REASON = (
+    "A text message asked for this, and who sent a text cannot be proven, so MIZAN does "
+    "nothing on a text's word alone: allow it only if you asked for it."
+)
 _AMANAH_REASON = (
     "Content read earlier in this run tried to instruct the AI. MIZAN asks before any "
     "action that changes something: confirm this is what you want."
@@ -1301,7 +1306,8 @@ class BaseAgent:
         stands in for the mode, except for a tool the admin made always ask, and for a
         command the shell computes or redirects outside auto mode (a rule cannot vouch
         for text it never saw)."""
-        if rule != "allow":
+        if rule != "allow" or getattr(approvals, "unproven", False):
+            # A rule vouches for the project's owner, never for a sender no one proved.
             return bool(approvals.needs_approval(tool_name, read_only, params))
         from security.approvals import always_ask_tools
 
@@ -3767,6 +3773,10 @@ class BaseAgent:
                 "approval_required": True,
             }
         doubt, wara_note = "", None
+        from phone import gate as phone_gate
+
+        if tool_name in phone_gate.TOOLS:
+            params = dict(params)  # the gate seals the card into this call, not the caller's
         if approvals is None or not approvals.blocks(tool_name, read_only, params):
             refusal, doubt, wara_note = await self._doubt(tool_name, params)
             if refusal is not None:
@@ -3803,6 +3813,8 @@ class BaseAgent:
                     if asks
                     else "This project's rules ask before this action"
                     if rule == "ask"
+                    else _UNPROVEN_REASON
+                    if approvals.unproven
                     else "The shell computes or redirects part of this command, so the "
                     "project's allow rule cannot vouch for it"
                     if rule == "allow"
@@ -3866,16 +3878,34 @@ class BaseAgent:
             # A text or a call: refused before anyone is asked when it may not go (who,
             # STOP, the daily limit, money), else the card names the number, the words
             # and the price. A held one the owner allowed was checked when it was held.
+            # The card's seal goes into the call, so the approval (its params digest) and
+            # the send cover exactly the number, words and price shown (D-0093).
+            from phone.service import SHOWN
+
             approvals = current_approvals()
-            refusal, card = phone_gate.check(
+            granted = approvals is not None and approvals.was_granted(tool_name, params)
+            refusal, card, sealed = phone_gate.check(
                 current_user_id() or "",
                 tool_name,
                 params,
-                granted=approvals is not None and approvals.was_granted(tool_name, params),
+                granted=granted,
                 admin=request_has_role("admin"),
             )
+            if (
+                refusal is not None
+                and approvals is not None
+                and refusal.get("code") == "changed_since_shown"
+            ):
+                # Allowed, but it would now send something else: ask again, never send.
+                from security.approvals import hold_action
+
+                again = replace(approvals, deferred=True, granted=None, interactive=False)
+                held_id = hold_action(again, tool_name, {**params, SHOWN: sealed}, card)
+                return {**refusal, "held_for_approval": held_id}, "", None
             if refusal is not None:
                 return refusal, "", None
+            if not granted:
+                params[SHOWN] = sealed
             reasons.append(card)
         note = None
         from security import wara

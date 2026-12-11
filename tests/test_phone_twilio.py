@@ -149,7 +149,9 @@ def test_a_bad_or_missing_signature_is_refused():
     assert not twilio.valid(secrets.token_hex(16), [url], params, good)
     assert not twilio.valid("", [url], params, sign("", url, params))  # no token: nothing valid
     assert not twilio.valid(token, [url + "?x=1"], params, good)
-    assert not twilio.valid(token, [url], params, good[:-2] + "A=")
+    # One character changed (the last one before "=" is "A" in 1 of 16 signatures).
+    changed = ("B" if good[0] != "B" else "C") + good[1:]
+    assert not twilio.valid(token, [url], params, changed)
 
 
 def test_url_variants_twilio_signs_are_accepted():
@@ -290,6 +292,62 @@ async def test_an_unreachable_twilio_is_unsure_whether_it_sent(caplog):
     assert raised.value.code == "unreachable"
     assert raised.value.sent is None  # it may have been sent: never retried
     assert cfg.auth_token not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "sid",
+    ["", "AC123", "AC" + "g" * 32, "AC" + "0" * 31 + "/../Calls", "SK" + "0" * 32, "../x"],
+)
+async def test_an_account_sid_not_shaped_like_twilios_never_goes_into_a_url(sid):
+    fake = FakeTwilio()
+    client = twilio.Client(config(account_sid=sid), transport=httpx.MockTransport(fake))
+    with pytest.raises(twilio.TwilioError) as raised:
+        await client.send_sms("+14155550123", "hi")
+    assert raised.value.code == "bad_account" and raised.value.sent is False
+    assert fake.requests == []  # nothing was sent anywhere
+
+
+@pytest.mark.parametrize("status", [201, 400])
+async def test_an_answer_longer_than_the_limit_is_not_read(status):
+    pulled: list[int] = []
+
+    class Endless(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for _ in range(10_000):  # 10 MB, if it were all read
+                pulled.append(1)
+                yield b"x" * 1024
+
+    client = twilio.Client(
+        config(),
+        transport=httpx.MockTransport(lambda request: httpx.Response(status, stream=Endless())),
+    )
+    if status == 201:
+        sent = await client.send_sms("+14155550123", "hi")
+        assert sent["sid"] == ""  # sent, but its answer was not read
+    else:
+        with pytest.raises(twilio.TwilioError) as raised:
+            await client.send_sms("+14155550123", "hi")
+        assert raised.value.code == "twilio_error" and raised.value.sent is False
+    assert len(pulled) <= twilio.MAX_ANSWER // 1024 + 1
+
+
+async def test_how_a_call_went_is_asked_by_its_sid():
+    cfg = config()
+    sid = "CA" + secrets.token_hex(16)
+    seen: list[httpx.Request] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json={"sid": sid, "status": "completed", "duration": "61"})
+
+    client = twilio.Client(cfg, transport=httpx.MockTransport(answer))
+    assert await client.call_status(sid) == {"status": "completed", "duration_s": 61}
+    assert seen[0].method == "GET"
+    assert str(seen[0].url) == f"{twilio.API}/Accounts/{cfg.account_sid}/Calls/{sid}.json"
+    for bad in ("", "CA" + "0" * 31 + "/", "SM" + "0" * 32):
+        with pytest.raises(twilio.TwilioError):
+            await client.call_status(bad)
+    assert len(seen) == 1
 
 
 # ── numbers ──────────────────────────────────────────────────────────────

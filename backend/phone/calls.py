@@ -19,7 +19,7 @@ import math
 import secrets
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -39,6 +39,10 @@ RING_SECONDS = 30
 # language needs a voice the owner chose for it (docs/phone.md, Next).
 LANGUAGES = ("en-US", "en-GB", "en-IN", "en-AU")
 TERMINAL = frozenset({"completed", "busy", "failed", "no-answer", "canceled"})
+# After a call's longest length, its report has this long to come before MIZAN asks
+# Twilio how the call went; a call Twilio cannot tell about yet is asked again later.
+REPORT_GRACE = timedelta(minutes=10)
+ASK_AGAIN = timedelta(minutes=30)
 HANGUP = '<?xml version="1.0" encoding="UTF-8"?>\n<Response><Hangup /></Response>'
 
 
@@ -233,10 +237,13 @@ async def place(
     questions: Any,
     language: Any,
     admin: bool,
+    shown: str | None = None,
 ) -> dict[str, Any]:
     """Place one call the person allowed. Every check runs again here: a held call
-    may be allowed hours later, at night, or after the money is gone."""
+    may be allowed hours later, at night, or after the money is gone, and what is said
+    must be what its card showed."""
     prepared = prepare(owner, to, script, questions, language, admin=admin)
+    service.as_shown(prepared, shown)
     cfg = service.config()
     e164, most = prepared["number"], prepared["max_cost_usd"]
     ref = secrets.token_urlsafe(18)
@@ -254,6 +261,9 @@ async def place(
             language=prepared["language"],
             reserved_usd=most,
             fee=fee,
+            due=now()
+            + timedelta(seconds=RING_SECONDS + prepared["max_minutes"] * 60)
+            + REPORT_GRACE,
         )
     except store.Unavailable:
         service.refund(owner, fee)
@@ -389,19 +399,20 @@ def billed(duration_s: int, cfg: Config, reserved: float) -> float:
 
 def ended(cfg: Config, ref: str, fields: Mapping[str, list[str]]) -> None:
     """Twilio's status report: the call's state, and once it is over, its cost."""
-    found = _found(ref)
-    if found is None:
-        return
-    owner, call = found
     status = _first(fields, "CallStatus").strip().lower()[:20]
-    if status not in TERMINAL:
-        if status:
-            store.call_update(owner, str(call["id"]), status=status)
-        return
     try:
         duration = max(0, int(_first(fields, "CallDuration") or 0))
     except ValueError:
         duration = 0
+    found = _found(ref)
+    if found is None:
+        _settle_erased(cfg, ref, status, duration)
+        return
+    owner, call = found
+    if status not in TERMINAL:
+        if status:
+            store.call_update(owner, str(call["id"]), status=status)
+        return
     if not store.claim_charge(owner, str(call["id"])):
         return  # already settled: Twilio retried the report
     cost = billed(duration, cfg, float(call["reserved_usd"] or 0))
@@ -417,3 +428,36 @@ def ended(cfg: Config, ref: str, fields: Mapping[str, list[str]]) -> None:
     service.receipt(
         owner, "call_ended", str(call["number"]), "", cost, duration_s=duration, outcome=status
     )
+
+
+def _settle_erased(cfg: Config, ref: str, status: str, duration: int) -> None:
+    """A call whose chat Mahw erased while it rang: only its fee is left to settle."""
+    debt = store.owed(ref)
+    if debt is None or status not in TERMINAL or not store.paid(ref):
+        return
+    owner = str(debt["owner_id"])
+    service.refund(owner, str(debt["fee"]), billed(duration, cfg, float(debt["reserved_usd"])))
+
+
+async def sweep(cfg: Config | None = None) -> int:
+    """Calls past their longest length with no report: ask Twilio how each went and
+    settle it, so no call stays charged at its most. Returns how many were settled."""
+    cfg = cfg or service.config()
+    if not cfg.calls():
+        return 0
+    settled = 0
+    client = service.client(cfg)
+    for debt in store.owed_due(now()):
+        ref, sid = str(debt["ref"]), str(debt["sid"])
+        try:
+            told = await client.call_status(sid)
+        except twilio.TwilioError as error:
+            logger.warning("[PHONE] call not settled yet (%s)", error.code)
+            store.owed_later(ref, now() + ASK_AGAIN)
+            continue
+        if told["status"] not in TERMINAL:
+            store.owed_later(ref, now() + ASK_AGAIN)
+            continue
+        ended(cfg, ref, {"CallStatus": [told["status"]], "CallDuration": [str(told["duration_s"])]})
+        settled += 1
+    return settled

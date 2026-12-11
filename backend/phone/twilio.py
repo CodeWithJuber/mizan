@@ -1,7 +1,9 @@
 """Twilio's REST API (2010-04-01) and its webhook signature, over httpx (D-0087).
 
-Two resources are used: ``Messages.json`` to send a text and ``Calls.json`` to
-place a call. Twilio signs every webhook with ``X-Twilio-Signature``: base64 of
+Three resources are used: ``Messages.json`` to send a text, ``Calls.json`` to
+place a call and ``Calls/{sid}.json`` to ask how a call went when its report never
+came. The account SID is checked before it goes into a URL, and no answer longer
+than ``MAX_ANSWER`` bytes is read. Twilio signs every webhook with ``X-Twilio-Signature``: base64 of
 HMAC-SHA1, keyed with the account's auth token, over the full URL Twilio called
 followed by each POST field's name and value, sorted by name
 (https://www.twilio.com/docs/usage/security). Nothing here logs the token, a
@@ -12,7 +14,9 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import logging
+import re
 from collections.abc import Iterable, Mapping
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
@@ -25,6 +29,9 @@ logger = logging.getLogger("mizan.phone")
 
 API = "https://api.twilio.com/2010-04-01"
 TIMEOUT = httpx.Timeout(15.0, connect=10.0)
+ACCOUNT_SID = re.compile(r"AC[0-9a-f]{32}")
+CALL_SID = re.compile(r"CA[0-9a-f]{32}")
+MAX_ANSWER = 64 * 1024  # Twilio's answers are a few KB; a longer one is not read
 
 # Twilio error codes MIZAN says in plain words (https://www.twilio.com/docs/api/errors).
 _CODES = {
@@ -45,6 +52,10 @@ _MESSAGES = {
     "invalid_number": "Twilio does not accept this number",
     "region_not_enabled": "Twilio is not allowed to reach this country from this account",
     "auth_failed": "Twilio refused MIZAN's account settings (check the SID and auth token)",
+    "bad_account": (
+        "MIZAN's Twilio account SID is not one (AC and 32 hexadecimal characters): "
+        "check System settings → Phone"
+    ),
     "not_found": "Twilio does not know this account or resource",
     "sender_not_capable": "MIZAN's number cannot send to this number",
     "sender_not_registered": "MIZAN's number is not registered for texts to this country",
@@ -121,21 +132,36 @@ class Client:
         self.config = config
         self._transport = transport
 
+    def _account(self) -> str:
+        """The account SID, only in the shape Twilio gives one (it goes into the URL)."""
+        sid = str(self.config.account_sid or "")
+        if not ACCOUNT_SID.fullmatch(sid):
+            raise TwilioError("bad_account")  # nothing was sent
+        return sid
+
     async def _post(self, resource: str, form: dict[str, str]) -> dict[str, Any]:
-        url = f"{API}/Accounts/{self.config.account_sid}/{resource}"
+        return await self._request("POST", resource, form)
+
+    async def _request(
+        self, method: str, resource: str, form: dict[str, str] | None = None
+    ) -> dict[str, Any]:
+        url = f"{API}/Accounts/{self._account()}/{resource}"
         try:
-            async with httpx.AsyncClient(
-                transport=self._transport, timeout=TIMEOUT, follow_redirects=False
-            ) as client:
-                response = await client.post(
-                    url, data=form, auth=(self.config.account_sid, self.config.auth_token)
-                )
+            async with (
+                httpx.AsyncClient(
+                    transport=self._transport, timeout=TIMEOUT, follow_redirects=False
+                ) as client,
+                client.stream(
+                    method, url, data=form, auth=(self.config.account_sid, self.config.auth_token)
+                ) as response,
+            ):
+                raw = await _bounded(response)
         except httpx.HTTPError as exc:
             # The request may have reached Twilio: say so, never send it again.
             logger.warning("[PHONE] Twilio %s not answered (%s)", resource, type(exc).__name__)
             raise TwilioError("unreachable") from None
         try:
-            body = response.json()
+            body = json.loads(raw) if raw is not None else {}
         except ValueError:
             body = {}
         if not isinstance(body, dict):
@@ -188,3 +214,26 @@ class Client:
         }
         answer = await self._post("Calls.json", form)
         return {"sid": str(answer.get("sid") or ""), "status": str(answer.get("status") or "")}
+
+    async def call_status(self, sid: str) -> dict[str, Any]:
+        """How a call went: its status and length in seconds (Twilio's ``duration``)."""
+        if not CALL_SID.fullmatch(sid or ""):
+            raise TwilioError("not_found")
+        answer = await self._request("GET", f"Calls/{sid}.json")
+        try:
+            duration = max(0, int(answer.get("duration") or 0))
+        except (TypeError, ValueError):
+            duration = 0
+        return {"status": str(answer.get("status") or "").strip().lower(), "duration_s": duration}
+
+
+async def _bounded(response: httpx.Response) -> bytes | None:
+    """The answer's bytes, or None once it passes ``MAX_ANSWER`` (not read further)."""
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in response.aiter_bytes():
+        size += len(chunk)
+        if size > MAX_ANSWER:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)

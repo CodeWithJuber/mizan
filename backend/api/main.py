@@ -445,6 +445,13 @@ async def lifespan(app: FastAPI):
                 await _remind_held()
             except Exception as exc:  # noqa: BLE001 - the held actions stay listed in MIZAN
                 logger.warning("Held-action reminders not sent: %s", exc)
+            try:
+                from phone import calls as phone_calls
+
+                # Calls past their longest length with no report: asked of Twilio, settled.
+                await phone_calls.sweep()
+            except Exception as exc:  # noqa: BLE001 - asked again in a minute
+                logger.warning("Phone calls not settled: %s", type(exc).__name__)
             await asyncio.sleep(60)
 
     watch_task = asyncio.create_task(watch_for_users())
@@ -5908,6 +5915,10 @@ async def _bab_turn(
             # Meta's terms s.4.7: WhatsApp data never trains or improves a model; a
             # text's words are outside text (its sender is unproven), never training data.
             stateless.no_training(channel) if channel in {"whatsapp", "sms"} else nullcontext(),
+            # A text's sender can be forged: nothing is learned or kept from its turn.
+            stateless.no_learning(channel)
+            if channel in approvals.UNPROVEN_CHANNELS
+            else nullcontext(),
             consent_bindings(context.get("user_preferences") or []),
         ):
             result = await agent.execute(text, context)
@@ -10272,17 +10283,26 @@ async def _phone_text_turn(found: Any) -> None:
     try:
         if not _chat_messages.check(f"user:{found.owner}"):
             return  # a flood of texts (or forged ones) costs the owner nothing more
+        user = _owner_token(found.owner)
+        admin = bool(user is not None and "admin" in user.roles)
         lock = _phone_locks.setdefault(found.owner, asyncio.Lock())
         async with lock:
+            # Counted toward the daily limit before any turn: past it, no turn, no reply.
+            refused = await asyncio.to_thread(inbound.admit, found.owner, admin=admin)
+            if refused:
+                note = await asyncio.to_thread(inbound.notice, found.owner, refused)
+                if note:
+                    await memory.authorize_session(found.session_id, found.owner, create=True)
+                    await memory.save_message(
+                        found.session_id,
+                        "assistant",
+                        note,
+                        metadata={"channel": "sms", "status": "notice", "code": refused},
+                    )
+                return
             answer, held = await _bab_turn(found.owner, found.session_id, found.text, "sms")
-        user = _owner_token(found.owner)
         await inbound.reply(
-            found.owner,
-            found.sender,
-            answer,
-            held,
-            chat_id=found.session_id,
-            admin=bool(user is not None and "admin" in user.roles),
+            found.owner, found.sender, answer, held, chat_id=found.session_id, admin=admin
         )
     except Exception:  # noqa: BLE001 - one text must not stop the channel
         logger.exception("[PHONE] text not answered")

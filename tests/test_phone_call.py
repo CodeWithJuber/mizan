@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import secrets
 import xml.etree.ElementTree as ET
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlencode
 
 import pytest
@@ -193,14 +193,46 @@ async def test_full_auto_asks_and_the_card_shows_every_word_and_the_most_it_cost
     assert total == 1 and history[0]["chat_id"] == "chat-1" and history[0]["status"] == "queued"
 
 
-async def test_a_held_call_allowed_later_is_placed_exactly_once(agent, as_alice, phone_env):
-    params = dict(CALL)
+async def _held(agent, params: dict, said: str = SAID) -> dict:
+    with (
+        tabayyun.bind(said),
+        bind_approvals(ApprovalContext("alice", "watcher", mode="auto", deferred=True)),
+    ):
+        result = await agent._execute_tool_checked("place_call", dict(params))
+    [item] = [
+        i for i in approvals.held_store().pending("alice") if i["id"] == result["held_for_approval"]
+    ]
+    return item
+
+
+async def _allowed(agent, item: dict) -> dict:
     granted = ApprovalContext(
-        "alice", "chat", mode="ask", granted=("place_call", params_digest(params))
+        "alice", "chat", mode="ask", granted=(item["tool"], params_digest(item["params"]))
     )
     with bind_approvals(granted):
-        placed = await agent._execute_tool_safe("place_call", params)
+        return dict(await agent._execute_tool_safe(item["tool"], dict(item["params"])))
+
+
+async def test_a_held_call_allowed_later_is_placed_exactly_once(agent, as_alice, phone_env):
+    placed = await _allowed(agent, await _held(agent, CALL))
     assert placed["placed"] is True and len(phone_env.sent) == 1
+
+
+@pytest.mark.parametrize("change", ["contact", "price"])
+async def test_what_is_called_is_what_the_held_card_showed(
+    agent, as_alice, phone_env, monkeypatch, change
+):
+    store.contact_add("alice", "Clinic", PK_MOBILE)
+    item = await _held(agent, {**CALL, "to": "Clinic"}, "call the clinic and move my appointment")
+    if change == "contact":
+        [contact], _ = store.contacts("alice")
+        store.contact_remove("alice", contact["id"])
+        store.contact_add("alice", "Clinic", "+923331234567")
+    else:
+        monkeypatch.setenv("MIZAN_PHONE_CALL_MINUTE_USD", "0.50")
+    result = await _allowed(agent, item)
+    assert result["code"] == "changed_since_shown", result
+    assert result["held_for_approval"] and phone_env.sent == [] and spend("alice") == []
 
 
 async def test_a_number_only_a_page_gave_is_never_called(agent, as_alice, phone_env, decisions):
@@ -481,6 +513,61 @@ async def test_a_call_is_never_charged_above_what_was_admitted(web, as_alice, ph
     path = f"{calls.VOICE_PATH}/{_ref(phone_env)}/status"
     _voice(web, path, {"CallStatus": "completed", "CallDuration": "3600"})
     assert spend("alice") == [pytest.approx(0.10)]
+
+
+async def test_a_call_erased_while_it_rang_is_still_settled_by_its_report(web, as_alice, phone_env):
+    await _placed(chat="c-gone")
+    ref = _ref(phone_env)
+    store.forget_chat("alice", "c-gone")  # Mahw, mid-call
+    # Its words are gone: Twilio's next fetch hangs up...
+    said = _said(_voice(web, f"{calls.VOICE_PATH}/{ref}/answer/0", {"SpeechResult": "x"}).text)
+    assert [item.tag for item in said] == ["Hangup"]
+    # ...and its report still settles the money, once, by the minutes it lasted.
+    ended = {"CallStatus": "completed", "CallDuration": "61"}
+    assert _voice(web, f"{calls.VOICE_PATH}/{ref}/status", ended).status_code == 204
+    assert _voice(web, f"{calls.VOICE_PATH}/{ref}/status", ended).status_code == 204
+    assert spend("alice") == [pytest.approx(0.04)]
+    assert store.owed(ref) is None
+    # What stayed for the money held no number and no words.
+    with store._shared() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM owed").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("erased", [False, True])
+async def test_a_call_whose_report_never_came_is_settled_after_its_longest_length(
+    as_alice, phone_env, monkeypatch, erased
+):
+    await _placed(chat="c-1")
+    ref = _ref(phone_env)
+    debt = store.owed(ref)
+    assert debt is not None and debt["sid"].startswith("CA")
+    assert PK_MOBILE not in repr(debt) and "dental" not in repr(debt)
+    if erased:
+        store.forget_chat("alice", "c-1")
+    phone_env.calls[debt["sid"]] = {"status": "completed", "duration": "61"}
+    # While the call may still run, Twilio is not asked.
+    assert await calls.sweep() == 0 and phone_env.asked == []
+    monkeypatch.setattr(calls, "now", lambda: DAY + timedelta(hours=1))
+    assert await calls.sweep() == 1
+    assert phone_env.asked == [debt["sid"]]
+    assert spend("alice") == [pytest.approx(0.04)]  # not the $0.10 it was admitted at
+    assert await calls.sweep() == 0 and phone_env.asked == [debt["sid"]]  # settled once
+
+
+async def test_a_call_twilio_cannot_report_on_yet_is_asked_again_later(
+    as_alice, phone_env, monkeypatch
+):
+    await _placed()
+    debt = store.owed(_ref(phone_env))
+    assert debt is not None
+    phone_env.calls[debt["sid"]] = {"status": "in-progress", "duration": "0"}
+    monkeypatch.setattr(calls, "now", lambda: DAY + timedelta(hours=1))
+    assert await calls.sweep() == 0 and len(phone_env.asked) == 1
+    assert await calls.sweep() == 0 and len(phone_env.asked) == 1  # not every minute
+    assert spend("alice") == [pytest.approx(0.10)]
+    phone_env.calls[debt["sid"]] = {"status": "completed", "duration": "200"}
+    monkeypatch.setattr(calls, "now", lambda: DAY + timedelta(hours=2))
+    assert await calls.sweep() == 1 and spend("alice") == [pytest.approx(0.08)]
 
 
 # ── the person's history, theirs alone ───────────────────────────────────

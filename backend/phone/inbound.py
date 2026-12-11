@@ -129,6 +129,37 @@ def read(fields: Mapping[str, list[str]]) -> Inbound:
     )
 
 
+def admit(owner: str, *, admin: bool) -> str:
+    """Nothing ("") when a text may start a turn, counted now toward the owner's daily
+    limit (administrators' too); else why not: ``daily_limit``, or Iqtisad's refusal of the
+    longest reply. So a flood of texts, forged or not, cannot run up cost (D-0094)."""
+    cfg = service.config()
+    if store.used_today(owner) >= cfg.daily_limit:
+        return "daily_limit"
+    longest, _ = numbers.segments("\u0628" * MAX_REPLY)  # the most parts a reply can take
+    try:
+        service.fits(owner, longest * float(cfg.sms_usd or 0), "phone:reply", admin=admin)
+    except service.PhoneError as error:
+        return str(error.code)
+    store.count(owner, "reply")
+    return ""
+
+
+def notice(owner: str, refused: str) -> str:
+    """The one note in the app (once a day) that texts went unanswered; "" otherwise."""
+    if not store.notice_due(owner):
+        return ""
+    why = (
+        "today's limit of texts and calls is used"
+        if refused == "daily_limit"
+        else "your spending limit leaves no room for a reply"
+    )
+    return (
+        f"Texts from your phone are not being answered: {why}. Texts sent until then "
+        "are not read, kept or answered. This note is shown once a day."
+    )
+
+
 def reply_text(answer: str, held: list[dict]) -> str:
     """The answer as one text: held actions named, the rest left in the chat."""
     note = ""

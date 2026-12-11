@@ -8,6 +8,9 @@ a message."""
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import logging
 import secrets
 from datetime import UTC, datetime, timedelta
@@ -22,6 +25,10 @@ logger = logging.getLogger("mizan.phone")
 
 CHANNEL = "sms"
 RESEND_AFTER = timedelta(seconds=60)
+# Link codes, to one number from all accounts together and from one person to any
+# number: so MIZAN cannot be used to text-bomb a stranger (D-0094).
+CODES_PER_HOUR = 3
+CODES_PER_DAY = 5
 
 # Tests replace this with ``httpx.MockTransport``: there is no Twilio account here.
 TRANSPORT: httpx.AsyncBaseTransport | None = None
@@ -166,11 +173,13 @@ async def start_link(owner: str, raw: str, region: str | None = None, *, admin: 
     if last is not None and datetime.now(UTC) - last < RESEND_AFTER:
         raise PhoneError("too_soon", "A code was just sent; wait a minute before asking again", 429)
     within_daily(owner, cfg)
+    _codes_allowed(owner, e164)
     code = f"{secrets.randbelow(10**6):06d}"
     body = _code_text(code)
     parts, _ = numbers.segments(body)
     cost = parts * float(cfg.sms_usd or 0)
     fee = charge(owner, cost, "phone:code", admin=admin)
+    store.code_sent(e164)
     row = store.text_add(
         owner, chat_id="", kind="code", e164=e164, body="", segments=parts, cost_usd=cost, fee=fee
     )
@@ -188,6 +197,29 @@ async def start_link(owner: str, raw: str, region: str | None = None, *, admin: 
     store.text_update(owner, row, sid=sent["sid"], status=sent["status"] or "sent")
     receipt(owner, "link_code", e164, "", cost)
     return {"sent": True, "to": numbers.mask(e164), "expires_in": int(store.CODE_TTL.seconds)}
+
+
+def _codes_allowed(owner: str, e164: str) -> None:
+    """Refuse a code before anything is charged or sent: too many went to this number
+    (from any account) or from this person in the last hour or day."""
+    now = datetime.now(UTC)
+    for window, most, wait in (
+        (timedelta(hours=1), CODES_PER_HOUR, "an hour"),
+        (timedelta(days=1), CODES_PER_DAY, "a day"),
+    ):
+        if store.codes_since(e164, now - window) >= most:
+            raise PhoneError(
+                "too_many_codes",
+                f"{most} codes already went to this number in the last {wait.split()[-1]}; "
+                f"try again in {wait}",
+                429,
+            )
+        if store.sent_since(owner, "code", now - window) >= most:
+            raise PhoneError(
+                "too_many_codes",
+                f"You asked for {most} codes in the last {wait.split()[-1]}; try again in {wait}",
+                429,
+            )
 
 
 def confirm_link(owner: str, code: str) -> dict:
@@ -228,6 +260,34 @@ def add_contact(owner: str, name: str, raw: str, region: str | None = None) -> d
         raise PhoneError(
             "contact_exists" if taken else "too_many_contacts", str(error), 409
         ) from None
+
+
+# ── what the card showed ─────────────────────────────────────────────────
+
+# The parameter that carries the card's seal from the approval to the send.
+SHOWN = "shown_sha256"
+
+
+def seal(prepared: dict[str, Any]) -> str:
+    """A digest of everything a card shows: the number, every word, the price."""
+    canonical = json.dumps(prepared, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def same_seal(shown: Any, sealed: str) -> bool:
+    return isinstance(shown, str) and hmac.compare_digest(shown, sealed)
+
+
+def as_shown(prepared: dict[str, Any], shown: str | None) -> None:
+    """Refuse a send whose number, words or price are not what the card showed
+    (``shown`` None: a caller that showed no card, such as a test)."""
+    if shown is not None and not same_seal(shown, seal(prepared)):
+        raise PhoneError(
+            "changed_since_shown",
+            "What this would send changed since you were shown it (the number, the words "
+            "or the price), so it was not sent: ask again to see what it would send now",
+            409,
+        )
 
 
 # ── texts to others ──────────────────────────────────────────────────────
@@ -350,10 +410,13 @@ def text_preview(prepared: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def send_text(owner: str, *, chat_id: str, to: Any, text: Any, admin: bool) -> dict:
+async def send_text(
+    owner: str, *, chat_id: str, to: Any, text: Any, admin: bool, shown: str | None = None
+) -> dict:
     """Send one text the person allowed. Every check runs again here: a held text
-    may be allowed hours later."""
+    may be allowed hours later, and what goes must be what its card showed."""
     prepared = prepare_text(owner, to, text, admin=admin)
+    as_shown(prepared, shown)
     e164, body, cost = prepared["number"], prepared["body"], prepared["cost_usd"]
     fee = charge(owner, cost, "phone:text", admin=admin)
     row = store.text_add(

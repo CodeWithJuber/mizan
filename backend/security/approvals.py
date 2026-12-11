@@ -131,13 +131,26 @@ def default_mode() -> str:
 # unattended runs may use it without a person present.
 SANDBOXED_TOOLS = frozenset({"workspace_run", "workspace_verify"})
 
-# Reads that can still send data away (in the URL): held after an injection finding,
-# and in a run whose request no one proved came from its owner.
+# Reads that can still send data away (in the URL): held after an injection finding.
 EXFILTRATING_READS = frozenset({"http_get", "web_fetch", "fetch_url"})
 
 # Channels whose sender cannot be proven (a text's sender number can be forged): a
-# run they start answers in words, and every change waits for the owner (D-0090).
+# run they start answers in words, and every tool but a few local reads waits for the
+# owner (D-0090, D-0093).
 UNPROVEN_CHANNELS = frozenset({"sms"})
+# The only tools such a run uses on its words alone: local reads that neither carry
+# data out nor change anything (the tool catalogue, the person's own memory, notes and
+# calendar, a result of this run). Everything else waits for the owner (D-0093).
+UNPROVEN_READS = frozenset(
+    {
+        "mizan_discover_tools",
+        "recall_memory",
+        "query_knowledge",
+        "read_result",
+        "calendar_read",
+        "disambiguate_sense",
+    }
+)
 
 # Tools with an ``action`` parameter whose some actions only observe. The
 # action, not the tool, decides; a missing action is the tool's default, status.
@@ -281,8 +294,8 @@ class ApprovalContext:
     # Deferred, but a person reads the run through a client that answers its held
     # actions after it (AG-UI interrupts): the mode decides what needs them.
     attended: bool = False
-    # No one proved the request came from the owner (an inbound text): every change,
-    # and every read that carries data out, waits for the owner.
+    # No one proved the request came from the owner (an inbound text): every tool but
+    # the local reads of :data:`UNPROVEN_READS` waits for the owner.
     unproven: bool = False
 
     @property
@@ -299,8 +312,10 @@ class ApprovalContext:
         category = tool_category(tool_name, read_only_hint, params)
         if tool_name in always_ask_tools():
             return True
-        if self.unproven and (category != "read" or tool_name in EXFILTRATING_READS):
-            return True  # an "Always" given in the app does not cover an unproven sender
+        if self.unproven:
+            # Deny by default: an "Always" given in the app, a read-only hint or a
+            # project's allow rule does not cover a sender no one proved.
+            return tool_name not in UNPROVEN_READS
         if category == "read" or allowed_always(tool_name, params, self.always):
             return False
         if self.unattended:

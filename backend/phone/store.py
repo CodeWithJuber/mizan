@@ -2,10 +2,16 @@
 
 ``$MIZAN_DATA_DIR/phone.db`` (shared): which person's phone is linked (keyed by
 an HMAC of the number, so a sender is found without storing numbers in the
-clear), link codes waiting (their HMAC only, with attempts), numbers that
-replied STOP, which person a call's webhook belongs to, and Twilio message ids
-already answered. ``private/<sha256(owner)>/phone.sqlite3`` (the person's own):
-contacts, texts sent and calls placed, each call's answers (its transcript).
+clear), link codes waiting (their HMAC only, with attempts), when codes went to each
+number (its HMAC and the time), numbers that replied STOP, which person a call's
+webhook belongs to, and Twilio message ids already answered.
+``private/<sha256(owner)>/phone.sqlite3`` (the person's own): contacts, texts sent and
+calls placed, each call's answers (its transcript), and the daily count (a time and a
+kind per text, code, reply or call: no words, no number, kept when Mahw erases the
+texts, so erasing a chat never resets the daily limit). Each call not yet settled is
+also in ``phone.db`` (``owed``: its reference, owner, fee row, most it may cost,
+Twilio's id and when its longest length ends; no number, no words), so it is settled
+from Twilio's report or by asking Twilio once it is over, even after Mahw erased it.
 Every number is sealed with the connectors key; every connection uses
 ``secure_delete``, so an erased row's bytes are overwritten."""
 
@@ -104,6 +110,11 @@ CREATE TABLE IF NOT EXISTS calls (
     ref TEXT PRIMARY KEY, owner_id TEXT NOT NULL, call_id TEXT NOT NULL, created TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS calls_owner ON calls(owner_id);
 CREATE TABLE IF NOT EXISTS seen (sid TEXT PRIMARY KEY, at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS codes_sent (digest TEXT NOT NULL, at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS codes_sent_digest ON codes_sent(digest, at);
+CREATE TABLE IF NOT EXISTS owed (
+    ref TEXT PRIMARY KEY, owner_id TEXT NOT NULL, fee TEXT NOT NULL,
+    reserved_usd REAL NOT NULL, sid TEXT NOT NULL DEFAULT '', due TEXT NOT NULL);
 """
 
 
@@ -256,9 +267,63 @@ def first_time(sid: str) -> bool:
     return True
 
 
+def codes_since(e164: str, since: datetime) -> int:
+    """How many link codes went to this number since ``since``, from every account."""
+    with _shared() as conn:
+        return int(
+            conn.execute(
+                "SELECT COUNT(*) FROM codes_sent WHERE digest = ? AND at >= ?",
+                (digest(e164), now_text(since)),
+            ).fetchone()[0]
+        )
+
+
+def code_sent(e164: str) -> None:
+    """One link code went to this number (its HMAC and the time; older than 2 days go)."""
+    now = datetime.now(UTC)
+    with _lock, _shared() as conn:
+        conn.execute("DELETE FROM codes_sent WHERE at < ?", (now_text(now - timedelta(days=2)),))
+        conn.execute("INSERT INTO codes_sent VALUES (?,?)", (digest(e164), now_text(now)))
+
+
 def call_index(ref: str, owner: str, call_id: str) -> None:
     with _lock, _shared() as conn:
         conn.execute("INSERT INTO calls VALUES (?,?,?,?)", (ref, owner, call_id, now_text()))
+
+
+def owe(ref: str, owner: str, fee: str, reserved_usd: float, due: datetime) -> None:
+    with _lock, _shared() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO owed VALUES (?,?,?,?,?,?)",
+            (ref, owner, fee, float(reserved_usd), "", now_text(due)),
+        )
+
+
+def owed(ref: str) -> dict[str, Any] | None:
+    """A call not settled yet: {ref, owner_id, fee, reserved_usd, sid, due}."""
+    with _shared() as conn:
+        row = conn.execute("SELECT * FROM owed WHERE ref = ?", (ref,)).fetchone()
+    return dict(row) if row is not None else None
+
+
+def owed_due(at: datetime | None = None, limit: int = 50) -> list[dict[str, Any]]:
+    """Calls whose longest length has ended with no report of how long they took."""
+    with _shared() as conn:
+        rows = conn.execute(
+            "SELECT * FROM owed WHERE due <= ? ORDER BY due LIMIT ?", (now_text(at), limit)
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def owed_later(ref: str, due: datetime) -> None:
+    with _lock, _shared() as conn:
+        conn.execute("UPDATE owed SET due = ? WHERE ref = ?", (now_text(due), ref))
+
+
+def paid(ref: str) -> bool:
+    """The call is settled: True for the one caller that removed it first."""
+    with _lock, _shared() as conn:
+        return conn.execute("DELETE FROM owed WHERE ref = ?", (ref,)).rowcount > 0
 
 
 def call_of(ref: str) -> tuple[str, str] | None:
@@ -296,6 +361,8 @@ CREATE TABLE IF NOT EXISTS answers (
     call_id TEXT NOT NULL, step INTEGER NOT NULL, question TEXT NOT NULL,
     answer TEXT NOT NULL, confidence REAL, at TEXT NOT NULL,
     PRIMARY KEY (call_id, step));
+CREATE TABLE IF NOT EXISTS sends (at TEXT NOT NULL, kind TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS sends_at ON sends(at);
 """
 
 
@@ -392,18 +459,45 @@ def contact_names(owner: str) -> list[str]:
 # texts and calls
 
 
+# What counts toward the daily limit: texts to others, link codes, replies to texts
+# from the person's phone, calls.
+COUNTED = frozenset({"out", "code", "reply", "call"})
+
+
+def count(owner: str, kind: str) -> None:
+    """One more toward the daily limit: a time and a kind, no words, no number."""
+    now = datetime.now(UTC)
+    with _private(owner) as conn:
+        conn.execute("DELETE FROM sends WHERE at < ?", (now_text(now - timedelta(days=2)),))
+        conn.execute("INSERT INTO sends VALUES (?,?)", (now_text(now), kind))
+
+
 def used_today(owner: str) -> int:
-    """Texts to others, link codes and calls in the last 24 hours (replies to the
-    person's own phone are not counted: they answer the person's own texts)."""
+    """Texts to others, link codes, replies and calls in the last 24 hours. Counted
+    apart from the texts themselves, so Mahw erasing a chat does not lower it."""
     since = now_text(datetime.now(UTC) - timedelta(hours=24))
     with _private(owner) as conn:
-        texts = conn.execute(
-            "SELECT COUNT(*) FROM texts WHERE created >= ? AND kind IN ('out', 'code')", (since,)
-        ).fetchone()[0]
-        calls = conn.execute("SELECT COUNT(*) FROM calls WHERE created >= ?", (since,)).fetchone()[
-            0
-        ]
-    return int(texts) + int(calls)
+        return int(conn.execute("SELECT COUNT(*) FROM sends WHERE at >= ?", (since,)).fetchone()[0])
+
+
+def sent_since(owner: str, kind: str, since: datetime) -> int:
+    with _private(owner) as conn:
+        return int(
+            conn.execute(
+                "SELECT COUNT(*) FROM sends WHERE kind = ? AND at >= ?", (kind, now_text(since))
+            ).fetchone()[0]
+        )
+
+
+def notice_due(owner: str, every: timedelta = timedelta(hours=24)) -> bool:
+    """True once per ``every``: the one notice that texts went unanswered today."""
+    now = datetime.now(UTC)
+    with _private(owner) as conn:
+        row = conn.execute("SELECT value FROM profile WHERE key = 'limit_notice'").fetchone()
+        if row is not None and str(row[0]) >= now_text(now - every):
+            return False
+        conn.execute("INSERT OR REPLACE INTO profile VALUES ('limit_notice', ?)", (now_text(now),))
+    return True
 
 
 def text_add(
@@ -420,6 +514,8 @@ def text_add(
     status: str = "sending",
 ) -> str:
     row_id = uuid.uuid4().hex
+    if kind in COUNTED and kind != "reply":  # a reply was counted when its turn was admitted
+        count(owner, kind)
     with _private(owner) as conn:
         conn.execute(
             "INSERT INTO texts VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -492,8 +588,11 @@ def call_add(
     language: str,
     reserved_usd: float,
     fee: str,
+    due: datetime | None = None,
 ) -> str:
+    """A call about to be placed. ``due``: when its longest length has surely ended."""
     row_id = uuid.uuid4().hex
+    count(owner, "call")
     with _private(owner) as conn:
         conn.execute(
             "INSERT INTO calls (id, chat_id, ref, number, name, on_behalf, script, questions, "
@@ -515,6 +614,7 @@ def call_add(
             ),
         )
     call_index(ref, owner, row_id)
+    owe(ref, owner, fee, reserved_usd, due or datetime.now(UTC) + timedelta(hours=1))
     return row_id
 
 
@@ -529,17 +629,29 @@ def call_update(owner: str, call_id: str, **fields: Any) -> None:
             f"UPDATE calls SET {clause} WHERE id = ?",  # noqa: S608 - keys from the allowlist
             (*sets.values(), call_id),
         )
+        row = conn.execute("SELECT ref FROM calls WHERE id = ?", (call_id,)).fetchone()
+    if row is None or not ("sid" in sets or sets.get("charged")):
+        return
+    with _lock, _shared() as conn:
+        if sets.get("charged"):
+            conn.execute("DELETE FROM owed WHERE ref = ?", (row["ref"],))
+        else:
+            conn.execute("UPDATE owed SET sid = ? WHERE ref = ?", (str(sets["sid"]), row["ref"]))
 
 
 def claim_charge(owner: str, call_id: str) -> bool:
     """Mark the call charged; True only for the one caller that did it first."""
     with _private(owner) as conn:
-        return (
+        claimed = (
             conn.execute(
                 "UPDATE calls SET charged = 1 WHERE id = ? AND charged = 0", (call_id,)
             ).rowcount
             > 0
         )
+        row = conn.execute("SELECT ref FROM calls WHERE id = ?", (call_id,)).fetchone()
+    if claimed and row is not None:
+        paid(str(row["ref"]))
+    return claimed
 
 
 def _call(row: sqlite3.Row, answers: list[dict] | None = None) -> dict[str, Any]:
@@ -625,7 +737,9 @@ def answer_add(
 
 
 def forget_chat(owner: str, chat_id: str) -> dict[str, int]:
-    """Mahw: the texts and calls (with their transcripts) a chat asked for."""
+    """Mahw: the texts and calls (with their transcripts) a chat asked for. A call not
+    yet settled stays only in ``owed`` (no number, no words), so the money is still
+    settled; every other webhook of it now hangs up. The daily count stays."""
     if not chat_id:
         return {"texts": 0, "calls": 0}
     with _private(owner) as conn:
@@ -646,12 +760,21 @@ def forget_chat(owner: str, chat_id: str) -> dict[str, int]:
 
 
 def erase(owner: str) -> None:
-    """Account deletion: the person's file, their link, codes and call index."""
+    """Account deletion: the person's file, their link (here and Bab's), codes and
+    call index."""
+    from gateway.store import store as bab
+
     path = _folder(owner) / "phone.sqlite3"
     with _lock, _shared() as conn:
         conn.execute("DELETE FROM links WHERE owner_id = ?", (owner,))
         conn.execute("DELETE FROM pending WHERE owner_id = ?", (owner,))
         conn.execute("DELETE FROM calls WHERE owner_id = ?", (owner,))
+        conn.execute("DELETE FROM owed WHERE owner_id = ?", (owner,))
+    try:
+        # Bab's own row, so a text from that phone maps to no one any more.
+        bab().unlink("sms", owner)
+    except Exception as exc:  # noqa: BLE001 - Bab's store: erasing must say it failed
+        raise Unavailable("phone link in Bab could not be erased") from exc
     for suffix in ("", "-wal", "-shm", "-journal"):
         try:
             Path(f"{path}{suffix}").unlink(missing_ok=True)

@@ -186,12 +186,58 @@ async def test_a_long_answer_is_cut_and_the_rest_left_in_the_chat(web, phone_env
     assert len(body) <= inbound.MAX_REPLY and "MIZAN chat" in body
 
 
-async def test_no_reply_when_the_money_is_gone(web, phone_env, monkeypatch):
+async def test_no_turn_and_no_reply_when_the_money_is_gone(web, phone_env, notes, monkeypatch):
     client, turns, _ = web
     await _link("alice", phone_env)
     monkeypatch.setenv("MIZAN_BUDGET_DAILY_USD", "0.01")  # the link code used it
     _post(client, _form("hello"))
-    assert len(turns) == 1 and phone_env.sent == []
+    # Iqtisad admits the longest reply before any turn: no model turn, no text.
+    assert turns == [] and phone_env.sent == []
+    [note] = notes
+    assert note["metadata"]["code"] == "budget_exhausted" and "spending limit" in note["text"]
+
+
+@pytest.fixture
+def notes(monkeypatch):
+    """What MIZAN writes in the phone's chat by itself (the one daily notice)."""
+    import api.main as main
+
+    kept: list[dict] = []
+
+    class Chat:
+        async def authorize_session(self, session_id, owner, create=False):
+            return True
+
+        async def save_message(self, session_id, role, text, agent_id="", metadata=None):
+            kept.append({"session": session_id, "role": role, "text": text, "metadata": metadata})
+            return "m"
+
+    monkeypatch.setattr(main, "memory", Chat())
+    return kept
+
+
+@pytest.mark.parametrize("role", ["user", "admin"])
+async def test_replies_count_toward_the_daily_limit_and_past_it_texts_go_unanswered(
+    web, phone_env, notes, monkeypatch, role
+):
+    import api.main as main
+
+    client, turns, _ = web
+    monkeypatch.setattr(
+        main, "_owner_token", lambda owner: main.TokenPayload(owner, owner, [role], 10**12, 0, "t")
+    )
+    monkeypatch.setenv("MIZAN_PHONE_DAILY_LIMIT", "3")
+    await _link("alice", phone_env)  # the link code is one of the three
+    for words in ("first", "second", "third", "fourth", "fifth"):
+        assert _post(client, _form(words)).status_code == 200
+    # Two texts answered (each reply counted, administrators' too), then none.
+    assert len(turns) == 2 and len(phone_env.sent) == 2
+    assert store.used_today("alice") == 3
+    # One notice in the app, not one per text; it holds no number and no words of a text.
+    [note] = notes
+    assert note["role"] == "assistant" and note["metadata"]["code"] == "daily_limit"
+    assert note["session"] == turns[0]["session"]
+    assert "fifth" not in note["text"] and PK_MOBILE not in note["text"]
 
 
 # ── STOP, START and HELP ─────────────────────────────────────────────────

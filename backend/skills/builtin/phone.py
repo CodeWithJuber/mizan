@@ -79,6 +79,8 @@ class PhoneSkill(SkillBase):
                 to=params.get("to"),
                 text=params.get("text"),
                 admin=request_has_role("admin"),
+                # The card's seal the approval carried: what goes is what was shown.
+                shown=str(params.get(service.SHOWN) or ""),
             )
             return result
         except service.PhoneError as error:
@@ -102,6 +104,7 @@ class PhoneSkill(SkillBase):
                 questions=params.get("questions"),
                 language=params.get("language"),
                 admin=request_has_role("admin"),
+                shown=str(params.get(service.SHOWN) or ""),
             )
             return result
         except service.PhoneError as error:

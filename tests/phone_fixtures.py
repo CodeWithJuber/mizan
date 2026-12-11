@@ -21,15 +21,25 @@ PK_MOBILE = "+923001234567"
 class FakeTwilio:
     def __init__(self, status: int = 201, body: dict | None = None):
         self.sent: list[dict] = []
+        self.asked: list[str] = []  # calls whose status was fetched (GET Calls/{sid}.json)
+        self.calls: dict[str, dict] = {}  # what a fetch of each call answers
         self.status = status
         self.body = body
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            sid = request.url.path.rsplit("/", 1)[-1].removesuffix(".json")
+            self.asked.append(sid)
+            found = self.calls.get(sid)
+            if found is None:
+                return httpx.Response(404, json={"code": 20404})
+            return httpx.Response(200, json={"sid": sid, **found})
         form = {key: values[0] for key, values in parse_qs(request.content.decode()).items()}
         self.sent.append({"path": request.url.path, **form})
         if self.body is not None:
             return httpx.Response(self.status, json=self.body)
-        return httpx.Response(201, json={"sid": "SM" + secrets.token_hex(16), "status": "queued"})
+        kind = "CA" if request.url.path.endswith("/Calls.json") else "SM"
+        return httpx.Response(201, json={"sid": kind + secrets.token_hex(16), "status": "queued"})
 
     def code(self) -> str:
         match = re.match(r"(\d{6}) is your MIZAN code", self.sent[-1]["Body"])
