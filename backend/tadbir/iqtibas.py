@@ -123,6 +123,17 @@ class Quotes:
             mask[start:end] = [True] * (end - start)
         return mask
 
+    def ayah_words(self, surah: int, first: int | None, last: int | None) -> frozenset[str]:
+        """The (folded) words of an ayah or a run of ayahs of one surah (the whole surah
+        without ``first``): what a citation of them would be quoting."""
+        held: set[str] = set()
+        for index, (number, ayah) in enumerate(self.keys):
+            if number != surah or (first is not None and not first <= ayah <= (last or first)):
+                continue
+            end = self.mushaf_starts[index + 1] if index + 1 < len(self.mushaf_starts) else None
+            held.update(self.mushaf[self.mushaf_starts[index] : end].split())
+        return frozenset(held)
+
     def _ayah_at(self, offset: int) -> int:
         return bisect.bisect_right(self.mushaf_starts, offset) - 1
 

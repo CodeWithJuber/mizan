@@ -252,6 +252,53 @@ def test_the_usual_ways_of_writing_a_reference_are_read(api, citation):
     refuses_altered(api, {"dist/index.html": page.encode()}, "index.html")
 
 
+# ── a number in brackets is not a citation unless Quranic words follow it ─────
+
+UNRELATED = [
+    "<p>أوقات العمل (9:30) صباحا</p><p>مرحبا بكم في مخبزنا الجديد</p>",
+    "<p>(9:30)</p><p>یہ ایک عام اردو جملہ ہے جو قرآن کا حصہ نہیں</p>",
+    "<p>[2:1]</p><p>مرحبا بكم في موقعنا الجديد</p>",
+    "<p>Q 3:1 What is this?</p><p>مرحبا بكم في موقعنا الجديد</p>",
+    "<p>Q 3:1 یہ کیا ہے؟</p><p>مرحبا بكم في موقعنا الجديد</p>",
+    "<p>مواعيد الدوام ﴿8:30﴾</p><p>نحن نعمل كل يوم من الصباح</p>",
+]
+
+
+@pytest.mark.parametrize("page", UNRELATED)
+def test_a_time_or_a_number_before_ordinary_arabic_or_urdu_is_not_a_citation(api, page):
+    publishes(api, {"dist/index.html": f"<!doctype html>{page}".encode()})
+
+
+@pytest.mark.parametrize("page", UNRELATED)
+def test_the_export_does_not_mark_ordinary_text_after_a_number(api, page):
+    doc = make_doc(api, page.replace("<p>", "").replace("</p>", "\n\n"))
+    listed = api.client.get(f"/api/writing/{doc}/quotes", headers=api.headers["alice"]).json()
+    assert listed["altered"] == [] and listed["unchecked"] == []
+
+
+def test_a_quranic_run_after_an_unrelated_number_is_still_checked(api, monkeypatch):
+    """Words that read as Quranic (Iqtibas finds the span) are checked against the reference
+    given, whatever the reference looks like."""
+    from tadbir import quran
+
+    held = quran.fetch  # the offline Al-Ikhlas source
+
+    async def fetch(reference, language):
+        # a double: the source of 9:30 says what Al-Ikhlas says, so the altered run differs
+        return await held(quran.Reference(112, 1, 4), language)
+
+    monkeypatch.setattr(quran, "fetch", fetch)
+    page = f"<!doctype html><p>(9:30)</p><p>{UNREFERENCED}</p>"
+    refuses_altered(api, {"dist/index.html": page.encode()}, "index.html")
+
+
+def test_an_altered_word_of_the_cited_ayah_after_brackets_is_still_refused(api):
+    page = (
+        f"<!doctype html><p>(112:1)</p><p>{ALTERED}</p>"  # three of its four words are the ayah's
+    )
+    refuses_altered(api, {"dist/index.html": page.encode()}, "index.html")
+
+
 # ── a Writing export ──────────────────────────────────────────────────────
 
 DOC = f"# Notes\n\nMy own words.\n\nQuran 112:1\n\n{ALTERED}\n"

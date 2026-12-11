@@ -190,6 +190,29 @@ def _index() -> iqtibas.Quotes | None:
     return quotes if quotes is not None and quotes.mushaf else None
 
 
+def _quranic(index: iqtibas.Quotes | None, reference: Any, text: str, lines: list[int]) -> bool:
+    """Whether the Arabic beside a Quran reference reads as Quranic text at all: Iqtibas
+    finds a span of it in the Quran, or more than half of its words (at least two) are
+    words of the cited ayah. A time in brackets ("(9:30)") before an ordinary sentence is
+    not a citation of anything. Without the Quran text, or for a hadith, it is read as
+    cited, as before."""
+    if index is None or not isinstance(reference, quran.Reference):
+        return True
+    every = text.splitlines()
+    run = [
+        word.folded
+        for stretch in muqabala.stretches("\n".join(every[i] for i in lines if i < len(every)))
+        for word in stretch.words
+    ]
+    if not run:
+        return False
+    if index.runs(run, LEAST_SHARED):
+        return True
+    cited = index.ayah_words(reference.surah, reference.start, reference.end)
+    shared = sum(word in cited for word in run)
+    return shared >= 2 and 2 * shared > len(run)
+
+
 async def _read(
     text: str, lines: list[int], reference: Any, strict: bool = False
 ) -> tuple[str, str, dict] | None:
@@ -236,7 +259,10 @@ async def scripture(
     cited = await asyncio.to_thread(_cited_lines, text) if strict else _cited_lines(text)
     if strict and len(cited) > STRICT_LIMIT:
         raise TooManyQuotations(len(cited))
+    quotes = index or _index()
     for reference, indexes in cited if strict else cited[:4]:
+        if not _quranic(quotes, reference, text, indexes):
+            continue  # Arabic that does not read as Quranic is not a quote of this reference
         result = await _read(text, indexes, reference, strict)
         if result is None:
             continue
