@@ -683,6 +683,38 @@ def test_a_deeply_nested_document_is_a_typed_422_never_a_500(env, kind, depth):
     assert "levels" in answer.json()["detail"]["message"]
 
 
+def test_libyamls_own_nesting_limit_is_the_same_too_deep(monkeypatch):
+    """libyaml 0.2.6 (PyYAML 6.0.4's wheels) stops flow nesting at 1,000 levels in its
+    scanner, before MIZAN counts a single event: that is still "too deep", not unreadable."""
+    import yaml
+
+    def scanner_stops(text):
+        raise yaml.scanner.ScannerError(
+            "while increasing flow level", None, "exceeded maximum nesting depth", None
+        )
+        yield  # pragma: no cover - a generator, as yaml.parse is
+
+    monkeypatch.setattr(openapi, "_events", scanner_stops)
+    with pytest.raises(openapi.OpenApiError) as deep:
+        openapi.load("openapi: 3.1.0\ninfo: {}\npaths: {}\n")
+    assert deep.value.code == "too_deep"
+
+
+def test_any_other_yaml_error_is_still_unreadable(monkeypatch):
+    import yaml
+
+    def scanner_fails(text):
+        raise yaml.scanner.ScannerError(
+            "while scanning a simple key", None, "could not find expected ':'", None
+        )
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(openapi, "_events", scanner_fails)
+    with pytest.raises(openapi.OpenApiError) as broken:
+        openapi.load("openapi: 3.1.0\ninfo: {}\npaths: {}\n")
+    assert broken.value.code == "openapi_invalid"
+
+
 @pytest.mark.parametrize(
     "components",
     [

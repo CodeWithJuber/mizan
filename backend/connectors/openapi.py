@@ -200,12 +200,25 @@ class Document:
 _YAML_LOADER: Any = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 
+def _events(text: str) -> Any:
+    return yaml.parse(text, Loader=_YAML_LOADER)
+
+
 def _yaml(text: str) -> Any:
     """YAML without anchors or aliases (an alias makes a small file walk as a huge
     tree, a "billion laughs"), of at most MAX_NODES values and MAX_DEPTH levels, all
     counted on the parser's events before anything is built."""
     nodes = depth = 0
-    for event in yaml.parse(text, Loader=_YAML_LOADER):
+    try:
+        events = list(_events(text))
+    except yaml.MarkedYAMLError as error:
+        # libyaml 0.2.6 (PyYAML 6.0.4's wheels) refuses 1,000 levels of flow nesting in
+        # its scanner, before the first event reaches the count below: the same limit,
+        # reached earlier, so the same answer.
+        if "nesting depth" in str(error.problem or ""):
+            raise _too_deep() from None
+        raise
+    for event in events:
         if isinstance(event, yaml.AliasEvent):
             raise OpenApiError("The document uses YAML aliases, which MIZAN does not read")
         if getattr(event, "anchor", None):
