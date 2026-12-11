@@ -322,6 +322,20 @@ async def _learning_notes(t: Targets) -> int:
     return count
 
 
+async def _learned(t: Targets) -> int:
+    """What MIZAN learned from the person, kept per person in the shared memory file by
+    hash-named keys (wording, verified programs, taught answers, repair lessons, intent,
+    settled facts). Everyone's but an administrator's lives in their private folder, which
+    goes whole; an administrator's is here, so their rows are deleted (secure_delete)."""
+    from tadbir import ahl_dhikr, hifz, qasd, taallum, tajriba, talaqqi
+
+    keys = [m._key(t.user_id) for m in (hifz, taallum, talaqqi, tajriba, qasd, ahl_dhikr)]
+    count = 0
+    for key in keys:
+        count += await asyncio.to_thread(_sql, str(t.memory.db_path), "adaptive_state", "key", key)
+    return count
+
+
 async def _pauses(t: Targets) -> int:
     from security import waqf
 
@@ -461,6 +475,7 @@ STEPS: list[Step] = [
     ("pauses", _pauses),
     ("shared links", _shares),
     ("saved skills", _skills),
+    ("learned state", _learned),
     # ── Later stores ─────────────────────────────────────────────────────────────
     # A change that adds a store of a person's data adds its step HERE: after the chats
     # (whose Mahw erase it may also join), before the private folder and the closing

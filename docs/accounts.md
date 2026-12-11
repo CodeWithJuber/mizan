@@ -244,15 +244,20 @@ checks the other's is untouched.
     the chats step already removed those of chats with a row, through Mahw).
 24. **saved skills**: their skills folder (`agent_skills/<sha256(owner)>/`): skills written
     by hand, installed, or saved from a recorded draft.
-25. **private folder**: `private/<sha256(owner)>/`, which holds their own memory database (notes,
+25. **learned state**: what MIZAN learned from them that is kept per person in the shared memory
+    file under hash-named keys: wording (Ta'allum), verified programs (Hifz), taught answers
+    (Talaqqi), repair lessons (Tajriba), intent (Qasd) and settled facts (Ilm). Everyone's but an
+    administrator's is in their private folder (the next step); an administrator's is here, and
+    their rows are deleted with `secure_delete`.
+26. **private folder**: `private/<sha256(owner)>/`, which holds their own memory database (notes,
     task records, wisdom, knowledge graph, learned state), Daftar, Azm, Katib run records,
     the Tadrib and learning stores, episodes, Writing, Inbox (mail accounts), Calendar and
     to-dos, documents, skill drafts and recorded recipes (`skill_drafts.sqlite3`), share
     snapshots, the learner and debug runs.
-26. **recovery codes and email**: recovery codes, the sealed address, confirmation and reset links.
-27. **erase receipts**: their Mahw receipts (the step before only wrote them for chats).
-28. **receipt chain**: closed, not removed (below).
-29. **write-ahead logs** (D-0264): a database in write-ahead-log mode (`sakk.db`, and any
+27. **recovery codes and email**: recovery codes, the sealed address, confirmation and reset links.
+28. **erase receipts**: their Mahw receipts (the step before only wrote them for chats).
+29. **receipt chain**: closed, not removed (below).
+30. **write-ahead logs** (D-0264): a database in write-ahead-log mode (`sakk.db`, and any
     shared one found with a log) can still hold a deleted row's old page in its log, so each
     one with a log is checkpointed (`PRAGMA wal_checkpoint(TRUNCATE)`) in a worker thread,
     waiting at most 2 seconds for another writer; when one stays busy this step fails like

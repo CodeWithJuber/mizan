@@ -911,6 +911,54 @@ def test_no_file_under_the_data_folder_holds_the_person_after_deletion(api, tmp_
     assert api.get("/api/auth/me", headers=other.headers).status_code == 200
 
 
+def learned_keys(who_id):
+    """The per-person keys MIZAN's learning writes to the shared memory file (an
+    administrator's own learned state lives there; everyone else's is in their private
+    folder): wording, verified programs, taught answers, repair lessons, intent, ilm."""
+    from tadbir import ahl_dhikr, hifz, qasd, taallum, tajriba, talaqqi
+
+    return [m._key(who_id) for m in (hifz, taallum, talaqqi, tajriba, qasd)] + [
+        ahl_dhikr._key(who_id)
+    ]
+
+
+def test_an_administrator_deleting_themselves_leaves_none_of_their_learned_state(api, tmp_path):
+    """The sweep for the one account whose learned state is in a file everyone shares:
+    an administrator deleting themselves while another remains. Their keys in the shared
+    memory file go (the other's stay), and no file holds their id, its hash or a word of
+    theirs but what the docs say is kept."""
+    from core.adaptive import AdaptiveStateStore
+
+    leaver, keeper = Person(api, admin=True), Person(api, admin=True)
+    word, theirs = "heron" + secrets.token_hex(5), "egret" + secrets.token_hex(5)
+    store = AdaptiveStateStore(chat_db(api))
+    for person, said in ((leaver, word), (keeper, theirs)):
+        for key in learned_keys(person.id):
+            store.put(key, {"programs": [{"tokens": [said]}], "note": said})
+    assert all(store.get(key) for key in learned_keys(leaver.id))
+    needles = {
+        "id": leaver.id,
+        "name": leaver.name,
+        "id hash": sha(leaver.id),
+        "id hash prefix": sha(leaver.id)[:16],
+        "word": word,
+    }
+    before = _sweep(_files(api, tmp_path), needles)
+    assert any("id hash prefix" in hits and "word" in hits for hits in before.values())
+
+    assert leaver.delete().status_code == 200
+
+    assert not any(store.get(key) for key in learned_keys(leaver.id))
+    assert all(store.get(key) for key in learned_keys(keeper.id))  # the other, untouched
+    left = _sweep(_files(api, tmp_path), needles)
+    unexplained = {
+        path: hits
+        for path, hits in left.items()
+        if not set(hits) <= KEPT.get(Path(path).name.split("-")[0], set())
+    }
+    assert not unexplained, f"files still holding the administrator: {unexplained}"
+
+
 # ---- the request itself: no rewrite of a shared database, no stall ---------------
 
 
