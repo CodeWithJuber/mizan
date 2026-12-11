@@ -13,7 +13,7 @@ import type {
 } from "../types";
 import { Markdown, type Components } from "./Markdown";
 import {
-  Check, Copy, FilePlus2, FlaskConical, GitCompareArrows, History, Pencil, RotateCcw, Scale, Volume2, VolumeX,
+  Check, Copy, FilePlus2, FlaskConical, GitCompareArrows, History, Pencil, RotateCcw, Volume2, VolumeX,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -23,7 +23,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { addToast } from "./Toast";
 import { convertCopyFormat, type CopyFormatId } from "../utils/copyFormat";
 import { speakable } from "../utils/voice.ts";
-import { resolveAgentName, type NamedAgent } from "../utils/agentDisplay";
+import { AnswererMark, AnswererName, useAnswerer } from "../features/agents/AnsweredBy";
 import { HeldActions } from "./HeldActions";
 import { ChatImages } from "./ChatImages";
 import { PreviewableCode } from "../features/chat/CodePreview";
@@ -702,23 +702,11 @@ function ReadAloud({ content }: { content: string }) {
   );
 }
 
-export function MizanMark({ className = "" }: { className?: string }) {
-  return (
-    <span
-      aria-hidden="true"
-      className={`inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-primary/15 text-brand ${className}`}
-    >
-      <Scale className="size-4" />
-    </span>
-  );
-}
+// The scales moved beside the rest of what an answer shows of its agent.
+export { MizanMark } from "../features/agents/AnsweredBy";
 
 interface ChatMessageBubbleProps {
   msg: ChatMessageType;
-  /** The chatting agent's name, used when a message does not name its own. */
-  agentName?: string;
-  // Loaded agents list — used to resolve a raw agent_id into a display name.
-  agents?: NamedAgent[];
   // Forwarded to ChatMessageContent; opens the root explorer.
   onExploreWord?: (word: string) => void;
   // Optional in-message CTA button (e.g. "Open providers").
@@ -748,8 +736,6 @@ interface ChatMessageBubbleProps {
 
 export const ChatMessageBubble = memo(function ChatMessageBubble({
   msg,
-  agentName,
-  agents,
   onExploreWord,
   onNavigateTab,
   debug = false,
@@ -764,6 +750,8 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
   onSaveDocument,
 }: ChatMessageBubbleProps) {
   const cta = (msg as ChatMessageType & { cta?: { label: string; tab: string } }).cta;
+  // The agent that wrote an answer: the id it was saved with, else the name it streamed with.
+  const answerer = useAnswerer(msg.agentId, msg.agent);
 
   if (msg.role === "system") {
     return (
@@ -827,12 +815,10 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
     <div className="chat-message-row group/msg">
       <div className="chat-message-container">
         <div className="flex gap-3">
-          <MizanMark className="mt-0.5" />
+          <AnswererMark answerer={answerer} className="mt-0.5" />
           <div className="min-w-0 flex-1">
             <div className="mb-1 flex h-7 items-center gap-2">
-              <span className="text-sm font-medium text-foreground">
-                {resolveAgentName(msg.agent, agents, agentName)}
-              </span>
+              <AnswererName answerer={answerer} />
             </div>
             <RunTimeline activity={msg.activity} trace={trace} outcome={runOutcome(msg)} chatId={chatId} />
             {msg.content.trim() && (

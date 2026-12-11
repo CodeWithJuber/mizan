@@ -7,13 +7,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowDown, LoaderCircle, RotateCcw, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { ChatMessageBubble, MizanMark } from "../../components/ChatMessage";
+import { ChatMessageBubble } from "../../components/ChatMessage";
 import { StreamingMarkdown } from "../../components/StreamingMarkdown";
 import { ChatRunStatus } from "../../components/ChatRunStatus";
 import { recoveryWorthShowing } from "../../utils/chatRecovery.ts";
 import { routeForLegacyTab } from "../../app/legacyTabs";
 import { useIsAdmin } from "../../app/auth";
-import { useAgents, useSelectedAgent } from "../agents/agents";
+import { AnswererMark, AnswererName, useAnswerer } from "../agents/AnsweredBy";
 import { useChatActions, useChatState } from "./ChatProvider";
 import { RunTimeline } from "./RunTimeline";
 import { useLiveText } from "./liveStore";
@@ -23,8 +23,10 @@ import { addToast } from "../../components/Toast";
 import { hasResearch, writingApi } from "../writing/api";
 
 /** The reply that is arriving right now. Only this re-renders on each chunk. */
-function LiveReply({ agentName, onNear }: { agentName: string; onNear: () => void }) {
+function LiveReply({ onNear }: { onNear: () => void }) {
   const text = useLiveText((state) => state.text);
+  // The chat's agent writes it (the server answers with the same one, D-0087).
+  const answerer = useAnswerer();
   const { activity, thinkingTraces, activeThinkingId, runProgress, awaitingText, sessionId } = useChatState();
   const { decideApproval, answerElicitation, stopGeneration } = useChatActions();
   const startedAt = useRef(Date.now());
@@ -33,10 +35,10 @@ function LiveReply({ agentName, onNear }: { agentName: string; onNear: () => voi
     <div className="chat-message-row">
       <div className="chat-message-container">
         <div className="flex gap-3">
-          <MizanMark className="mt-0.5" />
+          <AnswererMark answerer={answerer} className="mt-0.5" />
           <div className="min-w-0 flex-1">
             <div className="mb-1 flex h-7 items-center">
-              <span className="text-sm font-medium">{agentName}</span>
+              <AnswererName answerer={answerer} />
             </div>
             <RunTimeline
               activity={activity}
@@ -60,9 +62,6 @@ export function ChatThread() {
   const state = useChatState();
   const actions = useChatActions();
   const navigate = useNavigate();
-  const { data: agents } = useAgents();
-  const selectedAgent = useSelectedAgent();
-  const agentName = selectedAgent?.name || "MIZAN";
   const scrollRef = useRef<HTMLDivElement>(null);
   const nearBottom = useRef(true);
   const [showScrollDown, setShowScrollDown] = useState(false);
@@ -190,8 +189,6 @@ export function ChatThread() {
               <ChatMessageBubble
                 key={message.id}
                 msg={message}
-                agentName={agentName}
-                agents={agents}
                 debug={state.debugAllowed && state.debugOn}
                 onNavigateTab={onNavigateTab}
                 trace={message.thinkingMessageId ? state.thinkingTraces[message.thinkingMessageId] : undefined}
@@ -205,7 +202,7 @@ export function ChatThread() {
                 onSaveDocument={message.role === "assistant" && message.messageId && !streaming && hasResearch(message.meta) ? onSaveDocument : undefined}
               />
             ))}
-            {streaming && <LiveReply agentName={agentName} onNear={followIfNear} />}
+            {streaming && <LiveReply onNear={followIfNear} />}
             {state.truncatedContinue && !streaming && (
               <div className="chat-message-row">
                 <div className="chat-message-container flex flex-wrap items-center gap-3 rounded-xl border border-primary/40 bg-primary/8 p-3">
