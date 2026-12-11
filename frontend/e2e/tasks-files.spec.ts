@@ -33,8 +33,12 @@ const serious = (violations: { id: string; impact?: string | null; nodes: { targ
 const streamPost = (page: Page) =>
   page.waitForRequest((request) => request.url().includes("/api/chat/stream") && request.method() === "POST");
 
-/** Desktop and phone share one mock server: words of one run name their project. */
-const mine = (words: string) => `${words} (${test.info().project.name})`;
+/** Desktop and phone, and the repeats of `--repeat-each`, share one mock server: words of
+ * one run name their project and repeat. */
+const mine = (words: string) => {
+  const { project, repeatEachIndex } = test.info();
+  return `${words} (${project.name}${repeatEachIndex ? ` ${repeatEachIndex}` : ""})`;
+};
 
 async function attach(page: Page, file: { name: string; mimeType: string; buffer: Buffer }) {
   const chooser = page.waitForEvent("filechooser");

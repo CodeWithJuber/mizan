@@ -210,7 +210,8 @@ export interface ChatActions {
   /** Answer a connector's question (MCP elicitation) shown in the run timeline. */
   answerElicitation: (id: string, action: ElicitationAction, content?: Record<string, unknown>) => Promise<void>;
   startNewSession: () => void;
-  switchSession: (sessionId: string) => Promise<void>;
+  /** Resolves false when the server does not know the chat (gone, or another person's: both 404). */
+  switchSession: (sessionId: string) => Promise<boolean>;
   deleteSession: (sessionId: string) => Promise<boolean>;
   reloadHistory: () => void;
   loadOlderHistory: () => Promise<void>;
@@ -1184,8 +1185,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }, [resyncSession]);
 
   const switchSession = useCallback(
-    async (sid: string) => {
-      if (sid === sessionIdRef.current) return;
+    async (sid: string): Promise<boolean> => {
+      if (sid === sessionIdRef.current) return true;
       const requestToken = localStorage.getItem("mizan_token");
       historyLoads.reset();
       persistActiveDraft(true);
@@ -1225,17 +1226,20 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         ));
         if (draft && sid === sessionIdRef.current && requestToken === localStorage.getItem("mizan_token")) {
           recovery.begin(draft.message.requestId, draft.message.requestId, sid);
-          return;
+          return true;
         }
       } catch {
         /* cache is best-effort */
       }
-      if (sid !== sessionIdRef.current || requestToken !== localStorage.getItem("mizan_token")) return;
+      if (sid !== sessionIdRef.current || requestToken !== localStorage.getItem("mizan_token")) return true;
+      let missing = false;
       await loadChatHistory(sid, {
         onLoaded: (count) => {
           if (count && !streamingRef.current) recovery.begin(undefined, undefined, sid);
         },
+        onMissing: () => { missing = true; },
       });
+      return !missing;
     },
     [loadChatHistory, persistActiveDraft, recovery.begin, recovery.reset, historyLoads, resetActivity],
   );

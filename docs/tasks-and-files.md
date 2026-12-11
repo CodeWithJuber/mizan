@@ -13,7 +13,9 @@ Open it from **Your tasks** in the Automations header, or go to `/tasks`.
   the page's router state, never in the address, so a reload does not send it again,
   and `?new=1` leaves the address once the chat is set up (`features/chat/ChatPage.tsx`).
   A run still streaming in another chat goes on; the task is never sent into it.
-- **Your tasks**, grouped by what they need. Each row opens its chat.
+- **Your tasks**, grouped by what they need. Each row opens its chat at `/chat/<id>`,
+  and the address stays there while that chat loads, so a reload opens it again. A chat
+  that is gone, or not yours, ends at `/chat` with a new chat's greeting.
   - **Needs you**: a run waiting for your approval or your answer.
   - **Working**: any other run still going (working, waiting on a sub-agent, quiet,
     blocked).
@@ -107,4 +109,8 @@ The document opens in Library → Writing and is listed in Library → Files.
 - Tasks has no entry in the sidebar or the command menu yet; reach it from Automations
   or at `/tasks`.
 - Word, Excel and PowerPoint files, and scans (OCR).
+- A limit on a message's raw size in MIZAN itself. The 36 MB count runs once the request
+  is parsed; until then the proxy in front of MIZAN bounds it, nginx's
+  `client_max_body_size 50M` in `docker/nginx.conf` and `docker/nginx-nossl.conf`
+  ([Basar, Limits](basar.md#limits)).
 - Making slides, spreadsheets or Word/PDF files, publishing a page, and share links.

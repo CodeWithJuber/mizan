@@ -92,7 +92,8 @@ its text; the model never receives the file.
    attach the pages as images. A locked or damaged PDF, an empty file or text that is
    not UTF-8 is `document_unreadable` (422); a file over 10 MB is `document_too_large`
    (413). The answer is `{code, message}` in the error envelope. Every document of the
-   message is read before any is kept, so a refusal leaves none of them on disk; the
+   message is read before any document or image of it is kept, so a refusal leaves
+   none of them on disk; the
    chat shows the sentence and marks the message **Not started**.
 4. **Given to the model beside your words, never in them.** The turn's documents are
    bound for the run (`qiraah.bind`, as images are, `basar.bind`): the model loop's
@@ -101,11 +102,17 @@ its text; the model never receives the file.
    inside the fence, since a name is chosen by whoever made the file. What reads your
    request to decide what to do is given your words alone: Fahm and Tadbir's recipes,
    Lisan's tasks that choose an action or its arguments or read the form you asked for
-   (`plan_steps`, `fill_arguments`, `browse_steps`, `form_checks`), Qasd's learning,
-   the learner's training capture and "remember this". So a document that holds code,
-   a sum, "every day at 9 am…" or "remember that…" is read and never run, scheduled
-   or kept as a note. Amanah reads the attached text as pasted material: an
-   instruction inside it taints the run, so a model-chosen change needs your approval
+   (`plan_steps`, `fill_arguments`, `browse_steps`, `form_checks`), Deep research's
+   plan (`research_plan`: its angles are what the sub-agents search for), the recap
+   of a long run, Qasd's learning, the learner's training capture and "remember
+   this". Each of those Lisan tasks names itself to `Lisan.ask` (`task=`, or
+   `purpose=` where the agent's own model answers), so a wrapper around a caller
+   cannot hand it the documents. So a document that holds code, a sum, "every day at
+   9 am…" or "remember that…" is read and never run, scheduled or kept as a note.
+   Deep research's sub-agents still read the documents in their own model loop,
+   fenced; what each of them searches for comes from your words. Amanah reads the
+   attached text as pasted material: an instruction inside it taints the run, so a
+   model-chosen change needs your approval, and an unattended run holds it
    ([amanah.md](amanah.md)). An answer that read a document depends on it, and your
    words alone do not name it, so Hifz, Talaqqi and Athar neither keep it nor give a
    kept answer back while a document is read. A slash command gets no documents. Each
@@ -137,6 +144,13 @@ its text; the model never receives the file.
   - A model the catalog does not know gets the image.
 - Audio attachments still use the older media connection. For speech, use
   the microphone (Sama').
+- A message's raw size is bounded by the proxy in front of MIZAN, not by MIZAN:
+  nginx's `client_max_body_size 50M` (`docker/nginx.conf`, `docker/nginx-nossl.conf`).
+  The 36 MB count (`_check_attachments` in `api/main.py`) runs once the request is
+  parsed, and the request model lets each of 4 images and 4 documents carry up to
+  14,000,000 characters of base64, so a server reached without that proxy (uvicorn
+  alone, `make serve`) parses up to about 112 MB of JSON before it refuses. Keep a
+  body limit of 50 MB or less in front of MIZAN however it is deployed.
 
 Before this, an attached image was sent to an older perception engine that
 returned keywords ("Core concepts: …"). It never reached a model and was not

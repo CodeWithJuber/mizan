@@ -1,0 +1,150 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { NavigateOptions } from "react-router-dom";
+
+interface Call { path: string; method: string }
+
+const calls: Call[] = [];
+/** Saved history per chat; a chat not listed is new (no messages), `404` is one the server does not know. */
+let histories: Record<string, unknown> = {};
+
+const reply = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+function serve(url: string, init?: RequestInit): Response {
+  const method = init?.method ?? "GET";
+  const path = url.replace(/^.*\/api/, "");
+  calls.push({ path, method });
+  if (path === "/providers") return reply({ providers: [{ name: "anthropic", configured: true }], default_model: "m-1" });
+  if (path === "/debug/status") return reply({ enabled: false });
+  if (path === "/agents") return reply({ agents: [] });
+  if (/^\/chat\/[^/?]+\/run-state/.test(path)) return reply({ state: "idle", request: null });
+  const chat = /^\/chat\/([^/?]+)$/.exec(path);
+  if (chat && method === "GET") {
+    const saved = histories[chat[1]];
+    if (saved === 404) return reply({ detail: "Session not found" }, 404);
+    return reply(saved ?? { messages: [] });
+  }
+  return reply({});
+}
+
+/**
+ * The page's own navigations wait at a gate the test opens, so a test decides whether the
+ * switch to the URL's chat lands before the router applies them (as a slow navigation does).
+ */
+let gate: Promise<void> = Promise.resolve();
+let release: () => void = () => {};
+const holdNavigations = () => { gate = new Promise((resolve) => { release = resolve; }); };
+let router: { navigate: (to: string, options?: NavigateOptions) => Promise<void> } | null = null;
+const navigateLater = (to: string, options?: NavigateOptions) => {
+  void gate.then(() => act(async () => { await router?.navigate(to, options); }));
+};
+
+vi.mock("react-router-dom", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("react-router-dom")>()),
+  useNavigate: () => navigateLater,
+}));
+vi.mock("../../utils/authFetch", () => ({
+  authFetch: vi.fn(async (url: string, init?: RequestInit) => serve(url, init)),
+}));
+vi.mock("../../components/Toast", () => ({ addToast: vi.fn() }));
+// Not what this spec is about, and owned by other changes: the header and the composer.
+vi.mock("./ChatHeader", () => ({ ChatHeader: () => null }));
+vi.mock("./Composer", () => ({ Composer: () => null }));
+
+import { createMemoryRouter, Outlet, RouterProvider } from "react-router-dom";
+import { ChatProvider, useChatState } from "./ChatProvider";
+import ChatPage from "./ChatPage";
+
+/** The open chat as the provider holds it, shown on every page. */
+function Probe() {
+  const state = useChatState();
+  return (
+    <div>
+      <output data-testid="session">{state.sessionId}</output>
+      <ul data-testid="messages">{state.messages.map((message) => <li key={String(message.id)}>{message.content}</li>)}</ul>
+    </div>
+  );
+}
+
+/** The app's shape: one chat provider for every page, as in the shell. */
+function renderApp(start: string) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const memory = createMemoryRouter([
+    {
+      element: <ChatProvider><Probe /><Outlet /></ChatProvider>,
+      children: [
+        { path: "/tasks", element: <p>Your tasks</p> },
+        { path: "/chat", element: <ChatPage /> },
+        { path: "/chat/:sessionId", element: <ChatPage /> },
+      ],
+    },
+  ], { initialEntries: [start] });
+  router = memory;
+  render(<QueryClientProvider client={client}><RouterProvider router={memory} /></QueryClientProvider>);
+  return memory;
+}
+
+const session = () => screen.getByTestId("session").textContent ?? "";
+const shown = () => within(screen.getByTestId("messages"));
+const historyReads = (sid: string) => calls.filter((call) => call.method === "GET" && call.path === `/chat/${sid}`);
+
+describe("ChatPage's address", () => {
+  beforeEach(() => {
+    // jsdom does not scroll; the thread follows the newest message with scrollTo.
+    Element.prototype.scrollTo = () => {};
+    localStorage.clear();
+    localStorage.setItem("mizan_token", "t1");
+    localStorage.setItem("mizan_chat_session_id", "session_a");
+    histories = { "chat-cut": { messages: [{ id: "c1", role: "user", content: "Check the three invoices" }] } };
+    gate = Promise.resolve();
+  });
+
+  afterEach(() => {
+    release();
+    cleanup();
+    calls.length = 0;
+    router = null;
+  });
+
+  it.each([
+    ["a new chat", false],
+    ["another chat with messages", true],
+  ])("opening a chat from another page keeps its address when the switch lands first (%s open)", async (_, busy) => {
+    if (busy) histories.session_a = { messages: [{ id: "a1", role: "user", content: "From chat a" }] };
+    const app = renderApp(busy ? "/chat/session_a" : "/tasks");
+    if (busy) {
+      await shown().findByText("From chat a");
+      await act(async () => { await app.navigate("/tasks"); });
+    } else {
+      await waitFor(() => expect(historyReads("session_a")).toHaveLength(1));
+    }
+
+    holdNavigations();
+    await act(async () => { await app.navigate("/chat/chat-cut"); });
+    // The switch lands (its history is read and shown) before the router applies anything.
+    expect(await shown().findByText("Check the three invoices")).toBeTruthy();
+    release();
+
+    await waitFor(() => expect(app.state.location.pathname).toBe("/chat/chat-cut"));
+    // Nothing the page asked for while switching moves the address afterwards either.
+    await act(async () => { await gate; });
+    expect(app.state.location.pathname).toBe("/chat/chat-cut");
+    expect(session()).toBe("chat-cut");
+  });
+
+  it("a chat the server does not know (gone, or someone else's) ends at /chat with the new chat's greeting", async () => {
+    histories["chat-gone"] = 404;
+    const app = renderApp("/tasks");
+    await waitFor(() => expect(historyReads("session_a")).toHaveLength(1));
+
+    await act(async () => { await app.navigate("/chat/chat-gone"); });
+    await waitFor(() => expect(historyReads("chat-gone")).toHaveLength(1));
+
+    await waitFor(() => expect(app.state.location.pathname).toBe("/chat"));
+    expect(await screen.findByText("Assalamu alaikum")).toBeTruthy();
+    expect(screen.queryByText("Could not load this chat")).toBeNull();
+    expect(shown().queryAllByRole("listitem")).toHaveLength(0);
+  });
+});

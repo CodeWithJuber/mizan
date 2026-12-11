@@ -59,8 +59,11 @@ PARALLEL = 2  # PDF readers at once, per event loop; one of them per person
 QUEUE_SECONDS = 30.0  # the longest a PDF waits for its reader
 # Lisan's tasks that read the person's words alone: those that choose an action or its
 # arguments or read the form asked for (engine.py gives them ``amanah.clean_message`` for
-# the same reason), and the recap of a long run, whose request keeps its documents.
-OWN_WORDS = frozenset({"plan_steps", "fill_arguments", "browse_steps", "form_checks", "recap"})
+# the same reason), Deep research's plan (its angles are what the sub-agents search for),
+# and the recap of a long run, whose request keeps its documents.
+OWN_WORDS = frozenset(
+    {"plan_steps", "fill_arguments", "browse_steps", "form_checks", "research_plan", "recap"}
+)
 _SHA = re.compile(r"^[0-9a-f]{64}$")
 _KIND_NAMES = {"pdf": "PDF", "text": "text", "markdown": "Markdown", "csv": "CSV"}
 _BACKEND = Path(__file__).resolve().parents[1]

@@ -2993,11 +2993,11 @@ async def _chat_turn(
         if resume is None or resume["session"] != req.session_id:
             raise HTTPException(404, "No interrupted run of yours to continue in this chat")
     _check_attachments(req.images, req.documents)
+    # A PDF is read in a bounded process of its own; a document MIZAN cannot read stops
+    # here, before any document or image of the message is kept (no message would name them).
+    documents = await _read_documents(user.user_id, req.documents)
     # Decoding and re-encoding is CPU work; keep it off the event loop.
     attached = await asyncio.to_thread(_prepare_images, user.user_id, req.images)
-    # A PDF is read in a bounded process of its own; a document MIZAN cannot read stops
-    # here, before any of them is kept.
-    documents = await _read_documents(user.user_id, req.documents)
     request_id, message_id = str(req.request_id), str(uuid.uuid4())
     ledger = ChatStreamLedger(memory._get_conn, memory._release_conn)
     previous = ledger.claim(

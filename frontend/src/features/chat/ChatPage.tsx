@@ -36,11 +36,24 @@ export default function ChatPage() {
 
   // The URL changed (a link, Back/Forward, the sidebar): open that chat.
   const lastParam = useRef<string | undefined | typeof UNSET>(UNSET);
+  // The URL's chat while the switch to it has not landed: the effect below still sees the
+  // chat open before, and must not move the address away from the one being opened.
+  const opening = useRef<string | null>(null);
   useEffect(() => {
     if (param === lastParam.current) return;
     lastParam.current = param;
     if (param) {
-      if (param !== sessionId) void switchSession(param);
+      if (param !== sessionId) {
+        const open = param;
+        opening.current = open;
+        void switchSession(open).then((found) => {
+          if (opening.current === open) opening.current = null;
+          // The server does not know it (gone, or another person's): the address leaves it.
+          if (found || lastParam.current !== open) return;
+          lastParam.current = undefined;
+          navigate("/chat", { replace: true });
+        });
+      }
     } else if (hasChat && !streaming) {
       startNewSession();
     }
@@ -49,6 +62,10 @@ export default function ChatPage() {
 
   // The chat changed (first message sent, /new, deleted): the URL follows.
   useEffect(() => {
+    if (opening.current === param) {
+      if (sessionId !== param) return;
+      opening.current = null;
+    }
     if (hasChat) {
       if (param !== sessionId) {
         lastParam.current = sessionId;

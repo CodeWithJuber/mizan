@@ -261,11 +261,16 @@ class Lisan:
         task: str | None = None,
         attempt: int = 0,
         model: Any = None,
+        purpose: str | None = None,
     ) -> str:
+        """``task`` names the work and lets Wazn choose its model; ``purpose`` only names
+        it (mapping and arguments keep the agent's own model), and must be given where
+        what the call reads depends on it (``qiraah.OWN_WORDS``): the caller's name is a
+        fallback a wrapper around this method changes."""
         model = model or wazn.choose(task or "", attempt, getattr(self.agent, "ai_model", None))
         if task:
             self.last.setdefault(task, {})["model"] = model
-        purpose = task or sys._getframe(1).f_code.co_name  # the Lisan task that asked
+        purpose = purpose or task or sys._getframe(1).f_code.co_name  # the Lisan task that asked
         # The turn's documents go with what Lisan writes, never with what chooses an
         # action (Qira'ah); what it was asked is recorded as the person's words alone.
         sent = user if purpose in qiraah.OWN_WORDS else qiraah.attach(user)
@@ -690,6 +695,7 @@ class Lisan:
             "something included), opinion or conversation rather than an action." + connected,
             request,
             max_tokens=500,
+            purpose="plan_steps",
         )
         value = _json_object(reply)
         steps = value.get("steps") if "steps" in value else ([value] if value else [])
@@ -720,6 +726,7 @@ class Lisan:
             + (f"\nMIZAN rejected the previous arguments: {error}" if error else ""),
             request,
             max_tokens=800,
+            purpose="fill_arguments",
         )
         return _json_object(reply)
 
