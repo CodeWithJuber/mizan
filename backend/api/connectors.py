@@ -22,7 +22,16 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from api.artifacts import require_auth
-from connectors import agui_client, net_guard, openapi, presets, registry, secrets, store
+from connectors import (
+    agui_client,
+    net_guard,
+    openapi,
+    openapi_reader,
+    presets,
+    registry,
+    secrets,
+    store,
+)
 from connectors.manager import (
     CALLBACK_PATH,
     METADATA_PATH,
@@ -217,9 +226,12 @@ def _code(code: str, message: str) -> dict:
     return {"code": code, "message": message}
 
 
-async def _read_openapi(given: OpenApiSource | None) -> tuple[openapi.Document, dict, str]:
+async def _read_openapi(
+    given: OpenApiSource | None, owner: str
+) -> tuple[openapi.Document, dict, str]:
     """The API's document read from its address or as given: (operations, where it
-    came from, its SHA-256). Raises HTTPException 422 with a typed code."""
+    came from, its SHA-256), read in a bounded process of its own, never on the event
+    loop. Raises HTTPException 422 with a typed code (429 while every reader is busy)."""
     if given is None or bool(given.spec_url) == bool(given.document):
         raise HTTPException(
             422, _code("spec_needed", "Give the API's OpenAPI document: its address or the file")
@@ -228,9 +240,10 @@ async def _read_openapi(given: OpenApiSource | None) -> tuple[openapi.Document, 
         raw = (
             await openapi.fetch(given.spec_url) if given.spec_url else str(given.document).encode()
         )
-        document = openapi.read(openapi.load(raw))
+        document = await openapi_reader.read(raw, owner=owner)
     except openapi.OpenApiError as exc:
-        raise HTTPException(422, _code(exc.code, str(exc))) from None
+        status = 429 if exc.code == "reader_busy" else 422
+        raise HTTPException(status, _code(exc.code, str(exc))) from None
     return document, {"spec_url": given.spec_url or ""}, hashlib.sha256(raw).hexdigest()
 
 
@@ -333,7 +346,7 @@ async def add_connector(body: ConnectorCreate, user: TokenPayload = Depends(requ
                     "An API connector signs in with a header (its key), not OAuth",
                 ),
             )
-        document, source, digest = await _read_openapi(body.openapi)
+        document, source, digest = await _read_openapi(body.openapi, user.user_id)
         try:
             base = openapi.base_url(document, body.url, source.get("spec_url", ""))
         except openapi.OpenApiError as exc:
@@ -679,7 +692,7 @@ async def refresh_openapi(
                 422, _code("spec_needed", "This API was added from a file: give the new file")
             )
         body = OpenApiSource(spec_url=spec_url)
-    document, source, digest = await _read_openapi(body)
+    document, source, digest = await _read_openapi(body, user.user_id)
     server, changes = _store_operations(user.user_id, server, document, source | {"sha256": digest})
     manager.log(
         user.user_id,

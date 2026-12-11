@@ -2878,6 +2878,22 @@ async def _chat_turn(
             pass
     project_defaults = project_settings["defaults"]
     chosen_model = req.model_override or project_defaults.get("model")
+    if chosen_model and not req.model_override:
+        # A project's saved default is checked like a message's own choice (it may
+        # name a model no provider here serves any more), before anything is claimed.
+        from api import model_choice
+
+        try:
+            model_choice.check(chosen_model)
+        except model_choice.ModelRefused as refused:
+            raise HTTPException(
+                422,
+                {
+                    "code": refused.code,
+                    "message": f"The project's default model: {refused.message} "
+                    "Change it in the project's settings.",
+                },
+            ) from None
     chosen_effort = req.effort or project_defaults.get("effort")
     agent_id = (
         req.agent_id or await _default_agent_id(user.user_id) or next(iter(active_agents), None)

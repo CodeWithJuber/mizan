@@ -259,6 +259,27 @@ def test_a_button_reaches_tadbir_on_the_chats_approval_context(api, monkeypatch)
     assert seen == [{"fix": error}, {"plan_approved": True}]
 
 
+def test_a_projects_default_model_is_checked_like_a_messages_own(api, monkeypatch):
+    """A stale or unknown project default is refused with a sentence naming the project's
+    settings, as a message's own choice is; a message's own model still wins."""
+    main, client, tokens, users, memory, agent = api
+    store, workspace = project(users["amina"])
+    store.set_settings(workspace, defaults={"model": "made-up-model"})
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-" + "ant-" + uuid.uuid4().hex)
+    body = {"session_id": "chat-m", "content": "add dark mode", "workspace_id": workspace}
+    refused = client.post(
+        "/api/chat/stream",
+        json=body | {"request_id": str(uuid.uuid4())},
+        headers=tokens["amina"],
+    )
+    assert refused.status_code == 422, refused.text
+    detail = refused.json()["detail"]
+    assert detail["code"] == "model_unknown" and "project's settings" in detail["message"]
+    events = send(client, tokens["amina"], "chat-m", workspace_id=workspace,
+                  model_override="claude-opus-5-5")  # fmt: skip
+    assert events
+
+
 def test_a_projects_defaults_fill_what_a_message_leaves_out(api, monkeypatch):
     """Coding workspace FR-006: the project's model, effort and mode apply to a message
     that names none; a message's own choice wins; the project's cap is bound for the run."""

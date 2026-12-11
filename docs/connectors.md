@@ -232,29 +232,60 @@ document's first server is used) and the header its key goes in, if it needs
 one. Each operation becomes one tool, `mcp__<name>__<operation>`: its name from
 `operationId` (else method and path), its arguments from the operation's
 parameters and JSON body, its description from the summary, with the method and
-path. Nothing else in the document reaches the model. Up to 100 operations are
-read; the rest, and operations MIZAN cannot call (one that requires a body that
-is not JSON, a cookie, or a header MIZAN sets itself such as `Authorization`),
-are listed on the card as left out.
+path. Nothing else in the document reaches the model. Up to 100 operations
+become tools; the rest, and operations MIZAN cannot call, are listed on the card
+as left out with the reason: one that requires a body that is not JSON, a cookie,
+a header a model may not set (below), or the API's key in its query or a cookie;
+one whose path could leave the API's address; one that names a server of its own;
+one whose schemas are too large for one tool.
 
+- **Read off the server's loop.** The document is read in a process of its own
+  (`connectors/openapi_reader.py`, the pattern of `taqwim/reader.py`; D-0093):
+  5 s of CPU, 1 GiB of memory and 15 s of wall time, at most 2 readers at once and
+  one per person (waiting at most 30 s), so a hostile document never stalls
+  anyone's chat. A process, not a thread: a thread inside the YAML parser or a
+  JSON-schema check cannot be stopped at its deadline. What it answers is checked
+  before it is believed. Refusals are 422 with a code and a sentence:
+  `too_large` (over 2 MB, 200,000 values or the inlining budget), `too_deep`
+  (over 128 levels), `too_many_operations` (over 1,000 declared), `too_slow`,
+  `too_costly` (past the CPU or memory bound), and 429 `reader_busy`.
 - **The document is data.** It is read by MIZAN's own reader
-  (`connectors/openapi.py`, D-0091): YAML without anchors or aliases, OpenAPI
-  3.0 or 3.1 only, at most 200,000 values; every `$ref` must point inside the
-  document (`#/…`), and a reference to any other file or address is refused,
-  never fetched. A document fetched by its address goes through `net_guard`
+  (`connectors/openapi.py`, D-0091): YAML without anchors or aliases (counted on
+  the parser's events before anything is built, with libyaml where installed),
+  OpenAPI 3.0 or 3.1 only; every `$ref` must point inside the document (`#/…`), and
+  a reference to any other file or address is refused, never fetched. A schema
+  that refers to itself is read a few levels deep and left open; each operation's
+  schemas inline to at most 20,000 values and 64 levels, and each description in
+  them is cut to 300 characters, so one fan-out of `allOf`s skips that operation,
+  not the document. A document fetched by its address goes through `net_guard`
   (https, public addresses, at most 3 redirects, each checked again, 2 MB).
 - **One destination.** The API's address is fixed when the connector is created
   (D-0092): editing the address is 422 `server_fixed`, the transport cannot be
   changed to or from `openapi` (`transport_fixed`), and reading the document
   again keeps the stored address. Every call goes there through `net_guard`'s
-  pinned transport (public addresses, https, no redirect followed); a path
-  argument that would leave the address is refused. OAuth is not offered
-  (`oauth_not_supported`).
-- **The key** is a header, sealed with the connector's other secrets, added
-  after the model's arguments (so the model can neither read nor replace it),
-  taken out of anything the API answers, and never logged. Replace it by editing
-  the connector's headers. The document's address is sealed too, because it may
-  carry a key in its query, and shown without user, query or fragment.
+  pinned transport (public addresses, https, no redirect followed). An
+  operation's path stays under the address's path, segment by segment: a path
+  with a `.` or `..` segment, `\`, `?`, `#`, a space or `//`, however many times
+  it is percent-encoded, or not starting with one `/`, is left out when read and
+  refused when called; a path argument that would leave the address is refused;
+  an operation or path whose own `servers` differ from the document's first is
+  left out. OAuth is not offered (`oauth_not_supported`).
+- **The key** is a header, sealed with the connector's other secrets, set last
+  over any header of its name in any case (one value is ever sent), taken out of
+  anything the API answers, and never logged. No argument is offered whose name
+  is a sealed header's in any place and any case, an `apiKey` security scheme's,
+  or `Authorization`, so the model can neither send its own key nor read the
+  sealed one; a stored request that names one sends the sealed value instead.
+  Replace the key by editing the connector's headers. The document's address is
+  sealed too, because it may carry a key in its query, and shown without user,
+  query or fragment.
+- **Headers a model may set** are an API's own `x-` headers, except the ones
+  proxies read as routing or as the caller (`X-Forwarded-*`, `X-Real-IP`,
+  `X-Original-*`, `X-HTTP-Method-Override`, …), and `Accept-Language`,
+  `If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`,
+  `Idempotency-Key` and `Prefer`. `Host`, `Content-Length`, `Transfer-Encoding`,
+  `Connection`, `Upgrade`, `Proxy-*`, `Cookie`, `Content-Type`, `Accept` and the
+  rest frame or route a request, so neither the document nor the model sets them.
 - **Reads and changes.** GET and HEAD operations are reads (`allow`); every
   other method asks first (`ask`) and is held when no one is watching, like any
   connector tool. Answers are cut at 2 MB read and 20,000 characters shown, and
@@ -263,7 +294,15 @@ are listed on the card as left out.
   added from a file; `POST /api/connectors/{id}/openapi/refresh`) reads the
   document anew: an operation whose description, arguments, method or path
   changed is held until you trust it, a new one is marked new, and the card
-  says what changed ("1 changed (held until you trust it) · 1 new").
+  says what changed ("1 changed (held until you trust it) · 1 new"). The pin
+  covers where each argument goes (method, path, each argument's place and name),
+  so an operation moved to another path or an argument moved from the path to the
+  query is held even when the tool's listing reads the same.
+- **Known limits.** Cookie parameters are never sent, so an operation that
+  requires one is left out; an API's key is sent only as a header, so an API that
+  takes its key in the query or a cookie cannot be called with it; a key-like
+  query parameter the document does not declare as an `apiKey` security scheme
+  is an ordinary argument the model may fill.
 - **Status.** An API connector has nothing to keep open: it is `connected`
   whenever it is enabled, and **Connect** is not offered.
 

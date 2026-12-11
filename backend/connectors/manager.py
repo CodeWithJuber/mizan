@@ -443,14 +443,20 @@ def annotations_of(tool: Any) -> dict:
     return {key: bool(value) for key, value in values.items() if value is not None}
 
 
-def fingerprint(description: str, schema: dict, annotations: dict | None = None) -> str:
-    """What a tool told the model about itself; a change after approval is held.
+def fingerprint(
+    description: str, schema: dict, annotations: dict | None = None, request: dict | None = None
+) -> str:
+    """What a tool told the model about itself, and for an API's operation where its
+    arguments go (``request``: method, path, each argument's place and name); a change
+    after approval is held.
 
     Without ``annotations`` this is the first version's fingerprint (description and
     schema only), kept to recognise pins made before annotations counted."""
     parts: list[Any] = [description or "", schema]
     if annotations is not None:
         parts.append(dict(sorted(annotations.items())))
+    if request is not None:
+        parts.append(request)
     payload = json.dumps(parts, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
@@ -470,7 +476,7 @@ def _previous(old: dict | None, pinned: str) -> dict | None:
     }
 
 
-def tool_snapshot(server: dict, tools: list[Any]) -> list[dict]:
+def tool_snapshot(server: dict, tools: list[Any], requests: dict | None = None) -> list[dict]:
     """The server's tools as the model will see them, with Amanah's checks.
 
     A tool is pinned to the description, schema and behaviour hints the user first
@@ -479,7 +485,8 @@ def tool_snapshot(server: dict, tools: list[Any]) -> list[dict]:
     from the model until the user trusts it; a changed tool keeps what was
     accepted before (``previous``) so the change can be shown. A tool that appears
     after the first listing is offered at once and marked ``new`` until the
-    person has seen it.
+    person has seen it. An API connector's tools pass ``requests`` (each operation's
+    request mapping, :meth:`openapi.Operation.request`), which their pins cover too.
     """
     from tadbir import amanah
 
@@ -496,7 +503,7 @@ def tool_snapshot(server: dict, tools: list[Any]) -> list[dict]:
         annotations = annotations_of(tool)
         schema = naming.input_schema(getattr(tool, "input_schema", None))
         raw = tool.description or ""
-        stamp = fingerprint(raw, schema, annotations)
+        stamp = fingerprint(raw, schema, annotations, (requests or {}).get(tool.name))
         entry: dict[str, Any] = {
             "name": tool.name,
             "exposed": exposed,
@@ -793,8 +800,12 @@ def openapi_snapshot(server: dict, document: openapi.Document) -> tuple[list[dic
     """(tools, pins, policies) for an API connector's operations, checked and pinned
     like an MCP server's tools: a changed operation is held, a new one offered and
     marked. Reads (GET, HEAD) are allowed; every other method asks first."""
-    snapshot = tool_snapshot(server, openapi.listed(document))
+    # The model is never offered an argument named like a sealed header: MIZAN sends
+    # that header itself, whatever the document says the operation takes.
+    sealed = secrets.unseal(server.get("headers", ""), {}) or {}
+    document = document.without(sealed if isinstance(sealed, dict) else {})
     requests = openapi.requests_of(document)
+    snapshot = tool_snapshot(server, openapi.listed(document), requests)
     for entry in snapshot:
         entry["openapi"] = requests[entry["name"]]
     pins = pins_after(server, snapshot)
