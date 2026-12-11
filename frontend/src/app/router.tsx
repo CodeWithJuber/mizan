@@ -45,6 +45,7 @@ const SecurityPage = lazy(() => import("../pages/SecurityPage"));
 const AppearancePage = lazy(() => import("../pages/AppearancePage"));
 const ChannelsPage = lazy(() => import("../pages/ChannelsPage"));
 const ConnectorsPage = lazy(() => import("../pages/ConnectorsPage"));
+const DevicesPage = lazy(() => import("../pages/DevicesPage"));
 const SkillsPage = lazy(() => import("../pages/SkillsPage"));
 const SpendingPanel = lazy(() => import("../components/SpendingPanel"));
 const SakkPanel = lazy(() => import("../components/SakkPanel"));
@@ -216,6 +217,7 @@ export const router = createBrowserRouter([
           { path: "appearance", element: <AppearancePage /> },
           { path: "channels", ...page(<WithApi page={ChannelsPage} />) },
           { path: "connectors", ...page(<WithApi page={ConnectorsPage} />) },
+          { path: "devices", element: <DevicesPage /> },
           { path: "skills", ...page(<WithApi page={SkillsPage} />) },
           { path: "spending", element: <SpendingRoute /> },
           { path: "receipts", element: <ReceiptsRoute /> },

@@ -2,7 +2,8 @@
 
 A device (a browser with MIZAN's extension, or a computer with MIZAN's helper) is
 paired by its person: they ask for a one-time code in Settings → Devices and type it
-into the device, which claims it once. A code is 128 random bits, kept only as its
+into the device, which claims it once. A code is 128 random bits (26 letters and
+digits), kept only as its
 SHA-256 in ``$MIZAN_DATA_DIR/devices.db``, lives 10 minutes and works once (a claim
 deletes it, the same way Bab's link codes work).
 
@@ -81,6 +82,23 @@ def _iso(stamp: float | None) -> str | None:
 
 def _digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+# Crockford's base32: no I, L, O or U, so a code read off a screen is typed right.
+_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+_SAME = str.maketrans("OIL", "011")
+
+
+def _make_code() -> str:
+    """128 random bits as 26 base32 letters and digits."""
+    number = int.from_bytes(secrets.token_bytes(16), "big")
+    return "".join(_ALPHABET[(number >> (5 * i)) & 31] for i in reversed(range(26)))
+
+
+def normalize_code(code: str) -> str:
+    """A code as the person typed it: spaces, dashes and case do not matter, and the
+    letters O, I and L are read as the digits they look like."""
+    return "".join(code.split()).replace("-", "").upper().translate(_SAME)
 
 
 def data_dir() -> Path:
@@ -200,7 +218,7 @@ def new_code(owner: str, kind: str) -> dict:
         raise DeviceError("invalid_request")
     if count(owner) >= MAX_DEVICES:
         raise DeviceError("too_many_devices")
-    code = secrets.token_urlsafe(16)  # 128 bits
+    code = _make_code()
     now = _now()
     expires = now + CODE_TTL.total_seconds()
     with _lock, _codes() as conn:
@@ -221,6 +239,7 @@ def claim(code: str, *, kind: str, name: str, platform: str) -> tuple[dict, str]
     """
     if kind not in KINDS:
         raise DeviceError("invalid_request")
+    code = normalize_code(code)
     now = _now()
     with _lock, _codes() as codes:
         row = codes.execute(

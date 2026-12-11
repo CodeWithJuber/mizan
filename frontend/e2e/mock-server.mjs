@@ -1132,6 +1132,46 @@ async function writingRoutes(req, res, url) {
   return json(res, 405, { detail: "Not here" });
 }
 
+// ── Devices (Settings → Devices, docs/devices.md) ──────────────────────
+const freshDevices = () => [
+  { id: "d1", kind: "browser", name: "Firefox on my laptop", platform: "firefox", created: "2026-12-10T08:00:00Z",
+    last_seen: "2026-12-11T09:00:00Z", online: true, sites: ["example.com", "shop.example.org"] },
+  { id: "d2", kind: "computer", name: "My desktop", platform: "linux", created: "2026-12-09T08:00:00Z",
+    last_seen: "2026-12-10T09:00:00Z", online: false, sites: [] },
+];
+let devices = freshDevices();
+let deviceCodes = 0;
+
+async function devicesApi(req, res, url, method) {
+  const path = url.pathname;
+  if (path === "/api/devices" && method === "GET") {
+    const limit = Number(url.searchParams.get("limit") || 20);
+    return json(res, 200, { devices: devices.slice(0, limit), total: devices.length, limit, offset: 0 });
+  }
+  if (path === "/api/devices/pair" && method === "POST") {
+    const body = await readBody(req);
+    deviceCodes += 1;
+    const code = `7K3M9QXR2V8T4WJH6N5PBCDE${String(deviceCodes).padStart(2, "0")}`;
+    return json(res, 200, { code, kind: body.kind, expires: new Date(Date.now() + 600_000).toISOString(), expires_in: 600 });
+  }
+  const site = path.match(/^\/api\/devices\/([^/]+)\/sites$/);
+  if (site && method === "DELETE") {
+    const device = devices.find((item) => item.id === site[1]);
+    if (!device) return json(res, 404, { detail: { code: "not_found", message: "No such device of yours" } });
+    const host = url.searchParams.get("host");
+    const removed = device.sites.includes(host);
+    device.sites = device.sites.filter((item) => item !== host);
+    return json(res, 200, { removed });
+  }
+  const one = path.match(/^\/api\/devices\/([^/]+)$/);
+  if (one && method === "DELETE") {
+    if (!devices.some((item) => item.id === one[1])) return json(res, 404, { detail: { code: "not_found", message: "No such device of yours" } });
+    devices = devices.filter((item) => item.id !== one[1]);
+    return json(res, 200, { removed: true });
+  }
+  return json(res, 405, { detail: "Not here" });
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
   const path = url.pathname;
@@ -1175,6 +1215,11 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { ok: true });
   }
   if (path === "/api/documents" || path.startsWith("/api/documents/")) return documentsApi(req, res, path, method);
+  if (path === "/api/e2e/devices/reset" && method === "POST") {
+    devices = freshDevices();
+    return json(res, 200, { ok: true });
+  }
+  if (path === "/api/devices" || path.startsWith("/api/devices/")) return devicesApi(req, res, url, method);
   if (path === "/api/e2e/automation/reset" && method === "POST") {
     jobCopies = freshJobCopies();
     scheduledJobs = freshScheduledJobs();

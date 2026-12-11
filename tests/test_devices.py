@@ -73,7 +73,7 @@ def bearer(cred):
 
 def test_a_code_is_128_bits_stored_only_as_its_digest(env):
     code = pair(env)["code"]
-    assert len(code) >= 22  # 16 random bytes, URL-safe
+    assert len(code) == 26 and set(code) <= set("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
     raw = (env.data / "devices.db").read_bytes()
     assert code.encode() not in raw
     assert hashlib.sha256(code.encode()).hexdigest().encode() in raw
@@ -85,6 +85,12 @@ def test_a_code_is_used_once(env):
     again = claim(env, code)
     assert again.status_code == 400
     assert again.json()["detail"]["code"] == "code_invalid"
+
+
+def test_a_code_may_be_typed_in_groups_and_in_lower_case(env):
+    code = pair(env)["code"]
+    typed = " ".join(code[i : i + 4] for i in range(0, len(code), 4)).lower()
+    assert claim(env, typed).status_code == 200
 
 
 def test_a_code_expires_after_ten_minutes(env, monkeypatch):

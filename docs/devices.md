@@ -20,7 +20,9 @@ step out, its answer back) and `socket.py` (`/ws/devices`).
 
 The code:
 
-- is 128 random bits; only its SHA-256 is kept (`$MIZAN_DATA_DIR/devices.db`);
+- is 128 random bits written as 26 letters and digits (Crockford's base32: no I, L, O
+  or U; case, spaces and dashes do not matter when you type it); only its SHA-256 is
+  kept (`$MIZAN_DATA_DIR/devices.db`);
 - lives 10 minutes and works once. Asking for a new code of the same kind ends
   the old one;
 - pairs only the kind it was made for: a browser code typed into the computer
