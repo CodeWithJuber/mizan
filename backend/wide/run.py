@@ -214,13 +214,44 @@ def live(owner: str, run_id: str) -> bool:
         return (owner, run_id) in _LIVE
 
 
+def _cancel(keys: Any) -> int:
+    with _GATE:
+        tasks = [task for key in keys for task in _LIVE.get(key, ())]
+    for task in tasks:
+        loop = task.get_loop()
+        try:
+            here = asyncio.get_running_loop() is loop
+        except RuntimeError:  # a worker thread (Mahw, account deletion): no loop of its own
+            here = False
+        if here:
+            task.cancel()
+        else:
+            # Task.cancel is not thread-safe: the helper's own loop cancels it.
+            loop.call_soon_threadsafe(task.cancel)
+    return len(tasks)
+
+
 def cancel(owner: str, run_id: str) -> int:
     """Cancel the helpers working on this run now (after ``store.stop``)."""
+    return _cancel([(owner, run_id)])
+
+
+def forget_chat(owner: str, chat_id: str) -> int:
+    """Mahw: the chat's runs are erased, then their working helpers stop (a run whose
+    rows are gone finds nothing to write and ends as gone)."""
+    ids = store.forget_chat(owner, chat_id)
+    _cancel([(owner, run_id) for run_id in ids])
+    return len(ids)
+
+
+def erase(owner: str) -> bool:
+    """Account deletion: the person's file is removed, then every helper still working
+    for them stops; the store never makes the file again for a late write."""
+    found: bool = store.erase(owner)
     with _GATE:
-        tasks = list(_LIVE.get((owner, run_id), ()))
-    for task in tasks:
-        task.cancel()
-    return len(tasks)
+        keys = [key for key in _LIVE if key[0] == owner]
+    _cancel(keys)
+    return found
 
 
 def retry(owner: str, run_id: str, *, cap: float | None = None) -> tuple[dict, int, bool]:
@@ -281,6 +312,31 @@ def _why(result: Any) -> str:
     if "timed out" in raw or "timeout" in raw:
         return "The helper ran out of time."
     return "The helper could not finish this item."
+
+
+def _settle(
+    owner: str,
+    run_id: str,
+    idx: int,
+    report: str,
+    columns: list[dict],
+    opened: set[str],
+    model: str,
+    cost: float,
+) -> None:
+    """A helper's answer checked and kept, in a worker thread: the check is CPU work kept
+    off the event loop, and a Stop arriving meanwhile cannot leave the row working (the
+    thread finishes whatever happens to the coroutine that waits for it)."""
+    try:
+        checked = plan.check_row(report, columns, opened)
+    except plan.BadRow:
+        # Not the schema's message: it quotes the value, a page's words.
+        logger.info("[WIDE] item %s: the row did not match the columns", idx)
+        store.finish(owner, run_id, idx, "failed",
+                     error="The helper's row did not match the columns.", cost=cost)  # fmt: skip
+        return
+    store.finish(owner, run_id, idx, "done", cells=checked["cells"], cost=cost)
+    learn(model, cost)
 
 
 async def work(agent: Any, owner: str, run_id: str) -> dict:
@@ -351,15 +407,11 @@ async def work(agent: Any, owner: str, run_id: str) -> dict:
                 status = "failed"
                 error = "Your spending limit was reached: see Settings → Spending."
         elif isinstance(result, dict) and result.get("status") == "done":
-            try:
-                checked = plan.check_row(str(result.get("report") or ""), columns, opened)
-            except plan.BadRow:
-                # Not the schema's message: it quotes the value, a page's words.
-                logger.info("[WIDE] item %s: the row did not match the columns", item["idx"])
-                status, error = "failed", "The helper's row did not match the columns."
-            else:
-                status, cells = "done", checked["cells"]
-                await asyncio.to_thread(learn, model, cost)
+            report = str(result.get("report") or "")
+            await asyncio.to_thread(
+                _settle, owner, run_id, item["idx"], report, columns, opened, model, cost
+            )
+            return
         else:
             given = result if isinstance(result, dict) else {}
             logger.info(

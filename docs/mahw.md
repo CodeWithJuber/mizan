@@ -16,7 +16,7 @@ Deleting a chat, or forgetting a note, removes it from every place MIZAN keeps i
 | Learner | Training candidates captured from the chat, with their reviews |
 | Language reader | A version of MIZAN's own language reader that learned the chat's reviewed words while resting is dropped, and the newest version that did not becomes the current one (weights cannot have one text subtracted; [Ruh reader](ruh-reader.md)) |
 | Debug mode | Saved comparison runs of the chat's requests |
-| Wide research | The wide research runs the chat proposed or started, with every row and its cells, sources and quotes, from your `wide.sqlite3` ([wide-research.md](wide-research.md)) |
+| Wide research | The wide research runs the chat proposed or started, with every row and its cells, sources and quotes, from your `wide.sqlite3`; a run still working stops its helpers ([wide-research.md](wide-research.md)) |
 | AGI-test regression tasks (Ibrah) | Tasks an administrator made from the chat's answers (**Add to regression suite**), each of which names its chat and keeps the request it tests, in `$MIZAN_DATA_DIR/imtihan/ibrah.jsonl` and the hand-written `tasks/ibrah.jsonl` ([Ibrah from use](imtihan.md#ibrah-from-use)) |
 | Pathways (Masalik) | Rebuilt from the notes and task records you keep. A Hebbian update cannot be subtracted, so the network is rebuilt rather than edited. 5,000 records take under a second |
 

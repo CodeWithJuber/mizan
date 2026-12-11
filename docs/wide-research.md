@@ -133,7 +133,9 @@ works), each with its status: waiting, working, done, failed or skipped.
 - **Retry** tries the failed and skipped rows again; done rows stay. It is priced and
   refused like Start, and a new cap is set from what you have left.
 - **Stop** (with a confirm) starts no waiting row and cancels the working helpers. Rows
-  not done are skipped, and Retry can try them later.
+  not done are skipped, and Retry can try them later. A helper that had already
+  answered keeps its row: the row is checked and written in a worker thread that
+  finishes whatever Stop does, so no row is left working.
 - **CSV export:** `wide-research-<run>.csv`, with each column's value, its link and its
   quote. A cell that would start a spreadsheet formula (`=`, `+`, `-`, `@`) is written
   with a leading `'`.
@@ -150,9 +152,12 @@ wait again.
 - **Store:** `private/<sha256(owner)>/wide.sqlite3` under `$MIZAN_DATA_DIR`, with
   `secure_delete`. Only your own file is ever opened, so another person's run id finds
   nothing.
-- **Mahw:** deleting a chat erases the runs it started, with every row
-  (`store.forget_chat`; the receipt counts "wide research runs").
-- **Account deletion:** `store.erase(owner)` removes the whole file.
+- **Mahw:** deleting a chat erases the runs it started, with every row, and stops their
+  working helpers (`wide.run.forget_chat`; the receipt counts "wide research runs").
+- **Account deletion:** `wide.run.erase(owner)` removes the whole file and stops every
+  helper still working for the person. After that the store makes no file again: a
+  helper finishing late, the queue and the notice read and write only while the file is
+  there, checked under the store's lock.
 - **Logs:** a failed row is logged by its number only, with a fixed reason, the error's
   class, or the helper's status and error code. Its report, its error text and its
   values are never logged: they are a page's words and may hold an address or a phone
@@ -198,7 +203,8 @@ under it, also when the chat is opened again.
 - `tests/test_wide.py`: items from words, tables and CSV with their origin, what counts
   as the person's own words, columns, the row schema and the source rule, the estimate
   and the refusal, the cap held at admission with helpers working at once, Stop, Retry,
-  resume after a restart, Mahw, erasure, another person's run (404), the CSV, the fenced
+  resume after a restart, Mahw and account erasure while helpers work (they stop, and no
+  file is made again), another person's run (404), the CSV, the fenced
   brief, and a run in hybrid mode with real read-only helpers.
 - `frontend/src/features/wide/logic.spec.ts`: the table's reducer and the card's words.
 - `frontend/e2e/wide.spec.ts`: plan, edit the columns, Start, the live table, Retry, CSV

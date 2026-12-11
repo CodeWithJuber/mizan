@@ -83,6 +83,18 @@ def _connect(owner: str) -> Iterator[sqlite3.Connection]:
             yield conn
 
 
+@contextmanager
+def _kept(owner: str) -> Iterator[sqlite3.Connection | None]:
+    """The person's file only while it is there (None once erased), checked and used under
+    the lock: a helper still finishing never writes an erased account's file back."""
+    with _lock:
+        if not path(owner).exists():
+            yield None
+            return
+        with _connect(owner) as conn:
+            yield conn
+
+
 def _counts(conn: sqlite3.Connection, run_id: str) -> dict[str, int]:
     found = dict.fromkeys(ITEM_STATES, 0)
     for row in conn.execute(
@@ -162,19 +174,19 @@ def create(
 
 
 def get(owner: str, run_id: str) -> dict | None:
-    if not path(owner).exists():
-        return None
-    with _connect(owner) as conn:
+    with _kept(owner) as conn:
+        if conn is None:
+            return None
         row = _run(conn, run_id)
         return _public(conn, row) if row is not None else None
 
 
 def rows(owner: str, run_id: str, limit: int = 50, offset: int = 0) -> list[dict]:
     """One page of a run's items, in the order they were given."""
-    if not path(owner).exists():
-        return []
     limit, offset = max(1, min(PAGE_MAX, int(limit))), max(0, int(offset))
-    with _connect(owner) as conn:
+    with _kept(owner) as conn:
+        if conn is None:
+            return []
         return [
             _item_public(row)
             for row in conn.execute(
@@ -186,10 +198,10 @@ def rows(owner: str, run_id: str, limit: int = 50, offset: int = 0) -> list[dict
 
 def listing(owner: str, limit: int = 20, offset: int = 0) -> list[dict]:
     """This person's runs, newest first."""
-    if not path(owner).exists():
-        return []
     limit, offset = max(1, min(PAGE_MAX, int(limit))), max(0, int(offset))
-    with _connect(owner) as conn:
+    with _kept(owner) as conn:
+        if conn is None:
+            return []
         return [
             _public(conn, row)
             for row in conn.execute(
@@ -245,7 +257,9 @@ def start(owner: str, run_id: str, *, cap: float, estimate: dict) -> dict:
 
 def claim(owner: str, run_id: str) -> dict | None:
     """The next waiting item, now working; None when none waits or the run stopped."""
-    with _lock, _connect(owner) as conn:
+    with _kept(owner) as conn:
+        if conn is None:
+            return None
         run = _run(conn, run_id)
         if run is None or run["state"] not in ACTIVE:
             return None
@@ -277,7 +291,9 @@ def finish(
     if status not in ITEM_STATES:
         raise ValueError(f"unknown item status {status!r}")
     now = time.time()
-    with _lock, _connect(owner) as conn:
+    with _kept(owner) as conn:
+        if conn is None:
+            return
         conn.execute(
             "UPDATE items SET status = ?, cells = ?, error = ?, cost_usd = cost_usd + ?, "
             "updated = ? WHERE run_id = ? AND idx = ?",
@@ -294,7 +310,9 @@ def finish(
 
 def resume(owner: str, run_id: str) -> int:
     """Items a cut-off attempt left working wait again (finished ones stay)."""
-    with _lock, _connect(owner) as conn:
+    with _kept(owner) as conn:
+        if conn is None:
+            return 0
         return conn.execute(
             "UPDATE items SET status = 'waiting', updated = ? WHERE run_id = ? AND "
             "status = 'working'",
@@ -303,12 +321,14 @@ def resume(owner: str, run_id: str) -> int:
 
 
 def waiting(owner: str, run_id: str) -> int:
-    with _connect(owner) as conn:
-        return _counts(conn, run_id)["waiting"]
+    with _kept(owner) as conn:
+        return _counts(conn, run_id)["waiting"] if conn is not None else 0
 
 
 def skip_waiting(owner: str, run_id: str, reason: str) -> int:
-    with _lock, _connect(owner) as conn:
+    with _kept(owner) as conn:
+        if conn is None:
+            return 0
         return conn.execute(
             "UPDATE items SET status = 'skipped', error = ?, updated = ? WHERE run_id = ? "
             "AND status = 'waiting'",
@@ -328,7 +348,9 @@ def set_state(
     """Move the run to ``state`` (only from ``only_from`` when given): moved or not."""
     if state not in RUN_STATES:
         raise ValueError(f"unknown run state {state!r}")
-    with _lock, _connect(owner) as conn:
+    with _kept(owner) as conn:
+        if conn is None:
+            return False
         row = _run(conn, run_id)
         if row is None or (only_from is not None and row["state"] not in only_from):
             return False
@@ -386,8 +408,8 @@ def retry(owner: str, run_id: str, *, cap: float | None = None) -> tuple[dict, i
 
 def mark_notified(owner: str, run_id: str) -> bool:
     """True the first time only: a finished run is told once per generation."""
-    with _lock, _connect(owner) as conn:
-        return (
+    with _kept(owner) as conn:
+        return conn is not None and (
             conn.execute(
                 "UPDATE runs SET notified = 1 WHERE id = ? AND notified = 0", (run_id,)
             ).rowcount
@@ -395,22 +417,24 @@ def mark_notified(owner: str, run_id: str) -> bool:
         )
 
 
-def forget_chat(owner: str, chat_id: str) -> int:
-    """Mahw: the runs a chat started, with every row, gone."""
-    if not chat_id or not path(owner).exists():
-        return 0
-    with _lock, _connect(owner) as conn:
+def forget_chat(owner: str, chat_id: str) -> list[str]:
+    """Mahw: the runs a chat started, with every row, gone (their ids)."""
+    if not chat_id:
+        return []
+    with _kept(owner) as conn:
+        if conn is None:
+            return []
         ids = [row[0] for row in conn.execute("SELECT id FROM runs WHERE chat_id = ?", (chat_id,))]
         for run_id in ids:
             conn.execute("DELETE FROM items WHERE run_id = ?", (run_id,))
             conn.execute("DELETE FROM runs WHERE id = ?", (run_id,))
-        return len(ids)
+        return ids
 
 
 def delete(owner: str, run_id: str) -> bool:
-    if not path(owner).exists():
-        return False
-    with _lock, _connect(owner) as conn:
+    with _kept(owner) as conn:
+        if conn is None:
+            return False
         conn.execute("DELETE FROM items WHERE run_id = ?", (run_id,))
         return conn.execute("DELETE FROM runs WHERE id = ?", (run_id,)).rowcount == 1
 

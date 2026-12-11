@@ -467,6 +467,63 @@ async def test_stop_cancels_the_working_helpers_and_skips_the_rest(data_dir, mon
     assert store.get(OWNER, made["id"])["state"] == "stopped"
 
 
+async def test_deleting_the_chat_stops_its_working_run(data_dir, monkeypatch):
+    # Mahw erases a chat from a worker thread: the chat's run is gone, and its helpers
+    # stop working (and spending) at once rather than finishing for no one.
+    monkeypatch.setenv("MIZAN_WIDE_PARALLEL", "1")
+    made = start(["A", "B", "C"], chat="chat-1")
+    other = start(["Z"], chat="chat-2")
+    working, cancelled = asyncio.Event(), []
+
+    async def keep_working(item):
+        working.set()
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            cancelled.append(item)
+            raise
+
+    async def delete_the_chat():
+        await working.wait()
+        return await asyncio.to_thread(run.forget_chat, OWNER, "chat-1")
+
+    helpers = Helpers(during=keep_working)
+    outcome, erased = await asyncio.wait_for(
+        asyncio.gather(work(helpers, made["id"]), delete_the_chat()), 3
+    )
+    assert erased == 1 and cancelled == ["A"] and helpers.calls == [("subtask", "A")]
+    assert outcome["error_code"] == "wide_gone" and store.get(OWNER, made["id"]) is None
+    assert store.get(OWNER, other["id"])["state"] == "queued"  # another chat's run stays
+
+
+async def test_erasing_the_account_stops_its_runs_and_leaves_no_file(data_dir, monkeypatch):
+    monkeypatch.setenv("MIZAN_WIDE_PARALLEL", "2")
+    made = start(["A", "B", "C"])
+    started, cancelled = [], []
+    both_working = asyncio.Event()
+
+    async def keep_working(item):
+        started.append(item)
+        if len(started) == 2:
+            both_working.set()
+        try:
+            await asyncio.sleep(5)
+        except asyncio.CancelledError:
+            cancelled.append(item)
+            raise
+
+    async def erase_the_account():
+        await both_working.wait()
+        return await asyncio.to_thread(run.erase, OWNER)
+
+    outcome, erased = await asyncio.wait_for(
+        asyncio.gather(work(Helpers(during=keep_working), made["id"]), erase_the_account()), 3
+    )
+    assert erased is True and sorted(cancelled) == ["A", "B"]  # both were working
+    assert outcome["error_code"] == "wide_gone"
+    assert not store.path(OWNER).exists()  # no late write made the file again
+
+
 async def test_a_failed_row_can_be_tried_again(data_dir):
     made = start(["Stripe", "Plaid"])
     helpers = Helpers({"Plaid": {"status": "error", "error": "the call timed out"}})
