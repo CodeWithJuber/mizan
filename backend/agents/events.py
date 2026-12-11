@@ -36,6 +36,12 @@ MIN_SUMMARY_CHARS = 250
 # event's own size, merged by place until it is this short.
 MAX_CUTS = 50
 MAX_CUT_BYTES = 8 * 1024
+# Satr covers a long text only up to its cut plus this margin, never its whole length:
+# a secret that starts before the cut ends inside it. The longest text one Satr pattern
+# matches is a JWT's three parts of up to 4,096 characters; a private key whose end is
+# past the margin is covered to the margin's end.
+COVER_MARGIN = 16 * 1024
+LONGEST_MATCH = 3 * 4096 + 64
 
 
 @contextmanager
@@ -65,15 +71,40 @@ def _length(value: Any) -> int:
         return len(str(value))
 
 
-def _covered(value: str, memo: dict[int, tuple[str, str]] | None) -> str:
-    """``value`` with its secrets covered (Satr), once per value for one ``fit``."""
+Memo = dict[int, tuple[str, int, str]]
+
+
+def _covered(value: str, size: int, memo: Memo | None) -> tuple[str, int, int]:
+    """Satr's cover of the first ``size`` characters of ``value`` (once per value for one
+    ``fit``), how many of its characters are settled, as covering the whole value gives
+    them, and how many characters of the value it leaves out. Settled: a covered
+    character stands for one at most as far into the value as its own place plus every
+    character covered before it, and only the last LONGEST_MATCH characters Satr read
+    can be covered otherwise than in the whole value."""
     kept = memo.get(id(value)) if memo is not None else None
-    if kept is None or kept[0] is not value:
-        covered: str = cover_text(value)
-        kept = (value, covered)
+    if kept is None or kept[0] is not value or kept[1] < min(size, len(value)):
+        covered: str = cover_text(value[:size])
+        kept = (value, min(size, len(value)), covered)
         if memo is not None:
             memo[id(value)] = kept
-    return kept[1]
+    _, read, text = kept
+    if read >= len(value):
+        return text, len(text), 0
+    # Every character not in the text as written was covered (a marker that was in the
+    # value as written counts as covered too, so this never says too few).
+    written = len(text) - sum(len(marker.group(0)) for marker in MARKER.finditer(text))
+    return text, max(0, read - LONGEST_MATCH - (read - written)), len(value) - read
+
+
+def _cut_at(text: str, limit: int, *, whole_marker: bool = True) -> int:
+    """Where ``text`` is cut at ``limit``: a marker the cut would split is kept whole
+    (it reads as covered), or with ``whole_marker`` false left out."""
+    end = min(limit, len(text))
+    for marker in MARKER.finditer(text, max(0, end - 64), end + 64):
+        if marker.start() < end < marker.end():
+            kept: int = marker.end() if whole_marker else marker.start()
+            return kept
+    return end
 
 
 def bounded(
@@ -83,13 +114,16 @@ def bounded(
     limit: int = MAX_TEXT_CHARS,
     cuts: list[dict] | None = None,
     at: str = "",
-    memo: dict[int, tuple[str, str]] | None = None,
+    memo: Memo | None = None,
 ) -> Any:
     """JSON-safe copy with secret-looking keys redacted, secrets inside text covered
-    (Satr) and text longer than ``limit`` trimmed. ``cuts``, when given, gets one
-    ``{"at": place, "more": characters not shown}`` for each place something was left
-    out (``input.code``, ``input.items[3]``), so a page can say so rather than cut
-    silently. ``memo`` keeps each text's covered form across ``fit``'s attempts."""
+    (Satr: a long text only to its cut plus COVER_MARGIN, what is shown being what
+    covering it whole shows) and text longer than ``limit`` trimmed. ``cuts``, when
+    given, gets one ``{"at": place, "more": characters not shown}`` for each place
+    something was left out (``input.code``, ``input.items[3]``), so a page can say so
+    rather than cut silently. ``memo`` keeps each text's covered start across ``fit``'s
+    attempts. The display path only: tool results reach the model, history and memory
+    covered whole (``_execute_tool_safe``)."""
 
     def cut(more: int) -> None:
         if cuts is not None and more > 0:
@@ -124,18 +158,22 @@ def bounded(
     if isinstance(value, str):
         # Satr: a credential inside a value (``curl -H "Authorization: Bearer …"`` in a
         # command) is covered too, not only a value under a secret-named key; covered
-        # whole before any cut, so one the cut would split never shows its start.
-        text = _covered(value, memo)
-        if len(text) <= limit:
+        # before the cut, to the cut plus COVER_MARGIN, so one the cut would split never
+        # shows its start and a value of megabytes costs no more than its start.
+        size = limit + COVER_MARGIN
+        text, settled, rest = _covered(value, size, memo)
+        end = _cut_at(text, limit)
+        if end > settled:
+            # Secrets covered before the cut brought it near the end of what Satr read:
+            # read further once, and show no more than is settled.
+            text, settled, rest = _covered(value, end + size - settled + COVER_MARGIN, memo)
+            end = _cut_at(text, limit)
+            if end > settled:
+                end = _cut_at(text, settled, whole_marker=False)
+        if end >= len(text) and not rest:
             return text
-        end = limit
-        # A marker the cut would split is kept whole: it reads as covered.
-        for marker in MARKER.finditer(text, max(0, limit - 64), limit + 64):
-            if marker.start() < limit < marker.end():
-                end = marker.end()
-        if end >= len(text):
-            return text
-        cut(len(text) - end)
+        # The rest past what Satr read is counted as written.
+        cut(len(text) - end + rest)
         return text[:end] + "…"
     if value is None or isinstance(value, (bool, int, float)):
         return value
@@ -160,7 +198,7 @@ def fit(payload: dict, *, cuts_key: str | None = None) -> tuple[dict, list[dict]
     def event(data: dict, cuts: list[dict]) -> dict:
         return {**data, cuts_key: cuts} if cuts_key and cuts else data
 
-    memo: dict[int, tuple[str, str]] = {}
+    memo: Memo = {}
     limit = MAX_TEXT_CHARS
     while True:
         found: list[dict] = []

@@ -116,6 +116,7 @@ const WHERE: Record<NonNullable<ApprovalScope["where"]>["kind"], string> = {
   host: "On",
   connector: "Through the connector",
   server: "On the server itself",
+  scratch: "In your Scratch project",
 };
 
 /** What the person allows, whole: wrapped, and scrolled in its box when long. Where the

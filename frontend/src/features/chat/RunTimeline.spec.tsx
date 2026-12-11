@@ -218,6 +218,21 @@ describe("the approval card", () => {
     expect(shown).not.toContain("In the project");
   });
 
+  it("says when a command runs in the person's own Scratch project", () => {
+    render(
+      <ul>
+        <ApprovalPrompt
+          approval={ask({ tool: "python_exec", input: { code: "print(1)" }, scope: { where: { kind: "scratch" } } })}
+          onDecision={() => undefined}
+        />
+      </ul>,
+    );
+    const shown = visibleText(screen.getByRole("alert"));
+    expect(shown).toContain("In your Scratch project");
+    expect(shown).not.toContain("On the server itself");
+    expect(shown).not.toContain("In the project");
+  });
+
   it("keeps the exact parameters in a fold", () => {
     render(<ul><ApprovalPrompt approval={ask()} onDecision={() => undefined} /></ul>);
     expect(screen.getByText("Exact parameters")).toBeTruthy();

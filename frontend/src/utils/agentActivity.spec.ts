@@ -171,6 +171,14 @@ describe("approval scope", () => {
     expect(state.approvals[0].scope).toEqual({ where: { kind: "server" }, undo: "none" });
   });
 
+  it("keeps a command that runs in the person's own Scratch project", () => {
+    const state = reduceActivity(emptyActivity(), {
+      type: "approval_request", approval_id: "s4", tool: "bash", input: { command: "ls" },
+      scope: { where: { kind: "scratch" } },
+    });
+    expect(state.approvals[0].scope).toEqual({ where: { kind: "scratch" } });
+  });
+
   it("keeps what the server says it cut from the request, and only what it can read", () => {
     const state = reduceActivity(emptyActivity(), {
       type: "approval_request", approval_id: "c1", tool: "python_exec", input: { code: "x" },

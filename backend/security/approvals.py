@@ -154,7 +154,10 @@ def tool_category(tool_name: str, read_only_hint: bool = False, params: dict | N
 # What an approval card may say about an action (approval_scope): an edit Rewind puts
 # back whole; a command it puts back only in the project's files; what leaves MIZAN (a
 # request sent, a page form submitted, a pull request, a connector's tool) it cannot.
-REWINDABLE = frozenset({"workspace_write", "workspace_edit"})
+# ``write_file`` and ``python_exec`` act in a project only for a person who is not an
+# administrator (their sandbox project); an administrator's run on the server itself.
+REWINDABLE = frozenset({"workspace_write", "workspace_edit", "write_file"})
+SANDBOX_PROGRAMS = frozenset({"python_exec"})
 SENT_OUT = frozenset({"http_post", "shahid_submit", "workspace_pull_request"})
 # An administrator's call of these runs on the server itself, never in a project
 # (agents/base.py ``_tool_bash`` and the host tools); everyone else's runs in their own
@@ -192,15 +195,18 @@ def approval_scope(
     project: str | None = None,
     checkpoint: bool = False,
     on_server: bool = False,
+    scratch: bool = False,
 ) -> dict:
     """Where an action acts and whether it can be taken back, for the person deciding:
-    ``where`` (the project, a web host, a connector, the server itself) and ``undo``
-    (``checkpoint``: Rewind puts the files back; ``files_only``: the files, not what a
-    command did outside them; ``none``: MIZAN cannot take it back). ``project`` is the
-    name of the project the run works on, ``checkpoint`` whether this run kept one before
-    its message, ``on_server`` that the action runs on the server itself (an
-    administrator's command): then no project is named and nothing is promised. A part
-    MIZAN does not know is left out rather than guessed."""
+    ``where`` (the project, the person's Scratch project, a web host, a connector, the
+    server itself) and ``undo`` (``checkpoint``: Rewind puts the files back;
+    ``files_only``: the files, not what a command did outside them; ``none``: MIZAN
+    cannot take it back). ``project`` is the name of the project the run works on
+    (``scratch``: it is the person's own Scratch project, the one a plain chat runs
+    code in), ``checkpoint`` whether this run kept one before its message,
+    ``on_server`` that the action runs on the server itself (an administrator's
+    command): then no project is named and nothing is promised. A part MIZAN does not
+    know is left out rather than guessed."""
     from security import shell
 
     if on_server:
@@ -214,13 +220,15 @@ def approval_scope(
             scope["where"] = {"kind": "connector", "name": server[:SCOPE_NAME_CHARS]}
     elif host and not project:
         scope["where"] = {"kind": "host", "name": host[:SCOPE_NAME_CHARS]}
+    elif project and scratch:
+        scope["where"] = {"kind": "scratch"}
     elif project:
         scope["where"] = {"kind": "project", "name": project[:SCOPE_NAME_CHARS]}
     if tool_name.startswith("mcp__") or tool_name in SENT_OUT:
         scope["undo"] = "none"
     elif project and checkpoint and tool_name in REWINDABLE:
         scope["undo"] = "checkpoint"
-    elif project and checkpoint and tool_name in shell.FREE_COMMAND_TOOLS:
+    elif project and checkpoint and tool_name in shell.FREE_COMMAND_TOOLS | SANDBOX_PROGRAMS:
         scope["undo"] = "files_only"
     return scope
 

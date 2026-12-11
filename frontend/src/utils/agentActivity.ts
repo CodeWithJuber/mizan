@@ -48,9 +48,10 @@ export interface CutAt {
  *  checkpoint = Rewind puts the project's files back; files_only = the files come back
  *  but not what a command did outside them; none = it cannot be taken back. A project,
  *  web host or connector is named; "server" (an administrator's command run on the
- *  server itself, not in a project) names nothing. */
+ *  server itself, not in a project) and "scratch" (the person's own Scratch project,
+ *  where a chat with no project runs their commands) name nothing. */
 export interface ApprovalScope {
-  where?: { kind: "project" | "host" | "connector"; name: string } | { kind: "server"; name?: undefined };
+  where?: { kind: "project" | "host" | "connector"; name: string } | { kind: "server" | "scratch"; name?: undefined };
   undo?: "checkpoint" | "files_only" | "none";
 }
 
@@ -62,8 +63,8 @@ function parseScope(value: unknown): ApprovalScope | undefined {
   const item = value as Record<string, unknown>;
   const scope: ApprovalScope = {};
   const where = item.where as Record<string, unknown> | undefined;
-  if (where && typeof where === "object" && where.kind === "server") {
-    scope.where = { kind: "server" };
+  if (where && typeof where === "object" && (where.kind === "server" || where.kind === "scratch")) {
+    scope.where = { kind: where.kind };
   } else if (where && typeof where === "object" && (WHERE_KINDS as readonly unknown[]).includes(where.kind)
     && typeof where.name === "string" && where.name.trim()) {
     scope.where = { kind: where.kind as (typeof WHERE_KINDS)[number], name: where.name.trim().slice(0, 200) };

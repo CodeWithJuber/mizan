@@ -309,10 +309,14 @@ The chat folds these into one block above the answer (`features/chat/RunTimeline
   It says where (`scope.where`: in the project *name* (the chat's bound project, or
   with none bound the one a project tool's `workspace_id` names; until the card names
   the project, that id is one of its lines), on *host*,
-  through the connector *name*, or **On the server itself** for an administrator's
+  through the connector *name*, **On the server itself** for an administrator's
   `bash`, `python_exec` or `write_file`, which run on the server and not in the bound
-  project) and whether it can be undone (`scope.undo`: `checkpoint` = Rewind puts it
-  back; `files_only` = Rewind puts files back but not what a command did elsewhere;
+  project, or **In your Scratch project** for everyone else's `bash`, `python_exec` or
+  file tools and a `workspace_run` naming no project, which with no project bound run
+  in the person's own Scratch project, `agents/base.py` `_sandbox_project`) and whether
+  it can be undone (`scope.undo`: `checkpoint` = Rewind puts it back (a project edit,
+  a person's `write_file`); `files_only` = Rewind puts files back but not what a
+  command or program did elsewhere;
   `none` = MIZAN cannot take it back, e.g. the server itself, a connector, a pull
   request, an HTTP POST), with the exact parameters folded. **Allow**, **Always in
   this chat**, **Deny** (one click; **Say why, with a Deny** folds a reason MIZAN

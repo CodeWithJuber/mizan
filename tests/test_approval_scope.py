@@ -297,6 +297,155 @@ async def test_a_secret_the_cut_would_split_shows_only_its_marker(before_the_cut
     assert asked["cut"] == [{"at": "input.command", "more": len(" tail")}]
 
 
+def _covered_whole_then_cut(value: str, limit: int) -> str:
+    """What the card showed when Satr covered the whole value before the cut: the text the
+    window must show too."""
+    from security.satr import MARKER, cover_text
+
+    text = cover_text(value)
+    if len(text) <= limit:
+        return text
+    end = limit
+    for marker in MARKER.finditer(text, max(0, limit - 64), limit + 64):
+        if marker.start() < limit < marker.end():
+            end = marker.end()
+    return text if end >= len(text) else text[:end] + "…"
+
+
+def _jwt_shaped(seed: str, part: int) -> str:
+    """A token of a JWT's shape, three parts of ``part`` characters, made at run time."""
+    import random
+    import string
+
+    pick = random.Random(seed).choices
+    letters = string.ascii_letters + string.digits
+    return "eyJ" + ".".join("".join(pick(letters, k=part)) for _ in range(3))
+
+
+def _private_key_shaped(lines: int) -> str:
+    """A private key block made at run time (written out, the commit gate reads it as one)."""
+    import base64
+    import random
+
+    body = base64.b64encode(random.Random(lines).randbytes(48 * lines)).decode()
+    label, dashes = " ".join(("PRIVATE", "KEY")), "-" * 5
+    rows = [body[i : i + 64] for i in range(0, len(body), 64)]
+    return "\n".join([f"{dashes}BEGIN {label}{dashes}", *rows, f"{dashes}END {label}{dashes}"])
+
+
+def _filler(size: int) -> str:
+    """Log lines Satr leaves as they are."""
+    line = "build step ok, nothing to report here\n"
+    return (line * (size // len(line) + 1))[:size]
+
+
+# The window's margin (agents.events.COVER_MARGIN): the cases below aim at its end.
+MARGIN = 16 * 1024
+WINDOW_CASES = (
+    "cut in two by the cut",
+    "a token ending inside the margin",
+    "a private key ending inside the margin",
+    "a credential cut by the window's end",
+)
+
+
+def _window_cases() -> dict[str, tuple[str, str]]:
+    """Values longer than the cut plus the window's margin, each with a secret Satr must
+    cover: (value, a piece of the secret that must never be shown)."""
+    from agents.events import MAX_TEXT_CHARS
+
+    after = _filler(3 * MARGIN)
+    split = _secret_shaped("-".join(("sk", "ant", "api03", "")))
+    token = _jwt_shaped("margin", 3500)
+    key = _private_key_shaped(150)
+    # Secrets covered before the cut shorten the window's covered start, which would bring
+    # a credential cut in two by the window's end into view (its first part alone is no
+    # longer one Satr matches).
+    many = " ".join(_jwt_shaped(f"many{n}", 1300) for n in range(6)) + "\n"
+    straddling = _secret_shaped("-".join(("sk", "live", "")))
+    start = many + _filler(MAX_TEXT_CHARS + MARGIN - 10 - len(many))
+    return {
+        "cut in two by the cut": (
+            "A" * (MAX_TEXT_CHARS - 9) + " " + split + " tail\n" + after,
+            split[:8],
+        ),
+        "a token ending inside the margin": (
+            _filler(MAX_TEXT_CHARS - 200) + token + "\n" + after,
+            token[50:90],
+        ),
+        "a private key ending inside the margin": (
+            _filler(MAX_TEXT_CHARS - 300) + key + "\n" + after,
+            key.splitlines()[3],
+        ),
+        "a credential cut by the window's end": (
+            start + straddling + " " + after,
+            straddling[:10],
+        ),
+    }
+
+
+@pytest.mark.parametrize("case", WINDOW_CASES)
+def test_a_long_value_shows_what_covering_it_whole_would(case):
+    """Satr covers only the start of a long value, to the cut plus a margin longer than
+    anything it matches: what is shown is what covering the whole value shows, and a
+    secret ending inside the margin is covered whole."""
+    from agents.events import MAX_TEXT_CHARS, fit
+
+    value, never = _window_cases()[case]
+    assert len(value) > MAX_TEXT_CHARS + MARGIN
+    assert never in value
+    event, cuts = fit({"tool": "bash", "input": {"command": value}}, cuts_key="cut")
+    shown = event["input"]["command"]
+    assert shown == _covered_whole_then_cut(value, MAX_TEXT_CHARS)
+    assert never not in shown
+    assert [cut["at"] for cut in cuts] == ["input.command"]
+
+
+def test_the_margin_is_longer_than_anything_satr_matches():
+    """The longest text one Satr pattern matches (a JWT's three parts) fits inside the
+    margin, with room for secrets covered before the cut."""
+    from agents.events import COVER_MARGIN, LONGEST_MATCH
+    from security.satr import secrets_in
+
+    longest = _jwt_shaped("longest", 4096 + 50)
+    assert max(len(piece) for piece in secrets_in(longest + " after")) <= LONGEST_MATCH
+    assert COVER_MARGIN == MARGIN > LONGEST_MATCH
+
+
+def test_a_value_of_megabytes_hands_satr_only_its_start(monkeypatch):
+    """A 5 MB value reaches an event and a tool result's summary with only its start
+    handed to Satr (counted, not timed, so a busy machine cannot fail it), and what is
+    shown is still covered."""
+    from agents import events
+
+    handed: list[int] = []
+    cover = events.cover_text
+
+    def counted(text: str, **kwargs) -> str:
+        handed.append(len(text))
+        return cover(text, **kwargs)
+
+    monkeypatch.setattr(events, "cover_text", counted)
+    secret = _secret_shaped("-".join(("sk", "ant", "api03", "")))
+    huge = "run started\n" + secret + "\n" + _filler(5 * 1024 * 1024)
+    # The cut plus a 16 KB margin, twice at most: never the value's length.
+    bound = 2 * (events.MAX_TEXT_CHARS + 16 * 1024)
+
+    event, cuts = events.fit(
+        {"approval_id": "a1", "tool": "bash", "input": {"command": huge}}, cuts_key="cut"
+    )
+    assert sum(handed) <= bound
+    assert secret[:12] not in event["input"]["command"]
+    assert "[redacted:" in event["input"]["command"]
+    [cut] = cuts
+    assert cut["at"] == "input.command" and cut["more"] > len(huge) - bound
+
+    handed.clear()
+    summary = events.summarize({"stdout": huge, "returncode": 0}, 4000)
+    assert sum(handed) <= bound
+    assert secret[:12] not in summary and "[redacted:" in summary
+
+
 @pytest.fixture
 def project(tmp_path, monkeypatch):
     monkeypatch.setenv("MIZAN_WORKSPACE_ROOT", str(tmp_path / "projects"))
@@ -349,9 +498,11 @@ def test_with_no_project_bound_the_card_names_the_project_the_arguments_name(pro
             "workspace_git", {"workspace_id": workspace, "action": "commit"}
         ) == {"where": {"kind": "project", "name": "shop"}}
         # Another person's project is not named (the tool refuses it), nor a command's
-        # stray argument: bash takes no project and runs where it always does.
+        # stray argument: bash takes no project and runs in the person's Scratch project.
         assert agent._approval_scope("workspace_write", {**named, "workspace_id": other}) == {}
-        assert agent._approval_scope("bash", {"command": "ls", "workspace_id": workspace}) == {}
+        assert agent._approval_scope("bash", {"command": "ls", "workspace_id": workspace}) == {
+            "where": {"kind": "scratch"}
+        }
     finally:
         reset_principal(principal)
 
@@ -424,6 +575,65 @@ def test_an_administrators_command_runs_on_the_server_and_cannot_be_undone(tmp_p
             reset_turn_checkpoint(kept)
     finally:
         reset_workspace(selected)
+        reset_principal(principal)
+
+
+def test_with_no_project_a_persons_commands_run_in_their_scratch_project(project):
+    """A person's bash, Python and file tools run in their own sandbox project: the chat's
+    bound project, else their Scratch project (agents/base.py _sandbox_project, made on
+    first use), as workspace_run does with none bound or named. The card names it, with
+    the undo rule of any project: only from this turn's own checkpoint of it."""
+    from skills.builtin.coding_workspace import scratch_project
+    from workspace.context import bind_turn_checkpoint, reset_turn_checkpoint
+
+    store, workspace = project
+    agent = create_agent("general", name="Scoped", wali=MagicMock(), izn=MagicMock())
+    calls = (
+        ("bash", {"command": "rm -rf build"}),
+        ("python_exec", {"code": "print(1)"}),
+        ("write_file", {"path": "notes.txt", "content": "x"}),
+        ("workspace_run", {"command": "npm test"}),
+    )
+    principal = bind_principal(USER)
+    try:
+        for tool, params in calls:
+            assert agent._approval_scope(tool, params) == {"where": {"kind": "scratch"}}, tool
+        # The card does not make the project: the tool does, when it runs.
+        assert [item["name"] for item in store.list()] == ["shop"]
+        scratch = scratch_project(store)
+        saved = store.checkpoint(scratch, "Before a chat message", kind="turn")
+        kept = bind_turn_checkpoint(scratch, saved["id"])
+        try:
+            undo = {tool: agent._approval_scope(tool, params).get("undo") for tool, params in calls}
+        finally:
+            reset_turn_checkpoint(kept)
+        assert undo == {
+            "bash": "files_only",
+            "python_exec": "files_only",
+            "write_file": "checkpoint",
+            "workspace_run": "files_only",
+        }
+        selected = bind_workspace(workspace)
+        try:
+            for tool, params in calls:
+                assert agent._approval_scope(tool, params) == {
+                    "where": {"kind": "project", "name": "shop"}
+                }, tool
+        finally:
+            reset_workspace(selected)
+    finally:
+        reset_principal(principal)
+    # An administrator's command still runs on the server itself, bound or not.
+    principal = bind_principal(ADMIN)
+    try:
+        assert agent._approval_scope("bash", {"command": "ls"}) == {
+            "where": {"kind": "server"},
+            "undo": "none",
+        }
+        assert agent._approval_scope("workspace_run", {"command": "ls"}) == {
+            "where": {"kind": "scratch"}
+        }
+    finally:
         reset_principal(principal)
 
 
