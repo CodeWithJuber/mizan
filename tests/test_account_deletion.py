@@ -865,3 +865,22 @@ def test_erasing_an_account_never_lowers_todays_server_total(api, monkeypatch):
     assert before > 0
     assert mine.delete().status_code == 200
     assert iqtisad.everyone_spent_today() == pytest.approx(before)
+
+
+def test_channels_and_unattended_runs_cannot_act_for_an_account_being_deleted(api):
+    """A Telegram, Slack or mail message, a watcher, a schedule, a trigger or a queued
+    task acts through the owner's own principal: none is given while the erasure runs,
+    so nothing writes a chat after the chats were erased."""
+    main = api.main
+    mine = Person(api)
+    assert main._owner_token(mine.id) is not None
+    assert main._unattended_principal(mine.id) is not None
+    main.auth.begin_deletion(mine.id)
+    try:
+        assert main._owner_token(mine.id) is None  # Bab, watchers, documents
+        assert main._unattended_principal(mine.id) is None  # schedules, triggers, queue
+        refused = asyncio.run(main._run_unattended(None, "hello", mine.id, "schedule"))
+        assert refused == {"error": "No owner to act for"}
+    finally:
+        main.auth.end_deletion(mine.id)
+    assert main._owner_token(mine.id) is not None

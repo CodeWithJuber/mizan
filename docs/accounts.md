@@ -29,13 +29,21 @@ and `Retry-After` until UTC midnight. Each account may spend the built-in daily 
 bounds what one place gains by making accounts; `MIZAN_BUDGET_ALL_DAILY_USD` bounds everyone
 together ([iqtisad.md](iqtisad.md)). An invite is an administrator's choice and is not counted.
 
-The client address is what uvicorn reads from `X-Forwarded-For` (`--proxy-headers
---forwarded-allow-ips "*"`), and the bundled nginx appends to that header rather than
-replacing it, so a client that sends its own `X-Forwarded-For` chooses the address these
-limits count. Where nginx is the first hop, `proxy_set_header X-Forwarded-For $remote_addr`
-(or `real_ip` behind a known load balancer, and `--forwarded-allow-ips` set to the proxy's
-address) makes the address the real one; until then the server-wide spending ceiling is the
-bound that holds.
+The client address these limits count (sign-ups, failed sign-ins, recovery tries) is set by
+MIZAN's own middleware (`security/client_address.py`), outermost in the app: only when the
+direct peer is a trusted proxy (`MIZAN_TRUSTED_PROXIES`, comma-separated addresses or
+networks; default `127.0.0.0/8, ::1, 172.16.0.0/12`, loopback and Docker's bridge networks;
+`none` trusts no peer) is the client its `X-Real-IP`, else the right-most `X-Forwarded-For`
+entry, and `X-Forwarded-Proto` its scheme. Any other peer is counted by its own address,
+whatever headers it sends. The bundled nginx files set both headers to `$remote_addr` (never
+appending what the client sent), and the production image runs uvicorn with
+`--no-proxy-headers`, since uvicorn's own handling reads the left-most entry when every peer is
+trusted. Behind another proxy or load balancer, add its address to `MIZAN_TRUSTED_PROXIES`
+and have it replace `X-Real-IP` (or `X-Forwarded-For`) with the address it saw. If the compose
+network is given addresses outside `172.16.0.0/12`, add its subnet. The production compose only
+exposes the backend to nginx; the development compose publishes port 8000, and a connection
+Docker's own proxy carries there arrives from the bridge gateway, which the default trusts, so on
+a reachable host publish only nginx or set `MIZAN_TRUSTED_PROXIES` to nginx's address.
 
 An address given at sign-up must look like one (`name@host.tld`, no spaces or line breaks;
 422 otherwise, before any account exists). The account and its codes are made first: when
@@ -44,17 +52,28 @@ the confirmation mail cannot be sent, sign-up still answers 200 with the codes,
 
 ## Recovery codes and email
 
-Sign-up returns eight one-time recovery codes once; only an HMAC-SHA256 of each is kept,
-under a 32-byte server key sealed with the connectors key (`server_keys` in `accounts.db`):
-a copy of `accounts.db` alone cannot be searched for codes. A sealed key that no longer opens
-stops recovery with an error rather than being replaced. Codes made before this kept a plain
-SHA-256; no server ran that version, so nothing is migrated.
+Sign-up returns eight one-time recovery codes once. Each is 80 random bits written as 16
+base32 letters in four groups (`abcd-efgh-ijkl-mnop`); capitals, spaces and dashes do not
+matter when one is typed. Only an HMAC-SHA256 of the account id and the code is kept, under a
+32-byte server key sealed with the connectors key (`server_keys` in `accounts.db`): a copy of
+`accounts.db` alone cannot be searched for codes, and with the key one guess tests one
+account. The key lives in the data volume, so back up `accounts.db` and `connectors.key`
+together: a sealed key that no longer opens is never replaced (every code would silently stop
+working); sign-up, recovery and `POST /api/auth/recovery-codes` answer 503 with a sentence
+before anything is made or any name is looked up, the same for every name, and so they do when
+`accounts.db` cannot be opened at all (a data dir that cannot be created). Codes made before
+this (48 bits, without the account in the hash) are not migrated: no server ran that
+version.
 `POST /api/auth/recovery-codes` (with the password) makes a new set and the old set stops.
 `POST /api/auth/recover` takes the name, a code and a new password; the answer is the same
 for an unknown name. Wrong codes are counted per client address only (5 a minute), never per
 name, so wrong codes sent from elsewhere cannot lock a name's owner out; the address limit
-already bounds every (address, name) pair. A failed recovery is audit-logged with the first 16
-hex of a SHA-256 of the typed name, never the name.
+already bounds every (address, name) pair. A failed recovery or sign-in is audit-logged with
+`name_hmac`, the first 16 hex of an HMAC-SHA256 of the typed name (casefolded) under the same
+server key, never the name: the same name gives the same tag on this server, and a copied log
+cannot be searched by guessing names (a plain hash of a short name could be). With the key or
+the store unreadable the tag is `null`, and the sign-in is still answered 401: an audit entry
+never fails the request it records.
 
 If the server has mail settings (`MIZAN_EMAIL_*`, Bab's mailbox) **and** its public address
 (`MIZAN_PUBLIC_URL`, http(s)), a person may add an address (sealed with the connectors key plus
@@ -92,8 +111,9 @@ at a time on the server (one lock around the checks, the erasure and the account
 so two administrators deleting each other at once leave one; an account already deleted while
 the request waited answers 409. From the moment its erasure starts, the person's own token,
 API keys and open WebSocket are refused (401, "This account is being deleted."; a socket is
-closed with 4401 at its next message), so nothing new is written into a store after its step
-erased it. A request already past its sign-in check when the erasure starts is not stopped. Data goes first and
+closed with 4401 at its next message), and nothing acts for them on its own: a Bab channel
+message, a watcher, a held decision, a schedule, a trigger or a queued task finds no one to act
+for (`_owner_token`), so nothing new is written into a store after its step erased it. A request already past its sign-in check when the erasure starts is not stopped. Data goes first and
 the account last: when a step fails the others still run, the account stays so the person
 can sign in and try again, and the answer is 503 naming the steps that failed (never content).
 Every step is safe to repeat, so asking again finishes the job. Afterwards every token and API

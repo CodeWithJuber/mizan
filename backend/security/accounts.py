@@ -1,18 +1,23 @@
 """Accounts for open sign-up: the password rule, one-time recovery codes, invite
 codes, and the optional email address with its confirmation and reset links.
 
-Recovery codes are kept as an HMAC-SHA256 under a server key sealed with the
-connectors key (a stolen accounts.db alone cannot be searched for codes), links and
-invites as a SHA-256, the address sealed with the connectors key plus a SHA-256 of it
-for lookup. A link names the address it was made for and works only while the
+Recovery codes are 80 random bits written as 16 base32 letters in four groups, kept as
+an HMAC-SHA256 of the account and the code under a server key sealed with the
+connectors key: a stolen accounts.db alone cannot be searched for codes, and with the
+key it is searched one account at a time. The key lives in the data volume (in
+accounts.db, sealed by connectors.key): losing connectors.key ends every recovery code,
+so back both up together. Links and invites are kept as a SHA-256, the address sealed
+with the connectors key plus a SHA-256 of it for lookup. A link names the address it was made for and works only while the
 account still holds that address (and, for a reset, has confirmed it). Nothing here
 logs a password, a code, an address or a token.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
+import logging
 import os
 import secrets
 import sqlite3
@@ -21,8 +26,12 @@ import time
 from email.message import EmailMessage
 from pathlib import Path
 
+logger = logging.getLogger("mizan.security.accounts")
+
 MIN_PASSWORD_LENGTH = 10
 RECOVERY_CODES = 8
+CODE_BYTES = 10  # 80 bits: 16 base32 letters
+CODE_GROUP = 4
 INVITE_TTL = 7 * 24 * 3600
 RESET_TTL = 30 * 60
 CONFIRM_TTL = 24 * 3600
@@ -64,7 +73,15 @@ def digest(value: str) -> str:
 
 
 def normal_code(code: str) -> str:
-    return code.strip().lower().replace(" ", "")
+    """A code however it was typed: capitals, spaces and dashes do not matter."""
+    return "".join(code.split()).lower().replace("-", "")
+
+
+def _new_code() -> str:
+    letters = base64.b32encode(secrets.token_bytes(CODE_BYTES)).decode().lower()
+    return "-".join(
+        letters[start : start + CODE_GROUP] for start in range(0, len(letters), CODE_GROUP)
+    )
 
 
 def mail_config():
@@ -166,19 +183,41 @@ class AccountStore:
         self._code_key = key
         return key
 
-    def _code_hash(self, code: str) -> str:
-        return hmac.new(self._key(), normal_code(code).encode(), hashlib.sha256).hexdigest()
+    def codes_ready(self) -> bool:
+        """Whether recovery codes can be made and checked (the key opens)."""
+        try:
+            self._key()
+        except Exception as exc:  # noqa: BLE001 - reported as not ready, the caller answers 503
+            logger.warning("Recovery code key unreadable: %s", type(exc).__name__)
+            return False
+        return True
+
+    def _code_hash(self, user_id: str, code: str) -> str:
+        # The account is in the hash, so one guessed code is checked against one account.
+        message = b"code\x00" + user_id.encode() + b"\x00" + normal_code(code).encode()
+        return hmac.new(self._key(), message, hashlib.sha256).hexdigest()
+
+    def name_tag(self, name: str) -> str | None:
+        """A keyed tag of a typed name for an audit entry: the same name gives the same
+        tag on this server, and a copied log cannot be searched by guessing names.
+        None when the key cannot be read."""
+        try:
+            key = self._key()
+        except Exception:  # noqa: BLE001 - an audit entry never fails the request it records
+            return None
+        message = b"name\x00" + name.strip().casefold().encode()
+        return hmac.new(key, message, hashlib.sha256).hexdigest()[:16]
 
     def new_recovery_codes(self, user_id: str) -> list[str]:
-        codes = [f"{secrets.token_hex(3)}-{secrets.token_hex(3)}" for _ in range(RECOVERY_CODES)]
-        hashes = [(user_id, self._code_hash(code)) for code in codes]
+        codes = [_new_code() for _ in range(RECOVERY_CODES)]
+        hashes = [(user_id, self._code_hash(user_id, code)) for code in codes]
         with self._lock, self._connect() as db:
             db.execute("DELETE FROM recovery WHERE user_id=?", (user_id,))
             db.executemany("INSERT INTO recovery (user_id, hash) VALUES (?, ?)", hashes)
         return codes
 
     def use_recovery_code(self, user_id: str, code: str) -> bool:
-        hashed = self._code_hash(code)
+        hashed = self._code_hash(user_id, code)
         with self._lock, self._connect() as db:
             cursor = db.execute(
                 "UPDATE recovery SET used=1 WHERE user_id=? AND hash=? AND used=0",
@@ -341,3 +380,23 @@ def store() -> AccountStore:
         root = Path(os.getenv("MIZAN_DATA_DIR") or "/data/mizan")
         _STORE = AccountStore(root / "accounts.db")
     return _STORE
+
+
+def codes_ready() -> bool:
+    """Whether recovery codes can be made and checked: the store opens and its key
+    reads. False (logged) otherwise, so the caller answers 503 instead of failing."""
+    try:
+        return store().codes_ready()
+    except Exception as exc:  # noqa: BLE001 - reported as not ready
+        logger.warning("Accounts store unavailable: %s", type(exc).__name__)
+        return False
+
+
+def name_tag(name: str) -> str | None:
+    """The keyed audit tag of a typed name (``AccountStore.name_tag``), or None when
+    the store cannot open: an audit entry never fails the request it records."""
+    try:
+        return store().name_tag(name)
+    except Exception as exc:  # noqa: BLE001 - see the docstring
+        logger.warning("Accounts store unavailable for an audit tag: %s", type(exc).__name__)
+        return None

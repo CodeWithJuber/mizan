@@ -612,6 +612,10 @@ _INFLIGHT: dict[str, float] = {}
 # Reservations of calls counted toward the server-wide day, by UTC day.
 _INFLIGHT_ALL: dict[str, float] = {}
 _INFLIGHT_LOCK = threading.Lock()
+# Held from reading what is spent and in flight until the reservation is made, so two
+# calls admitted at the same moment cannot both fit into the same money. Separate from
+# _INFLIGHT_LOCK, which a settling call takes to give its reservation back.
+_ADMIT_LOCK = threading.Lock()
 
 
 @dataclass
@@ -757,6 +761,8 @@ def admit(
     # A non-admin's call counts toward the server's day whether or not a ceiling is
     # set, so a ceiling set at noon sees the morning's spending.
     ticket.everyone = bool(owner) and not admin
+    if rates == (0.0, 0.0):
+        return ticket  # a free model (a local one) costs nothing, so no limit refuses it
     limits = effective_limits(owner, admin=admin)
     ceiling = everyone_daily_limit() if ticket.everyone else None
     if all(value is None for value in limits.values()) and ceiling is None:
@@ -776,6 +782,24 @@ def admit(
         raise BudgetExhausted(
             period, limits[period], 0.0, renews[period], reason="unpriced", model=model
         )
+    with _ADMIT_LOCK:
+        _reserve(ticket, store, limits, ceiling, (day, month, renews), rates, size, images)
+    return ticket
+
+
+def _reserve(
+    ticket: Ticket,
+    store: Ledger,
+    limits: dict[str, float | None],
+    ceiling: float | None,
+    when: tuple[str, str, dict[str, str]],
+    rates: tuple[float, float],
+    size: int,
+    images: int,
+) -> None:
+    """Check what is left and reserve this call's bound; run under ``_ADMIT_LOCK``."""
+    owner, model, cache_write = ticket.owner, ticket.model, ticket.cache_write
+    day, month, renews = when
     today = _utc_day()
     with _INFLIGHT_LOCK:
         inflight = _INFLIGHT.get(owner, 0.0)
@@ -836,7 +860,6 @@ def admit(
         if ticket.everyone:
             ticket.everyone_day = today
             _INFLIGHT_ALL[today] = _INFLIGHT_ALL.get(today, 0.0) + ticket.reserved
-    return ticket
 
 
 def charge_fee(owner: str, usd: float, what: str, *, admin: bool = False) -> None:
@@ -856,24 +879,26 @@ def charge_fee(owner: str, usd: float, what: str, *, admin: bool = False) -> Non
                 period, limits[period], 0.0, renews[period], reason="unavailable", model=what
             )
         return
-    today = _utc_day()
-    with _INFLIGHT_LOCK:
-        inflight = _INFLIGHT.get(owner, 0.0)
-        inflight_all = _INFLIGHT_ALL.get(today, 0.0)
-    for period, column in (("day", day), ("month", month)):
-        limit = limits[period]
-        if limit is None:
-            continue
-        spent = store.spent(owner, period, column)
-        if spent + inflight + cost > limit:
-            raise BudgetExhausted(period, limit, spent, renews[period], model=what)
-    if ceiling is not None:
-        total = store.total(today)
-        if total + inflight_all + cost > ceiling:
-            raise BudgetExhausted(
-                "day", ceiling, total, _utc_tomorrow(), model=what, scope="server"
-            )
-    store.record(owner, day, month, what, (0, 0), cost, "fee", everyone=everyone)
+    # Checked and recorded in one step, like a model call's reservation.
+    with _ADMIT_LOCK:
+        today = _utc_day()
+        with _INFLIGHT_LOCK:
+            inflight = _INFLIGHT.get(owner, 0.0)
+            inflight_all = _INFLIGHT_ALL.get(today, 0.0)
+        for period, column in (("day", day), ("month", month)):
+            limit = limits[period]
+            if limit is None:
+                continue
+            spent = store.spent(owner, period, column)
+            if spent + inflight + cost > limit:
+                raise BudgetExhausted(period, limit, spent, renews[period], model=what)
+        if ceiling is not None:
+            total = store.total(today)
+            if total + inflight_all + cost > ceiling:
+                raise BudgetExhausted(
+                    "day", ceiling, total, _utc_tomorrow(), model=what, scope="server"
+                )
+        store.record(owner, day, month, what, (0, 0), cost, "fee", everyone=everyone)
 
 
 # ── reports ──────────────────────────────────────────────────────────────

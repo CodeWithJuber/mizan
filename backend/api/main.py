@@ -121,6 +121,7 @@ from security.auth import (
     set_request_roles,
     verify_password,
 )
+from security.client_address import ClientAddress
 from security.izn import IznPermission
 from security.validation import InputValidator
 from security.wali import RateLimiter, SecurityConfig, WaliGuardian
@@ -1353,6 +1354,8 @@ def _rate_headers(limiter: RateLimiter, key: str) -> dict[str, str]:
 @app.post("/api/auth/login")
 async def login(req: LoginRequest, request: Request):
     """Authenticate and get JWT token"""
+    from security import accounts
+
     client = request.client.host if request.client else "unknown"
     keys = (f"ip:{client}", f"user:{req.username.casefold()}")
     for key in keys:
@@ -1366,7 +1369,9 @@ async def login(req: LoginRequest, request: Request):
     if not user:
         for key in keys:
             _login_failures.check(key)
-        wali.audit.log("login_failed", {"username": req.username}, severity="warning")
+        # A keyed tag, never the typed name (it may be a password typed in the wrong field).
+        tag = accounts.name_tag(req.username)
+        wali.audit.log("login_failed", {"name_hmac": tag}, severity="warning")
         # Add delay on failed login to prevent brute force attacks
         await asyncio.sleep(1)
         raise HTTPException(
@@ -1535,6 +1540,8 @@ async def register(req: RegisterRequest, request: Request):
     for u in auth._users.values():
         if u.username == req.username:
             raise HTTPException(409, "Username already exists")
+    # Checked before the account is made: one made without codes could never recover.
+    _need_codes()
     if mode == "invite" and not accounts.store().use_invite(req.invite.strip()):
         raise invite_refused
 
@@ -1579,6 +1586,18 @@ class RecoverRequest(BaseModel):
 
 
 _RECOVERY_REFUSED = "That did not work. Check the name and the code, or ask for a new one."
+_CODES_UNAVAILABLE = (
+    "This server cannot make or check recovery codes right now (its key cannot be read). "
+    "An administrator needs to restore connectors.key; try again later."
+)
+
+
+def _need_codes() -> None:
+    """503 before anything is made or looked up when recovery codes cannot work."""
+    from security import accounts
+
+    if not accounts.codes_ready():
+        raise _plain_error(503, _CODES_UNAVAILABLE)
 
 
 @app.post("/api/auth/recover")
@@ -1597,13 +1616,14 @@ async def recover(req: RecoverRequest, request: Request):
     problem = accounts.check_password(req.new_password, req.username)
     if problem:  # said before a code is spent, and says nothing about the name
         raise HTTPException(422, problem)
+    _need_codes()  # before the name is looked up: the same answer for every name
     user = auth.find_by_username(req.username)
     valid = bool(user) and accounts.store().use_recovery_code(user.id, req.code)  # type: ignore[union-attr]
     if not valid:
         _recovery_failures.check(key)
-        # A hash of what was typed (a password typed in the wrong field never lands here).
-        typed = accounts.digest(req.username.casefold())[:16]
-        wali.audit.log("recovery_failed", {"name_sha256": typed}, severity="warning")
+        # A keyed tag of what was typed (a password typed in the wrong field never lands here).
+        typed = accounts.name_tag(req.username)
+        wali.audit.log("recovery_failed", {"name_hmac": typed}, severity="warning")
         raise HTTPException(400, _RECOVERY_REFUSED)
     auth.set_password(user.id, req.new_password)  # type: ignore[union-attr]
     auth.revoke_all(user.id)  # type: ignore[union-attr]
@@ -1666,6 +1686,7 @@ async def new_recovery_codes(
     from security import accounts
 
     record = _check_current(user, req.password, request)
+    _need_codes()
     codes = accounts.store().new_recovery_codes(record.id)
     wali.audit.log("recovery_codes_renewed", {"user_id": record.id})
     return {"recovery_codes": codes}
@@ -6210,8 +6231,11 @@ def _muraqabah_store():
 
 
 def _owner_token(owner_id: str) -> TokenPayload | None:
+    """Who a channel message, watcher or held decision acts for. ``None`` while the
+    account is being deleted: like the person's own credentials, nothing may act for
+    it then (D-0084)."""
     record = auth.get_user(owner_id)
-    if record is None:
+    if record is None or auth.being_deleted(owner_id):
         return None
     return TokenPayload(
         user_id=record.id,
@@ -13086,6 +13110,9 @@ for feature in (
 # Added last so this pure ASGI layer surrounds the security HTTP middleware.
 # The response wrapper inside that middleware cannot bypass transport deadlines.
 app.add_middleware(ChatTransportGuard)
+# Outermost: every limit counted per client address reads request.client, so it is set
+# from a trusted proxy's own headers before anything else runs (docs/accounts.md).
+app.add_middleware(ClientAddress)
 
 
 if __name__ == "__main__":

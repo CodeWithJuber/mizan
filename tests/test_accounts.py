@@ -270,6 +270,98 @@ def test_codes_are_kept_only_as_hashes(api, tmp_path):
     assert not any(code.encode() in raw for code in response.json()["recovery_codes"])
 
 
+BASE32 = set("abcdefghijklmnopqrstuvwxyz234567")
+
+
+def test_codes_carry_at_least_80_bits_in_groups_and_forgive_how_they_are_typed(api):
+    response, body = signup(api)
+    codes = response.json()["recovery_codes"]
+    for code in codes:
+        letters = code.replace("-", "")
+        assert set(letters) <= BASE32 and len(letters) * 5 >= 80
+        assert all(1 <= len(group) <= 5 for group in code.split("-"))
+    typed = codes[0].replace("-", " ").upper()  # read aloud, typed in capitals with spaces
+    ok = api.post(
+        "/api/auth/recover",
+        json={"username": body["username"], "code": typed, NEW_PHRASE: strong()},
+    )
+    assert ok.status_code == 200
+
+
+def test_the_same_code_for_two_accounts_is_kept_as_two_different_hashes(tmp_path, monkeypatch):
+    """A copy of accounts.db with its key is searched account by account, never once
+    for everyone."""
+    monkeypatch.setenv("MIZAN_DATA_DIR", str(tmp_path))
+    store = accounts.AccountStore(tmp_path / "accounts.db")
+    store._key()  # the server's key, made before the draws are fixed
+
+    def same_draws():
+        draws = iter(range(1, 100))
+        monkeypatch.setattr(
+            accounts.secrets, "token_bytes", lambda n=32: next(draws).to_bytes(n, "big")
+        )
+
+    same_draws()
+    first = store.new_recovery_codes("u1")
+    same_draws()
+    assert store.new_recovery_codes("u2") == first  # the same words for both
+    with sqlite3.connect(tmp_path / "accounts.db") as db:
+        rows = db.execute("SELECT user_id, hash FROM recovery").fetchall()
+    kept = {user: {digest for owner, digest in rows if owner == user} for user in ("u1", "u2")}
+    assert kept["u1"] and not kept["u1"] & kept["u2"]
+
+
+def lose_the_code_key(monkeypatch, tmp_path):
+    """connectors.key is lost after the code key was sealed with it, then the server
+    restarts: the sealed code key no longer opens."""
+    from connectors import secrets as sealed
+
+    accounts.store()._key()
+    (tmp_path / "connectors.key").unlink()
+    sealed.reset_cache()
+    monkeypatch.setattr(accounts, "_STORE", None)
+
+
+def test_with_the_code_key_lost_sign_up_answers_503_and_makes_no_account(
+    api, tmp_path, monkeypatch
+):
+    import api.main as main
+
+    monkeypatch.delenv("MIZAN_CONNECTORS_KEY", raising=False)
+    signup(api)
+    lose_the_code_key(monkeypatch, tmp_path)
+    response, body = signup(api)
+    assert response.status_code == 503
+    assert "recovery codes" in response.json()["detail"]
+    assert main.auth.find_by_username(body["username"]) is None
+
+
+def test_with_the_code_key_lost_recovery_answers_alike_for_every_name(api, tmp_path, monkeypatch):
+    monkeypatch.delenv("MIZAN_CONNECTORS_KEY", raising=False)
+    _, body = signup(api)
+    lose_the_code_key(monkeypatch, tmp_path)
+    answers = [
+        api.post(
+            "/api/auth/recover",
+            json={"username": who, "code": NOT_A_CODE, NEW_PHRASE: strong()},
+        )
+        for who in (body["username"], name())
+    ]
+    assert [answer.status_code for answer in answers] == [503, 503]
+    assert answers[0].json()["detail"] == answers[1].json()["detail"]
+
+
+def test_with_the_code_key_lost_renewing_the_codes_answers_503(api, tmp_path, monkeypatch):
+    monkeypatch.delenv("MIZAN_CONNECTORS_KEY", raising=False)
+    response, body = signup(api)
+    lose_the_code_key(monkeypatch, tmp_path)
+    renewed = api.post(
+        "/api/auth/recovery-codes", json={"password": body["password"]}, headers=bearer(response)
+    )
+    assert renewed.status_code == 503
+    assert "recovery codes" in renewed.json()["detail"]
+
+
 # ---- change password -----------------------------------------------------
 
 
@@ -617,6 +709,68 @@ def test_a_failed_recovery_logs_a_hash_of_the_name_never_the_name(api, monkeypat
     )
     entries = [details for event, details in seen if event == "recovery_failed"]
     assert entries and typed not in str(entries)
+    assert entries[0] == {"name_hmac": accounts.store().name_tag(typed)}
+
+
+def test_a_failed_login_logs_a_keyed_hash_of_the_name_never_the_name(api, monkeypatch):
+    """Keyed: names are few and guessable, so a plain hash in a copied log would give
+    them back; the tag is the same for the same name on this server only."""
+    import api.main as main
+
+    seen = []
+    monkeypatch.setattr(
+        main.wali.audit, "log", lambda event, details=None, **kw: seen.append((event, details))
+    )
+    typed = "Typed-" + secrets.token_hex(4)
+    response = api.post("/api/auth/login", json={"username": typed, PHRASE: strong()})
+    assert response.status_code == 401
+    entries = [details for event, details in seen if event == "login_failed"]
+    assert entries and typed not in str(entries) and typed.casefold() not in str(entries)
+    tag = accounts.store().name_tag(typed)
+    assert entries[0] == {"name_hmac": tag}
+    assert tag == accounts.store().name_tag(typed.upper())  # one name however it is typed
+    assert tag != accounts.digest(typed.casefold())[:16]  # not a plain, guessable hash
+
+
+def unopenable_store(monkeypatch, tmp_path):
+    """A data dir that cannot be created (under a plain file), as on a runner that is
+    not root with MIZAN_DATA_DIR unset."""
+    block = tmp_path / "plain-file"
+    block.write_text("not a folder")
+    monkeypatch.setenv("MIZAN_DATA_DIR", str(block / "data"))
+    monkeypatch.setattr(accounts, "_STORE", None)
+
+
+def test_with_no_accounts_store_a_failed_login_still_answers_401(api, tmp_path, monkeypatch):
+    """The audit tag needs the store's key; a store that cannot open must not turn a
+    wrong password into a server error."""
+    import api.main as main
+
+    seen = []
+    monkeypatch.setattr(
+        main.wali.audit, "log", lambda event, details=None, **kw: seen.append((event, details))
+    )
+    unopenable_store(monkeypatch, tmp_path)
+    typed = "Typed-" + secrets.token_hex(4)
+    response = api.post("/api/auth/login", json={"username": typed, PHRASE: strong()})
+    assert response.status_code == 401
+    entries = [details for event, details in seen if event == "login_failed"]
+    assert entries == [{"name_hmac": None}]
+
+
+def test_with_no_accounts_store_sign_up_and_recovery_answer_503(api, tmp_path, monkeypatch):
+    unopenable_store(monkeypatch, tmp_path)
+    created, _ = signup(api)
+    assert created.status_code == 503
+    answers = [
+        api.post(
+            "/api/auth/recover",
+            json={"username": who, "code": NOT_A_CODE, NEW_PHRASE: strong()},
+        )
+        for who in (name(), name())
+    ]
+    assert [answer.status_code for answer in answers] == [503, 503]
+    assert answers[0].json()["detail"] == answers[1].json()["detail"] == created.json()["detail"]
 
 
 # ---- mail only with a public address, and limited --------------------------------

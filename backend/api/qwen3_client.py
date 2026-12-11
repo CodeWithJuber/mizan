@@ -21,7 +21,15 @@ endpoint is unreachable/failing after retries, every entry point raises
 pre-existing (deterministic) behavior. Client errors (4xx) raise
 :class:`Qwen3RequestError` instead: those are config bugs, not fallbacks.
 
-Container rule: stdlib + httpx only. No ``backend.*`` imports.
+Spending: the endpoint is paid, so every call (``generate``, ``generate_sync``,
+``generate_stream``/``stream``, the health probe) is admitted by Iqtisad before it is
+sent and settled after, priced as ``qwen3/<model>``. A refusal raises
+``api.iqtisad.BudgetExhausted`` (not a Qwen3Error: running out of money is not an
+outage to fall back from silently). The routes, the sense rerank and the provider all
+go through here, so none can reach the endpoint unmetered.
+
+Container rule: stdlib + httpx only. No ``backend.*`` imports (``api.iqtisad`` is
+imported only when a call is admitted).
 """
 
 from __future__ import annotations
@@ -197,6 +205,17 @@ def extract_usage(data: dict[str, Any]) -> dict[str, Any]:
     return dict(usage) if isinstance(usage, dict) else {}
 
 
+def charged_tokens(usage: dict[str, Any]) -> dict[str, int]:
+    """The token counts a call is charged by, in Iqtisad's names. Only the counts:
+    the endpoint is not trusted to price itself."""
+    charged: dict[str, int] = {}
+    for native, normalized in (("prompt_tokens", "input"), ("completion_tokens", "output")):
+        value = usage.get(native)
+        if isinstance(value, int) and not isinstance(value, bool):
+            charged[normalized] = value
+    return charged
+
+
 def is_retryable_status(status: int) -> bool:
     return status == 429 or 500 <= status < 600
 
@@ -253,11 +272,60 @@ class Qwen3Client:
             raise Qwen3RequestError("qwen3_auth", f"endpoint rejected credentials (HTTP {status})")
         raise Qwen3RequestError("qwen3_rejected", f"endpoint returned HTTP {status}: {body[:200]}")
 
+    # -- spending -------------------------------------------------------
+
+    def _admitted(self, messages: list[dict[str, str]], opts: dict[str, Any]) -> tuple[Any, dict]:
+        """Admit one paid call for the current person, or raise ``BudgetExhausted``.
+
+        Returns the ticket and the options with ``max_tokens`` capped to what the
+        money left can pay for.
+        """
+        from api import iqtisad  # only here: the module itself stays stdlib + httpx
+
+        model = opts.get("model") or self.config.model
+        ticket = iqtisad.admit(
+            f"qwen3/{model}", int(opts.get("max_tokens", 1024)), (opts.get("system"), messages)
+        )
+        return ticket, {**opts, "max_tokens": ticket.max_tokens}
+
+    @staticmethod
+    def _settle_failed(ticket: Any, exc: BaseException, *, streamed_bytes: int = 0) -> None:
+        """A call the endpoint refused (4xx) did not run, so it costs nothing; any
+        other failure may have run upstream and is charged at its bound."""
+        if isinstance(exc, Qwen3RequestError):
+            ticket.release()
+        else:
+            ticket.settle(None, streamed_bytes=streamed_bytes)
+
+    def _metered_sync(self, messages: list[dict[str, str]], opts: dict[str, Any]) -> Qwen3Result:
+        ticket, opts = self._admitted(messages, opts)
+        try:
+            result = self._post_sync(messages, **opts)
+        except BaseException as exc:
+            self._settle_failed(ticket, exc)
+            raise
+        ticket.settle(charged_tokens(result.usage))
+        return result
+
+    async def _metered(self, messages: list[dict[str, str]], opts: dict[str, Any]) -> Qwen3Result:
+        ticket, opts = self._admitted(messages, opts)
+        try:
+            result = await self._post(messages, **opts)
+        except BaseException as exc:
+            self._settle_failed(ticket, exc)
+            raise
+        ticket.settle(charged_tokens(result.usage))
+        return result
+
     # -- sync -----------------------------------------------------------
 
     def generate_sync(self, messages: list[dict[str, str]], **opts: Any) -> Qwen3Result:
         """Blocking generation (used by the sync provider path)."""
         self._require_ready()
+        return self._metered_sync(messages, opts)
+
+    def _post_sync(self, messages: list[dict[str, str]], **opts: Any) -> Qwen3Result:
+        """One paid generation, retried; what every caller goes through."""
         url = chat_completions_url(self.config)
         payload = self._payload(messages, stream=False, **opts)
         last_error: Exception | None = None
@@ -301,6 +369,10 @@ class Qwen3Client:
     async def generate(self, messages: list[dict[str, str]], **opts: Any) -> Qwen3Result:
         """Async generation."""
         self._require_ready()
+        return await self._metered(messages, opts)
+
+    async def _post(self, messages: list[dict[str, str]], **opts: Any) -> Qwen3Result:
+        """One paid generation, retried; what every caller goes through."""
         url = chat_completions_url(self.config)
         payload = self._payload(messages, stream=False, **opts)
         last_error: Exception | None = None
@@ -346,9 +418,25 @@ class Qwen3Client:
 
         If the endpoint does not speak SSE, falls back to one non-streaming
         call and yields the full text once. Any failure raises
-        Qwen3Unavailable (callers fall back).
+        Qwen3Unavailable (callers fall back). Admitted when iteration starts; a
+        caller that must refuse before it answers uses :meth:`stream` instead.
         """
+        stream = self.stream(messages, **opts)
+        try:
+            async for delta in stream:
+                yield delta
+        finally:
+            stream.close()
+
+    def stream(self, messages: list[dict[str, str]], **opts: Any) -> Qwen3Stream:
+        """Admit a streaming call now (raising ``BudgetExhausted`` before anything is
+        sent) and return it; iterate it for text deltas, then ``close()`` it."""
         self._require_ready()
+        ticket, opts = self._admitted(messages, opts)
+        return Qwen3Stream(self, messages, opts, ticket)
+
+    async def _stream(self, messages: list[dict[str, str]], **opts: Any) -> AsyncIterator[str]:
+        """One paid streaming generation, retried; what every caller goes through."""
         url = chat_completions_url(self.config)
         payload = self._payload(messages, stream=True, **opts)
         last_error: Exception | None = None
@@ -369,7 +457,7 @@ class Qwen3Client:
                             logger.info(
                                 "qwen3 endpoint did not return SSE; using non-streaming fallback"
                             )
-                            result = await self.generate(messages, **opts)
+                            result = await self._post(messages, **opts)
                             yield result.text
                             return
                         async for line in resp.aiter_lines():
@@ -429,6 +517,43 @@ class Qwen3Client:
             report["reachable"] = False
             report["probe_error"] = {"code": exc.code, "detail": exc.detail}
         return report
+
+
+class Qwen3Stream:
+    """One admitted streaming call. Settled once: when it ends, fails, or is closed
+    (a client that went away); a stream closed before it started costs nothing."""
+
+    def __init__(
+        self,
+        client: Qwen3Client,
+        messages: list[dict[str, str]],
+        opts: dict[str, Any],
+        ticket: Any,
+    ) -> None:
+        self._client, self._messages, self._opts, self._ticket = client, messages, opts, ticket
+        self._started = False
+        self._streamed = 0
+
+    def __aiter__(self) -> AsyncIterator[str]:
+        return self._deltas()
+
+    async def _deltas(self) -> AsyncIterator[str]:
+        self._started = True
+        try:
+            async for delta in self._client._stream(self._messages, **self._opts):
+                self._streamed += len(delta.encode("utf-8"))
+                yield delta
+        except BaseException as exc:
+            self._client._settle_failed(self._ticket, exc, streamed_bytes=self._streamed)
+            raise
+        # The stream reports no usage: charged at its bound for what it streamed.
+        self._ticket.settle(None, streamed_bytes=self._streamed)
+
+    def close(self) -> None:
+        if not self._started:
+            self._ticket.release()
+        else:
+            self._ticket.settle(None, streamed_bytes=self._streamed)
 
 
 def get_client(config: Qwen3Config | None = None) -> Qwen3Client:

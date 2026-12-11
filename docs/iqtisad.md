@@ -2,9 +2,9 @@
 
 Every paid model call is checked against its user's remaining budget **before it is sent**. Its answer length is capped to what the money left can pay for. A limit is therefore a hard stop that no single call can cross, not a warning after the fact. Spending is held to a measure (al-Furqan 25:67).
 
-The code is in `backend/api/iqtisad.py`. It is called from the paid providers in `backend/providers.py`: Anthropic, OpenAI and OpenRouter, for both normal and streamed calls, and the Qwen3 serverless endpoint (RunPod), priced as `qwen3/<model>`. Every caller (chat, Lisan, debug mode, the AGI test, summaries, deep research) goes through those providers. Local models (Ollama, Ruh, the owned model) cost nothing and are not metered.
+The code is in `backend/api/iqtisad.py`. It is called from the paid providers in `backend/providers.py` (Anthropic, OpenAI and OpenRouter, for both normal and streamed calls) and from the Qwen3 serverless client (`backend/api/qwen3_client.py`, RunPod), priced as `qwen3/<model>`. Every caller (chat, Lisan, debug mode, the AGI test, summaries, deep research, the Qwen3 routes) goes through those. Local models (Ollama, Ruh, the owned model) cost nothing and are not metered: a model whose price is zero (`local/…`) is admitted even when every limit is used up.
 
-Qwen3 has no list price: until an administrator adds one to `MIZAN_PRICE_OVERRIDES` (for example `qwen3/qwen3-0.6b-quran:0.2/0.2`), a person under a limit is refused it like any unpriced model. A 4xx from the endpoint, or Qwen3 switched off or not configured, charges nothing; a failure after the request may have run (timeouts, retries used up, an unreadable answer) is charged at its bound. Only the endpoint's token counts are charged, never a cost it reports for itself. The `/api/v1/qwen3/*` routes call the endpoint directly and are not admitted yet.
+Qwen3 has no list price: until an administrator adds one to `MIZAN_PRICE_OVERRIDES` (for example `qwen3/qwen3-0.6b-quran:0.2/0.2`), a person under a limit is refused it like any unpriced model. The client admits and settles every call itself (`generate`, `generate_sync`, `stream`/`generate_stream`, the health probe), so the provider, the `/api/v1/qwen3/*` routes (also served as `/v1/qwen3/*`; both need a credential) and the sense rerank of `/v1/disambiguate` cannot reach the endpoint unmetered. A refusal is HTTP 402 `{"code": "budget_exhausted", "budget": {…}}` before anything is sent; `/v1/disambiguate`'s best-effort rerank keeps its deterministic answer instead, while `/v1/qwen3/disambiguate` answers 402. A streamed answer is admitted before its first byte and settled when the response ends, however it ends (the endpoint reports no usage for a stream, so it is charged at its bound for what it streamed). A 4xx from the endpoint, or Qwen3 switched off or not configured, charges nothing; a failure after the request may have run (timeouts, retries used up, an unreadable answer) is charged at its bound. The client's retries (up to `QWEN3_MAX_RETRIES`) are one admitted call. Only the endpoint's token counts are charged, never a cost it reports for itself.
 
 ## How a call is admitted
 
@@ -12,7 +12,7 @@ Qwen3 has no list price: until an administrator adds one to `MIZAN_PRICE_OVERRID
 |---|---|
 | Input | **Hard bound:** a byte-level tokenizer makes at most one token per UTF-8 byte of the request, so the byte count is an upper bound.<br>**Learned estimate:** once a model has been seen at least three times, MIZAN uses its learned tokens-per-byte ratio (exponentially weighted mean + 2σ), which is cheaper.<br>**Near the limit:** whenever the money left is within twice the learned estimate, MIZAN goes back to the hard bound.<br>**Images:** each counts at the provider's documented ceiling.<br>**Anthropic prompt-cache writes:** counted at 1.25× input. |
 | Output | `max_tokens` is capped at what the money left buys. Providers enforce `max_tokens`, so this bound holds. If even this model's learned 10th-percentile answer no longer fits, the call is refused instead of being cut short. |
-| Calls running at the same time | Each admitted call reserves its worst case until it is settled, so two calls in parallel cannot spend the same money. The same reservations count against the server-wide day below. |
+| Calls running at the same time | Each admitted call reserves its worst case until it is settled, so two calls in parallel cannot spend the same money. Reading what is spent and in flight and making the reservation are one step under one lock (`_ADMIT_LOCK`), so two calls admitted at the same moment cannot both fit into the same money. The same reservations count against the server-wide day below. |
 | A model with no known price | Refused while a limit applies (`MIZAN_BUDGET_UNPRICED=refuse`, the default). With `allow` it runs and is charged what the provider reports. |
 | OpenRouter fallback models | The request is priced at the most expensive model OpenRouter may serve it with. |
 
@@ -37,7 +37,8 @@ calls; a run started inside it adds to the same count), which an agent's own
 A paid action that is not a model call, such as a WhatsApp template message
 ([Bab](bab.md)), goes through `charge_fee`: it is sent only when the owner's
 daily and monthly limits and the server-wide day (with what is in flight) leave
-room for its price, and it is recorded in the same ledger (`source: fee`).
+room for its price, and it is recorded in the same ledger (`source: fee`), checked and
+recorded in one step under the same lock as a model call's reservation.
 
 ## Prices
 

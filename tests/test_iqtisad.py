@@ -573,8 +573,16 @@ def test_the_qwen3_endpoint_is_admitted_and_settled(ledger, as_user, monkeypatch
     as_user()
     asked = []
 
-    class Client:
-        def generate_sync(self, messages, **options):
+    class Client(qwen3_client.Qwen3Client):
+        """The real client with only the endpoint replaced."""
+
+        def __init__(self):
+            super().__init__(qwen3_client.Qwen3Config(enabled=True, model="qwen3-0.6b-quran"))
+
+        def _require_ready(self):
+            """This fake is the endpoint, so it is always ready."""
+
+        def _post_sync(self, messages, **options):
             asked.append(options)
             return qwen3_client.Qwen3Result(
                 text="ok",
@@ -592,3 +600,63 @@ def test_the_qwen3_endpoint_is_admitted_and_settled(ledger, as_user, monkeypatch
     with pytest.raises(BudgetExhausted):
         provider.create("qwen3-0.6b-quran", 4000, "s", [{"role": "user", "content": "hi"}])
     assert len(asked) == 1  # the refused call never reached the endpoint
+
+
+# ── admissions at the same moment, and free models ──
+
+
+def admit_together(people, monkeypatch, tokens=5000):
+    """Admit one call per person at the same moment, with the step between reading
+    what is in flight and reserving made slow, as a busy server makes it."""
+    import threading
+    import time
+
+    stats = iqtisad.Ledger.stats
+
+    def slow(self, key):
+        time.sleep(0.02)
+        return stats(self, key)
+
+    monkeypatch.setattr(iqtisad.Ledger, "stats", slow)
+    barrier = threading.Barrier(len(people))
+    admitted, refused = [], []
+
+    def call(user_id):
+        binding = bind_principal(TokenPayload(user_id, user_id, ["user"], 0, 0, "t"))
+        try:
+            barrier.wait()
+            admitted.append(iqtisad.admit("test-model", tokens, REQUEST))
+        except BudgetExhausted:
+            refused.append(user_id)
+        finally:
+            reset_principal(binding)
+
+    threads = [threading.Thread(target=call, args=(person,)) for person in people]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return admitted, refused
+
+
+def test_calls_admitted_together_never_reserve_more_than_the_ceiling(ledger, monkeypatch):
+    monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", "0.05")
+    admitted, refused = admit_together([f"p{n}" for n in range(8)], monkeypatch)
+    assert sum(ticket.reserved for ticket in admitted) <= 0.05 + 1e-9
+    assert len(admitted) == 1 and len(refused) == 7
+
+
+def test_one_persons_calls_admitted_together_never_pass_their_limit(ledger, monkeypatch):
+    monkeypatch.setenv("MIZAN_BUDGET_DAILY_USD", "0.05")
+    admitted, _ = admit_together(["alice"] * 6, monkeypatch)
+    assert sum(ticket.reserved for ticket in admitted) <= 0.05 + 1e-9
+
+
+def test_a_free_model_still_answers_when_the_money_is_used_up(ledger, as_user, monkeypatch):
+    monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", "0")
+    monkeypatch.setenv("MIZAN_BUDGET_DAILY_USD", "0.01")
+    as_user("bob")
+    with pytest.raises(BudgetExhausted):
+        iqtisad.admit("test-model", 100, REQUEST)
+    ticket = iqtisad.admit("local/llama3", 1000, REQUEST)  # priced at $0: a local runtime
+    assert ticket.max_tokens == 1000 and ticket.reserved == 0
