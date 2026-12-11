@@ -765,6 +765,100 @@ def test_ordinary_links_beside_emphasis_stay_as_written():
     assert capability_links.mask(text) == (text, 0)
 
 
+# Characters that show as nothing (or as a hyphen only at a line's end), so a reader sees a
+# code whole around them.
+INVISIBLE = {
+    "zero-width space": "\u200b",
+    "zero-width non-joiner": "\u200c",
+    "zero-width joiner": "\u200d",
+    "word joiner": "\u2060",
+    "soft hyphen": "\u00ad",
+    "byte-order mark": "\ufeff",
+}
+
+
+@pytest.mark.parametrize("name", sorted(INVISIBLE))
+def test_an_invisible_character_never_hides_a_code(name):
+    from urllib.parse import quote
+
+    from security import capability_links
+
+    mark = INVISIBLE[name]
+    code = secrets.token_urlsafe(16)
+    cap = secrets.token_hex(48)
+    for secret, written in (
+        (code, f"/s/{code[:9]}{mark}{code[9:]}"),  # inside
+        (code, f"/s/{code[:5]}{mark * 3}{code[5:]}"),  # a run inside
+        (code, f"/s/{mark}{code}{mark}"),  # beside
+        (code, f"{mark}/s/{code}"),  # before the route
+        (code, f"https://mizan.example/pa{mark}nel/{code}"),  # inside the route
+        (code, f"_{mark}/s/{code}{mark}_"),  # between emphasis and the link
+        (cap, f"/api/workspaces/preview/{cap[:40]}{mark}{cap[40:]}/5173/"),
+        (code, f"/s/{code[:9]}{quote(mark)}{code[9:]}"),  # percent-escaped
+        (code, f"/s/{code[:9]}&#{ord(mark)};{code[9:]}"),  # an HTML entity
+    ):
+        masked, found = capability_links.mask(f"Open {written} now.")
+        assert found == 1 and masked.count("[redacted:link_code]") == 1, written
+        shown = masked.replace(mark, "")
+        assert secret[:8] not in shown and secret[-8:] not in shown, written
+
+
+def test_joiners_outside_a_code_are_kept():
+    from security import capability_links
+
+    code = secrets.token_urlsafe(16)
+    text = f"می\u200cخواهم /s/{code}\u200c و\u200dب خواهم\u200c/s/{code}"
+    masked, found = capability_links.mask(text)
+    assert found == 2
+    assert masked == (
+        "می\u200cخواهم /s/[redacted:link_code]\u200c و\u200dب خواهم\u200c/s/[redacted:link_code]"
+    )
+
+
+# The worst input for each pattern the cut and the mask read: a megabyte of what a
+# quantifier takes, the character it waits for never coming. Matching that backtracks
+# over the run (quadratic) would take minutes; linear matching takes milliseconds.
+def _hostile(size: int = 1_000_000) -> dict[str, str]:
+    spaces = " " * size
+    return {
+        "Muslim then spaces": "Muslim" + spaces + "x",
+        "Malik then spaces and tabs": "Malik" + " \t" * (size // 2) + "x",
+        "Muslim no. then spaces": "Muslim no." + spaces + "x",
+        "Allah then spaces": "Allah" + spaces + "x",
+        "a word starting at every other place": "a " * (size // 2),
+        "a bracket then spaces": "(" + spaces + "x",
+        "a bracketed q then spaces": "(q." + spaces + "x",
+        "a bracketed number then spaces": "(24" + spaces + ":" + spaces + "x",
+        "a line break then spaces": "\n" + spaces + "x",
+        "spaces then a short fence": spaces + "``",
+        "a long fence run": "`" * size,
+        "a route then markers": "/s/" + "_*~" * (size // 3),
+        "a route then underscores": "/s/" + "_" * size,
+        "routes in a row": "/s/_" * (size // 4),
+        "a preview then hex": "/api/workspaces/preview/" + "a" * size,
+        "a route then invisible characters": "/s/" + "\u200b\u00ad" * (size // 2),
+        "a slash after every invisible character": "x\u200b/" * (size // 3),
+    }
+
+
+@pytest.mark.parametrize("shape", sorted(_hostile(8)))
+def test_every_pattern_reads_a_hostile_megabyte_in_linear_time(shape):
+    from security import capability_links
+    from sharing import snapshot
+
+    text = _hostile()[shape]
+    readers = {
+        "scripture": snapshot._scripture,
+        "paragraphs": snapshot._blocks,
+        "cut at a space": lambda value: snapshot._at_space(value)(len(value) // 2),
+        "mask": capability_links.mask,
+    }
+    for name, read in readers.items():
+        started = time.monotonic()
+        read(text)
+        assert time.monotonic() - started < 1.0, (shape, name)
+
+
 def _paragraphs() -> list[str]:
     """Twelve paragraphs of plain words, about 43 KB."""
     return [f"Paragraph {number}: " + "plain words " * 300 for number in range(12)]
@@ -776,7 +870,7 @@ def test_a_cut_answer_ends_at_a_paragraph_and_never_inside_an_ayah(monkeypatch):
     from sharing import snapshot
 
     monkeypatch.setattr(snapshot, "MAX_BYTES", 60_000)
-    arabic = re.compile(r"[؀-ۿݐ-ݿࢠ-ࣿﭐ-﷿ﹰ-﻿]")
+    arabic = re.compile(r"[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufeff]")
     words = _paragraphs()
     passage = " ".join([AYAH] * 400)  # ~27 KB: the bound falls inside it
     messages = [
@@ -858,6 +952,117 @@ def test_every_reference_sidq_reads_counts_as_scripture():
         assert quran.parse_reference(written) or hadith.parse_reference(written), written
         assert snapshot._scripture(f"Plain words, then {written}, then more."), written
     assert not snapshot._scripture("Plain words about a Muslim family, 11/12/2026 at 10.")
+
+
+# Every way of writing each hadith book Sidq knows, one or more per alternative of its
+# pattern, and the ordinary words two of the names also are: the fast reader must answer
+# as each book's whole pattern does, written plainly.
+BOOK_NAMES = (
+    "Sahih Bukhari",
+    "al-Bokhari",
+    "بخاري",
+    "बुखारी",
+    "बुख़ारी",
+    "sahih muslim",
+    "Muslim Shareef",
+    "صحيح مسلم",
+    "सहीह मुस्लिम",
+    "Muslim no. 2699",
+    "Muslim#8",
+    "muslim :  12",
+    "मुस्लिम 2699",
+    "مسلم 5",
+    "Abu Dawud",
+    "abi daood",
+    "ابو داود",
+    "अबू दाऊद",
+    "अबु दाऊद",
+    "Jami at-Tirmidhi",
+    "tirmizi",
+    "ترمذي",
+    "तिर्मिज़ी",
+    "तिर्मिजी",
+    "तिरमिज़ी",
+    "तिरमिजी",
+    "Sunan an-Nasai",
+    "nisaee",
+    "نسائي",
+    "नसाई",
+    "नसई",
+    "Ibn Majah",
+    "ibne maja",
+    "ابن ماجه",
+    "इब्न माजह",
+    "इब्ने माजा",
+    "Muwatta Imam Malik",
+    "muowata",
+    "موطا",
+    "मुवत्ता",
+    "Malik 1640",
+    "मालिक 3",
+    "مالك 4",
+    "an-Nawawi",
+    "nawawiyya",
+    "نووي",
+    "नववी",
+    "नवावी",
+    "qudsi",
+    "قدسي",
+    "क़ुदसी",
+    "कुदसी",
+    "Dehlawi",
+    "dehlvi",
+    "Shah Wali Ullah",
+    "waliullah",
+    "دهلوي",
+)
+ORDINARY_NAMES = (
+    "a Muslim family",
+    "Malik said hello",
+    "मुस्लिम परिवार",
+    "मालिक ने कहा",
+    "Muslims 5 times",
+    "malikah",
+    "the nasal sound",
+    "a tiramisu",
+)
+
+
+def test_the_scripture_reader_answers_as_each_book_pattern_does():
+    import re
+
+    from sharing import snapshot
+    from tadbir import hadith
+
+    plain = [
+        re.compile(
+            f"(?:{item.strong})"
+            + (f"|(?:{item.weak})\\s*(?:no\\.?|#|:)?\\s*\\d" if item.weak else ""),
+            re.IGNORECASE,
+        )
+        for item in hadith.COLLECTIONS
+    ]
+    for name in BOOK_NAMES + ORDINARY_NAMES:
+        for written in (name, f"Plain words, then {name}, then more."):
+            expected = any(book.search(written) for book in plain)
+            assert snapshot._scripture(written) is expected, written
+    assert all(any(book.search(name) for book in plain) for name in BOOK_NAMES)
+    assert not any(snapshot._scripture(name) for name in ORDINARY_NAMES)
+
+
+def test_a_pattern_splits_only_at_its_top_level_bars():
+    from sharing import snapshot
+
+    assert snapshot._alternatives(r"a|b(c|d)|[|]e|\|f|[]|]g|[^]|]h|") == [
+        "a",
+        "b(c|d)",
+        "[|]e",
+        r"\|f",
+        "[]|]g",
+        "[^]|]h",
+        "",
+    ]
+    assert snapshot._alternatives(r"\bsahih\s+muslim\b") == [r"\bsahih\s+muslim\b"]
 
 
 def test_a_quote_iqtibas_reads_is_never_cut_inside(monkeypatch):

@@ -48,6 +48,11 @@ Rules that hold for every snapshot:
   the page shows the code between the markers: `_/s/<code>_`, `__/s/<code>__`, `/s/**<code>**`,
   `~~/s/<code>~~`, `/s/<code>--…` and `_mizan.example/panel/<code>_` are masked (the markers
   kept), while `~/s/notes`, `_1/2_` or an italic `example.com/s/<article>` stay as written.
+  Characters a page shows as nothing (zero-width space, joiner and non-joiner, word joiner,
+  soft hyphen, byte-order mark, direction marks and Unicode tags: the set Amanah reads as
+  hidden) are left out when a link is matched, written raw, percent-escaped or as entities,
+  since a reader sees the code whole around them; a masked link is shown without them, and
+  everywhere else they stay as written (Arabic and Persian need the joiners).
   Satr never reads a link's path, so these routes are listed once in
   `security/capability_links.py`; a new route that carries a code in its path is added there in
   the same change, and the access-log filter reads the same list (there any code after a route
@@ -87,8 +92,12 @@ Rules that hold for every snapshot:
   Sidq's reference readers need), an ayah cited in brackets (`(24:35)`), a hadith book's name
   (Muslim and Malik with a number), or, once Iqtibas has read its editions, a Quran quote
   Iqtibas reads in the 32 words each side of the cut. This is read generously: an essay that
-  only mentions the Quran is also not cut, it is left out. Each answer keeps at most 30 steps
-  and 50 claims, sources or corrections.
+  only mentions the Quran is also not cut, it is left out. The reading is linear in the
+  paragraph's length (whitespace runs read as one space, no unbounded repeat before a required
+  character, the book names in one pass behind one word-start test); a megabyte made to make
+  a pattern backtrack is read in about a quarter of a second, and `tests/test_sharing.py`
+  times each pattern the cut and the link mask use on such inputs. Each answer keeps at most
+  30 steps and 50 claims, sources or corrections.
 - **Written with AI, said plainly.** Beside "Answer from MIZAN" the public page reads "Written
   with AI; it may contain mistakes."
 

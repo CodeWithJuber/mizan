@@ -16,7 +16,10 @@ Two readers mask them:
   link is masked however it is written. Markdown emphasis touching a link (``_…_``,
   ``**…**``, ``~~…~~``, ``--`` after it) is read around it: the page shows the code
   between the markers, so a route after a run of ``_``/``~`` and a code with markers
-  around it are masked. Route names and the preview's hex are matched as written: the
+  around it are masked. Characters a page shows as nothing (zero-width, joiners, soft
+  hyphen, byte-order mark, direction marks, tags) are left out when matching, since a
+  reader sees the code whole around them, and kept outside a masked link. Route names
+  and the preview's hex are matched as written: the
   server's routes and capabilities are lower case, and a mixed-case one reaches
   nothing. A code with no route before it, or a route inside another path
   (``a/s/<code>``), is not a link that opens anything and is not masked.
@@ -32,6 +35,7 @@ from __future__ import annotations
 
 import html
 import re
+from collections.abc import Callable
 from urllib.parse import unquote
 
 # secrets.token_urlsafe(16): 128 bits in 22 characters, the last holding the final 2 bits,
@@ -72,6 +76,12 @@ _NAME_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._~
 # Characters of a path segment: a "/" after one of them is inside a path, not its start.
 _IN_PATH = frozenset(_NAME_CHARS + "/")
 _EMPHASIS = "_~"  # Markdown markers that are also path characters ("*" is not one)
+# Characters a page shows as nothing (the set tadbir/amanah.py reads as hidden, with the
+# Unicode tags): a reader sees a code whole around them, so links are matched without
+# them. Arabic and Persian need the joiners: outside a masked link they stay as written.
+_INVISIBLE = re.compile(
+    "[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff\U000e0000-\U000e007f]+"
+)
 
 
 def _resolved(path: str) -> str:
@@ -141,11 +151,11 @@ def _path_start(read: str, at: int) -> int:
     return -1
 
 
-def _masked(read: str) -> tuple[str, int]:
-    """One span of decoded text with every capability link masked: each path that starts
-    a link and resolves to a route."""
-    pieces: list[str] = []
-    done = total = 0
+def _masked(read: str) -> list[tuple[int, int, str, int]]:
+    """Each capability link in one span of decoded text, left to right: a path that
+    starts a link and resolves to a route, as (start, end, the resolved path with its
+    code masked, how many codes)."""
+    edits: list[tuple[int, int, str, int]] = []
     at = read.find("/")
     while at >= 0:
         if read.startswith("//", at):  # a host; its path, if it has one, starts after it
@@ -164,20 +174,34 @@ def _masked(read: str) -> tuple[str, int]:
         end = path_end.start() if path_end else len(read)
         hit = _route(read[start:end])
         if hit:
-            pieces.append(read[done:start] + hit[0])
-            done, total = end, total + hit[1]
+            edits.append((start, end, *hit))
         at = read.find("/", end)
-    if not total:
-        return read, 0
-    pieces.append(read[done:])
-    return "".join(pieces), total
+    return edits
+
+
+def _written(text: str) -> Callable[[int], int]:
+    """Maps a place in ``text`` read without its invisible characters back to ``text``,
+    for places asked in increasing order; a run of them just before the place is not
+    part of it, so a span mapped by its first and last character leaves them outside."""
+    runs = _INVISIBLE.finditer(text)
+    pending, removed = next(runs, None), 0
+
+    def place(seen: int) -> int:
+        nonlocal pending, removed
+        while pending is not None and pending.start() - removed <= seen:
+            removed += pending.end() - pending.start()
+            pending = next(runs, None)
+        return seen + removed
+
+    return place
 
 
 def mask(text: str) -> tuple[str, int]:
     """Shared text with the code of every link to a capability route replaced by
-    ``SHARED_MARK``, and how many were. A masked link is given as it resolves (entities
-    and escapes decoded, its path resolved); every other link is left exactly as
-    written."""
+    ``SHARED_MARK``, and how many were. Links are read as a page shows them (entities
+    and escapes decoded, invisible characters left out); a masked link is given as it
+    resolves (its path resolved, without invisible characters), and every other link,
+    with the text around a masked one, is left exactly as written."""
     total = 0
 
     def one(found: re.Match[str]) -> str:
@@ -185,11 +209,16 @@ def mask(text: str) -> tuple[str, int]:
         span = found.group()
         if "/" not in span and "\\" not in span and "&" not in span:
             return span
-        masked, count = _masked(unquote(html.unescape(span)).replace("\\", "/"))
-        if not count:
+        read = unquote(html.unescape(span)).replace("\\", "/")
+        edits = _masked(_INVISIBLE.sub("", read))
+        if not edits:
             return span
-        total += count
-        return masked
+        written, pieces, done = _written(read), [], 0
+        for start, end, masked, count in edits:
+            first, after = written(start), written(end - 1) + 1
+            pieces.append(read[done:first] + masked)
+            done, total = after, total + count
+        return "".join(pieces) + read[done:]
 
     return _SPAN.sub(one, text), total
 

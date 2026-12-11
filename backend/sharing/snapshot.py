@@ -325,18 +325,23 @@ _FENCE = re.compile(r"[ \t]*(`{3,}|~{3,})(.*)")
 # Arabic script (as tadbir/muqabala.py reads it): a paragraph holding it may be an ayah
 # or a hadith, which is never shown in part.
 _ARABIC = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]")
+_DEVANAGARI = re.compile(r"[\u0900-\u097F]")
 # Words that give a passage as the Quran or a hadith, in English, Roman Urdu or Hindi:
 # also every word Sidq's reference readers need to find a reference (a surah, Quran or
-# ayah word, a named ayah), so a passage they read as cited is never cut.
-_SCRIPTURE_WORDS = re.compile(
-    r"\b(?:qur'?[aā]n|koran|ayahs?|aa?yaa?t|surah?|surat|soorah"
+# ayah word, a named ayah), so a passage they read as cited is never cut. Each starts a
+# word (`_readers` puts them behind one ``\b``) except ``kursi`` ("ayatulkursi").
+_LATIN_WORDS = (
+    r"(?:qur'?[aā]n|koran|ayahs?|aa?yaa?t|surah?|surat|soorah"
     r"|hadiths?|hadees|hadis|hadeeth|ahadith|ahadees|riwayat|narrat(?:ed|ion|or)"
     r"|pbuh|peace be upon him|sallallahu"
-    r"|(?:allah|god|the prophet|messenger of allah)\s+(?:says|said))\b"
-    r"|kursi|हदीस|आयत|क़ुरआन|कुरआन|कुरान|सूरह|सूरा|सूरत",
-    re.IGNORECASE,
+    r"|(?:allah|god|the prophet|messenger of allah)\s{1,3}(?:says|said))\b"
 )
-_AYAH_CITED = re.compile(r"[(\[]\s*(?:q(?:ur'?an)?\.?\s*)?\d{1,3}\s*:\s*\d{1,3}\b")
+_HINDI_WORDS = "हदीस|आयत|क़ुरआन|कुरआन|कुरान|सूरह|सूरा|सूरत"
+# Whitespace is read as one space, so every quantifier over it is bounded (``\s{0,3}``):
+# an unbounded one before a required character backtracks over a long run of spaces.
+_SPACES = re.compile(r"\s+")
+_AYAH_CITED = re.compile(r"[(\[]\s{0,3}(?:q(?:ur'?an)?\.?\s{0,3})?\d{1,3}\s{0,3}:\s{0,3}\d{1,3}\b")
+_NUMBERED = r"\s{0,3}(?:no\.?|#|:)?\s{0,3}\d"  # after a book name that is also a word
 _AROUND_CUT = 32  # words each side of a cut that Iqtibas reads for a quote
 
 
@@ -396,29 +401,85 @@ def _at_space(text: str) -> Callable[[int], str]:
     return cut
 
 
+def _alternatives(pattern: str) -> list[str]:
+    """The top-level alternatives of a regular expression: ``a|b(c|d)`` is ``a`` and
+    ``b(c|d)``; a ``|`` inside a group, a character class or after a backslash is not
+    one."""
+    parts, start, depth, inside, at = [], 0, 0, False, 0
+    while at < len(pattern):
+        char = pattern[at]
+        if char == "\\":
+            at += 2
+            continue
+        if inside:
+            inside = char != "]"
+        elif char == "[":
+            inside = True
+            at += 1 + pattern.startswith("^", at + 1)
+            at += pattern.startswith("]", at)  # a "]" first in a class is a character
+            continue
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif char == "|" and not depth:
+            parts.append(pattern[start:at])
+            start = at + 1
+        at += 1
+    return [*parts, pattern[start:]]
+
+
+def _joined(names: list[str]) -> str:
+    return "|".join(f"(?:{name})" for name in names)
+
+
 @cache
-def _books() -> tuple[re.Pattern[str], ...]:
-    """Each hadith book's name (``tadbir.hadith.COLLECTIONS``); a name that is also an
-    ordinary word (Muslim, Malik) only with a number after it."""
+def _readers() -> tuple[re.Pattern[str], re.Pattern[str] | None, re.Pattern[str]]:
+    """Scripture words and each hadith book's name (``tadbir.hadith.COLLECTIONS``; a
+    name that is also an ordinary word, Muslim or Malik, only with a number after it):
+    one pass over the lower-cased text for Latin letters, one case-insensitive pass for
+    any name written with a capital, one for Devanagari. In the first every name that
+    starts a word stands behind one ``\\b`` and begins with a plain letter, so a place
+    that cannot start a name costs a test or two rather than one per name; a name in
+    Arabic letters needs no pass (any Arabic letter is enough), and Devanagari is read
+    only in text that has some."""
     from tadbir import hadith
 
-    return tuple(
-        re.compile(
-            f"(?:{item.strong})"
-            + (f"|(?:{item.weak})\\s*(?:no\\.?|#|:)?\\s*\\d" if item.weak else ""),
-            re.IGNORECASE,
-        )
-        for item in hadith.COLLECTIONS
+    starts, inside, cased, hindi = [_LATIN_WORDS], ["kursi"], [], [_HINDI_WORDS]
+    for item in hadith.COLLECTIONS:
+        names = [(name, "") for name in _alternatives(item.strong)]
+        names += [(name, _NUMBERED) for name in _alternatives(item.weak)] if item.weak else []
+        for name, after in names:
+            if _ARABIC.match(name):
+                continue
+            if _DEVANAGARI.match(name):
+                hindi.append(name + after)
+            elif any(char.isupper() for char in re.sub(r"\\.", "", name)):
+                cased.append(name + after)
+            elif name.startswith(r"\b"):
+                starts.append(name[2:] + after)
+            else:
+                inside.append(name + after)
+    return (
+        re.compile(rf"\b(?:{_joined(starts)})|{_joined(inside)}"),
+        re.compile(_joined(cased), re.IGNORECASE) if cased else None,
+        re.compile(_joined(hindi), re.IGNORECASE),
     )
 
 
 def _scripture(paragraph: str) -> bool:
     """Whether a paragraph may quote the Quran or a hadith, read generously: Arabic
     script, a word that gives a passage as scripture or names a surah or an ayah, an
-    ayah cited in brackets (``(24:35)``), or a hadith book's name."""
-    if any(pattern.search(paragraph) for pattern in (_ARABIC, _SCRIPTURE_WORDS, _AYAH_CITED)):
+    ayah cited in brackets (``(24:35)``), or a hadith book's name. Linear in the
+    paragraph's length: every quantifier before a required character is bounded."""
+    text = _SPACES.sub(" ", paragraph)
+    lowered = text.lower()
+    latin, cased, hindi = _readers()
+    if _ARABIC.search(text) or _AYAH_CITED.search(lowered) or latin.search(lowered):
         return True
-    return any(book.search(paragraph) for book in _books())
+    if cased is not None and cased.search(text):
+        return True
+    return bool(_DEVANAGARI.search(text) and hindi.search(text))
 
 
 def _quoted_at(text: str, cut: int) -> bool:
