@@ -10,12 +10,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
 
-from security.satr import SECRET_KEY, cover_text
+from security.satr import MARKER, SECRET_KEY, cover_text
 
 logger = logging.getLogger("mizan.events")
 
@@ -27,9 +28,14 @@ _sink: ContextVar[EventSink | None] = ContextVar("mizan_agent_event_sink", defau
 MAX_EVENT_BYTES = 96 * 1024
 MAX_TEXT_CHARS = 32 * 1024
 # An event over MAX_EVENT_BYTES has its text halved down to this before each of its
-# values is summarised in SUMMARY_CHARS.
+# values is summarised in SUMMARY_CHARS, halved down to MIN_SUMMARY_CHARS.
 MIN_TEXT_CHARS = 1024
 SUMMARY_CHARS = 4000
+MIN_SUMMARY_CHARS = 250
+# What was cut, as an event carries it (``fit``'s ``cuts_key``): counted inside the
+# event's own size, merged by place until it is this short.
+MAX_CUTS = 50
+MAX_CUT_BYTES = 8 * 1024
 
 
 @contextmanager
@@ -59,6 +65,17 @@ def _length(value: Any) -> int:
         return len(str(value))
 
 
+def _covered(value: str, memo: dict[int, tuple[str, str]] | None) -> str:
+    """``value`` with its secrets covered (Satr), once per value for one ``fit``."""
+    kept = memo.get(id(value)) if memo is not None else None
+    if kept is None or kept[0] is not value:
+        covered: str = cover_text(value)
+        kept = (value, covered)
+        if memo is not None:
+            memo[id(value)] = kept
+    return kept[1]
+
+
 def bounded(
     value: Any,
     depth: int = 0,
@@ -66,19 +83,20 @@ def bounded(
     limit: int = MAX_TEXT_CHARS,
     cuts: list[dict] | None = None,
     at: str = "",
+    memo: dict[int, tuple[str, str]] | None = None,
 ) -> Any:
     """JSON-safe copy with secret-looking keys redacted, secrets inside text covered
     (Satr) and text longer than ``limit`` trimmed. ``cuts``, when given, gets one
     ``{"at": place, "more": characters not shown}`` for each place something was left
     out (``input.code``, ``input.items[3]``), so a page can say so rather than cut
-    silently."""
+    silently. ``memo`` keeps each text's covered form across ``fit``'s attempts."""
 
     def cut(more: int) -> None:
         if cuts is not None and more > 0:
             cuts.append({"at": at, "more": more})
 
     def inner(item: Any, place: str) -> Any:
-        return bounded(item, depth + 1, limit=limit, cuts=cuts, at=place)
+        return bounded(item, depth + 1, limit=limit, cuts=cuts, at=place, memo=memo)
 
     if depth > 6:
         cut(_length(value))
@@ -105,11 +123,20 @@ def bounded(
         return items
     if isinstance(value, str):
         # Satr: a credential inside a value (``curl -H "Authorization: Bearer …"`` in a
-        # command) is covered too, not only a value under a secret-named key.
-        if len(value) > limit:
-            cut(len(value) - limit)
-            value = value[:limit] + "…"
-        return cover_text(value)
+        # command) is covered too, not only a value under a secret-named key; covered
+        # whole before any cut, so one the cut would split never shows its start.
+        text = _covered(value, memo)
+        if len(text) <= limit:
+            return text
+        end = limit
+        # A marker the cut would split is kept whole: it reads as covered.
+        for marker in MARKER.finditer(text, max(0, limit - 64), limit + 64):
+            if marker.start() < limit < marker.end():
+                end = marker.end()
+        if end >= len(text):
+            return text
+        cut(len(text) - end)
+        return text[:end] + "…"
     if value is None or isinstance(value, (bool, int, float)):
         return value
     text = str(value)
@@ -121,33 +148,130 @@ def _bytes(data: Any) -> int:
     return len(json.dumps(data, ensure_ascii=False, default=str).encode("utf-8"))
 
 
-def fit(payload: dict) -> tuple[dict, list[dict]]:
+def fit(payload: dict, *, cuts_key: str | None = None) -> tuple[dict, list[dict]]:
     """``payload`` as one event carries it, and what was left out of it (``bounded``'s
-    ``cuts``). An event still over MAX_EVENT_BYTES keeps its shape with its text cut
-    shorter (halved, down to MIN_TEXT_CHARS), so its ids and fields arrive as they are;
-    only past that is each value summarised, short plain values kept."""
+    ``cuts``, merged by ``_compact``). With ``cuts_key`` the event carries that list
+    under it, and the list counts in its size: the event returned is never over
+    MAX_EVENT_BYTES. An event too large keeps its shape with its text cut shorter
+    (halved, down to MIN_TEXT_CHARS), so its ids and fields arrive as they are; past
+    that each long value is summarised (in SUMMARY_CHARS, halved down to
+    MIN_SUMMARY_CHARS) and a short one, structured or not, kept as it is."""
+
+    def event(data: dict, cuts: list[dict]) -> dict:
+        return {**data, cuts_key: cuts} if cuts_key and cuts else data
+
+    memo: dict[int, tuple[str, str]] = {}
     limit = MAX_TEXT_CHARS
     while True:
-        cuts: list[dict] = []
-        data = bounded(payload, limit=limit, cuts=cuts)
-        if _bytes(data) <= MAX_EVENT_BYTES:
-            return data, cuts
+        found: list[dict] = []
+        data = bounded(payload, limit=limit, cuts=found, memo=memo)
+        cuts = _compact(found)
+        if _bytes(event(data, cuts)) <= MAX_EVENT_BYTES:
+            return event(data, cuts), cuts
         if limit <= MIN_TEXT_CHARS:
             break
         limit = max(MIN_TEXT_CHARS, limit // 2)
+    room = SUMMARY_CHARS
+    while True:
+        summary, left = _summarised(data, found, room)
+        if _bytes(event(summary, left)) <= MAX_EVENT_BYTES:
+            return event(summary, left), left
+        if room <= MIN_SUMMARY_CHARS:
+            break
+        room = max(MIN_SUMMARY_CHARS, room // 2)
+    # Only an event of very many fields: the first ones that fit, the rest counted.
+    kept: dict = {}
+    size = 2 + MAX_CUT_BYTES + 64
+    dropped = 0
+    for key, item in summary.items():
+        piece = _bytes({key: item})
+        if size + piece <= MAX_EVENT_BYTES:
+            kept[key] = item
+            size += piece
+        else:
+            dropped += _length(item)
+    still: list[dict] = []
+    for cut in left:
+        if cut["at"] and _steps(cut["at"])[0] in kept:
+            still.append(cut)
+        else:
+            dropped += cut["more"]
+    left = _compact([*still, {"at": "", "more": dropped}] if dropped else still)
+    return event(kept, left), left
+
+
+def _summarised(data: dict, cuts: list[dict], room: int) -> tuple[dict, list[dict]]:
+    """``data`` with each value longer than ``room`` (as JSON) summarised, and what was
+    cut, one count per summarised field. A short value arrives as it is, structured or
+    not (an id, the tool, the scope the card reads where and undo from)."""
     summary: dict = {}
-    left: list[dict] = []
+    left: list[dict] = [cut for cut in cuts if not cut["at"]]
     for key, item in data.items():
-        if not isinstance(item, (dict, list)) and _length(item) <= SUMMARY_CHARS:
+        inside = [cut for cut in cuts if cut["at"] and _under(cut["at"], key)]
+        if _length(item) <= room:
             summary[key] = item
-            left.extend(cut for cut in cuts if cut["at"] == key)
+            left.extend(inside)
             continue
-        summary[key] = summarize(item, SUMMARY_CHARS)
-        inside = sum(cut["more"] for cut in cuts if _under(cut["at"], key))
-        more = inside + max(0, _length(item) - SUMMARY_CHARS)
+        summary[key] = summarize(item, room)
+        more = sum(cut["more"] for cut in inside) + max(0, _length(item) - room)
         if more:
             left.append({"at": key, "more": more})
-    return summary, left
+    return summary, _compact(left)
+
+
+_HEAD = re.compile(r"[^.\[]*")
+_STEP = re.compile(r"\.[^.\[]*|\[\d+\]")
+
+
+def _steps(at: str) -> list[str]:
+    """``input.children[3].text`` → ``input``, ``.children``, ``[3]``, ``.text``: the
+    first steps joined are always the start of the place (a name holding ``[`` ends the
+    steps there)."""
+    head = _HEAD.match(at)
+    steps = [head.group(0) if head else ""]
+    place = len(steps[0])
+    while place < len(at):
+        step = _STEP.match(at, place)
+        if step is None:
+            steps.append(at[place:])
+            break
+        steps.append(step.group(0))
+        place = step.end()
+    return steps
+
+
+def _merged(cuts: list[dict], depth: int) -> list[dict]:
+    """Cuts summed per place, each place cut to its first ``depth`` steps."""
+    merged: dict[str, int] = {}
+    for cut in cuts:
+        at = "".join(_steps(cut["at"])[:depth])
+        merged[at] = merged.get(at, 0) + cut["more"]
+    return [{"at": at, "more": more} for at, more in merged.items()]
+
+
+def _compact(cuts: list[dict]) -> list[dict]:
+    """What was cut, short enough to travel with its event: the places as they are when
+    there are few; else merged to shallower places (``input.children``) until at most
+    MAX_CUTS of them in MAX_CUT_BYTES; past even one per field, the first ones and the
+    rest as one count at ``""``. No cut character goes uncounted."""
+    if not cuts:
+        return []
+    deepest = max(len(_steps(cut["at"])) for cut in cuts)
+    for depth in range(deepest, 0, -1):
+        merged = _merged(cuts, depth)
+        if len(merged) <= MAX_CUTS and _bytes(merged) <= MAX_CUT_BYTES:
+            return merged
+    named: list[dict] = []
+    rest = 0
+    size = 64
+    for cut in merged:
+        piece = _bytes(cut) + 2
+        if cut["at"] and len(named) < MAX_CUTS - 1 and size + piece <= MAX_CUT_BYTES:
+            named.append(cut)
+            size += piece
+        else:
+            rest += cut["more"]
+    return [*named, {"at": "", "more": rest}] if rest else named
 
 
 def _under(at: str, place: str) -> bool:
@@ -169,9 +293,7 @@ async def emit(kind: str, payload: dict, *, cuts_key: str | None = None) -> None
     sink = _sink.get()
     if sink is None:
         return
-    data, cuts = fit(payload)
-    if cuts_key and cuts:
-        data[cuts_key] = cuts
+    data, _cuts = fit(payload, cuts_key=cuts_key)
     try:
         await sink(kind, data)
     except asyncio.CancelledError:

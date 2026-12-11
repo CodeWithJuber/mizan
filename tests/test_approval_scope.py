@@ -147,6 +147,156 @@ async def test_past_every_shortening_an_event_still_names_its_approval_and_its_c
     assert cut["more"] >= 100 * 1500 - len(event["input"])
 
 
+def _streamed(events):
+    """Like the chat stream: a frame over its limit never reaches the page
+    (api/chat_stream.py), so no one there can answer it."""
+    import json
+
+    from api.chat_stream import MAX_FRAME_BYTES
+
+    async def sink(kind, payload):
+        size = len(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+        events.append((kind, payload, size))
+        if kind == "approval_request" and size <= MAX_FRAME_BYTES:
+            broker.resolve("u", payload["approval_id"], "allow")
+
+    return sink
+
+
+async def test_deeply_nested_arguments_stay_within_one_event_and_can_be_answered():
+    """A connector's nested blocks are cut past the sixth level: what was cut is counted
+    per argument inside the event's own size, never added after it (review T1)."""
+    import json
+
+    from agents.events import MAX_EVENT_BYTES
+
+    events: list = []
+    text = {"type": "text", "text": "hi"}
+    leaf = {"children": [text]}
+    params = {
+        "parent": "page-1",
+        "children": [{"type": "toggle", "children": [leaf] * 12} for _ in range(200)],
+    }
+    with bind_event_sink(_streamed(events)):
+        decision = await request_decision(
+            ApprovalContext("u", "s", "ask"), "mcp__notion__append_blocks", params, timeout=2
+        )
+    assert decision == ("allow", "")
+    [(_, asked, size)] = [event for event in events if event[0] == "approval_request"]
+    assert size <= MAX_EVENT_BYTES
+    assert asked["input"]["parent"] == "page-1"
+    # 2,400 values cut at the same depth: one count, on the argument they belong to.
+    assert asked["cut"] == [
+        {"at": "input.children", "more": 200 * 12 * len(json.dumps(text, ensure_ascii=False))}
+    ]
+
+
+async def test_cuts_under_long_names_are_merged_until_the_event_fits():
+    """Cuts under long argument names (each path repeats them) are merged to the level
+    that fits: the event that reaches the page, cut list and all, is within
+    MAX_EVENT_BYTES, and every cut character is still counted."""
+    import json
+
+    from agents.events import MAX_EVENT_BYTES, emit
+
+    sent: list = []
+
+    async def sink(kind, payload):
+        sent.append(payload)
+
+    deepest = [[["x"]]]
+    rows = {f"{index:03d}{'n' * 77}": [[deepest]] * 200 for index in range(15)}
+    params = {"k" * 80: {"l" * 80: {"m" * 80: rows}}}
+    with bind_event_sink(sink):
+        await emit("approval_request", {"approval_id": "ap2", "input": params}, cuts_key="cut")
+    [event] = sent
+    assert len(json.dumps(event, ensure_ascii=False).encode("utf-8")) <= MAX_EVENT_BYTES
+    assert event["approval_id"] == "ap2"
+    # 3,000 values cut, one count per row of 200 that holds them.
+    place = f"input.{'k' * 80}.{'l' * 80}.{'m' * 80}"
+    assert event["cut"] == [
+        {"at": f"{place}.{name}", "more": 200 * len(json.dumps(deepest))} for name in rows
+    ]
+
+
+def test_past_fifty_places_the_rest_of_the_cuts_are_one_count():
+    """An event cut in more places than a card can list names the first ones and
+    counts the rest as one, so a card still says how much it does not show."""
+    import json
+
+    from agents.events import MAX_EVENT_BYTES, MAX_TEXT_CHARS, fit
+
+    payload = {f"field{index:03d}": "x" * (MAX_TEXT_CHARS + 7) for index in range(120)}
+    event, cuts = fit(payload, cuts_key="cut")
+    assert len(json.dumps(event, ensure_ascii=False).encode("utf-8")) <= MAX_EVENT_BYTES
+    assert event["cut"] == cuts
+    assert len(cuts) <= 50
+    assert cuts[-1]["at"] == ""
+    shown = len(json.dumps({k: v for k, v in event.items() if k != "cut"}, ensure_ascii=False))
+    whole = len(json.dumps(payload, ensure_ascii=False))
+    assert sum(cut["more"] for cut in cuts) >= whole - shown
+
+
+async def test_past_every_shortening_the_scope_stays_structured():
+    """The card reads where an action runs and whether it can be undone from ``scope``:
+    it arrives as it is in every fallback, like the id and the tool (review T2)."""
+    from agents.events import emit
+
+    sent: list = []
+
+    async def sink(kind, payload):
+        sent.append(payload)
+
+    scope = {"where": {"kind": "server"}, "undo": "none"}
+    params = {"items": [["y" * 1100] * 200 for _ in range(5)]}
+    with bind_event_sink(sink):
+        await emit(
+            "approval_request",
+            {
+                "approval_id": "ap3",
+                "tool": "python_exec",
+                "input": params,
+                "scope": scope,
+                "fatigue": {"quick_allows": 12},
+            },
+            cuts_key="cut",
+        )
+    [event] = sent
+    assert isinstance(event["input"], str)
+    assert event["tool"] == "python_exec"
+    assert event["scope"] == scope
+    assert event["fatigue"] == {"quick_allows": 12}
+
+
+def _secret_shaped(prefix: str) -> str:
+    """A credential-shaped value made at run time, so no credential is written here."""
+    import random
+    import string
+
+    letters = random.Random(prefix).choices(string.ascii_letters + string.digits, k=60)
+    return prefix + "".join(letters)
+
+
+@pytest.mark.parametrize("before_the_cut", [4, 8, 14])
+async def test_a_secret_the_cut_would_split_shows_only_its_marker(before_the_cut):
+    """Satr covers the whole value before the cut: a credential starting just before the
+    cut is never shown in part (review T3)."""
+    import re
+
+    from agents.events import MAX_TEXT_CHARS
+
+    secret = _secret_shaped("-".join(("sk", "ant", "api03", "")))
+    command = "A" * (MAX_TEXT_CHARS - before_the_cut - 1) + " " + secret + " tail"
+    events: list = []
+    with bind_event_sink(_allowing(events)):
+        await request_decision(ApprovalContext("u", "s", "ask"), "bash", {"command": command})
+    asked = next(payload for kind, payload in events if kind == "approval_request")
+    shown = asked["input"]["command"]
+    assert secret[:before_the_cut] not in shown[-40:]
+    assert re.search(r" \[redacted(?::[a-z_]+)?\]…$", shown)
+    assert asked["cut"] == [{"at": "input.command", "more": len(" tail")}]
+
+
 @pytest.fixture
 def project(tmp_path, monkeypatch):
     monkeypatch.setenv("MIZAN_WORKSPACE_ROOT", str(tmp_path / "projects"))
@@ -181,6 +331,29 @@ def test_the_agent_reads_the_scope_from_the_bound_project(project):
         "where": {"kind": "host", "name": "example.com"},
         "undo": "none",
     }
+
+
+def test_with_no_project_bound_the_card_names_the_project_the_arguments_name(project):
+    """A chat with no project bound acts in the project a project tool's arguments name
+    (workspace.context.selected_workspace): the card names it (review T4)."""
+    store, workspace = project
+    other = WorkspaceStore("someone-else").create("theirs")["id"]
+    agent = create_agent("general", name="Scoped", wali=MagicMock(), izn=MagicMock())
+    principal = bind_principal(USER)
+    try:
+        named = {"workspace_id": workspace, "path": "a.py", "content": "x"}
+        assert agent._approval_scope("workspace_write", named) == {
+            "where": {"kind": "project", "name": "shop"}
+        }
+        assert agent._approval_scope(
+            "workspace_git", {"workspace_id": workspace, "action": "commit"}
+        ) == {"where": {"kind": "project", "name": "shop"}}
+        # Another person's project is not named (the tool refuses it), nor a command's
+        # stray argument: bash takes no project and runs where it always does.
+        assert agent._approval_scope("workspace_write", {**named, "workspace_id": other}) == {}
+        assert agent._approval_scope("bash", {"command": "ls", "workspace_id": workspace}) == {}
+    finally:
+        reset_principal(principal)
 
 
 def test_undo_is_promised_only_from_this_turns_own_checkpoint(project):

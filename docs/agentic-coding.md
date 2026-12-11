@@ -299,11 +299,16 @@ The chat folds these into one block above the answer (`features/chat/RunTimeline
   `key: value` lines; a file's new text as the diff of an edit with **New file** (as
   lines when no diff came). A value longer than one event carries is cut by the server
   (`agents/events.fit`: text over 32K characters, and an event over 96 KB keeps its
-  shape with its text halved, never its ids), and `approval_request` names each cut
-  (`cut`: `[{at: "input.code", more: N}]`), so the card says **Cut here: N more
-  characters not shown.** where it is (the change's own cut under the diff, any other
-  under the title); the folded exact parameters say the same past 4,000 characters.
-  It says where (`scope.where`: in the project *name*, on *host*,
+  shape with its text halved, never its ids; past that a long value is summarised and
+  a short one, the scope included, arrives as it is), and `approval_request` names each
+  cut (`cut`: `[{at: "input.code", more: N}]`, counted inside the event's 96 KB: cuts
+  in many places are merged to their argument, `input.children`, and past 50 places
+  the rest is one count at `""`), so the card says **Cut here: N more characters not
+  shown.** where it is (the change's own cut under the diff, any other under the
+  title); the folded exact parameters say the same past 4,000 characters.
+  It says where (`scope.where`: in the project *name* (the chat's bound project, or
+  with none bound the one a project tool's `workspace_id` names; until the card names
+  the project, that id is one of its lines), on *host*,
   through the connector *name*, or **On the server itself** for an administrator's
   `bash`, `python_exec` or `write_file`, which run on the server and not in the bound
   project) and whether it can be undone (`scope.undo`: `checkpoint` = Rewind puts it

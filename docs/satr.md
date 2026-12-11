@@ -21,7 +21,9 @@ ported from ForgeKit's `src/secrets.js`) covers each secret-shaped value with
 - **Live activity events** (`agents.events.bounded`: tool starts, approval prompts,
   results): a value under a key that mentions a secret word is shown as `[redacted]`, and
   every string value is covered too, so `curl -H "Authorization: Bearer …"` inside a
-  `bash` command never reaches the browser whole. The person still approves the exact
+  `bash` command never reaches the browser whole. A value is covered whole before it is
+  cut to fit an event, so a credential the cut would split never shows its start (a
+  marker the cut would split is kept whole). The person still approves the exact
   parameters (an approval is bound to their SHA-256), only the display is covered.
 
 ## What is covered

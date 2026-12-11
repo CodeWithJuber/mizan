@@ -185,7 +185,10 @@ export function ApprovalPrompt({
   };
   const where = approval.scope?.where;
   const undo = approval.scope?.undo;
-  const asked = approvalParts(approval.tool, approval.input, approval.cut, { changeShown: !!diff });
+  const asked = approvalParts(approval.tool, approval.input, approval.cut, {
+    changeShown: !!diff,
+    projectNamed: where?.kind === "project",
+  });
   return (
     // The alert is inside the list item: a list may only hold list items (axe "list").
     <li>

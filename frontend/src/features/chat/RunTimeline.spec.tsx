@@ -284,6 +284,31 @@ describe("the approval card", () => {
     expect(shown).toContain("50 more characters of this request not shown.");
   });
 
+  it("says in words how much was cut from deeply nested values, and from parts past its list", () => {
+    // The server counts values cut past the sixth level once per argument, and past
+    // fifty places it counts the rest as one (agents/events.py fit).
+    const children = [{ type: "toggle", children: [{ children: ["…"] }] }];
+    const shown = shownFor({
+      tool: "mcp__notion__append_blocks",
+      input: { parent: "page-1", children },
+      category: "execute",
+      cut: [{ at: "input.children", more: 72000 }, { at: "", more: 5 }],
+    });
+    expect(shown).toContain("parent: page-1");
+    expect(shown).toContain("Cut here: 72,000 more characters not shown.");
+    expect(shown).toContain("Cut before it reached this page: 5 more characters of this request not shown.");
+  });
+
+  it("says which project a write goes to: the project's name, else the id it names", () => {
+    const input = { workspace_id: "w-7f3a", path: "a.py", content: "print(1)" };
+    const unnamed = shownFor({ input });
+    expect(unnamed).toContain("workspace_id: w-7f3a");
+    cleanup();
+    const named = shownFor({ input, scope: { where: { kind: "project", name: "shop" } } });
+    expect(named).toContain("In the project shop");
+    expect(named).not.toContain("workspace_id");
+  });
+
   it("says in words where its exact parameters are cut short", () => {
     render(<ul><ApprovalPrompt approval={ask({ input: { path: "a.py", content: "x".repeat(5000) } })} onDecision={() => undefined} /></ul>);
     const fold = screen.getByRole("alert").querySelector("details pre")?.textContent ?? "";

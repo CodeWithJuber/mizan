@@ -1235,8 +1235,10 @@ class BaseAgent:
     @staticmethod
     def _approval_scope(tool_name: str, params: dict) -> dict:
         """Where the action acts and whether Rewind can take it back, for the approval
-        card: the server itself for an administrator's host command; else the bound
-        project's name and whether this run kept a checkpoint of it before its message
+        card: the server itself for an administrator's host command; else the name of the
+        project it acts in (the chat's bound project, or with none bound the one a
+        project tool's ``workspace_id`` names, as selected_workspace takes it) and
+        whether this run kept a checkpoint of it before its message
         (security.approvals.approval_scope)."""
         from security import shell
         from security.approvals import ON_SERVER_FOR_ADMINS, approval_scope
@@ -1250,7 +1252,12 @@ class BaseAgent:
                 from workspace.context import bound_workspace_id, turn_checkpoint
                 from workspace.store import WorkspaceStore
 
-                workspace_id = bound_workspace_id()
+                named = params.get("workspace_id") if isinstance(params, dict) else None
+                # Only a project tool acts in the project its arguments name; a command
+                # without one runs where it always does.
+                if not tool_name.startswith("workspace_") or not isinstance(named, str):
+                    named = None
+                workspace_id = bound_workspace_id() or named
                 if workspace_id:
                     store = WorkspaceStore(current_user_id() or "")
                     project = next(

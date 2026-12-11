@@ -569,8 +569,9 @@ export interface ApprovalShown {
   changeCut?: number;
 }
 
-/** Ids the server binds itself: the card's scope line names the project instead. */
-const BOUND_IDS = new Set(["workspace_id", "session_id"]);
+/** Ids the server binds itself; the project's id only once the card's scope line names
+ *  the project instead (a chat with no project bound acts in the one it names). */
+const boundIds = (projectNamed: boolean) => new Set(projectNamed ? ["workspace_id", "session_id"] : ["session_id"]);
 
 /** A value as a person reads it: text as written, anything else as indented JSON. */
 function readable(value: unknown): string {
@@ -594,12 +595,15 @@ function argumentLines(fields: Record<string, unknown>, skip: (key: string) => b
 const under = (at: string, place: string) => at === place || at.startsWith(`${place}.`) || at.startsWith(`${place}[`);
 
 /** What the person allows, before the server's cuts are placed on it. */
-function approvalPieces(tool: string, input: unknown, changeShown: boolean): { title: string; pieces: Piece[] } {
+function approvalPieces(
+  tool: string, input: unknown, changeShown: boolean, projectNamed: boolean,
+): { title: string; pieces: Piece[] } {
   // A request too large even for a shortened event arrives as a summary in words.
   if (typeof input === "string") return { title: approvalHeadline(tool, {}), pieces: [{ text: input, at: "input" }] };
   const fields = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
   if (tool.startsWith("mcp__")) return { title: approvalHeadline(tool, fields), pieces: argumentLines(fields) };
-  const ours = (key: string) => BOUND_IDS.has(key);
+  const bound = boundIds(projectNamed);
+  const ours = (key: string) => bound.has(key);
   if (tool === "python_exec") {
     const code = text(fields.code);
     return {
@@ -662,16 +666,20 @@ const VALUE_KEYS: Record<Detail, readonly string[]> = {
  * allows whole: the command, address or path; the Python code; a request's method,
  * address and body; a connector's or any other tool's arguments as "key: value" lines.
  * A command, address or path that fits one line is part of the title ("Run npm test");
- * a file's new text is left to the diff when one is shown (`changeShown`).
+ * a file's new text is left to the diff when one is shown (`changeShown`); the project's
+ * id only when the card's scope line names the project (`projectNamed`).
  * Nothing is cut here; where the server cut a value before it reached the page
  * (`cut`), the count rides on the part it belongs to, or on `unshown`/`changeCut`, so
  * the card says so in words (the one-line label of a decided action, approvalHeadline,
  * may be short).
  */
 export function approvalParts(
-  tool: string, input: unknown, cut: CutAt[] = [], { changeShown = false }: { changeShown?: boolean } = {},
+  tool: string,
+  input: unknown,
+  cut: CutAt[] = [],
+  { changeShown = false, projectNamed = false }: { changeShown?: boolean; projectNamed?: boolean } = {},
 ): ApprovalShown {
-  const { title, pieces } = approvalPieces(tool, input, changeShown);
+  const { title, pieces } = approvalPieces(tool, input, changeShown, projectNamed);
   const parts: ExactPart[] = pieces.map((piece) => ({ text: piece.text }));
   let unshown = 0;
   let changeCut = 0;
