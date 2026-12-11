@@ -218,3 +218,35 @@ def test_the_routes_link_and_unlink_only_your_own_phone(api, phone_env):
     token = __import__("os").environ["TWILIO_AUTH_TOKEN"]
     for path in ("/api/phone",):
         assert token not in client.get(path, headers=headers["alice"]).text
+
+
+async def test_account_deletion_erases_the_persons_phone_and_no_one_elses(phone_env):
+    await service.start_link("alice", PK_MOBILE, admin=False)
+    service.confirm_link("alice", phone_env.code())
+    store.contact_add("alice", "Mum", "+923001234569")
+    store.text_add(
+        "alice",
+        chat_id="c1",
+        kind="out",
+        e164="+923001234569",
+        body="Home soon",
+        segments=1,
+        cost_usd=0.0083,
+        fee="f1",
+        name="Mum",
+    )
+    ref = secrets.token_hex(8)
+    store.call_index(ref, "alice", "call-1")
+    await service.start_link("bob", "+923001234568", admin=False)
+    alice_file = store._folder("alice") / "phone.sqlite3"
+    assert alice_file.exists()
+
+    store.erase("alice")
+
+    assert not alice_file.exists()
+    assert store.linked("alice") is None and store.owner_of(PK_MOBILE) is None
+    assert store.pending_sent("alice") is None
+    assert store.call_of(ref) is None
+    assert store.contacts("alice")[1] == 0 and store.texts("alice")[1] == 0
+    # Bob's code still waits: erasing one person touches no one else.
+    assert store.pending_sent("bob") is not None
