@@ -635,6 +635,43 @@ def test_a_host_directly_followed_by_a_mark_or_a_joiner_loses_its_link(host, aft
 
 
 @pytest.mark.parametrize(
+    "invisible",
+    ["\u00ad", "\u200b", "\u200d", "\u2060", "\ufeff", "\u180e", "\u034f", "\U000e0041", "\u200c"],
+)
+@pytest.mark.parametrize(
+    "host",
+    [
+        "evil{}.com",
+        "ev{}il.com",
+        "evil.{}com",
+        "evil.c{}om",
+        "evil.co{}m/x",
+        "{}evil.com",
+        "e{}v{}i{}l.c{}o{}m",
+    ],
+)
+def test_a_host_with_an_invisible_character_in_it_loses_its_link(host, invisible):
+    # A phone may drop default-ignorable and format characters when it renders or links
+    # text, which leaves a live host (D-0253): the host goes, invisible characters and all.
+    written = host.replace("{}", invisible)
+    assert inbound.without_links(f"see {written} now", "\ufffd") == "see \ufffd now"
+    assert inbound.without_links(written, "\ufffd") == "\ufffd"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u06a9\u062a\u0627\u0628",  # ZWNJ in Persian
+        "a\u00adb c\u200bd 3.14 \u2060 \U0001f468\u200d\U0001f469",  # soft hyphen, ZWSP, ZWJ emoji
+        "wait\u200b... what\u00ad. ok",
+        "\u0939\u0948\u200d.\u0906\u092a",
+    ],
+)
+def test_invisible_characters_in_text_without_a_host_change_nothing(answer):
+    assert inbound.without_links(answer, "\ufffd") == answer
+
+
+@pytest.mark.parametrize(
     "answer",
     [
         "\u4f60\u597d.\u6211\u662f",  # 你好.我是

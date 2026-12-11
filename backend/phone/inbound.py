@@ -187,6 +187,35 @@ def _mark_ranges() -> str:
 
 _MARKS = _mark_ranges()
 
+
+def _ignorable_ranges() -> str:
+    """The characters a phone may drop when it renders or links a text, as the body of a
+    character class: format characters (Cf: soft hyphen, zero-width space, joiners,
+    bidi controls, the word joiner, the byte order mark, tag characters) and the other
+    default-ignorable ones (the combining grapheme joiner, Hangul and Khmer fillers,
+    Mongolian and ordinary variation selectors), D-0253."""
+    spans: list[list[int]] = []
+    for point in sorted({*range(0x80, 0x10000), *range(0xE0000, 0xE1000)}):
+        if (
+            unicodedata.category(chr(point)) == "Cf"
+            or point in (0x34F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0)
+            or 0x180B <= point <= 0x180F
+            or 0xFE00 <= point <= 0xFE0F
+            or 0xFFF0 <= point <= 0xFFF8
+            or 0xE0000 <= point
+        ):
+            if spans and spans[-1][1] == point - 1:
+                spans[-1][1] = point
+            else:
+                spans.append([point, point])
+    return "".join(
+        f"\\U{first:08x}-\\U{last:08x}" if last > 0xFFFF else f"\\u{first:04x}-\\u{last:04x}"
+        for first, last in spans
+    )
+
+
+_IGNORABLE = _ignorable_ranges()
+
 # Whatever a phone may open as a link (found by the scan below, D-0250): a markdown
 # link (its words kept), any scheme, a keyword (``mailto:``, ``tel:``, ``data:`` ...),
 # an e-mail address, www., a host name with a top-level name (Unicode or punycode; a
@@ -345,6 +374,10 @@ def _as_read(text: str) -> str:
     if text.isascii():
         return text  # NFKC leaves ASCII as it is, and no wide stop is in it
     line = "".join(map(_plain, text))
+    # An invisible character that a host's labels or dots go on after is read as a
+    # letter, so the host is one a phone that drops it would link (D-0253): the link
+    # then covers the character. One at the end of a word is left, as a mark is.
+    line = _INVISIBLE_IN_WORD.sub("x", line)
     if not any(dot in text for dot in _DOTS):
         return line
     ends: dict[int, bool] = {}
@@ -353,6 +386,8 @@ def _as_read(text: str) -> str:
         for at, (char, part) in enumerate(zip(text, line, strict=True))
     )
 
+
+_INVISIBLE_IN_WORD = re.compile(rf"[{_IGNORABLE}](?=[{_IGNORABLE}\w{_MARKS}.\-\u3002\uff0e\uff61])")
 
 _Found = tuple[int, int, bool]  # where a link begins, where its head ends, a word follows
 

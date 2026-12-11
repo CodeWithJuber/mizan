@@ -215,7 +215,11 @@ sorted form fields with the auth token) and its `AccountSid` is the configured o
     (D-0252). The name is the ASCII letters before that letter (2 to 18, the shape
     of a name; the 1,284 ASCII names are not kept), or else the longest name on the
     list. A combining mark, a variation selector or a zero-width joiner or non-joiner
-    right after the name counts like a letter. A wide full stop gets the ASCII case only, since `。中国是…` is a sentence.
+    right after the name counts like a letter. A format or other default-ignorable
+    character anywhere in a host (U+00AD, U+200B, U+200D, U+2060, U+FEFF, U+180E, U+034F,
+    a tag character: before, inside or after a label or its dot, in the name too) is read
+    as a letter, so `evil\u00ad.com` loses its link, the invisible character with it,
+    as a phone that drops it would link `evil.com` (D-0253). A wide full stop gets the ASCII case only, since `。中国是…` is a sentence.
 
   So `evil。example/pay`, `EVIL。COM`, `例子。中国`, `例子。中国。` and
   `例子。テスト:8080/x` go. A sentence's end is left: `今天下雨。明天晴。`,
