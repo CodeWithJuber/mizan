@@ -14,6 +14,7 @@ marked as MIZAN's own review. A user turns this off with the chat preference
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
 import json
 import logging
@@ -230,7 +231,9 @@ async def scripture(
         return []
     findings: list[dict] = []
     read: set[int] = set()  # lines whose Arabic was read as a quote of a reference
-    cited = _cited_lines(text)
+    # reading a long text is CPU work: a strict check (a page, a document) does it in a
+    # thread so one slow file never stalls the loop other people are served on
+    cited = await asyncio.to_thread(_cited_lines, text) if strict else _cited_lines(text)
     if strict and len(cited) > STRICT_LIMIT:
         raise TooManyQuotations(len(cited))
     for reference, indexes in cited if strict else cited[:4]:

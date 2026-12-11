@@ -338,6 +338,8 @@ def parse_reference(text: str) -> Reference | None:
     return None
 
 
+_CITATION_WINDOW = 80  # characters read before a number
+_CITATION_MATCHES = 50  # numbers read per line
 _OPENING = "([\ufd3f\ufd3e"
 _CLOSING = ")]\ufd3e\ufd3f"
 
@@ -357,11 +359,15 @@ def parse_citation(text: str) -> Reference | None:
             return _validated(found.surah, int(verse[1]), int(verse[2] or verse[1])) or found
     if found is not None:
         return found
-    for match in _NUMERIC.finditer(text):
+    for count, match in enumerate(_NUMERIC.finditer(text)):
+        if count >= _CITATION_MATCHES:
+            break  # a line of numbers is not a citation line; reading stays linear
         surah, ayah = int(match[1]), int(match[2])
-        before = text[: match.start()]
+        # only the words just before and after a number say what it is: a fixed window, so
+        # a megabyte of numbers is read in linear time (never the whole prefix per number)
+        before = text[max(0, match.start() - _CITATION_WINDOW) : match.start()]
         lead = before.rstrip(" \t\u00a0")
-        after = text[match.end() :].lstrip(" \t\u00a0")
+        after = text[match.end() : match.end() + 8].lstrip(" \t\u00a0")
         bracketed = lead[-1:] in _OPENING and after[:1] in _CLOSING
         lettered = re.search(r"(?<![A-Za-z])Q\.?$", lead) is not None
         named = False
