@@ -11,7 +11,7 @@ daily limit, money) is checked here and again when it is sent.
 The card is sealed into the call (``service.SHOWN``: a digest of the number, every
 word and the price), so what is sent is what the person was shown: when any of it
 differs at send time (a contact edited, the name or a price changed), nothing is
-sent and the person is asked again (D-0093)."""
+sent and the person is asked again (D-0208)."""
 
 from __future__ import annotations
 

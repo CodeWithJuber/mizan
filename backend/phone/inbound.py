@@ -5,7 +5,7 @@ token (the route checks it). STOP and START are kept for every phone; HELP and t
 keywords are answered by Twilio itself. Only a phone a person linked starts a turn
 of their own MIZAN chat, and since the sender number of a text can be forged, the
 text's words are data: fenced under the owner's own note that says so, never mapped
-to an action, every change held for the owner in the app (D-0090). The answer goes
+to an action, every change held for the owner in the app (D-0205). The answer goes
 back as a text the owner pays for. Nothing here logs a number or a message."""
 
 from __future__ import annotations
@@ -132,7 +132,7 @@ def read(fields: Mapping[str, list[str]]) -> Inbound:
 def admit(owner: str, *, admin: bool) -> str:
     """Nothing ("") when a text may start a turn, counted now toward the owner's daily
     limit (administrators' too); else why not: ``daily_limit``, or Iqtisad's refusal of the
-    longest reply. So a flood of texts, forged or not, cannot run up cost (D-0094)."""
+    longest reply. So a flood of texts, forged or not, cannot run up cost (D-0209)."""
     cfg = service.config()
     if store.used_today(owner) >= cfg.daily_limit:
         return "daily_limit"

@@ -1,18 +1,16 @@
 /** The chat's title, who answers, and what can be done with the chat. */
 import { lazy, Suspense, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import {
-  Check, ChevronDown, Download, Ellipsis, FileStack, FolderCode, PencilLine, SquarePen, Trash2,
-} from "lucide-react";
+import { Download, Ellipsis, FileStack, FolderCode, PencilLine, Share2, SquarePen, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
-  DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel,
-  DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent,
+  DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { SidebarTrigger } from "@/components/ui/sidebar";
-import { AgentAvatar, NAFS_LEVELS } from "../../components/AgentCard";
-import { useAgents, useSelectedAgent, useSelectedAgentId } from "../agents/agents";
+import { AgentPicker } from "../agents/AgentPicker";
+import { LazyShareDialog } from "../share/LazyShareDialog";
 import { useChatActions, useChatState } from "./ChatProvider";
 import { chatTitle, useChatRow } from "./sessions";
 import { RenameDialog } from "./RenameDialog";
@@ -25,11 +23,9 @@ export function ChatHeader() {
   const state = useChatState();
   const actions = useChatActions();
   const navigate = useNavigate();
-  const { data: agents = [] } = useAgents();
-  const selected = useSelectedAgent();
-  const select = useSelectedAgentId((store) => store.select);
   const row = useChatRow(state.sessionId);
   const [renaming, setRenaming] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const hasChat = state.messages.length > 0;
   const previewReady = Boolean(state.workspaceId) && state.livePreview?.workspaceId === state.workspaceId;
   const title = hasChat ? chatTitle(row ?? { first_message: state.messages.find((m) => m.role === "user")?.content }) : "New chat";
@@ -52,34 +48,8 @@ export function ChatHeader() {
         </Link>
       )}
 
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          render={<Button variant="ghost" size="sm" className="max-w-48 gap-1.5" title="Choose who answers" />}
-        >
-          <span className="truncate">{selected?.name ?? "MIZAN"}</span>
-          <ChevronDown className="size-3.5 text-muted-foreground" />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-64">
-          <DropdownMenuGroup>
-            <DropdownMenuLabel>Who answers</DropdownMenuLabel>
-            {agents.map((agent) => (
-              <DropdownMenuItem key={agent.id} onClick={() => select(agent.id)}>
-                <AgentAvatar agent={agent} className="size-6 text-xs font-medium" />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate">{agent.name}</span>
-                  <span className="block text-xs text-muted-foreground">
-                    Level {agent.nafs_level} · {NAFS_LEVELS[agent.nafs_level]?.latin ?? agent.role}
-                  </span>
-                </span>
-                {selected?.id === agent.id && <Check className="size-4 text-brand" />}
-              </DropdownMenuItem>
-            ))}
-            {agents.length === 0 && <DropdownMenuItem disabled>No agents loaded</DropdownMenuItem>}
-          </DropdownMenuGroup>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={() => navigate("/agents")}>Manage agents</DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
+      {/* Who answers this chat: use another agent here, make one your default, or back to MIZAN. */}
+      <AgentPicker />
 
       <Button
         variant="ghost"
@@ -116,6 +86,9 @@ export function ChatHeader() {
               <DropdownMenuItem onClick={() => void actions.exportChat("json")}>JSON (.json)</DropdownMenuItem>
             </DropdownMenuSubContent>
           </DropdownMenuSub>
+          <DropdownMenuItem disabled={!hasChat} onClick={() => setSharing(true)}>
+            <Share2 /> Share chat
+          </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem
             variant="destructive"
@@ -130,6 +103,7 @@ export function ChatHeader() {
       </DropdownMenu>
 
       <RenameDialog sessionId={state.sessionId} current={hasChat ? title : ""} open={renaming} onOpenChange={setRenaming} />
+      <LazyShareDialog target={sharing ? { chatId: state.sessionId } : null} onClose={() => setSharing(false)} />
       {state.showArtifacts && (
         <Suspense fallback={null}>
           <ArtifactsPanel

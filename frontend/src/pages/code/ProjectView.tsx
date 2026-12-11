@@ -105,7 +105,20 @@ export default function ProjectView({ projectId }: { projectId: string }) {
   const actions = useChatActions();
   const { data, isLoading } = useProjects();
   const project = data?.workspaces.find((item) => item.id === projectId);
-  const [view, setView] = useState<"chat" | "project">("project");
+  // On a phone a project opens on its Project tab, but on its Chat tab while a run works
+  // (one already going, or the home's task about to start): the run is what to follow.
+  const homeTask = (location.state as { task?: unknown } | null)?.task;
+  const startsWithTask = newParam && typeof homeTask === "string" && homeTask.trim() !== "";
+  const [view, setView] = useState<"chat" | "project">(() =>
+    state.streaming || startsWithTask ? "chat" : "project");
+  const pickedView = useRef(false);
+  const pickView = (next: "chat" | "project") => {
+    pickedView.current = true;
+    setView(next);
+  };
+  useEffect(() => {
+    if (state.streaming && !pickedView.current) setView("chat");
+  }, [state.streaming]);
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({ id: "mizan-code-split", storage: layoutStorage });
 
   // Leaving with unsaved editor changes asks first.
@@ -305,7 +318,7 @@ export default function ProjectView({ projectId }: { projectId: string }) {
                 key={item}
                 type="button"
                 aria-pressed={view === item}
-                onClick={() => setView(item)}
+                onClick={() => pickView(item)}
                 className={`flex items-center gap-1 px-2.5 py-1 ${view === item ? "bg-muted font-medium" : "text-muted-foreground"}`}
               >
                 {item === "chat" ? <MessageSquare className="size-3.5" /> : <FolderCode className="size-3.5" />}

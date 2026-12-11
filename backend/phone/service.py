@@ -26,7 +26,7 @@ logger = logging.getLogger("mizan.phone")
 CHANNEL = "sms"
 RESEND_AFTER = timedelta(seconds=60)
 # Link codes, to one number from all accounts together and from one person to any
-# number: so MIZAN cannot be used to text-bomb a stranger (D-0094).
+# number: so MIZAN cannot be used to text-bomb a stranger (D-0209).
 CODES_PER_HOUR = 3
 CODES_PER_DAY = 5
 
@@ -292,7 +292,7 @@ def as_shown(prepared: dict[str, Any], shown: str | None) -> None:
 
 # ── texts to others ──────────────────────────────────────────────────────
 
-# The person's own words; MIZAN adds who sent it and how to stop (D-0089).
+# The person's own words; MIZAN adds who sent it and how to stop (D-0204).
 MAX_TEXT = 480
 SIGNATURE = "\n- {name}, sent with MIZAN. Reply STOP to opt out."
 

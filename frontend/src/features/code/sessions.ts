@@ -36,6 +36,18 @@ export function liveStatus(live: LiveRunLike[]): Map<string, LiveState> {
   return found;
 }
 
+/** The marker a chat row shows: Standup's status for its live run, or "working" for the
+ * open chat while it streams (Standup is polled, so a run it has not seen yet still shows). */
+export function chatMarker(
+  live: Map<string, LiveState>,
+  sessionId: string,
+  open: { current?: string | null; streaming: boolean },
+): LiveState | undefined {
+  const known = live.get(sessionId);
+  if (known) return known;
+  return open.streaming && sessionId === open.current ? "working" : undefined;
+}
+
 export interface SessionGroups {
   needsYou: CodingSession[];
   working: CodingSession[];

@@ -569,10 +569,12 @@ async def test_a_person_sees_and_changes_only_their_own_jobs_and_triggers(api):
     assert refused.value.status_code == 404
     assert api.triggers.get(hook["id"]) is not None
 
-    # Today the automation routes are for administrators; the checks above hold
-    # wherever a person can reach them.
+    # Schedules are everyone's own now (the checks above are what keeps them apart);
+    # webhooks stay with administrators.
     gate = api.client.get("/api/automation/jobs", headers=api.headers(api.alice))
-    assert gate.status_code == 403
+    assert gate.status_code == 200 and gate.json()["jobs"] == []
+    hooks = api.client.get("/api/automation/webhooks", headers=api.headers(api.alice))
+    assert hooks.status_code == 403
 
 
 def test_an_administrator_saving_a_legacy_job_makes_it_theirs(api):

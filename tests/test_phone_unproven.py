@@ -6,7 +6,7 @@ change anything (``approvals.UNPROVEN_READS``). Every other tool (a web read or
 search of any kind, a connector, the browser, HTTP, every write, every send) is held
 for the owner in the app with its exact parameters, as an unattended run holds an
 action; nothing is learned from the turn; and the answer goes only to the linked
-phone (D-0090, review of PR P)."""
+phone (D-0205, review of PR P)."""
 
 from __future__ import annotations
 

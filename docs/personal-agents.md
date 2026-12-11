@@ -29,11 +29,18 @@ The code: `backend/agents/agent_settings.py` (the settings), the `/api/agents*` 
 The four agents MIZAN starts with (Khalifah, Mubashir, Mundhir, Katib) are shared. A
 database from before this change reads every saved agent as shared with no owner.
 
-Each agent in a response also says `editable` (the caller may change it) and `is_default`
-(it is the caller's default agent). A person's chats run on their own copy of each agent
+Each agent in a response also says `editable` (the caller may change it), `is_default`
+(it is the caller's default agent), `follows_default` (it has no model of its own and
+uses MIZAN's default model) and `mizan_own` (it is MIZAN's own agent: a shared agent no
+person owns, Khalifah first). An agent with an owner is never MIZAN's own, an
+administrator's shared agent included: when no ownerless shared agent runs, MIZAN has no
+agent of its own, no agent is marked `mizan_own`, and where MIZAN's own agent would answer,
+your own agent answers, else a shared one, each under its own name (`_mizan_own_agent`,
+`_fallback_agent`, D-0094). A person's chats run on their own copy of each agent
 they may see (private memory and learning, `_private_agent`), which takes the agent's
 Nafs level; the copies of one person form their Majlis team. Someone else's private agent
-is never in that team, and a chat that names it is answered by Khalifah.
+is never in that team, and a message that names it is answered by MIZAN's own agent
+while the chat keeps the agent it had.
 
 A non-admin may keep 50 agents of their own (`MAX_AGENTS_PER_USER`): each is a full agent
 in the server's memory.
@@ -43,12 +50,13 @@ in the server's memory.
 | Route | What it does |
 |---|---|
 | `GET /api/agents` | The agents you may use, each with `owner_id`, `shared`, `editable`, `is_default`, `settings`, `effective_tools`, `provider_warning`. |
-| `POST /api/agents` | `{name, type, provider?, model?, system_prompt?, settings?, shared?, capabilities?}`. Without a provider and model the server's current ones are used. `capabilities` becomes `settings.tools_allow` when that is not given. |
+| `POST /api/agents` | `{name, type, provider?, model?, follow_default?, system_prompt?, settings?, shared?, capabilities?}`. `follow_default: true` makes an agent with no model of its own: it uses MIZAN's default model and moves with it when an administrator switches providers (422 with `provider` or `model`). Without a provider and model, and without `follow_default`, the server's current ones are pinned. `capabilities` becomes `settings.tools_allow` when that is not given. |
 | `GET /api/agents/{id}` | One agent. 404 for an agent you may not see. |
 | `PUT /api/agents/{id}` | `{name?, model?, system_prompt?, settings?}`. Settings merge key by key; a key sent as `null` goes back to its default. The agent's record (tasks, success, errors, creation time, Nafs) is kept. 403 for an agent you do not own. |
 | `DELETE /api/agents/{id}` | Deletes the agent and its saved profile, so it does not come back at the next start. |
 | `POST /api/agents/{id}/model` | `{provider, model}`: the agent's own provider and model. |
-| `POST /api/agents/{id}/clone` | A copy owned by you, named "<name> (copy)". The persona is copied only when you may see it; a provider this server cannot start is replaced by the default. |
+| `DELETE /api/agents/{id}/model` | The agent goes back to MIZAN's default model (`follows_default: true`). 404 for an agent you may not see, 403 for one you do not own, 400 when no provider is ready yet. |
+| `POST /api/agents/{id}/clone` | A copy owned by you, named "<name> (copy)". The persona is copied only when you may see it; a provider this server cannot start is replaced by the default. A copy of an agent that follows MIZAN's default model follows it too. |
 | `GET /api/agents/{id}/export` | `{"format": "mizan-agent/1", "agent": {name, type, provider, model, system_prompt, settings}}`: no keys, no memory, no record. |
 | `POST /api/agents/import` | That JSON, made again as your own agent. |
 | `GET` / `PUT /api/agents/default` | `{agent_id}`: your default agent (`null`: Khalifah). |
@@ -71,7 +79,7 @@ the server's own setting.
 | `permission_mode` | `auto`, `auto_edits`, `ask`, `plan` or `null` | The mode of a chat with this agent that sends none, instead of `MIZAN_DEFAULT_PERMISSION_MODE` ([agentic-coding.md](agentic-coding.md#permission-modes-izn-approvals)). |
 | `tools_allow` | tool names, `*` and `?` allowed | Only these tools are offered (connector tools are chosen by `connectors`); a model's [harness profile](harness.md#profiles-per-model) may narrow the list, never widen it. |
 | `tools_deny` | tool names, `*` and `?` allowed | Never offered, connector tools included, and refused where it runs (`code: tool_denied`) when a Tadbir recipe, Majlis or a sub-agent calls it; a sub-agent or delegate keeps the denials of the run that started it. |
-| `connectors` | connector server names | Only these connectors' tools (`mcp__<server>__…`) are offered. |
+| `connectors` | connector server names | Only these connectors' tools (`mcp__<server>__…`) are offered, whatever `tools_allow` holds (D-0093); empty: every connector of yours. |
 | `skills` | skill names | Only these Agent Skills are listed to `activate_skill` and may be loaded. |
 | `starter_prompts` | up to 12 lines | Suggestions the app shows for a new chat with the agent. |
 | `avatar` | text (an emoji or an image URL) | How the app shows the agent. |
@@ -82,6 +90,45 @@ role, the agent's lists and its orchestration: in `mizan` mode it is empty, sinc
 runs every tool itself. `provider_warning` is set when the agent's own provider could
 not start at startup (a key removed): the agent then follows the default provider until
 its owner picks a model again.
+
+## Making an agent in the app
+
+Agents → **New agent** opens one dialog (`frontend/src/components/AgentModal.tsx`) that
+fits a phone screen (390×844) and scrolls inside. Up front it asks only:
+
+- **Picture** (`avatar`), **Name**, and **What it should do** (`system_prompt`, optional:
+  added to MIZAN's own instructions, never replacing them);
+- **Starter prompts** (`starter_prompts`), added and removed one line at a time.
+
+A new agent answers with **MIZAN's default model** and moves with it when an administrator
+changes it (`follow_default: true`); no model id is ever typed. **Advanced settings**
+(folded) holds the rest:
+
+- the model, picked by name from the configured providers' live lists, with "MIZAN's
+  default model" first; choosing it again for an existing agent calls
+  `DELETE /api/agents/{id}/model`;
+- who directs the work (`orchestration`), what it may do without asking
+  (`permission_mode`), effort, steps, type, temperature (shown, and off for Claude
+  models, which never take it), output tokens and the per-run caps;
+- **What it may use**: the tools as groups, each a switch with one sentence (search and
+  read the web; send and submit; read and change files; run code and commands; remember;
+  helper agents; skills; calendar, to-dos and email; connected apps). A switch writes the
+  same `tools_allow`/`tools_deny` lists as before (`setToolGroup` in
+  `frontend/src/utils/agentSettings.ts`): off adds the group's names to `tools_deny`; on
+  removes them, and adds them to `tools_allow` only when the agent already has an "only
+  these" list. A group with some single tools off reads "some" and points to **Choose
+  single tools**, which lists every tool as before. **Connected apps** never writes to
+  `tools_allow`: which apps is the agent's `connectors` list (below), and with apps chosen
+  the switch says only those are offered (D-0093);
+- the access checklist, connectors, skills and **learn skills**.
+
+A field that fails the server's check opens the part it is in. On the agent's card,
+**Chat with this agent** starts a new chat bound to it, and an agent that follows the
+default model says "MIZAN's default model" where a pinned one names its model.
+
+Copying someone else's shared agent says so: "Its instructions were not copied: they
+belong to the person who made it." An import Amanah refuses shows the server's reason
+(the 422's `detail.message`), never only "The request is not valid".
 
 ## The persona
 
@@ -141,14 +188,66 @@ step budget changes, whatever the stage (`tests/test_martaba.py` holds this).
 
 `PUT /api/agents/default` chooses the agent that answers:
 
-- a web or WebSocket chat that names no agent;
+- a web or WebSocket chat that names no agent and is bound to none (below);
 - the person's messages from Telegram, email and WhatsApp ([bab.md](bab.md));
 - their watchers' tasks ([muraqabah.md](muraqabah.md)), unless the watcher names its own
   `agent_id` (`POST`/`PATCH /api/muraqabah/watchers`, one the person may use; `""`
   clears it).
 
-With none chosen, or when the chosen agent was deleted or is no longer theirs, Khalifah
-answers.
+With none chosen, or when the chosen agent was deleted or is no longer theirs, MIZAN's
+own agent (Khalifah) answers. A channel's answer records the agent that wrote it, as the
+web chat's does.
+
+## The agent of a chat
+
+A chat remembers the agent that answers it (`chat_sessions.agent_id`, added in place to
+an older database). The agent that answers a message is, in order:
+
+1. the agent the message names (`agent_id` on `POST /api/chat/stream`, the WebSocket chat
+   or `POST /api/chat`), when you may use it: the chat is bound to it from then on;
+2. the agent the chat is bound to;
+3. your default agent;
+4. MIZAN's own agent.
+
+A message naming someone else's private agent is answered by MIZAN's own agent and the
+chat keeps its agent. A deleted agent counts as none, and a binding to an agent that is
+gone or no longer yours is cleared. The binding is written after the message is accepted
+(a refused or duplicate message binds nothing).
+
+`PATCH /api/chat/{id}` with `{"agent_id": "<id>"}` binds the chat to an agent you may use
+(404 for any other, and nothing changes); `{"agent_id": null}` binds it to MIZAN's own
+agent (and unbinds it when MIZAN has none). `GET /api/chat/{id}` returns `agent_id`: the bound agent, or `null` when none is
+bound or it is gone. Every saved answer records the agent that wrote it (its `agent_id`,
+the agent you chose, not your private copy of it), and the stream's `typing` and
+`chat_complete` events carry it too.
+
+### In the app
+
+The chat's header has one control, **Who answers** (`features/agents/AgentPicker.tsx`).
+Its button names the agent that answers now, and the menu says why ("Katib answers in
+this chat.", "… it is your default agent.", or MIZAN's own agent). In it:
+
+- **Use in this chat**: MIZAN's own agent first (shown as "MIZAN"), then every agent you
+  may use. A chat with messages is bound at once (`PATCH /api/chat/{id}`; `null` for
+  MIZAN's own); a new chat sends the choice with its first message.
+- **Make <name> my default** (`PUT /api/agents/default`).
+- **Manage agents**, to the Agents page.
+
+Each answer shows the picture and name of the agent that wrote it (from the saved
+`agent_id`; MIZAN's own agent reads "MIZAN"), and an answer whose agent was deleted
+reads **A deleted agent**. A new chat with an agent of yours says who answers and offers
+its starter prompts; MIZAN's own suggestions show only for MIZAN's own agent or an agent
+with none. The header, the empty chat and the Agents page use plain words with the
+Arabic term as a tooltip (role names, the level for Nafs, Lessons for Hikmah, your
+record for Daftar).
+
+An agent named for work done while the person is away (a watcher's `agent_id`, a
+scheduled job's `agent_id`, the agent chosen for a messaging app,
+`PUT /api/bab/agents/{channel}`) is checked twice: when it is saved (one the person may
+use, else 404) and at each run (`_chosen_agent` in `api/main.py`). Gone or no longer
+theirs by then, MIZAN's own agent does the work and says so in the notice, the job's
+answer or the reply ([automation.md](automation.md#schedules-for-everyone)). Naming none
+means the default agent.
 
 ## Starter agents
 

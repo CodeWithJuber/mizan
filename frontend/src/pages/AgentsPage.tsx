@@ -1,9 +1,10 @@
 /**
- * Agents: the person's team. Pick who answers in chat; build, edit, clone,
+ * Agents: the person's team. Start a chat with an agent; build, edit, clone,
  * export and import agents; choose the default one. Everyone may build their
  * own (private) agents; an admin may also share one with everyone.
  */
 import { useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { Copy, Download, Ellipsis, Plus, Settings2, Star, Trash2, Upload, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -21,7 +22,8 @@ import {
 } from "../utils/agentSettings.ts";
 import { downloadExport } from "../utils/exportChat";
 import { useAuth, useIsAdmin, useMe } from "../app/auth";
-import { useAgents, useRefreshAgents, useSelectedAgent, useSelectedAgentId } from "../features/agents/agents";
+import { useAgents, useRefreshAgents } from "../features/agents/agents";
+import { useChatActions } from "../features/chat/ChatProvider";
 import type { Agent } from "../types";
 import { PageHeader } from "../app/PageHeader";
 import { StarterAgents } from "../components/StarterAgents";
@@ -36,8 +38,8 @@ export default function AgentsPage() {
   const { data: agents = [], isLoading } = useAgents();
   const { data: me } = useMe();
   const isAdmin = useIsAdmin();
-  const selected = useSelectedAgent();
-  const select = useSelectedAgentId((state) => state.select);
+  const { startNewSession } = useChatActions();
+  const navigate = useNavigate();
   const refresh = useRefreshAgents();
   const [editing, setEditing] = useState<Agent | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
@@ -99,8 +101,8 @@ export default function AgentsPage() {
   const remove = async (agent: Agent) => {
     if (!(await confirmDialog({ title: `Delete ${agent.name}?`, destructive: true }))) return;
     try {
+      // Chats it answered keep their answers, shown as written by a deleted agent.
       await api.del(`/agents/${encodeURIComponent(agent.id)}`);
-      if (selected?.id === agent.id) select(null);
       refresh();
       addToast({ type: "success", title: "Agent deleted" });
     } catch (error) {
@@ -115,7 +117,10 @@ export default function AgentsPage() {
       addToast({
         type: "success",
         title: `Copied as ${agentName(copy as unknown as Record<string, unknown>, `${agent.name} (copy)`)}`,
-        description: "The copy is yours to change.",
+        // The server copies instructions only from an agent you may change (they stay its maker's).
+        description: canEdit(agent)
+          ? "The copy is yours to change."
+          : "Its instructions were not copied: they belong to the person who made it. The copy is yours: add your own.",
         ...(copy && typeof copy.id === "string" ? { action: { label: "Edit", onClick: () => openEdit(copy) } } : {}),
       });
     } catch (error) {
@@ -135,12 +140,20 @@ export default function AgentsPage() {
   const makeDefault = async (agent: Agent) => {
     try {
       await api.put("/agents/default", { agent_id: agent.id });
-      select(agent.id);
       refresh();
-      addToast({ type: "success", title: `${agent.name} is your default agent`, description: "It answers when you have not picked another." });
+      addToast({
+        type: "success", title: `${agent.name} is your default agent`,
+        description: "It answers every chat you have not given an agent of its own.",
+      });
     } catch (error) {
       addToast({ type: "error", title: "Default not changed", description: (error as Error).message });
     }
+  };
+
+  // A new chat this agent answers.
+  const chatWith = (agent: Agent) => {
+    startNewSession(agent.id);
+    navigate("/chat");
   };
 
   const importFile = async (file: File) => {
@@ -159,7 +172,7 @@ export default function AgentsPage() {
     <div className="page-wrapper">
       <PageHeader
         sub
-        description="Your AI team. The selected agent answers in chat."
+        description="Your AI team. Each chat has the agent you choose at its top; your default answers the rest."
         actions={
           <div className="flex flex-wrap gap-2">
             <StarterAgents api={api} onMade={refresh} />
@@ -216,17 +229,14 @@ export default function AgentsPage() {
               const editable = canEdit(agent);
               return (
                 <div key={agent.id} className="group relative">
-                  <AgentCard agent={agent} selected={selected?.id === agent.id} onClick={() => select(agent.id)} />
+                  <AgentCard agent={agent} onChat={() => chatWith(agent)} />
                   <div className="absolute right-3 top-3 flex items-center gap-0.5 rounded-md bg-card/90 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100 md:has-[[data-popup-open]]:opacity-100">
                     {editable && (
                       <Button
                         variant="ghost"
                         size="icon-sm"
                         aria-label={`Edit ${agent.name}`}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          openEdit(agent);
-                        }}
+                        onClick={() => openEdit(agent)}
                       >
                         <Settings2 />
                       </Button>
@@ -234,7 +244,6 @@ export default function AgentsPage() {
                     <DropdownMenu>
                       <DropdownMenuTrigger
                         render={<Button variant="ghost" size="icon-sm" aria-label={`More for ${agent.name}`} />}
-                        onClick={(event) => event.stopPropagation()}
                       >
                         <Ellipsis />
                       </DropdownMenuTrigger>
@@ -246,7 +255,7 @@ export default function AgentsPage() {
                           <Download /> Export
                         </DropdownMenuItem>
                         <DropdownMenuItem disabled={agent.is_default === true} onClick={() => void makeDefault(agent)}>
-                          <Star /> {agent.is_default ? "Default agent" : "Make default"}
+                          <Star /> {agent.is_default ? "Your default" : "Make my default"}
                         </DropdownMenuItem>
                         {editable && (
                           <>

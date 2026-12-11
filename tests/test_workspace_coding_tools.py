@@ -154,3 +154,36 @@ def test_scratch_project_is_created_once_and_reused(tmp_path, monkeypatch):
     assert scratch_project(store) == first
     assert [item["name"] for item in store.list()] == [SCRATCH_PROJECT]
     assert scratch_project(WorkspaceStore("someone-else")) != first
+
+
+async def test_a_project_the_agent_makes_never_takes_a_name_already_used(project):
+    """Two runs that build "a todo app" make "todo-app" and "todo-app 2", so the
+    chat's "Created project …" line and the projects list tell them apart."""
+    store, _ = project
+    skill = CodingWorkspaceSkill()
+    principal = bind_principal(USER)
+    try:
+        first = await skill.create(name="todo-app")
+        second = await skill.create(name="todo-app")
+        third = await skill.create(name="Todo-App")
+        assert [first["name"], second["name"], third["name"]] == [
+            "todo-app",
+            "todo-app 2",
+            "Todo-App 3",
+        ]
+        # A name the person gave the project themselves (Code → New project) is theirs.
+        assert store.create("App")["name"] == "App"
+    finally:
+        reset_principal(principal)
+
+
+def test_unique_project_name_counts_past_the_taken_ones():
+    from workspace.store import unique_name
+
+    assert unique_name("shop", []) == "shop"
+    assert unique_name("shop", ["shop", "shop 2", "Shop 3"]) == "shop 4"
+    assert unique_name("shop", ["shop 2"]) == "shop"
+    # The suffix never makes a name longer than a project name may be.
+    long = "x" * 100
+    assert unique_name(long, [long]) == "x" * 98 + " 2"
+    assert len(unique_name(long, [long])) == 100
