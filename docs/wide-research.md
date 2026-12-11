@@ -152,13 +152,23 @@ a person is held).
   - **A value must be informative**: a text value with no word above an average running
     word of its own language (`gharib.informative`: "by", "in", "the and of") is never
     evidence, however many sentences hold it; a number written with digits always counts.
-  - **A number must stand for its column**: besides being in the sentence, an informative
-    word of the column's name or description (or a Qamus translation of it) must be in
-    the same sentence, so "founded in 2010" is no `Funding` of 2010. `Founded` as a
-    number column keeps it. Not caught: a sentence that says it in other words ("Stripe
-    has taken in $9.4B" for a column named `Funding` with no description) is not
-    verified; name the column the way the source says it, or describe it. A date column
-    is unchanged.
+  - **A number is graded by whether it stands for its column** (fourth review): when the
+    number nearest, in words and numbers between, to a word of the column's name or
+    description (or a Qamus translation of it) is the value, the cell is in the page's own
+    words (hasan). Otherwise the number is in the sentence about the item but nothing
+    shows it is this column's: it is kept as **the helper's reading** (da'if, note
+    `reading`, like a yes or no), never dropped and never hasan. "Founded in 2010, has
+    raised $9.4B" gives 9.4B to a `Funding` column that says raised, and 2010 only as a
+    reading. Measured on 30 labelled cells (17 right, 13 wrong; `NUMBER_CELLS` in the
+    tests) against two simpler rules: any number in the sentence (the second review):
+    13 wrong cells hasan; an informative word of the column anywhere in the sentence
+    (the third review): 8 wrong hasan and 4 right cells dropped; this rule: 0 wrong
+    hasan, 13 of 17 right hasan, 4 right as readings (a column with no word of its own
+    in the sentence: `Funding` with no description over "has taken in $9.4B"), 0
+    dropped. Not caught: a wrong number nearest to a column word by chance ("Funding" of
+    "raised $9.4B in 2010" when the question is the year); a sentence with two numbers
+    equally near the column word keeps both as hasan.
+    A date column is unchanged.
   - **The sentence must be about the row's item**: it names the item (Ahl al-Dhikr's
     `about`: most of the name's distinctive information), or it follows a sentence that
     names the item and neither of them names another item of the table. "It is based in

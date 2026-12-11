@@ -364,16 +364,13 @@ _SCALES = {
 _LETTERS = {"k": 3, "m": 6, "b": 9, "t": 12}
 
 
-def numbers_written(sentence: str) -> list[Decimal]:
-    """Every number a sentence writes, each read once: thousands and decimal marks as
-    the Documents reader reads them (1,234.5 · 1.234,5 · Arabic-Indic digits), a scale
-    word or letter applied (9.4 billion = 9.4bn = $9.4B = 9,400,000,000), a percent as
-    written (12.5% is 12.5), a currency sign ignored, a minus only right before the
-    digits (the dash of 2010-2015 is none)."""
+def _numbers_at(text: str) -> list[tuple[int, int, Decimal]]:
+    """Each number of the text (digits already ASCII) with where it starts and ends."""
     from documents.invoice import number
 
-    found: list[Decimal] = []
-    for sign, digits, _percent, attached, spaced in _NUMBER.findall(_ascii_digits(sentence)):
+    found: list[tuple[int, int, Decimal]] = []
+    for match in _NUMBER.finditer(text):
+        sign, digits, percent, attached, spaced = match.groups()
         read = number(digits)
         if read is None:
             continue
@@ -382,8 +379,20 @@ def numbers_written(sentence: str) -> list[Decimal]:
             power = _SCALES.get(spaced.casefold())
         if power:
             read = read.scaleb(power)
-        found.append(-read if sign else read)
+        # The number ends where its digits, percent sign or scale word do: a word after
+        # it that is no scale ("8,000 employees") is the sentence's, not the number's.
+        end = match.end() if power else match.end(3) if percent else match.end(2)
+        found.append((match.start(), end, -read if sign else read))
     return found
+
+
+def numbers_written(sentence: str) -> list[Decimal]:
+    """Every number a sentence writes, each read once: thousands and decimal marks as
+    the Documents reader reads them (1,234.5 · 1.234,5 · Arabic-Indic digits), a scale
+    word or letter applied (9.4 billion = 9.4bn = $9.4B = 9,400,000,000), a percent as
+    written (12.5% is 12.5), a currency sign ignored, a minus only right before the
+    digits (the dash of 2010-2015 is none)."""
+    return [value for _start, _end, value in _numbers_at(_ascii_digits(sentence))]
 
 
 def _years_months(sentence: str) -> set[tuple[int, int]]:
@@ -456,25 +465,53 @@ def _same_word(a: str, b: str) -> bool:
     return short >= 4 and shared >= max(4, short - 2)
 
 
-def _column_in(column: dict | None, sentence: str) -> bool:
-    """Whether the sentence names what a number cell counts: an informative word of its
-    column's name or description is in it, as written or as Qamus translates it:
-    "founded in 2010" does not say what was raised."""
-    from core.adaptive import tokenize
+def _stands_for(value: Any, column: dict | None, sentence: str) -> bool:
+    """Whether a number in the sentence is the one the column counts: the number nearest
+    (in words and numbers between) to a word of the column's name or description, as
+    written or as Qamus translates it, is the value. "Founded in 2010, has raised $9.4B"
+    gives 9.4B to a column that says raised, and 2010 to none; a sentence with no word of
+    the column gives its number to no column (``evidence`` grades that a reading)."""
     from tadbir import qamus
 
     if column is None:
         return True
-    present = set(tokenize(sentence))
+    text = _ascii_digits(sentence)
+    spans = _numbers_at(text)
+    mine = {index for index, (_s, _e, read) in enumerate(spans) if read == Decimal(str(value))}
+    if not mine:
+        return False
+    # The sentence as a run of tokens: a number is one token, a word is one.
+    tokens: list[tuple[str, int | str]] = []
+    cursor = 0
+    for index, (start, end, _read) in enumerate(spans):
+        tokens += [("w", word) for word in re.findall(r"[^\W\d_]+", text[cursor:start])]
+        tokens.append(("n", index))
+        cursor = end
+    tokens += [("w", word) for word in re.findall(r"[^\W\d_]+", text[cursor:])]
     languages = qamus.reads(sentence) if qamus.enabled() else []
-    for word in _informative(dict.fromkeys(tokenize(column_words(column)))):
-        if any(_same_word(word, seen) for seen in present):
+    wanted = _informative(dict.fromkeys(re.findall(r"[^\W\d_]+", column_words(column).casefold())))
+    translated = {
+        word_: _informative(
+            translation.casefold()
+            for lang in languages
+            for translation in qamus.translate(word_, lang)
+        )
+        for word_ in wanted
+    }
+    where = [
+        place
+        for place, (kind, word) in enumerate(tokens)
+        if kind == "w"
+        and any(
+            _same_word(str(word).casefold(), cand)
+            for cand in (*wanted, *(t for ts in translated.values() for t in ts))
+        )
+    ]
+    numbered = [place for place, (kind, _w) in enumerate(tokens) if kind == "n"]
+    for place in where:
+        nearest = min(abs(place - other) for other in numbered)
+        if any(tokens[other][1] in mine for other in numbered if abs(place - other) == nearest):
             return True
-        for lang in languages:
-            if any(
-                translated in present for translated in _informative(qamus.translate(word, lang))
-            ):
-                return True
     return False
 
 
@@ -485,13 +522,11 @@ def _link_in(value: str, sentence: str) -> bool:
     return bool(plain) and named_in(plain, sentence)
 
 
-def in_sentence(value: Any, kind: str, sentence: str, column: dict | None = None) -> bool:
-    """Whether the sentence holds the value, as a value of its column's type. A number
-    must also stand for its column (``_column_in``)."""
+def in_sentence(value: Any, kind: str, sentence: str) -> bool:
+    """Whether the sentence holds the value, as a value of its column's type (a number
+    written in any of its usual forms)."""
     if kind == "number":
-        return any(
-            read == Decimal(str(value)) for read in numbers_written(sentence)
-        ) and _column_in(column, sentence)
+        return any(read == Decimal(str(value)) for read in numbers_written(sentence))
     if kind == "date":
         return _date_in(str(value), sentence)
     if kind == "url":
@@ -545,7 +580,7 @@ def evidence(
         span = " ".join(sentences[start:end])
         if len(span) > SPAN_CAP:
             continue
-        if kind != "yes-no" and not in_sentence(value, kind, span, column):
+        if kind != "yes-no" and not in_sentence(value, kind, span):
             continue
         if not _speaks_of(item, span):
             before = sentences[start - 1] if start else ""
@@ -557,7 +592,10 @@ def evidence(
             ):
                 continue
             span = f"{before} {span}"
-        return Evidence(span, "reading" if kind == "yes-no" else "words")
+        # A yes or no is the helper's reading; so is a number no word of its column
+        # stands beside in the sentence (``_stands_for``).
+        reading = kind == "yes-no" or (kind == "number" and not _stands_for(value, column, span))
+        return Evidence(span, "reading" if reading else "words")
     return None
 
 

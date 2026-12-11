@@ -2133,7 +2133,8 @@ def test_a_number_that_stands_for_another_column_is_not_kept():
     # 2010 is in the sentence, but as the year it was founded, not as its funding.
     column = {"name": "Funding", "type": "number", "description": "Total raised, in USD"}
     got = _one_cell(column, 2010, FOUNDED)
-    assert got["found"] is False and got["note"] == "not_verified"
+    # Fourth review: kept as the helper's reading, never as the page's own words.
+    assert got["found"] is True and got["grade"] == "daif" and got["note"] == "reading"
 
 
 def test_a_number_beside_a_word_of_its_own_column_is_kept():
@@ -2249,6 +2250,66 @@ def test_an_ordinary_hindi_column_name_is_not_scripture(name):
 @pytest.mark.parametrize("name", ["आयत", "हदीस", "सुन्नत", "दुआ", "Zakat", "Salah"])
 def test_a_column_named_for_the_deen_is_still_scripture_or_deen(name):
     assert plan.asks_for_scripture({"name": name, "type": "text", "description": ""}), name
+
+
+# ── fourth review, item 4: a number is graded by whether it stands for its column ──
+
+# (column, description, value, sentence, right): measured against rules in the report.
+NUMBER_CELLS = [
+    ("Funding", "", 9_400_000_000, "Stripe has raised $9.4 billion.", True),
+    ("Funding", "", 9_400_000_000, "Stripe has taken in $9.4B.", True),
+    ("Funding", "Total raised", 9_400_000_000, "Stripe has raised $9.4B.", True),
+    ("Funding", "Total raised", 9_400_000_000, "Stripe, founded in 2010, has raised $9.4 billion.", True),
+    ("Funding", "Total raised", 9_400_000_000, "Stripe has raised $9.4 billion and has 8,000 employees.", True),
+    ("Employees", "", 8000, "Stripe has 8,000 employees.", True),
+    ("Employees", "", 8000, "Stripe, which raised $9.4B, has 8,000 employees.", True),
+    ("Employees", "", 8000, "Stripe has raised $9.4 billion and has 8,000 employees.", True),
+    ("Revenue", "", 14_000_000_000, "Stripe's revenue was $14B and its valuation is $95B.", True),
+    ("Valuation", "", 95_000_000_000, "Stripe's revenue was $14B and its valuation is $95B.", True),
+    ("Price", "", 20, "Stripe's plan costs $20 per month.", True),
+    ("Price", "Monthly price", 20, "Stripe's plan costs $20 per month.", True),
+    ("Population", "", 3_000_000, "Stripe's home city has 3 million inhabitants.", True),
+    ("Founded", "Year founded", 2010, "Stripe was founded in 2010.", True),
+    ("Founded", "", 2010, "Stripe, which has raised $9.4B, was founded in 2010.", True),
+    ("Rating", "", 4.5, "Stripe has a rating of 4.5 stars.", True),
+    ("Headcount", "Number of employees", 8000, "Stripe has 8,000 employees.", True),
+    ("Funding", "Total raised", 2010, "Stripe, founded in 2010, has raised $9.4 billion.", False),
+    ("Funding", "Total raised", 8000, "Stripe has raised $9.4 billion and has 8,000 employees.", False),
+    ("Revenue", "", 95_000_000_000, "Stripe's revenue was $14B and its valuation is $95B.", False),
+    ("Funding", "", 2010, "Stripe was founded in 2010.", False),
+    ("Employees", "", 2010, "Stripe, founded in 2010, has 8,000 employees.", False),
+    ("Funding", "Total raised", 2010, "Stripe was founded in 2010.", False),
+    ("Employees", "", 9_400_000_000, "Stripe raised $9.4B and has 8,000 employees.", False),
+    ("Valuation", "", 14_000_000_000, "Stripe's revenue was $14B and its valuation is $95B.", False),
+    ("Rating", "", 2010, "Stripe, founded in 2010, has a rating of 4.5 stars.", False),
+    ("Founded", "Year founded", 9_400_000_000, "Stripe was founded in 2010 and raised $9.4B.", False),
+    ("Employees", "", 8000, "Stripe raised $8,000 in seed funding.", False),
+    ("Price", "", 2010, "Stripe's plan, launched in 2010, costs $20 per month.", False),
+    ("Population", "", 1850, "Stripe's home city of 3 million was founded in 1850.", False),
+]  # fmt: skip
+
+
+def _number_grade(name, description, value, sentence):
+    column = {"name": name, "type": "number", "description": description}
+    return _one_cell(column, value, sentence, page=sentence)
+
+
+def test_a_wrong_number_is_never_graded_hasan_and_no_number_in_its_sentence_is_dropped():
+    wrong_hasan, right_hasan = [], []
+    for name, description, value, sentence, right in NUMBER_CELLS:
+        got = _number_grade(name, description, value, sentence)
+        assert got["found"] is True, (name, value, sentence)  # never dropped: it is there
+        if got["grade"] == "hasan":
+            (right_hasan if right else wrong_hasan).append((name, value, sentence))
+        else:
+            assert got["grade"] == "daif" and got["note"] == "reading", (name, value, sentence)
+    assert wrong_hasan == []
+    assert len(right_hasan) >= 13  # the right ones that name their column are still hasan
+
+
+def test_a_number_the_sentence_does_not_hold_is_still_not_verified():
+    got = _number_grade("Funding", "Total raised", 7, "Stripe has raised $9.4B.")
+    assert got["found"] is False and got["note"] == "not_verified"
 
 
 # ── storage and erasure ───────────────────────────────────────────────────
