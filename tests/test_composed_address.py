@@ -320,6 +320,10 @@ IMAGE = [{"type": "text", "text": "this"}, {"type": "image", "source": {"type": 
             "pasted or fenced text in the person's message",
         ),
         ({"history": [{"role": "user", "content": IMAGE}]}, "an image"),
+        (
+            {"user_preferences": [{"key": "tone", "value": "brief", "source": "chat:c1"}]},
+            "saved preferences",
+        ),
     ],
     ids=[
         "earlier-answer",
@@ -329,6 +333,7 @@ IMAGE = [{"type": "text", "text": "this"}, {"type": "image", "source": {"type": 
         "other-context",
         "pasted-in-history",
         "image",
+        "preferences",
     ],
 )
 async def test_each_entrance_counts_as_outside_text(context, name, entrances):
