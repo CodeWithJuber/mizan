@@ -15,7 +15,8 @@ Open it from **Your tasks** in the Automations header, or go to `/tasks`.
   A run still streaming in another chat goes on; the task is never sent into it.
 - **Your tasks**, grouped by what they need. Each row opens its chat at `/chat/<id>`,
   and the address stays there while that chat loads, so a reload opens it again. A chat
-  that is gone, or not yours, ends at `/chat` with a new chat's greeting.
+  that is gone, or not yours, is replaced by a new chat at `/chat`, unless you have
+  already left the chat page.
   - **Needs you**: a run waiting for your approval or your answer.
   - **Working**: any other run still going (working, waiting on a sub-agent, quiet,
     blocked).

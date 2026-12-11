@@ -41,12 +41,24 @@ const navigateLater = (to: string, options?: NavigateOptions) => {
   void gate.then(() => act(async () => { await router?.navigate(to, options); }));
 };
 
+/** A chat's history answers once the test lets it (a slow server), the request already made. */
+let held: Record<string, Promise<void>> = {};
+const holdHistory = (sid: string) => {
+  let answer: () => void = () => {};
+  held[sid] = new Promise((resolve) => { answer = resolve; });
+  return () => answer();
+};
+
 vi.mock("react-router-dom", async (importOriginal) => ({
   ...(await importOriginal<typeof import("react-router-dom")>()),
   useNavigate: () => navigateLater,
 }));
 vi.mock("../../utils/authFetch", () => ({
-  authFetch: vi.fn(async (url: string, init?: RequestInit) => serve(url, init)),
+  authFetch: vi.fn(async (url: string, init?: RequestInit) => {
+    const answer = serve(url, init);
+    await held[/\/chat\/([^/?]+)$/.exec(url)?.[1] ?? ""];
+    return answer;
+  }),
 }));
 vi.mock("../../components/Toast", () => ({ addToast: vi.fn() }));
 // Not what this spec is about, and owned by other changes: the header and the composer.
@@ -98,6 +110,7 @@ describe("ChatPage's address", () => {
     localStorage.setItem("mizan_token", "t1");
     localStorage.setItem("mizan_chat_session_id", "session_a");
     histories = { "chat-cut": { messages: [{ id: "c1", role: "user", content: "Check the three invoices" }] } };
+    held = {};
     gate = Promise.resolve();
   });
 
@@ -146,5 +159,35 @@ describe("ChatPage's address", () => {
     expect(await screen.findByText("Assalamu alaikum")).toBeTruthy();
     expect(screen.queryByText("Could not load this chat")).toBeNull();
     expect(shown().queryAllByRole("listitem")).toHaveLength(0);
+  });
+
+  it("after a chat the server does not know, the chat open is a new one, so a first message never goes to that id", async () => {
+    histories["chat-gone"] = 404;
+    const app = renderApp("/tasks");
+    await waitFor(() => expect(historyReads("session_a")).toHaveLength(1));
+
+    await act(async () => { await app.navigate("/chat/chat-gone"); });
+    await waitFor(() => expect(app.state.location.pathname).toBe("/chat"));
+    await waitFor(() => expect(session()).not.toBe("chat-gone"));
+    expect(session()).not.toBe("session_a");
+    expect(await screen.findByText("Assalamu alaikum")).toBeTruthy();
+  });
+
+  it("a chat the server does not know, answered after the person left the chat page, leaves them where they went", async () => {
+    histories["chat-gone"] = 404;
+    const answer = holdHistory("chat-gone");
+    const app = renderApp("/tasks");
+    await waitFor(() => expect(historyReads("session_a")).toHaveLength(1));
+
+    await act(async () => { await app.navigate("/chat/chat-gone"); });
+    await waitFor(() => expect(historyReads("chat-gone")).toHaveLength(1));
+    await act(async () => { await app.navigate("/tasks"); });
+    expect(await screen.findByText("Your tasks")).toBeTruthy();
+
+    // The 404 arrives once the person is on the Tasks home.
+    answer();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
+    expect(app.state.location.pathname).toBe("/tasks");
+    expect(screen.getByText("Your tasks")).toBeTruthy();
   });
 });

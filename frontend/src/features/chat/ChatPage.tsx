@@ -48,10 +48,11 @@ export default function ChatPage() {
         opening.current = open;
         void switchSession(open).then((found) => {
           if (opening.current === open) opening.current = null;
-          // The server does not know it (gone, or another person's): the address leaves it.
-          if (found || lastParam.current !== open) return;
-          lastParam.current = undefined;
-          navigate("/chat", { replace: true });
+          // The server does not know it (gone, or another person's), and it is still the
+          // chat open: a new chat takes its place, so a first message never goes to that
+          // id. The effect below moves the address to /chat, and only while this page is
+          // shown: a person who left it meanwhile stays where they went.
+          if (!found) startNewSession();
         });
       }
     } else if (hasChat && !streaming) {
