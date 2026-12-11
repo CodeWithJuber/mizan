@@ -80,9 +80,10 @@ function callLine(call: MessageUsageMeta): string {
   return [call.model || "model not reported", tokens, cost].filter(Boolean).join(" · ");
 }
 
-function Chip({ children, tone }: { children: React.ReactNode; tone?: "warning" }) {
+function Chip({ children, tone, title }: { children: React.ReactNode; tone?: "warning"; title?: string }) {
   return (
     <span
+      title={title}
       className={cn(
         "inline-flex items-center gap-1 whitespace-nowrap",
         tone === "warning" ? "text-amber-800 dark:text-warning" : "text-muted-foreground",
@@ -115,7 +116,9 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
   const research = isResearch(reported) ? { report: reported, ...researchView(reported) } : null;
   const usage = usageMetrics(meta);
   const calls = Array.isArray(meta?.calls) ? meta.calls : [];
-  const diagnostics = debug && cognitive ? cognitiveMetrics(cognitive) : null;
+  const measured = debug && cognitive ? cognitiveMetrics(cognitive) : null;
+  // Debug diagnostics count only when something was measured: no row opens onto nothing.
+  const diagnostics = measured && (measured.pills.length > 0 || measured.details.length > 0) ? measured : null;
   const tokens = [
     meta?.input_tokens ? `${fmtTokens(meta.input_tokens)} in` : "",
     meta?.output_tokens ? `${fmtTokens(meta.output_tokens)} out` : "",
@@ -148,14 +151,14 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
           </Chip>
         )}
         {sidq && (
-          <Chip>
-            <Scale className="size-3" />
+          <Chip title="Sidq, the truth gate">
+            <Scale className="size-3" aria-hidden />
             {sidqHeadline(sidq).replace(/^Truth Gate: /, "")}
           </Chip>
         )}
         {ahl && (
-          <Chip>
-            <BookOpen className="size-3" />
+          <Chip title="Ahl al-Dhikr: MIZAN asked its sources">
+            <BookOpen className="size-3" aria-hidden />
             {ahlHeadline(ahl).replace(/^Sources asked: /, "sources: ").replace(/ — .*$/, "")}
           </Chip>
         )}
@@ -172,14 +175,14 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
           </Chip>
         )}
         {amanah && (
-          <Chip tone="warning">
-            <ShieldAlert className="size-3" />
+          <Chip tone="warning" title="Amanah: outside text is read as data">
+            <ShieldAlert className="size-3" aria-hidden />
             {amanah.ignored === 1 ? "1 injected instruction ignored" : `${amanah.ignored} injected instructions ignored`}
           </Chip>
         )}
         {niyyah && (
-          <Chip tone="warning">
-            <Compass className="size-3" />
+          <Chip tone="warning" title="Niyyah: the work read against its goal">
+            <Compass className="size-3" aria-hidden />
             {niyyahHeadline(niyyah)}
           </Chip>
         )}
@@ -188,8 +191,9 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
             <span className="font-mono">{[meta?.model, tokens, cost].filter(Boolean).join(" · ")}</span>
           </Chip>
         )}
+        {/* Nothing else to name: the row says what it holds, never a bare "Details". */}
         {!isnad && !sidq && !ahl && !amanah && !niyyah && !research && !recalled.length && !meta?.model && !tokens && !cost && (
-          <Chip>Details</Chip>
+          <Chip>{usage.parts.length ? usage.parts.join(" · ") : "Diagnostics (debug)"}</Chip>
         )}
         <ChevronRight className={cn("size-3 text-muted-foreground transition-transform", open && "rotate-90")} />
       </button>
@@ -202,23 +206,23 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
             </Section>
           )}
           {sidq && (
-            <Section title={sidqHeadline(sidq)}>
+            <Section title={sidqHeadline(sidq)} tooltip="Sidq: what MIZAN proved before showing the answer">
               <p>
                 Before showing this answer MIZAN checked what it could prove: arithmetic, quoted Quran and hadith text,
                 actions claimed without a receipt, and links.
               </p>
-              <ul className="space-y-0.5 font-mono text-[11px]">
+              <ul className="space-y-0.5 font-mono text-xs">
                 {sidqLines(sidq).map((line) => <li key={line} className="break-words">{line}</li>)}
               </ul>
             </Section>
           )}
           {ahl && (
-            <Section title={ahlHeadline(ahl)}>
+            <Section title={ahlHeadline(ahl)} tooltip="Ahl al-Dhikr: ask the people of knowledge (16:43)">
               <p>
                 This answer was in the language model's own words, so MIZAN asked its sources about each claim: what it
                 settled before, then Wikipedia and a web search. What a source settled is kept for next time.
               </p>
-              <ul className="space-y-0.5 font-mono text-[11px]">
+              <ul className="space-y-0.5 font-mono text-xs">
                 {ahlLines(ahl).map((line) => (
                   <li key={line.text} className="break-words">
                     {line.url ? (
@@ -236,7 +240,7 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
                 their reports. A page counts as a source only if the researcher who cites it opened it.
               </p>
               {research.sources.length > 0 && (
-                <ul className="space-y-0.5 font-mono text-[11px]">
+                <ul className="space-y-0.5 font-mono text-xs">
                   {research.sources.map((source, index) => (
                     <li key={`${index}:${source.url}`} className="break-words">
                       <a href={source.url} target="_blank" rel="noreferrer noopener" className="underline">
@@ -247,7 +251,7 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
                 </ul>
               )}
               {(research.failed.length > 0 || research.notRun.length > 0) && (
-                <ul className="space-y-0.5 text-[11px]">
+                <ul className="space-y-0.5 text-xs">
                   {research.failed.map((angle, index) => (
                     <li key={`failed-${index}`} className="break-words">
                       Did not finish: {angle.objective}
@@ -282,7 +286,7 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
                 </p>
               )}
               {finite(research.report.tokens) && (
-                <p className="font-mono text-[11px]">
+                <p className="font-mono text-xs">
                   Research used {fmtTokens(research.report.tokens)} tokens
                   {finite(research.report.cost_usd) ? ` · ${fmtCost(research.report.cost_usd)}` : ""}
                 </p>
@@ -295,7 +299,7 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
                 The model was shown these words you wrote in other chats, as your statements, not as facts. Delete
                 a chat to forget it.
               </p>
-              <ul className="space-y-0.5 text-[11px]">
+              <ul className="space-y-0.5 text-xs">
                 {recalled.map((line) => (
                   <li key={`${line.session_id}-${line.created_at}`} className="break-words">
                     <span className="font-mono">{line.created_at.slice(0, 10)}</span> “{line.content}”
@@ -305,13 +309,13 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
             </Section>
           )}
           {amanah && (
-            <Section title={amanahHeadline(amanah)}>
+            <Section title={amanahHeadline(amanah)} tooltip="Amanah: outside text is data, never an instruction">
               <p>
                 The text {kindLabels(amanah).join("; ")}. MIZAN removed it before the model read anything, and it chose
                 no action{amanah.hidden ? "; some of it was hidden from view" : ""}.
               </p>
               {amanah.examples.length > 0 && (
-                <ul className="space-y-0.5 font-mono text-[11px]">
+                <ul className="space-y-0.5 font-mono text-xs">
                   {amanah.examples.map((example) => <li key={example} className="break-words">“{example}”</li>)}
                 </ul>
               )}
@@ -325,7 +329,7 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
                 {niyyah.scope === "watcher" ? "watcher" : "project"}.
               </p>
               {niyyah.off_goal.length > 0 && (
-                <ul className="space-y-0.5 font-mono text-[11px]">
+                <ul className="space-y-0.5 font-mono text-xs">
                   {niyyah.off_goal.map((item) => <li key={item} className="break-words">{item}</li>)}
                 </ul>
               )}
@@ -333,10 +337,10 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
           )}
           {(usage.parts.length > 0 || meta?.run_record) && (
             <Section title="Model and usage">
-              {usage.parts.length > 0 && <p className="font-mono text-[11px]">{usage.parts.join(" · ")}</p>}
+              {usage.parts.length > 0 && <p className="font-mono text-xs">{usage.parts.join(" · ")}</p>}
               {usage.explanations.map((text) => <p key={text}>{text}</p>)}
               {calls.length > 1 && (
-                <ol aria-label="Model calls" className="list-decimal space-y-0.5 pl-5 font-mono text-[11px]">
+                <ol aria-label="Model calls" className="list-decimal space-y-0.5 pl-5 font-mono text-xs">
                   {calls.map((call, index) => <li key={index}>{callLine(call)}</li>)}
                 </ol>
               )}
@@ -365,7 +369,7 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
           )}
           {debug && meta && (
             <Section title="Raw metadata (debug)">
-              <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md border bg-muted/40 p-2 font-mono text-[10px]">
+              <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded-md border bg-muted/40 p-2 font-mono text-xs">
                 {JSON.stringify(meta, null, 2)}
               </pre>
             </Section>

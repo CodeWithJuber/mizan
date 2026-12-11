@@ -364,7 +364,8 @@ export function RunRecords({ admin }: { admin: boolean }) {
         <section className="card space-y-2 p-4" aria-labelledby="reviews-title">
           <h2 id="reviews-title" className="font-medium">Sampled for review (administrators)</h2>
           <p className="text-sm text-muted-foreground">
-            A share of runs (MIZAN_REVIEW_RATE) of people who chose review: on.
+            A random share of the runs of people who agreed to have their runs reviewed. The share is the{" "}
+            <span title="MIZAN_REVIEW_RATE">review rate</span> in Settings → Developer → System settings.
           </p>
           <RunList rows={reviews.data?.runs ?? []} owner onJudged={reload} />
           {Object.keys(reviews.data?.scorecard ?? {}).length > 0 && (

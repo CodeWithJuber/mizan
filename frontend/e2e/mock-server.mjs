@@ -495,8 +495,12 @@ async function codingTurn(body, chat, send, run) {
     send("approval_request", {
       approval_id: approvalId, tool: "workspace_write", input: { path: "src/Todo.jsx", workspace_id: project.id },
       category: "edit", reason: "Writes a file", preview: { path: "src/Todo.jsx", diff: unified("src/Todo.jsx", "", TODO), truncated: false, new_file: true },
+      // Where it acts and whether it can be undone (security/approvals.approval_scope).
+      scope: { where: { kind: "project", name: project.name }, undo: "checkpoint" },
     });
+    run.waiting = true; // Standup reads it as needs_you while the card waits
     for (let i = 0; i < 100 && approvals.get(approvalId) === null && !run.stopped; i++) await sleep(100);
+    run.waiting = false;
     const decision = approvals.get(approvalId) ?? "expired";
     if (decision === "always") {
       allowed.add("workspace_write");
@@ -548,6 +552,7 @@ async function stream(req, res) {
   const slow = /slow/i.test(content);
   const needsApproval = /approve/i.test(content);
   send("status", { status: "accepted" });
+  send("status", { status: "running", phase: "context_preparation" }); // the request is saved
   if (/drop the line/i.test(content)) {
     // The first words reach the page, then the stream ends without its last event (a
     // dropped socket behind the dev proxy stays open: the page's 45 s watchdog, covered
@@ -598,6 +603,23 @@ async function stream(req, res) {
       waited += angle.wait;
       send("tool_result", { call_id: `research-${angle.id}`, name: "Research", ok: angle.ok, summary: angle.summary, duration_ms: waited });
     }
+  } else if (/slow change/i.test(content)) {
+    // A run that changes a file and then writes slowly: Stop it, and its answer lists
+    // what it had already changed, with Rewind to before the message.
+    let project = projects.get(chat.workspace_id || "");
+    if (!project) {
+      project = makeProject("notes");
+      send("workspace", { workspace_id: project.id, name: project.name, created: true });
+    }
+    chat.workspace_id = project.id;
+    const turn = checkpoint(project, "turn", "Before a chat message");
+    send("checkpoint", { workspace_id: project.id, checkpoint_id: turn.id, checkpoint_kind: "turn", reused: false, created_at: turn.created_at });
+    chat.messages[chat.messages.length - 1].metadata.checkpoint = { workspace_id: project.id, id: turn.id };
+    send("tool_start", { call_id: "n1", name: "workspace_write", input: { path: "notes.md" } });
+    project.files.set("notes.md", "# Notes\n\nSabr and shukr.\n");
+    send("tool_result", { call_id: "n1", ok: true, summary: "1 file changed", duration_ms: 30 });
+    send("tool_start", { call_id: "n2", name: "workspace_run", input: { command: "npm test" } });
+    send("tool_result", { call_id: "n2", ok: true, summary: "12 passed", duration_ms: 900 });
   } else {
     send("thinking", { phase: "comprehension", content: "Reading what was asked", confidence: 0.8, message_id: "m-" + rid });
     await sleep(150);
@@ -609,8 +631,19 @@ async function stream(req, res) {
     const approvalId = "ap-" + rid;
     approvals.set(approvalId, null);
     send("approval_request", { approval_id: approvalId, tool: "workspace_write", input: { path: "index.html" }, category: "edit", reason: "Writes a file" });
+    run.waiting = true; // Standup reads it as needs_you while the card waits
     for (let i = 0; i < 100 && approvals.get(approvalId) === null && !run.stopped; i++) await sleep(100);
+    run.waiting = false;
     send("approval_resolved", { approval_id: approvalId, decision: approvals.get(approvalId) ?? "expired" });
+  }
+  if (/fail this run/i.test(content)) {
+    // The provider gave up after the tools ran: the run ends Failed, never Done.
+    active.delete(sid);
+    send("error", {
+      code: "provider_unavailable", message: "The model provider did not answer. Nothing more was done; try again in a minute.",
+      history_saved: true, completion_status: "failed",
+    });
+    return res.end();
   }
   let text = "";
   for (const chunk of research ? RESEARCH_ANSWER : /web page/i.test(content) ? PAGE_ANSWER : ANSWER) {
@@ -854,6 +887,14 @@ function standup(own) {
     run("r4", "Researcher", "stalled", { quiet_seconds: 190 }),
     run("r5", "Writer", "done", { outcome: "complete", seconds: 75 }),
   ];
+  // The chats' own runs in this mock, so the sidebar can mark them (working / needs you).
+  if (own) {
+    for (const [sid, active_run] of active) {
+      const chat = sessions.get(sid);
+      const request = chat?.messages.findLast((m) => m.role === "user")?.content ?? "";
+      live.push(run(`live-${sid}`, "MIZAN", active_run.waiting ? "needs_you" : "working", { session: sid, request }));
+    }
+  }
   const counts = {};
   for (const item of live) counts[item.status] = (counts[item.status] || 0) + 1;
   const recent = own

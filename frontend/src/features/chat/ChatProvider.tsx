@@ -175,6 +175,8 @@ export interface ChatState {
   recovery: ReturnType<typeof useChatRecovery>;
   /** Messages sent while the run works that wait to be sent or read. */
   steerWaiting: number;
+  /** Those messages, oldest first; one the run already took (inRun) can no longer be removed. */
+  steerQueue: { id: number; content: string; inRun: boolean }[];
 }
 
 /** Words sent while a run works: now (stop it, then send), next (the run reads them
@@ -237,6 +239,8 @@ export interface ChatActions {
   focusComposer: () => void;
   /** Send the composer's words while the run works (see SteerPriority). */
   steerMessage: (priority: SteerPriority) => Promise<void>;
+  /** Take back a waiting message the run has not taken yet: it is never sent. */
+  removeQueued: (id: number) => void;
 }
 
 const ChatStateContext = createContext<ChatState | null>(null);
@@ -267,13 +271,20 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const [streaming, setStreaming] = useState(false);
   // Steering: what was sent while a run worked, in the order it goes out.
   const steerQueueRef = useRef<{ content: string; localId: number; session: string; steerId?: string }[]>([]);
-  const [steerWaiting, setSteerWaiting] = useState(0);
+  const [steerQueue, setSteerQueue] = useState<ChatState["steerQueue"]>([]);
   // "single" = the default path; "deep_research" = the chat turn with research: true (see AgentMode).
   const [agentMode, setAgentMode] = useState<AgentMode>("single");
   const [deepResearchConfirmed, setDeepResearchConfirmed] = useState(false);
   const [awaitingText, setAwaitingText] = useState(false);
   const [sessionId, setSessionId] = useState<string>(initialSessionId);
   const sessionIdRef = useRef<string>(sessionId);
+  // The view of the queue follows the ref; this chat's items only.
+  const setSteerWaiting = useCallback(() => {
+    setSteerQueue(steerQueueRef.current
+      .filter((item) => item.session === sessionIdRef.current)
+      .map((item) => ({ id: item.localId, content: item.content, inRun: Boolean(item.steerId) })));
+  }, []);
+  const steerWaiting = steerQueue.length;
   // Live tool calls, plan and approval prompts of the current reply.
   const [activity, setActivity] = useState<AgentActivity>(emptyActivity);
   const activityRef = useRef<AgentActivity>(emptyActivity());
@@ -820,6 +831,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             setRunProgress((current) => current ? { ...current, phase: "accepted" } : null);
           if (data.streaming_mode === "buffered")
             setRunProgress((current) => current ? { ...current, note: "Waiting for the model's complete response…" } : null);
+          // The request is saved now: a new chat is listed (and marked working) while it runs.
+          if (data.status === "running" && data.phase === "context_preparation") refreshSessions();
           break;
         case "typing":
           setAwaitingText(true);
@@ -848,7 +861,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           const queued = steerQueueRef.current.find((item) => item.steerId === data.id);
           if (queued) {
             steerQueueRef.current = steerQueueRef.current.filter((item) => item !== queued);
-            setSteerWaiting(steerQueueRef.current.length);
+            setSteerWaiting();
             setMessages((prev) => prev.map((m) => (m.id === queued.localId ? { ...m, steered: "read" } : m)));
           }
           break;
@@ -870,7 +883,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           // MIZAN made a project for this message: the chat works on it from now on.
           if (typeof data.workspace_id === "string" && data.workspace_id) {
             bindChatWorkspace(eventSession(data), data.workspace_id);
-            if (data.created) addTerminalLine(`Project created: ${String(data.name ?? "")}`, "gold");
+            if (data.created) {
+              addTerminalLine(`Project created: ${String(data.name ?? "")}`, "gold");
+              // The answer says which project the run made, with a link to open it.
+              applyActivity({ type: "project_created", workspace_id: data.workspace_id, name: data.name });
+            }
           }
           break;
         case "checkpoint": {
@@ -1042,7 +1059,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [clearStopFallback, finalizeStop, selectedAgent, persistActiveDraft, recovery.begin, applyActivity, refreshAgents, refreshSessions, bindChatWorkspace],
+    [clearStopFallback, finalizeStop, selectedAgent, persistActiveDraft, recovery.begin, applyActivity, refreshAgents, refreshSessions, bindChatWorkspace, setSteerWaiting],
   );
 
   useEffect(() => {
@@ -1637,7 +1654,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     }
     if (priority === "now") steerQueueRef.current = [item, ...steerQueueRef.current];
     else steerQueueRef.current = [...steerQueueRef.current, item];
-    setSteerWaiting(steerQueueRef.current.length);
+    setSteerWaiting();
     if (priority === "now") stopGeneration();
   };
 
@@ -1665,11 +1682,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     const others = steerQueueRef.current.filter((item) => item.session !== sessionIdRef.current);
     const [next, ...rest] = mine;
     steerQueueRef.current = [...others, ...rest];
-    setSteerWaiting(rest.length);
+    setSteerWaiting();
     if (!next) return;
     if (next.steerId) setMessages((prev) => prev.filter((m) => m.id !== next.localId));
     void latest.current.sendMessage(next.content);
-  }, [streaming, sessionId]);
+  }, [streaming, sessionId, setSteerWaiting]);
 
   const actions = useMemo<ChatActions>(() => ({
     setInput,
@@ -1711,13 +1728,17 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     },
     focusComposer: () => composerRef.current?.focus(),
     steerMessage: (priority) => latest.current.steerMessage(priority),
-  }), [selectWorkspace, toggleDebug]);
+    removeQueued: (id) => {
+      steerQueueRef.current = steerQueueRef.current.filter((item) => item.localId !== id || Boolean(item.steerId));
+      setSteerWaiting();
+    },
+  }), [selectWorkspace, toggleDebug, setSteerWaiting]);
 
   const state: ChatState = {
     sessionId, messages, input, streaming, awaitingText, activity, thinkingTraces, activeThinkingId, runProgress,
     agentMode, deepResearchConfirmed, permissionMode, defaultPermissionMode, permissionSource, chatModelOverride, chatEffort, attachedFiles, workspaceId, livePreview, artifacts,
     showArtifacts, debugAllowed, debugOn, debugPrompt, historyLoadError, historyLoading, hasOlderHistory,
-    olderHistoryLoading, draftStorageFailed, truncatedContinue, recovery, steerWaiting,
+    olderHistoryLoading, draftStorageFailed, truncatedContinue, recovery, steerWaiting, steerQueue,
   };
 
   return (

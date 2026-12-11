@@ -3347,6 +3347,13 @@ async def _chat_turn(
                 turn_checkpoint = await _turn_checkpoint(
                     channel, user.user_id, workspace_id, req.session_id, request_id
                 )
+                if turn_checkpoint and workspace_context:
+                    # An approval card promises Rewind only from this message's own
+                    # checkpoint (agents/base.py _approval_scope).
+                    kept = workspace_context.bind_turn_checkpoint(
+                        workspace_id, turn_checkpoint["id"]
+                    )
+                    busy.callback(workspace_context.reset_turn_checkpoint, kept)
             user_message_id = await memory.save_message(
                 req.session_id,
                 "user",
