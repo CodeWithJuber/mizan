@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.finished_files import signed_in_api
+from tests.finished_files import scripture_sources, signed_in_api
 
 PAGE = b"<!doctype html><title>Hello</title><script type=module src=./assets/app.js></script>"
 SCRIPT = b"document.title = 'Hello from the site';"
@@ -23,6 +23,9 @@ def api(tmp_path, monkeypatch):
     monkeypatch.setenv("MIZAN_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("MIZAN_WORKSPACE_ROOT", raising=False)
     monkeypatch.delenv("MIZAN_SITE_MAX_MB", raising=False)
+    # Publishing checks every page's scripture and fails closed without the indexes, so the
+    # suite gives the app a tiny stub of them (tests/finished_files.py).
+    scripture_sources(monkeypatch)
     found = signed_in_api(tmp_path, monkeypatch)
     # Wali's buckets live as long as the process: each test is a fresh server, so
     # one test's requests never spend the next one's (the limit has its own test).
@@ -535,3 +538,17 @@ def test_serving_sites_is_limited_per_address(api, monkeypatch):
             limited.headers["content-security-policy"]
             == "sandbox allow-scripts allow-forms allow-popups"
         )
+
+
+def test_publishing_without_the_scripture_indexes_is_a_503_and_publishes_nothing(api, monkeypatch):
+    from sinaah import scripture
+
+    async def none():
+        return None
+
+    monkeypatch.setattr(scripture, "sources", none)
+    workspace = project(api)
+    site = draft(api, workspace).json()["site"]
+    refused = publish(api, workspace, site)
+    assert refused.status_code == 503 and code(refused) == "scripture_check_unavailable"
+    assert receipts(api, "site_publish") == []
