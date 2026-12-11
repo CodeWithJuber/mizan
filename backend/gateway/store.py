@@ -120,7 +120,12 @@ class BabStore:
         return dict(row) if row else None
 
     def unlink(self, channel: str, owner: str) -> bool:
+        """Remove ``owner``'s link to ``channel`` and, with it, the agent they chose for
+        that app (a link made again starts from the default agent)."""
         with self._lock, self._connect() as conn:
+            conn.execute(
+                "DELETE FROM app_agents WHERE owner_id = ? AND channel = ?", (owner, channel)
+            )
             return (
                 conn.execute(
                     "DELETE FROM links WHERE channel = ? AND owner_id = ?", (channel, owner)

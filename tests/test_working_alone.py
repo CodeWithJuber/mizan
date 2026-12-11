@@ -1079,3 +1079,246 @@ async def test_watchers_of_a_switched_off_or_deleted_account_do_not_run(api):
     assert [run["outcome"] for run in store.runs(api.alice.id, mine["id"])] in (
         ["notice"], ["quiet"]
     )  # fmt: skip
+
+
+# ── Re-review of a85ebcc (docs/automation.md, docs/bab.md) ─────────────────
+
+# R1 (a): a person with nothing running takes the next slot that frees.
+
+
+def _gated_scheduler(started: list[str], gates: dict[str, asyncio.Event], slow: set[str]):
+    """Runs of ``slow`` owners wait until their own gate opens (one gate per task)."""
+
+    async def executor(task, agent_id, owner_id):
+        started.append(task)
+        if owner_id in slow:
+            await gates.setdefault(task, asyncio.Event()).wait()
+        return {"result": "fine"}
+
+    scheduler = QadrScheduler()
+    scheduler.set_executor(executor)
+    return scheduler
+
+
+async def test_a_person_with_nothing_running_takes_the_next_free_slot(data_dir, monkeypatch):
+    monkeypatch.delenv("MIZAN_AUTOMATION_RUNS_PER_PERSON", raising=False)
+    monkeypatch.delenv("MIZAN_AUTOMATION_RUNS_AT_ONCE", raising=False)
+    started, gates, slow = [], {}, {"m1", "m2"}
+    scheduler = _gated_scheduler(started, gates, slow)
+    # Two accounts with many slow jobs each, and one job of alice's, made last.
+    for owner in ("m1", "m2"):
+        for n in range(8):
+            job = await scheduler.add_job(f"{owner}-{n}", "0 * * * *", f"{owner}-{n}",
+                                          owner_id=owner)  # fmt: skip
+            job.next_run = PAST
+    mine = await scheduler.add_job("Mine", "0 9 * * *", "alice", owner_id="alice")
+    mine.next_run = PAST
+    running = scheduler.start_due()
+    await _until(lambda: len(started) == 4)  # the server's four slots: two each
+    assert sorted(started) == ["m1-0", "m1-1", "m2-0", "m2-1"]
+    gates["m1-0"].set()  # the first slot frees
+    # Alice's run is quick, so the slot it frees may already have gone on to m1's next.
+    await _until(lambda: len(started) >= 5)
+    assert started[4] == "alice"  # not m1's next job: alice had nothing running
+    assert scheduler.runs(mine.id)[0]["outcome"] == "done"
+    slow.clear()
+    for gate in list(gates.values()):
+        gate.set()
+    await asyncio.wait_for(asyncio.gather(*running), 5)
+    assert len(started) == 17
+
+
+async def test_among_people_with_as_many_running_the_longest_waiting_goes_first(
+    data_dir, monkeypatch
+):
+    monkeypatch.setenv("MIZAN_AUTOMATION_RUNS_AT_ONCE", "3")
+    started, gates, slow = [], {}, {"x", "d", "e"}
+    scheduler = _gated_scheduler(started, gates, slow)
+    for name in ("x-0", "d-0", "e-0", "e-1", "d-1"):
+        job = await scheduler.add_job(name, "0 9 * * *", name, owner_id=name[0])
+        job.next_run = PAST
+    running = scheduler.start_due()
+    await _until(lambda: len(started) == 3)
+    assert started == ["x-0", "d-0", "e-0"]
+    gates["x-0"].set()
+    await _until(lambda: len(started) == 4)
+    # d and e have one run going each: e's next job has waited longer.
+    assert started[3] == "e-1"
+    gates["d-0"].set()
+    await _until(lambda: len(started) == 5)
+    assert started[4] == "d-1"
+    slow.clear()
+    for gate in list(gates.values()):
+        gate.set()
+    await asyncio.wait_for(asyncio.gather(*running), 5)
+
+
+# R1 (b): a job the limits held back is not dropped: it runs once, late, and says so.
+
+
+async def test_a_job_held_back_by_the_limits_runs_once_later_and_is_not_lost(data_dir, monkeypatch):
+    monkeypatch.setenv("MIZAN_AUTOMATION_RUNS_AT_ONCE", "1")
+    release, started = asyncio.Event(), []
+    scheduler = _slow_scheduler(release, started, {"mallory"})
+    busy = await scheduler.add_job("Busy", "0 9 * * *", "busy", owner_id="mallory")
+    busy.next_run = PAST
+    daily = await scheduler.add_job("Daily", "0 9 * * *", "daily", owner_id="alice")
+    daily.next_run = PAST
+    first = scheduler.start_due()
+    await _until(lambda: started == ["busy"])
+    # Alice's job comes due twice more while it waits for the one slot.
+    for _ in range(2):
+        daily.next_run = PAST
+        assert scheduler.start_due() == []
+    assert scheduler.runs(daily.id) == []  # nothing skipped, nothing dropped
+    release.set()
+    await asyncio.wait_for(asyncio.gather(*first), 3)
+    assert started.count("daily") == 1  # the missed times are one run
+    [run] = scheduler.runs(daily.id)
+    assert run["outcome"] == "done"
+    assert run["note"].startswith("Started ") and " late: " in run["note"]
+    assert "the server was already running 1 scheduled job" in run["note"]
+    assert "came due 2 more times while it waited" in run["note"]
+    assert daily.run_count == 1
+    # Run once, it is due on its own clock again, and on time it says nothing more.
+    daily.next_run = PAST
+    await asyncio.wait_for(asyncio.gather(*scheduler.start_due()), 3)
+    newest = scheduler.runs(daily.id)[0]
+    assert newest["outcome"] == "done" and newest["note"] is None
+
+
+async def test_a_late_start_says_whose_runs_it_waited_for(data_dir, monkeypatch):
+    monkeypatch.setenv("MIZAN_AUTOMATION_RUNS_PER_PERSON", "1")
+    release, started = asyncio.Event(), []
+    scheduler = _slow_scheduler(release, started, {"alice"})
+    for name in ("one", "two"):
+        job = await scheduler.add_job(name, "0 9 * * *", name, owner_id="alice")
+        job.next_run = PAST
+    running = scheduler.start_due()
+    await _until(lambda: started == ["one"])
+    release.set()
+    await asyncio.wait_for(asyncio.gather(*running), 3)
+    second = next(job for job in scheduler.jobs.values() if job.task == "two")
+    note = scheduler.runs(second.id)[0]["note"]
+    assert "your other scheduled jobs" in note and "1 at a time" in note
+
+
+# R2: no calendar date escapes the minimum interval.
+
+
+def test_a_leap_day_schedule_is_held_to_the_minimum_interval(api, monkeypatch):
+    from automation.qadr import shortest_gap
+
+    monkeypatch.delenv("MIZAN_AUTOMATION_MIN_INTERVAL_MINUTES", raising=False)
+    alice = api.headers(api.alice)
+    for cron in ("* * 29 2 *", "*/5 * 29 2 *"):
+        refused = api.client.post(
+            "/api/automation/jobs", json={"name": "Leap", "task": "Check", "cron": cron},
+            headers=alice,
+        )  # fmt: skip
+        assert _codes(refused) == (422, "schedule_too_often"), cron
+    make_job(api, api.alice, cron="0 0 29 2 *")  # once in four years is allowed
+    assert shortest_gap("* * 29 2 *") == 1
+    assert shortest_gap("0 0 29 2 *") is None
+    # 23:59 on 28 February and 00:00 on the 29th: a minute apart, in leap years only.
+    assert shortest_gap("0,59 0,23 28,29 2 *") == 1
+    # Two times a minute apart across midnight, on days that never follow each other.
+    assert shortest_gap("0,59 0,23 * * 1,3,5") == 59
+
+
+# R3: the minimum interval at run time, held-action cards, unlinking.
+
+
+async def test_a_job_never_starts_sooner_than_the_minimum_after_its_last_start(api, monkeypatch):
+    main = api.main
+    monkeypatch.setenv("MIZAN_AUTOMATION_MIN_INTERVAL_MINUTES", "30")
+    job = make_job(api, api.alice, cron="*/30 * * * *")  # saved when 30 minutes was allowed
+    hers = api.scheduler.get_job(job["id"])
+    mine = api.scheduler.get_job(make_job(api, api.root, cron="*/30 * * * *")["id"])
+    monkeypatch.setenv("MIZAN_AUTOMATION_MIN_INTERVAL_MINUTES", "60")  # raised later
+    main._start_automation()  # the server's own wiring (it loads the saved jobs again)
+    hers, mine = api.scheduler.get_job(hers.id), api.scheduler.get_job(mine.id)
+    ten = datetime(2026, 12, 11, 10, 0, 5, tzinfo=UTC)
+    for job_now in (hers, mine):
+        job_now.next_run = "2026-12-11T10:00:00+00:00"
+    assert await api.scheduler.run_due(ten) == (2, [])
+    for job_now in (hers, mine):
+        job_now.next_run = "2026-12-11T10:30:00+00:00"
+    # Half an hour later only the administrator's job runs.
+    assert await api.scheduler.run_due(ten + timedelta(minutes=30)) == (1, [])
+    assert hers.run_count == 1 and mine.run_count == 2
+    assert hers.next_run == "2026-12-11T11:00:00+00:00"
+    mine.next_run = hers.next_run  # its own next time, not one read off the real clock
+    assert await api.scheduler.run_due(ten + timedelta(minutes=60)) == (2, [])
+    assert hers.run_count == 2
+
+
+async def test_the_minimum_is_read_on_the_jobs_own_clock_so_a_clock_change_holds_nothing(
+    data_dir,
+):
+    started: list[str] = []
+
+    async def executor(task, agent_id, owner_id):
+        started.append(task)
+        return {"result": "fine"}
+
+    scheduler = QadrScheduler()
+    scheduler.set_executor(executor)
+    scheduler.set_pacing(lambda owner: 1440)  # once a day at most
+    daily = await scheduler.add_job("Daily", "0 3 * * *", "daily", owner_id="alice",
+                                    tz="Europe/London")  # fmt: skip
+    # 03:00 GMT on 27 March 2027, then 03:00 BST on the 28th: 23 hours apart in UTC,
+    # a day apart on the job's own clock.
+    for due in ("2027-03-27T03:00:00+00:00", "2027-03-28T02:00:00+00:00"):
+        daily.next_run = due
+        now = datetime.fromisoformat(due) + timedelta(seconds=5)
+        assert await scheduler.run_due(now) == (1, [])
+    assert started == ["daily", "daily"]
+
+
+async def test_trimming_a_jobs_chat_keeps_a_card_whose_action_still_waits(api):
+    from security.approvals import current_approvals, held_store, hold_action
+
+    main = api.main
+    asked = []
+
+    async def holds_once(task, context=None):
+        if not asked:
+            asked.append(hold_action(current_approvals(), "send_email", {"to": "team"}, "mail"))
+        return {"result": "ok", "response": "ok"}
+
+    api.agents["alices"].execute = holds_once
+    job = make_job(api, api.alice, agent_id="alices")
+    api.scheduler.set_executor(main._scheduled_run)
+    for _ in range(RUNS_KEPT + 3):
+        api.scheduler.get_job(job["id"]).next_run = PAST
+        assert await api.scheduler.run_due() == (1, [])
+    chat = main.job_session(api.alice.id, job["id"])
+    messages = await main.memory.get_messages(chat, limit=None)
+    cards = [m for m in messages if (m.get("metadata") or {}).get("held")]
+    assert [card["metadata"]["held"][0]["id"] for card in cards] == asked
+    assert held_store().get(api.alice.id, asked[0])["status"] == "pending"
+    # The card and its task stay beside the newest runs.
+    assert len(messages) == 2 * RUNS_KEPT + 2
+    # Decided, it goes at the next trim.
+    assert held_store().claim(api.alice.id, asked[0], "deny") is not None
+    api.scheduler.get_job(job["id"]).next_run = PAST
+    assert await api.scheduler.run_due() == (1, [])
+    messages = await main.memory.get_messages(chat, limit=None)
+    assert len(messages) == 2 * RUNS_KEPT
+    assert not [m for m in messages if (m.get("metadata") or {}).get("held")]
+
+
+def test_unlinking_an_app_forgets_the_agent_chosen_for_it(api):
+    from gateway import store as bab_store
+
+    alice = api.headers(api.alice)
+    for app in ("telegram", "email"):
+        chose = api.client.put(f"/api/bab/agents/{app}", json={"agent_id": "alices"},
+                               headers=alice)  # fmt: skip
+        assert chose.status_code == 200
+    assert api.client.delete("/api/bab/telegram/link", headers=alice).status_code == 200
+    assert bab_store.store().app_agent(api.alice.id, "telegram") is None
+    assert bab_store.store().app_agent(api.alice.id, "email") == "alices"  # that app only
+    agents = api.client.get("/api/bab/agents", headers=alice).json()["agents"]
+    assert agents["telegram"]["agent_id"] is None and agents["email"]["agent_id"] == "alices"

@@ -12,7 +12,8 @@ groups (`backend/runtime_settings.py`) are:
   when MIZAN starts: [task-queue.md](task-queue.md)), scheduled jobs per person
   (`MIZAN_AUTOMATION_MAX_JOBS`, 1–500, default 20, read at each save), the least time between two
   runs of a person's job (`MIZAN_AUTOMATION_MIN_INTERVAL_MINUTES`, 1–1440, default 60, checked at
-  each save; administrators' jobs are not held to it), and how many scheduled runs go at once
+  each save and again at each run, so raising it holds jobs saved before; administrators' jobs
+  are not held to it), and how many scheduled runs go at once
   (`MIZAN_AUTOMATION_RUNS_PER_PERSON`, 1–8, default 2, and `MIZAN_AUTOMATION_RUNS_AT_ONCE`, 1–32,
   default 4, read at each run: [automation.md](automation.md)). `MIZAN_REPLAY` (`on` by default, `off` in tests) lets a request repeated in the same
   form be answered by running the tool steps of earlier verified runs again, with no model call,

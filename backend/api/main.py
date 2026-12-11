@@ -5755,13 +5755,21 @@ def job_session(owner_id: str, job_id: str) -> str:
     return "schedule-" + hashlib.sha256(f"{owner_id}:{job_id}".encode()).hexdigest()[:16]
 
 
-async def _keep_job_chat(chat: str) -> None:
+async def _keep_job_chat(chat: str, owner_id: str) -> None:
     """A job's chat keeps its last runs only (each the task and its answer), as its run
-    history does: older messages go, with their checks, so it never grows without end."""
+    history does: older messages go, with their checks, so it never grows without end.
+    An older run whose held action still waits keeps its card (and its task) until the
+    action is decided; when the waiting list cannot be read, nothing is trimmed."""
     from automation.qadr import RUNS_KEPT
+    from security.approvals import held_store
 
     try:
-        await memory.keep_latest_messages(chat, 2 * RUNS_KEPT)
+        waiting = {
+            str(item.get("id"))
+            for item in held_store().pending(owner_id)
+            if item.get("session_id") == chat
+        }
+        await memory.keep_latest_messages(chat, 2 * RUNS_KEPT, waiting=waiting)
     except Exception as exc:  # noqa: BLE001 - the run itself is done and recorded
         logger.warning("A scheduled job's chat was not trimmed: %s", exc)
 
@@ -5807,7 +5815,7 @@ async def _scheduled_run(
                 chat, "assistant", said,
                 metadata={"schedule": job, "status": "error", "error_code": code},
             )  # fmt: skip
-            await _keep_job_chat(chat)
+            await _keep_job_chat(chat, owner_id)
         raise
     if chat and owner_id:
         failed = bool(result.get("error"))
@@ -5822,7 +5830,7 @@ async def _scheduled_run(
             metadata={"schedule": job, "status": "error" if failed else "complete",
                       **({"held": held} if held else {}), "usage": result.get("usage") or {}},
         )  # fmt: skip
-        await _keep_job_chat(chat)
+        await _keep_job_chat(chat, owner_id)
     return {
         **result,
         "chat_id": chat,
@@ -5836,6 +5844,18 @@ async def _triggered_run(task: str, agent_id: str | None, owner_id: str | None):
     return await _automation_run(task, agent_id, owner_id, "trigger")
 
 
+def _job_pacing(owner_id: str) -> int | None:
+    """The fewest minutes between two runs of ``owner_id``'s job, checked again at each
+    run so a minimum raised after a job was saved holds for it too; administrators'
+    jobs are not held to it (as when they are saved)."""
+    from automation.qadr import min_interval_minutes
+
+    user = auth.get_user(owner_id) if owner_id else None
+    if user is not None and "admin" in user.roles:
+        return None
+    return int(min_interval_minutes())
+
+
 def _start_automation():
     """Give Qadr its executors and its saved jobs and triggers. An unwritable data
     directory leaves them in memory (the store warns); startup never fails on it."""
@@ -5843,6 +5863,7 @@ def _start_automation():
 
     store = automation_store.default_store()
     scheduler.set_executor(_scheduled_run)
+    scheduler.set_pacing(_job_pacing)
     trigger_manager.set_executor(_triggered_run)
     try:
         scheduler.load(store)

@@ -36,6 +36,7 @@ import math
 import os
 import re
 import sqlite3
+from collections.abc import Collection
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -395,6 +396,19 @@ def memory_activation_weight(age_seconds: float, accesses: int, decay: float = 0
     n = max(1, int(accesses) + 1)
     activation = math.log(n / (1.0 - decay)) - decay * math.log(max(age_seconds, 1.0))
     return float(activation_weight(activation))
+
+
+def _holds_waiting_card(metadata: str | None, waiting: Collection[str]) -> bool:
+    """Whether a message's metadata (JSON) carries a held-action card in ``waiting``."""
+    if not waiting or not metadata:
+        return False
+    try:
+        held = json.loads(metadata).get("held")
+    except (ValueError, AttributeError):
+        return False
+    return isinstance(held, list) and any(
+        isinstance(item, dict) and str(item.get("id")) in waiting for item in held
+    )
 
 
 class DhikrMemorySystem:
@@ -1465,18 +1479,32 @@ class DhikrMemorySystem:
             conn.execute("DELETE FROM session_summaries WHERE session_id = ?", (session_id,))
         return len(gone)
 
-    async def keep_latest_messages(self, session_id: str, keep: int) -> int:
+    async def keep_latest_messages(
+        self, session_id: str, keep: int, *, waiting: Collection[str] = ()
+    ) -> int:
         """Keep only the newest ``keep`` messages of one chat (a scheduled job's own chat,
-        which would otherwise grow with every run); returns how many went. Only
-        ``session_id``'s messages are read, so the caller decides whose chat is touched."""
+        which would otherwise grow with every run); returns how many went. An older
+        answer whose card holds a held action in ``waiting`` (still to be decided) stays,
+        with the message that asked for it. Only ``session_id``'s messages are read, so
+        the caller decides whose chat is touched."""
         conn = self._get_conn()
         try:
             rows = conn.execute(
-                "SELECT id FROM agent_messages WHERE session_id = ? "
+                "SELECT id, role, metadata FROM agent_messages WHERE session_id = ? "
                 "ORDER BY created_at DESC, rowid DESC",
                 (session_id,),
             ).fetchall()
-            return self._delete_messages(conn, session_id, [row[0] for row in rows[max(0, keep) :]])
+            keep = max(0, keep)
+            kept = {row[0] for row in rows[:keep]}
+            for index in range(keep, len(rows)):
+                if _holds_waiting_card(rows[index][2], waiting):
+                    kept.add(rows[index][0])
+                    asked = rows[index + 1] if index + 1 < len(rows) else None
+                    if asked is not None and asked[1] == "user":
+                        kept.add(asked[0])
+            return self._delete_messages(
+                conn, session_id, [row[0] for row in rows if row[0] not in kept]
+            )
         finally:
             self._release_conn(conn)
 

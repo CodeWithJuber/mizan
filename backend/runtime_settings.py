@@ -238,8 +238,8 @@ SETTINGS: tuple[Setting, ...] = (
             "20", minimum=1, maximum=500),
     Setting("MIZAN_AUTOMATION_MIN_INTERVAL_MINUTES", "Model", "Least time between runs", "int",
             "The fewest minutes between two runs of one person's scheduled job, checked when "
-            "it is saved (administrators' jobs are not held to it). 60 is at most once an "
-            "hour.",
+            "it is saved and again at each run, so raising it holds jobs saved before "
+            "(administrators' jobs are not held to it). 60 is at most once an hour.",
             "60", minimum=1, maximum=1440),
     Setting("MIZAN_AUTOMATION_RUNS_PER_PERSON", "Model", "Scheduled runs at once per person",
             "int",

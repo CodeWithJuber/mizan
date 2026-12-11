@@ -14,6 +14,7 @@ has given the scheduler a store, so they outlive a restart.
 
 import asyncio
 import functools
+import itertools
 import logging
 import os
 import re
@@ -64,6 +65,56 @@ SKIPPED = "Not run: its run before had not finished."
 # A run that raised: its code in plain words; the exception's own text goes to the log.
 RUN_FAILED = "This run could not finish ({code}). The details are in the server's log."
 _CODE = re.compile(r"^[a-z][a-z_]{1,40}$")
+
+
+def _plural(count: int, word: str, many: str | None = None) -> str:
+    return f"{count} {word if count == 1 else many or word + 's'}"
+
+
+def _delay_words(seconds: float) -> str:
+    """12 → "less than a minute", 300 → "5 minutes", 5460 → "1 hour 31 minutes"."""
+    minutes = int(seconds // 60)
+    if minutes < 1:
+        return "less than a minute"
+    hours, minutes = divmod(minutes, 60)
+    parts = [_plural(hours, "hour")] if hours else []
+    if minutes or not hours:
+        parts.append(_plural(minutes, "minute"))
+    return " ".join(parts)
+
+
+def late_note(held_by: str, seconds: float, again: int) -> str:
+    """What a run that waited for a slot says: how late it started, whose runs it waited
+    for (``person``: the owner's own; ``server``: everyone's) and how many more times it
+    came due meanwhile, all served by this one run."""
+    if held_by == "person":
+        why = (
+            "your other scheduled jobs were running, and one person's jobs run "
+            f"{runs_per_person()} at a time."
+        )
+    else:
+        why = (
+            f"the server was already running {_plural(runs_at_once(), 'scheduled job')}, "
+            "the most it runs at once."
+        )
+    note = f"Started {_delay_words(seconds)} late: {why}"
+    if again:
+        note += (
+            f" It came due {_plural(again, 'more time', 'more times')} while it waited"
+            " and ran once for all of them."
+        )
+    return note
+
+
+def _moment(value: str | None) -> datetime | None:
+    """An ISO time as kept on a job (UTC when it names no zone); None when unreadable."""
+    if not value:
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
 def failure(error: BaseException) -> tuple[str, str]:
@@ -120,31 +171,74 @@ def interval_words(minutes: int) -> str:
     return f"once every {minutes} minutes"
 
 
-# How far ahead a schedule is read for its shortest gap and its first run: a year and a
-# little more covers every month and weekday; the fire count bounds a minute-by-minute one.
-_LOOK_AHEAD = timedelta(days=400)
-_LOOK_FIRES = 1000
 _FROM = datetime(2026, 1, 1)
+# Weekdays and leap years repeat every 28 years from 1901 to 2099, so 28 years hold every
+# pair of following days a schedule without a year field can name; croniter's years end
+# with 2099, so a schedule with one is read to then.
+_CALENDAR_YEARS = 28
+_LAST_YEAR = 2099
+
+
+def _times_of_day(expanded: list[list]) -> list[float]:
+    """The minutes after midnight a schedule's fields name (a seconds field, the sixth,
+    as a fraction of a minute); the same on every day it runs."""
+
+    def values(index: int, every: int) -> list[int]:
+        field_values = expanded[index] if len(expanded) > index else [0]
+        return list(range(every)) if field_values == ["*"] else [int(v) for v in field_values]
+
+    return sorted(
+        {
+            hour * 60 + minute + second / 60
+            for hour in values(1, 24)
+            for minute in values(0, 60)
+            for second in values(5, 60)
+        }
+    )
+
+
+def _runs_on_following_days(cron: str, with_year: bool) -> bool:
+    """Whether ``cron`` runs on two days in a row on any date, walked one day it runs at
+    a time (its weekday and day-of-month rules as croniter keeps them)."""
+    from datetime import time
+
+    from croniter import CroniterBadDateError, croniter
+
+    fires = croniter(cron, _FROM)
+    end = datetime(_LAST_YEAR + 1, 1, 1) if with_year else _FROM.replace(
+        year=_FROM.year + _CALENDAR_YEARS
+    )  # fmt: skip
+    last_day = None
+    for _ in range((end - _FROM).days + 1):  # each step moves at least a day on
+        try:
+            moment = cast(datetime, fires.get_next(datetime))
+        except CroniterBadDateError:
+            return False  # no day after this one
+        if moment >= end:
+            return False
+        if last_day is not None and (moment.date() - last_day).days == 1:
+            return True
+        last_day = moment.date()
+        fires.set_current(datetime.combine(last_day, time.max))
+    return True  # not settled: counted as following days, the stricter reading
 
 
 def shortest_gap(cron: str) -> float | None:
-    """The fewest minutes between two runs of ``cron`` within a year (read on UTC's
-    clock, where no hour comes twice); None when it runs at most once in that year."""
+    """The fewest minutes between two runs of ``cron`` on any calendar date (read on its
+    own clock, where no hour comes twice); None when no two runs come within a day of
+    each other. Worked out from the fields, so a date far ahead (29 February) counts."""
     from croniter import croniter
 
-    fires = croniter(cron, _FROM)
-    last = cast(datetime, fires.get_next(datetime))
-    shortest: float | None = None
-    for _ in range(_LOOK_FIRES):
-        moment = cast(datetime, fires.get_next(datetime))
-        if moment - _FROM > _LOOK_AHEAD:
-            break
-        gap = (moment - last).total_seconds() / 60
-        shortest = gap if shortest is None else min(shortest, gap)
-        if shortest <= 1:
-            break
-        last = moment
-    return shortest
+    expanded, _ = croniter.expand(cron)
+    times = _times_of_day(expanded)
+    within = min((b - a for a, b in itertools.pairwise(times)), default=None)
+    # From the day's last run to the next day's first, when it runs on following days.
+    across = 1440 - times[-1] + times[0]
+    if within is not None and within <= across:
+        return within
+    if _runs_on_following_days(cron, with_year=len(expanded) > 6):
+        return across
+    return within
 
 
 def never_runs(cron: str) -> bool:
@@ -201,44 +295,52 @@ def valid_cron(cron: str) -> bool:
 
 class _Slots:
     """Who may start a run now: at most ``runs_per_person()`` of one owner's and
-    ``runs_at_once()`` in all. Waiters are served in the order they came, except that
-    one whose owner is at their own limit lets the next person's run go first, so one
-    person's backlog never holds up anyone else's job."""
+    ``runs_at_once()`` in all. A freed slot goes to the waiting owner with the fewest
+    runs going, and among those to the run that has waited longest, so people take
+    turns: a person with nothing running starts next, however many runs others have
+    queued, and one person's backlog (or several accounts') never holds up anyone else."""
 
     def __init__(self) -> None:
         self.by_owner: dict[str, int] = {}
         self.total = 0
-        self._waiting: list[tuple[str, asyncio.Future[None]]] = []
-
-    def _free(self, owner: str) -> bool:
-        return self.total < runs_at_once() and self.by_owner.get(owner, 0) < runs_per_person()
+        # (arrival number, owner, waiter): the lower number has waited longer.
+        self._waiting: list[tuple[int, str, asyncio.Future[None]]] = []
+        self._arrivals = itertools.count()
 
     def _take(self, owner: str) -> None:
         self.total += 1
         self.by_owner[owner] = self.by_owner.get(owner, 0) + 1
 
     def _wake(self) -> None:
-        still: list[tuple[str, asyncio.Future[None]]] = []
-        for owner, waiter in self._waiting:
-            if waiter.done():
-                continue  # cancelled while it waited
-            if self._free(owner):
-                self._take(owner)
-                waiter.set_result(None)
-            else:
-                still.append((owner, waiter))
-        self._waiting = still
+        self._waiting = [entry for entry in self._waiting if not entry[2].done()]
+        while self.total < runs_at_once():
+            each = runs_per_person()
+            ready = [entry for entry in self._waiting if self.by_owner.get(entry[1], 0) < each]
+            if not ready:
+                return
+            chosen = min(ready, key=lambda entry: (self.by_owner.get(entry[1], 0), entry[0]))
+            self._waiting.remove(chosen)
+            self._take(chosen[1])
+            chosen[2].set_result(None)
 
-    async def acquire(self, owner: str) -> None:
+    def blocked_by(self, owner: str) -> str:
+        """Why ``owner``'s run cannot start now: their own runs (``person``) or the
+        server's (``server``)."""
+        return "person" if self.by_owner.get(owner, 0) >= runs_per_person() else "server"
+
+    async def acquire(self, owner: str) -> str | None:
+        """Wait for a slot; returns None when one was free at once, else why it waited."""
         waiter: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-        self._waiting.append((owner, waiter))
+        self._waiting.append((next(self._arrivals), owner, waiter))
         self._wake()
+        reason = None if waiter.done() else self.blocked_by(owner)
         try:
             await waiter
         except asyncio.CancelledError:
             if waiter.done() and not waiter.cancelled():
                 self.release(owner)  # given a slot as it was cancelled: hand it on
             raise
+        return reason
 
     def release(self, owner: str) -> None:
         self.total = max(0, self.total - 1)
@@ -318,10 +420,21 @@ class QadrScheduler:
         # The run of each job now going (one at a time per job), and who may start next.
         self._in_flight: dict[str, asyncio.Task] = {}
         self._slots = _Slots()
+        # A run still waiting for a slot, by job: how many more times the job came due
+        # meanwhile (one run serves them all).
+        self._queued: dict[str, int] = {}
+        # When each job last came due and was run (the minimum interval at run time).
+        self._last_due: dict[str, datetime] = {}
+        self._pacing: Callable[[str], int | None] | None = None
 
     def set_executor(self, executor: Callable):
         """Set the function to execute scheduled tasks"""
         self._executor = executor
+
+    def set_pacing(self, pacing: Callable[[str], int | None] | None) -> None:
+        """``pacing(owner_id)``: the fewest minutes between two runs of that owner's job,
+        or None for no such rule (administrators)."""
+        self._pacing = pacing
 
     def load(self, store: "AutomationStore") -> int:
         """Keep jobs in ``store`` from now on, and take back the ones it holds.
@@ -432,6 +545,7 @@ class QadrScheduler:
         if job_id in self.jobs:
             del self.jobs[job_id]
             self._runs.pop(job_id, None)
+            self._last_due.pop(job_id, None)
             if self.store is not None:
                 self.store.delete_job(job_id)  # its run history goes with it
             return True
@@ -442,7 +556,8 @@ class QadrScheduler:
         return [dict(run) for run in self._runs.get(job_id, [])[: max(0, limit)]]
 
     def _record_run(self, job: ScheduledJob, at: datetime, result: object,
-                    error: str | None, outcome: str | None = None) -> None:  # fmt: skip
+                    error: str | None, outcome: str | None = None,
+                    late: str | None = None) -> None:  # fmt: skip
         if outcome is not None:
             detail: str | None = error
         elif error is not None:
@@ -460,7 +575,7 @@ class QadrScheduler:
             "chat_erased": False,
             "run_record": data.get("run_record") or None,
             "agent": data.get("agent_name") or None,
-            "note": data.get("agent_note") or None,
+            "note": " ".join(n for n in (data.get("agent_note"), late) if n) or None,
         }
         # Newest first by when each run was due: a long run is recorded when it ends,
         # after the skips it caused, and still sorts before them.
@@ -516,26 +631,63 @@ class QadrScheduler:
         """Start every pending job whose time has come, each as its owner, without
         waiting for any of them. Each job runs once at a time: one still running when it
         comes due again is skipped, and its run history says so. Runs wait for a slot
-        (``runs_per_person()``, ``runs_at_once()``) before they start."""
+        (``runs_per_person()``, ``runs_at_once()``) before they start; a job that comes
+        due again while its run still waits is not dropped: that one run serves both.
+        A job due sooner than its owner's minimum interval after its last run waits
+        for its first time after that (``set_pacing``)."""
         now = now or datetime.now(UTC)
         started: list[asyncio.Task] = []
         for job in self.pending():
-            if now < datetime.fromisoformat(cast(str, job.next_run)):
+            due = datetime.fromisoformat(cast(str, job.next_run))
+            if now < due:
+                continue
+            held = self._held_until(job, due)
+            if held is not None:
+                logger.info("[QADR] Job %s held to its minimum interval until %s", job.id, held)
+                job.next_run = held
                 continue
             job.next_run = self._next_run_time(job.cron, job.tz)
+            if job.id in self._queued:
+                self._queued[job.id] += 1
+                self._last_due[job.id] = due
+                logger.info("[QADR] Job %s came due again while its run waits", job.id)
+                continue
             if job.id in self._in_flight:
                 logger.info("[QADR] Job %s skipped: its last run has not finished", job.id)
                 self._record_run(job, now, None, SKIPPED, outcome="skipped")
                 continue
+            self._queued[job.id] = 0
+            self._last_due[job.id] = due
             task = asyncio.create_task(self._run(job, now))
             self._in_flight[job.id] = task
             task.add_done_callback(functools.partial(self._finished, job.id))
             started.append(task)
         return started
 
+    def _held_until(self, job: ScheduledJob, due: datetime) -> str | None:
+        """The time ``job`` waits for when it came due sooner than its owner's minimum
+        interval after its last run; None when it may run. Read on the job's own clock,
+        as the schedule was checked when it was saved, so only a minimum raised since
+        holds a run back (a clock change never does)."""
+        least = self._pacing(cast(str, job.owner_id)) if self._pacing else None
+        last = self._last_due.get(job.id) or _moment(job.last_run)
+        if not least or last is None:
+            return None
+        zone = ZoneInfo(job.tz) if job.tz else UTC
+
+        def wall(moment: datetime) -> datetime:
+            return moment.astimezone(zone).replace(tzinfo=None, second=0, microsecond=0)
+
+        allowed = wall(last) + timedelta(minutes=least)
+        if wall(due) >= allowed:
+            return None
+        after = (allowed - timedelta(seconds=1)).replace(tzinfo=zone)
+        return self._next_run_time(job.cron, job.tz, after=after)
+
     def _finished(self, job_id: str, task: asyncio.Task) -> None:
         if self._in_flight.get(job_id) is task:
             del self._in_flight[job_id]
+            self._queued.pop(job_id, None)  # a run cancelled before it ever waited
 
     async def run_due(self, now: datetime | None = None) -> tuple[int, list[str]]:
         """Run every pending job whose time has come (see :meth:`start_due`) and wait
@@ -562,7 +714,16 @@ class QadrScheduler:
             )
             result: object = None
             error: str | None = None
-            await self._slots.acquire(owner)
+            waiting = asyncio.get_running_loop().time()
+            try:
+                held_by = await self._slots.acquire(owner)
+            finally:
+                again = self._queued.pop(job.id, 0)
+            late = (
+                late_note(held_by, asyncio.get_running_loop().time() - waiting, again)
+                if held_by
+                else None
+            )
             running = _running_job.set(job.id)
             try:
                 result = await self._executor(job.task, job.agent_id, job.owner_id, **project)
@@ -574,7 +735,7 @@ class QadrScheduler:
                 _running_job.reset(running)
                 self._slots.release(owner)
             if self.jobs.get(job.id) is job:  # a job removed while it ran keeps no history
-                self._record_run(job, now, result, error)
+                self._record_run(job, now, result, error, late=late)
         job.last_run = now.isoformat()
         job.run_count += 1
         if self.jobs.get(job.id) is job:
@@ -594,10 +755,11 @@ class QadrScheduler:
 
             await asyncio.sleep(60)  # Check every minute
 
-    def _next_run_time(self, cron: str, tz: str | None = None) -> str | None:
-        """The next run after now, the cron read on the owner's clock (``tz``)."""
+    def _next_run_time(self, cron: str, tz: str | None = None, *,
+                       after: datetime | None = None) -> str | None:  # fmt: skip
+        """The next run after now (or ``after``), the cron read on the owner's clock (``tz``)."""
         try:
-            return next_run_after(cron, tz, datetime.now(UTC))
+            return next_run_after(cron, tz, after or datetime.now(UTC))
         except ImportError:
             logger.warning("[QADR] croniter not installed, using 1-hour interval")
             return (datetime.now(UTC) + timedelta(hours=1)).isoformat()
