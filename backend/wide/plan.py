@@ -561,6 +561,32 @@ def evidence(
     return None
 
 
+# Without MIZAN's Quran and hadith sources a quote cannot be told from scripture by its
+# wording, so a non-text cell keeps only the one sentence that holds its value, at most
+# this many characters and never with Arabic script: a bound that holds an ayah's or a
+# hadith's text only by chance and shows nothing around it.
+LONE_SENTENCE = 240
+_ARABIC_SCRIPT = re.compile("[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufeff]")
+
+
+def lone_sentence(kept: Evidence, value: Any, kind: str) -> str | None:
+    """The one sentence of the kept span that holds the value (a yes or no: the one
+    that speaks of nothing but the item's own sentence, the first), or None when it is
+    longer than ``LONE_SENTENCE`` or holds Arabic script."""
+    sentences = page_sentences(kept.quote)
+    chosen = next(
+        (
+            sentence
+            for sentence in sentences
+            if kind == "yes-no" or in_sentence(value, kind, sentence)
+        ),
+        None,
+    )
+    if chosen is None or len(chosen) > LONE_SENTENCE or _ARABIC_SCRIPT.search(chosen):
+        return None
+    return chosen
+
+
 def scripture(text: str) -> bool:
     """Whether a helper's words are (or cite) the Quran or a hadith, which MIZAN takes
     only from its own sources, however they are worded: a line that gives a Quran or
@@ -732,6 +758,12 @@ def check_row(
             note = "scripture"
         elif amanah.neutralize(kept.quote)[1]:
             note = "flagged"
+        if not note and kept is not None and not ready:
+            lone = lone_sentence(kept, value, column["type"])
+            if lone is None:
+                note = "sources_not_loaded"
+            else:
+                kept = Evidence(lone, kept.how)
         if note or kept is None:
             cells[column["key"]] = {
                 "value": None, "found": False, "note": note or "not_verified", "grade": "daif",

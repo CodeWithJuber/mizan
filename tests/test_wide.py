@@ -2142,6 +2142,55 @@ def test_a_date_column_is_unchanged_by_the_number_rule():
     assert got["found"] is True
 
 
+# ── fourth review, N1: without the sources a cell's quote is one short sentence ──
+
+LIGHT = (
+    "Allah is the Light of the heavens and the earth. The example of His light is like a "
+    "niche within which is a lamp; the lamp is within glass."
+)
+N1_CASES = [  # (column, value, the sentence that holds it)
+    ({"name": "Funding", "type": "number", "description": "Total raised"}, 2010,
+     "Stripe raised 2010 dollars in funding."),
+    ({"name": "Founded", "type": "date", "description": "When"}, "2010-03-15",
+     "Stripe was founded on 15 March 2010."),
+    ({"name": "Website", "type": "url", "description": "Its site"}, "https://stripe.com",
+     "Stripe's site is stripe.com."),
+    ({"name": "Public", "type": "yes-no", "description": "Listed"}, False,
+     "Stripe is a private company."),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("column", "value", "sentence"), N1_CASES)
+def test_without_the_sources_a_non_text_cell_keeps_only_its_own_sentence(
+    no_sources, column, value, sentence
+):
+    got = _one_cell(column, value, f"{sentence} {LIGHT}", page=f"{sentence} {LIGHT}")
+    assert got["found"] is True
+    assert got["quote"] == sentence and "Light" not in got["quote"]
+
+
+@pytest.mark.parametrize(("column", "value", "sentence"), N1_CASES)
+def test_without_the_sources_a_cell_whose_sentence_is_arabic_or_long_keeps_no_quote(
+    no_sources, column, value, sentence
+):
+    arabic = (
+        f"{sentence[:-1]} \u0627\u0644\u0644\u0647 \u0646\u0648\u0631 "
+        "\u0627\u0644\u0633\u0645\u0627\u0648\u0627\u062a."
+    )
+    got = _one_cell(column, value, arabic, page=arabic)
+    assert got["found"] is False and got["note"] == "sources_not_loaded"
+    long = f"{sentence[:-1]} and " + "plenty of other words " * 14 + "."
+    got = _one_cell(column, value, long, page=long)
+    assert got["found"] is False and got["note"] == "sources_not_loaded"
+
+
+def test_with_the_sources_a_cell_keeps_its_whole_quoted_span():
+    column, value, sentence = N1_CASES[0]
+    quote = f"{sentence} Stripe is based in Dublin."
+    got = _one_cell(column, value, quote, page=quote)
+    assert got["found"] is True and got["quote"] == quote
+
+
 # ── storage and erasure ───────────────────────────────────────────────────
 
 

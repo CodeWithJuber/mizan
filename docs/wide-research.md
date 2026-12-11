@@ -186,8 +186,12 @@ a person is held).
     from a helper or a page. A web run reads both indexes first (`run._warm_indexes`, one bounded wait of
     `WARM_SECONDS`, never for a table the sources answer); if either is still missing,
     **no helper text cell is kept** (`sources_not_loaded`: "MIZAN's Quran and hadith
-    sources are not loaded, so text from the web is not kept"), while numbers, dates and
-    links may stay; the card says so before Start (`found.sources`);
+    sources are not loaded, so text from the web is not kept"), while numbers, dates, links
+    and yes-or-no readings may stay, each only as **the one sentence that holds its value**,
+    at most 240 characters (`plan.LONE_SENTENCE`) and never with Arabic script
+    (`plan.lone_sentence`): the page's own ayah or hadith beside such a value is never
+    stored in the quote, and a cell whose sentence is longer or holds Arabic script is
+    dropped with the same note; the card says so before Start (`found.sources`);
   - a link the helper never fetched (a search only listed it), a quote the page does not
     hold, or no sentence around it that holds the value and is about the item: **not
     verified** (`not_verified`). With no item to bind to, nothing is verified;
