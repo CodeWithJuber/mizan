@@ -4,10 +4,9 @@
  * today's money left), plus whether the project's current files are verified.
  * Model, effort and mode change the next message only, as the composer's controls do.
  */
+import { lazy, Suspense } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Bot, ChevronDown, Gauge, ShieldCheck, Wallet } from "lucide-react";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup,
@@ -24,6 +23,9 @@ import { config } from "../../config";
 import { authFetch } from "../../utils/authFetch";
 import { type Project, workspaceApi } from "./projects";
 import { budgetLabel, chatCost, contextLabel, costLabel, verifiedLabel, type Tone, type Verification } from "./statusLabels";
+
+// Loaded when the model menu opens, so the Code page stays within its size budget.
+const ModelPicker = lazy(() => import("../models/ModelPicker"));
 
 const TONES: Record<Tone, string> = {
   success: "text-success",
@@ -84,15 +86,15 @@ export function StatusBar({ projectId, project }: { projectId: string; project?:
           <span className="truncate font-mono">{model}</span>
           <ChevronDown className="size-3 shrink-0" aria-hidden />
         </PopoverTrigger>
-        <PopoverContent side="top" align="start" className="w-72 space-y-2 p-3">
-          <Label htmlFor="status-model" className="text-xs font-medium text-muted-foreground">Model for the next message</Label>
-          <Input
-            id="status-model"
-            placeholder={agent?.model || "e.g. claude-opus-5-5"}
-            value={state.chatModelOverride}
-            onChange={(event) => actions.setChatModelOverride(event.target.value.trim())}
-          />
-          <p className="text-xs text-muted-foreground">Empty: the agent's own model.</p>
+        <PopoverContent side="top" align="start" className="w-80 max-w-[calc(100vw-2rem)] space-y-2 p-3">
+          <Suspense fallback={<output className="text-xs text-muted-foreground">Loading…</output>}>
+            <ModelPicker
+              idPrefix="status-model"
+              value={state.chatModelOverride}
+              onChange={(id) => actions.setChatModelOverride(id)}
+              ownModel={defaults.model || agent?.model}
+            />
+          </Suspense>
         </PopoverContent>
       </Popover>
 
