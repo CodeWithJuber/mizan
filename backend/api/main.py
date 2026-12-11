@@ -4277,6 +4277,19 @@ async def resolve_chat_approval(
 
     from security.approvals import broker
 
+    if (
+        body.decision == "always"
+        and re.fullmatch(r"[0-9a-f]{32}", approval_id)
+        and broker.refuses_always(user.user_id, approval_id)
+    ):
+        # A card that sends data after outside text was read is decided every time.
+        raise HTTPException(
+            409,
+            {
+                "code": "always_not_offered",
+                "message": "This card does not offer Always: allow or deny it this once",
+            },
+        )
     if not re.fullmatch(r"[0-9a-f]{32}", approval_id) or not broker.resolve(
         user.user_id, approval_id, body.decision, body.reason or ""
     ):

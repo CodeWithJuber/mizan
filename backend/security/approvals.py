@@ -438,6 +438,9 @@ class _Pending:
     future: asyncio.Future
     created: float
     reason: str = ""  # what the person said with a Deny, for the agent to read
+    # Whether the card offers "Always": a card that sends data after outside text was read
+    # does not (security/composed.py), whatever a client sends.
+    offers_always: bool = True
 
 
 class ApprovalBroker:
@@ -448,13 +451,25 @@ class ApprovalBroker:
         # Per person: allows in a row, each given within FAST_ALLOW seconds.
         self._quick: dict[str, int] = {}
 
-    def open(self, context: ApprovalContext, tool: str) -> tuple[str, asyncio.Future]:
+    def open(
+        self, context: ApprovalContext, tool: str, always: bool = True
+    ) -> tuple[str, asyncio.Future]:
         approval_id = uuid.uuid4().hex
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self._pending[approval_id] = _Pending(
-            context.user_id, context.session_id, tool, future, time.time()
+            context.user_id, context.session_id, tool, future, time.time(), offers_always=always
         )
         return approval_id, future
+
+    def refuses_always(self, user_id: str, approval_id: str) -> bool:
+        """The caller's own pending card does not offer "Always"."""
+        pending = self._pending.get(approval_id)
+        return bool(
+            pending is not None
+            and pending.user_id == user_id
+            and not pending.future.done()
+            and not pending.offers_always
+        )
 
     def resolve(self, user_id: str, approval_id: str, decision: str, reason: str = "") -> bool:
         pending = self._pending.get(approval_id)
@@ -462,6 +477,8 @@ class ApprovalBroker:
             return False
         if decision not in {"allow", "deny", "always"}:
             return False
+        if decision == "always" and not pending.offers_always:
+            return False  # the card leaves it open: the person answers again
         if decision == "deny":
             pending.reason = " ".join(str(reason or "").split())[:500]
         quick = decision != "deny" and time.time() - pending.created <= FAST_ALLOW
@@ -536,7 +553,9 @@ async def request_decision(
     if not has_event_sink():
         return "deny", ""
     timeout = APPROVAL_TIMEOUT_SECONDS if timeout is None else timeout
-    approval_id, future = broker.open(context, tool_name)
+    approval_id, future = broker.open(
+        context, tool_name, always=not (composed and composed.get("kind") == "data")
+    )
     streak = broker.quick_allows(context.user_id)
     try:
         await emit(
