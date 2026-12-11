@@ -14006,6 +14006,80 @@
     ]
    }
   },
+  "/api/models": {
+   "get": {
+    "summary": "List Model Choices",
+    "description": "The models a person may pick for a chat: those of providers configured here,\nfrom their live lists, with price per million tokens (null when unknown).",
+    "operationId": "list_model_choices_api_models_get",
+    "parameters": [
+     {
+      "name": "search",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "maxLength": 100,
+       "default": "",
+       "title": "Search"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 200,
+       "minimum": 1,
+       "default": 50,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 0,
+       "default": 0,
+       "title": "Offset"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ModelChoices"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/providers": {
    "get": {
     "summary": "List Providers",
@@ -36087,6 +36161,109 @@
      "content"
     ],
     "title": "Message"
+   },
+   "ModelChoice": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "provider": {
+      "type": "string",
+      "title": "Provider"
+     },
+     "provider_name": {
+      "type": "string",
+      "title": "Provider Name"
+     },
+     "input_per_million": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Input Per Million"
+     },
+     "output_per_million": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Output Per Million"
+     },
+     "context": {
+      "type": "integer",
+      "title": "Context"
+     },
+     "vision": {
+      "type": "boolean",
+      "title": "Vision"
+     },
+     "default": {
+      "type": "boolean",
+      "title": "Default"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "provider",
+     "provider_name",
+     "input_per_million",
+     "output_per_million",
+     "context",
+     "vision",
+     "default"
+    ],
+    "title": "ModelChoice"
+   },
+   "ModelChoices": {
+    "properties": {
+     "default": {
+      "type": "string",
+      "title": "Default"
+     },
+     "total": {
+      "type": "integer",
+      "title": "Total"
+     },
+     "limit": {
+      "type": "integer",
+      "title": "Limit"
+     },
+     "offset": {
+      "type": "integer",
+      "title": "Offset"
+     },
+     "models": {
+      "items": {
+       "$ref": "#/components/schemas/ModelChoice"
+      },
+      "type": "array",
+      "title": "Models"
+     }
+    },
+    "type": "object",
+    "required": [
+     "default",
+     "total",
+     "limit",
+     "offset",
+     "models"
+    ],
+    "title": "ModelChoices"
    },
    "ModelInfo": {
     "properties": {

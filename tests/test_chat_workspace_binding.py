@@ -289,6 +289,8 @@ def test_a_projects_defaults_fill_what_a_message_leaves_out(api, monkeypatch):
         return await original(content, context, **callbacks)
 
     monkeypatch.setattr(agent, "execute", execute)
+    # The message's own model must be one this server can call (api/model_choice.py).
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-" + "ant-" + uuid.uuid4().hex)
     send(client, tokens["amina"], workspace_id=workspace)
     send(
         client,

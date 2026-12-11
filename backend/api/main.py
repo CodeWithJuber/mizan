@@ -2834,6 +2834,15 @@ async def _chat_turn(
             "Too many messages; wait a moment",
             headers=_rate_headers(_chat_messages, f"user:{user.user_id}"),
         )
+    if req.model_override:
+        # A model no provider here serves is refused before the chat is created
+        # (model_invalid | model_unknown | model_not_configured; api/model_choice.py).
+        from api import model_choice
+
+        try:
+            model_choice.check(req.model_override)
+        except model_choice.ModelRefused as refused:
+            raise HTTPException(422, {"code": refused.code, "message": refused.message}) from None
     await authorize_session(req.session_id, user, create=True)
     # The project this message works on: the one sent, else the one the chat is bound to.
     stored_workspace = await memory.session_workspace(user.user_id, req.session_id)
@@ -7921,6 +7930,46 @@ async def upload_file(
 
 
 # === PROVIDERS (Ruh al-Ilm - روح العلم) ===
+
+
+class ModelChoice(BaseModel):
+    id: str
+    name: str
+    provider: str
+    provider_name: str
+    input_per_million: float | None
+    output_per_million: float | None
+    context: int
+    vision: bool
+    default: bool
+
+
+class ModelChoices(BaseModel):
+    default: str
+    total: int
+    limit: int
+    offset: int
+    models: list[ModelChoice]
+
+
+@app.get("/api/models", response_model=ModelChoices)
+async def list_model_choices(
+    search: str = Query("", max_length=100),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+):
+    """The models a person may pick for a chat: those of providers configured here,
+    from their live lists, with price per million tokens (null when unknown)."""
+    from api import model_choice
+
+    rows = model_choice.search(await model_choice.available(), search)
+    return {
+        "default": str(get_provider_status().get("default_model") or ""),
+        "total": len(rows),
+        "limit": limit,
+        "offset": offset,
+        "models": rows[offset : offset + limit],
+    }
 
 
 @app.get("/api/providers")
