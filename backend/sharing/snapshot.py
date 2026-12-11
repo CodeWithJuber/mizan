@@ -20,14 +20,19 @@ here that returns ``{"kind", "title", ...}`` and a branch in the public view.
 
 from __future__ import annotations
 
+import bisect
 import json
+import logging
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import cache
 from typing import Any
 
 from security import capability_links, satr
+
+logger = logging.getLogger("mizan.sharing")
 
 KINDS = ("chat", "message", "file")
 MAX_MESSAGES = 500  # the latest ones of a long chat; the rest are counted as omitted
@@ -315,9 +320,123 @@ _FOLDED = ("steps", "sources", "isnad", "sidq", "ahl")
 
 
 _PARAGRAPH_BREAK = re.compile(r"(\n[ \t]*\n)")
+# A fenced code block's opening or closing line (also inside a list item, so indented).
+_FENCE = re.compile(r"[ \t]*(`{3,}|~{3,})(.*)")
 # Arabic script (as tadbir/muqabala.py reads it): a paragraph holding it may be an ayah
 # or a hadith, which is never shown in part.
 _ARABIC = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]")
+# Words that give a passage as the Quran or a hadith, in English, Roman Urdu or Hindi:
+# also every word Sidq's reference readers need to find a reference (a surah, Quran or
+# ayah word, a named ayah), so a passage they read as cited is never cut.
+_SCRIPTURE_WORDS = re.compile(
+    r"\b(?:qur'?[aā]n|koran|ayahs?|aa?yaa?t|surah?|surat|soorah"
+    r"|hadiths?|hadees|hadis|hadeeth|ahadith|ahadees|riwayat|narrat(?:ed|ion|or)"
+    r"|pbuh|peace be upon him|sallallahu"
+    r"|(?:allah|god|the prophet|messenger of allah)\s+(?:says|said))\b"
+    r"|kursi|हदीस|आयत|क़ुरआन|कुरआन|कुरान|सूरह|सूरा|सूरत",
+    re.IGNORECASE,
+)
+_AYAH_CITED = re.compile(r"[(\[]\s*(?:q(?:ur'?an)?\.?\s*)?\d{1,3}\s*:\s*\d{1,3}\b")
+_AROUND_CUT = 32  # words each side of a cut that Iqtibas reads for a quote
+
+
+def _fence(text: str, marker: str = "") -> str:
+    """The marker of the fenced code block still open after ``text``, read from inside
+    the block ``marker`` opened ("" outside any)."""
+    for line in text.split("\n"):
+        found = _FENCE.match(line)
+        if found is None:
+            continue
+        run, rest = found.groups()
+        if not marker:
+            marker = run
+        elif run[0] == marker[0] and len(run) >= len(marker) and not rest.strip():
+            marker = ""
+    return marker
+
+
+def _blocks(text: str) -> list[str]:
+    """``text`` as paragraph, break, paragraph, …, a fenced code block with blank lines
+    inside kept as one paragraph, so a cut never leaves its fence open."""
+    pieces = _PARAGRAPH_BREAK.split(text)
+    out: list[str] = []
+    current = [pieces[0]]
+    marker = _fence(pieces[0])
+    for at in range(1, len(pieces), 2):
+        if marker:
+            current += pieces[at : at + 2]
+        else:
+            out += ["".join(current), pieces[at]]
+            current = [pieces[at + 1]]
+        marker = _fence(pieces[at + 1], marker)
+    out.append("".join(current))
+    return out
+
+
+def _at_space(text: str) -> Callable[[int], str]:
+    """A function of n: ``text`` cut at its last space within n characters, a code
+    block it leaves open closed. Its fence lines are read once, for every n."""
+    starts: list[int] = []  # where each fence line starts
+    markers: list[str] = []  # the block open after it
+    marker, at = "", 0
+    for line in text.split("\n"):
+        if _FENCE.match(line):
+            marker = _fence(line, marker)
+            starts.append(at)
+            markers.append(marker)
+        at += len(line) + 1
+
+    def cut(length: int) -> str:
+        head = text[: max(text.rfind(" ", 0, length + 1), 0)].rstrip()
+        last = head.rfind("\n") + 1  # the last line, perhaps cut short, is read as it is
+        before = bisect.bisect_left(starts, last)
+        left = _fence(head[last:], markers[before - 1] if before else "")
+        return f"{head}\n{left}" if left else head
+
+    return cut
+
+
+@cache
+def _books() -> tuple[re.Pattern[str], ...]:
+    """Each hadith book's name (``tadbir.hadith.COLLECTIONS``); a name that is also an
+    ordinary word (Muslim, Malik) only with a number after it."""
+    from tadbir import hadith
+
+    return tuple(
+        re.compile(
+            f"(?:{item.strong})"
+            + (f"|(?:{item.weak})\\s*(?:no\\.?|#|:)?\\s*\\d" if item.weak else ""),
+            re.IGNORECASE,
+        )
+        for item in hadith.COLLECTIONS
+    )
+
+
+def _scripture(paragraph: str) -> bool:
+    """Whether a paragraph may quote the Quran or a hadith, read generously: Arabic
+    script, a word that gives a passage as scripture or names a surah or an ayah, an
+    ayah cited in brackets (``(24:35)``), or a hadith book's name."""
+    if any(pattern.search(paragraph) for pattern in (_ARABIC, _SCRIPTURE_WORDS, _AYAH_CITED)):
+        return True
+    return any(book.search(paragraph) for book in _books())
+
+
+def _quoted_at(text: str, cut: int) -> bool:
+    """Whether Iqtibas reads a Quran quote in the words around ``cut``, once its
+    editions are read (at startup; never in tests). A failed reading counts as one."""
+    from tadbir import iqtibas
+
+    quotes = iqtibas.ready()
+    if quotes is None:
+        return False
+    before = text[max(0, cut - 4_000) : cut].split()[-_AROUND_CUT:]
+    after = text[cut : cut + 4_000].split()[:_AROUND_CUT]
+    try:
+        found = iqtibas.quoted(" ".join(before + after), quotes)
+    except Exception as error:  # a cut is never shown unread: hide it
+        logger.warning("share cut: Iqtibas could not read (%s)", type(error).__name__)
+        return True
+    return found is not None and found.evidence > 0
 
 
 def _longest(bare: dict, budget: int, count: int, start) -> int:
@@ -335,17 +454,19 @@ def _longest(bare: dict, budget: int, count: int, start) -> int:
 
 def _fit(view: dict, budget: int) -> dict | None:
     """One message cut to ``budget`` bytes: its steps, sources and checks go first, then
-    whole paragraphs from the end of its words, so a quoted ayah or hadith is shown
-    whole or not at all; ``cut`` says so. When not even the first paragraph fits, it is
-    cut at a space, unless it holds Arabic script, when nothing of it is shown. None
-    when not even the message without words fits."""
+    whole paragraphs from the end of its words (a fenced code block is one), so a
+    quoted ayah or hadith is shown whole or not at all; ``cut`` says so. When not even
+    the first paragraph fits, it is cut at a space (an open code fence closed), unless
+    it may quote scripture (``_scripture``, or a quote Iqtibas reads where it would be
+    cut), when nothing of it is shown. None when not even the message without words
+    fits."""
     bare = {key: value for key, value in view.items() if key not in _FOLDED}
     bare["cut"] = True
     text = str(bare.get("text") or "")
     bare["text"] = ""
     if _size(bare) > budget:
         return None
-    pieces = _PARAGRAPH_BREAK.split(text)  # paragraph, break, paragraph, ...
+    pieces = _blocks(text)  # paragraph, break, paragraph, ...
     paragraphs = pieces[::2]
 
     def joined(count: int) -> str:
@@ -353,13 +474,13 @@ def _fit(view: dict, budget: int) -> dict | None:
 
     kept = _longest(bare, budget, len(paragraphs), joined)
     first = paragraphs[0] if paragraphs else ""
-    if kept:
-        bare["text"] = joined(kept)
-    elif first and not _ARABIC.search(first):
-        length = _longest(bare, budget, len(first), lambda n: first[:n])
-        bare["text"] = first[: max(first.rfind(" ", 0, length + 1), 0)].rstrip()
-    else:
-        bare["text"] = ""
+    bare["text"] = joined(kept)
+    if not kept and first and not _scripture(first):
+        cut_at = _at_space(first)
+        length = _longest(bare, budget, len(first), cut_at)
+        shown = cut_at(length)
+        cut = max(first.rfind(" ", 0, length + 1), 0)
+        bare["text"] = "" if shown and _quoted_at(first, cut) else shown
     return bare
 
 

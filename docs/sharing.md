@@ -36,17 +36,29 @@ Rules that hold for every snapshot:
   appears: message text, a Markdown link's target, titles, source titles and source
   addresses. Only MIZAN's own routes: the route must start the link's path (a relative link,
   `./` or `../`, or right after a host, also a host inside another link such as an archive's)
-  and the code must have the exact shape MIZAN makes (22 characters for a share or panel code,
-  96 lowercase hex for a preview), so another site's `https://example.com/en/s/<article>` or a
-  Reddit `/r/…/s/…` link is shared as written and a cited source still opens. The link is read
+  and the code must have the exact shape MIZAN makes (a share or panel code is
+  `secrets.token_urlsafe(16)`: 22 characters, the last always `A`, `Q`, `g` or `w` because it
+  holds the final 2 of the 128 bits; a preview is 96 lowercase hex), so another site's
+  `https://example.com/en/s/<article>` or a Reddit `/r/…/s/…` link is shared as written and a
+  cited source still opens. A code ends where no letter or digit follows it. The link is read
   as the page, a browser and the server read it: HTML entities and percent escapes decoded,
   backslashes as slashes, `.` and `..` segments and doubled slashes resolved, so
   `previe%77`, `workspaces%2Fpreview`, `/api/./workspaces/…` or `https:\\host\s\<code>` is
-  masked too (and shown resolved). Route names are matched as written: the server's routes are
-  lower case. Satr never reads a link's path, so these routes are listed once in
+  masked too (and shown resolved). Markdown emphasis touching a link is read around it, since
+  the page shows the code between the markers: `_/s/<code>_`, `__/s/<code>__`, `/s/**<code>**`,
+  `~~/s/<code>~~`, `/s/<code>--…` and `_mizan.example/panel/<code>_` are masked (the markers
+  kept), while `~/s/notes`, `_1/2_` or an italic `example.com/s/<article>` stay as written.
+  Satr never reads a link's path, so these routes are listed once in
   `security/capability_links.py`; a new route that carries a code in its path is added there in
   the same change, and the access-log filter reads the same list (there any code after a route
   is masked, since a request line is always MIZAN's own path).
+
+  Left as written, because they open nothing: a route or a preview code in another case
+  (`/S/<code>`, upper-case hex: the server's routes and capabilities are lower case), and a
+  route inside another path (`a/s/<code>`, `/en/s/<code>`). The characters of a code can
+  still be read there; a link written that way reaches no capability. The other way round, a
+  page name at the root `/s/` or `/panel/` of another site with a code's shape (22 characters,
+  the last `A`, `Q`, `g` or `w`) is masked: a mask too many fails closed.
 - **Told before sharing.** The preview counts what Satr and the link mask hid in the
   snapshot (`hidden`), and the dialog says so before **Create link** ("2 values that look like
   keys, codes or private links are hidden in this copy"). The public page never sees the
@@ -65,9 +77,18 @@ Rules that hold for every snapshot:
   and it is marked `cut` ("its end and its checks are not in this copy"); a one-answer link
   keeps the question first (up to a quarter of the room) and cuts the answer. A cut keeps whole
   paragraphs and drops the first one that does not fit with everything after it, so a quoted
-  ayah or hadith is shown whole or not at all; only when not even the first paragraph fits is it
-  cut at a space, and then only if it holds no Arabic script (else none of it is shown). Each
-  answer keeps at most 30 steps and 50 claims, sources or corrections.
+  ayah or hadith is shown whole or not at all; a fenced code block is one paragraph, blank
+  lines inside it and all, so a cut never leaves its fence open. Only when not even the first
+  paragraph fits is it cut at a space (an open code fence closed after the cut), and then only
+  if it may quote no scripture, in any language; else none of it is shown. A paragraph may
+  quote scripture when it holds Arabic script, a word that gives a passage as the Quran or a
+  hadith or names a surah or an ayah (Quran, ayah, surah, hadith, narrated, "the Prophet
+  said", "peace be upon him", Ayat al-Kursi, and their Roman Urdu and Hindi forms: every word
+  Sidq's reference readers need), an ayah cited in brackets (`(24:35)`), a hadith book's name
+  (Muslim and Malik with a number), or, once Iqtibas has read its editions, a Quran quote
+  Iqtibas reads in the 32 words each side of the cut. This is read generously: an essay that
+  only mentions the Quran is also not cut, it is left out. Each answer keeps at most 30 steps
+  and 50 claims, sources or corrections.
 - **Written with AI, said plainly.** Beside "Answer from MIZAN" the public page reads "Written
   with AI; it may contain mistakes."
 

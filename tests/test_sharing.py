@@ -691,6 +691,80 @@ def test_masking_stays_linear_on_long_runs_of_links():
         assert code not in masked and (found == 40_000 or found == 0)
 
 
+def test_every_share_code_has_the_masked_shape():
+    from security import capability_links
+
+    for _ in range(256):
+        code = secrets.token_urlsafe(16)  # as sharing/store.create and imtihan/quwa make it
+        assert capability_links.mask(f"/s/{code}") == ("/s/[redacted:link_code]", 1)
+
+
+def _beside_emphasis(form: str) -> tuple[str, str]:
+    """(secret, a capability code beside Markdown emphasis, as the page would render it),
+    built at run time."""
+    cap = secrets.token_hex(48)
+    code = secrets.token_urlsafe(16)
+    return {
+        "italic": (code, f"_open /s/{code}_"),
+        "bold": (code, f"__/s/{code}__"),
+        "bold inside the route": (code, f"/s/**{code}**"),
+        "strikethrough": (code, f"~~/s/{code}~~"),
+        "dashes after": (code, f"/s/{code}--that is it"),
+        "italic preview": (cap, f"_/api/workspaces/preview/{cap}_"),
+        "underscores inside the route": (code, f"/s/__{code}__"),
+        "italic host": (code, f"_mizan.example/panel/{code}_"),
+        "italic after a colon": (code, f"see:_/s/{code}_"),
+        "bold link": (code, f"**https://mizan.example/s/{code}**"),
+    }[form]
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "italic",
+        "bold",
+        "bold inside the route",
+        "strikethrough",
+        "dashes after",
+        "italic preview",
+        "underscores inside the route",
+        "italic host",
+        "italic after a colon",
+        "bold link",
+    ],
+)
+def test_a_capability_code_beside_emphasis_is_masked(form):
+    from security import capability_links
+
+    secret, written = _beside_emphasis(form)
+    masked, found = capability_links.mask(f"Open {written} now.")
+    assert found == 1 and masked.count("[redacted:link_code]") == 1
+    assert secret[:8] not in masked and secret[-8:] not in masked
+
+
+# Ordinary links and words beside the same emphasis: none reaches a capability route.
+EMPHASISED_LINKS = (
+    "_https://example.com/s/introduction-to-islam_",
+    "**https://www.reddit.com/r/islam/s/AbCdEf1234567890xy**",
+    "~~https://docs.example.org/panel/administration_guide~~",
+    "_https://blog.example/s/how-to-pray-in-ramadan-at-home_",
+    "__quran.com/24/35__",
+    "**https://quran.com/24/35**",
+    "_1/2_",
+    "**11/12/2026**",
+    "_and/or_",
+    "~/s/notes",
+    "_~/panel/settings_",
+)
+
+
+def test_ordinary_links_beside_emphasis_stay_as_written():
+    from security import capability_links
+
+    text = " ".join(EMPHASISED_LINKS)
+    assert capability_links.mask(text) == (text, 0)
+
+
 def _paragraphs() -> list[str]:
     """Twelve paragraphs of plain words, about 43 KB."""
     return [f"Paragraph {number}: " + "plain words " * 300 for number in range(12)]
@@ -720,6 +794,125 @@ def test_a_cut_answer_ends_at_a_paragraph_and_never_inside_an_ayah(monkeypatch):
     single = [messages[0], {**messages[1], "content": "plain words " * 3000 + passage}]
     alone = snapshot.build_chat(single, lambda run: [])["messages"][-1]
     assert alone["cut"] is True and alone["text"] == ""
+
+
+# Scripture quoted in English, in a first paragraph too long to show: the bound falls
+# inside the passage (it is repeated), so a cut at a space would show part of it.
+QUOTED_IN_ENGLISH = {
+    "a hadith with its book": (
+        "The Prophet said: actions are judged by intentions, and every person will have "
+        "what they intended (Sahih al-Bukhari 1)."
+    ),
+    "an ayah with its reference": (
+        "Allah is the Light of the heavens and the earth (Quran 24:35)."
+    ),
+    "an ayah cited in brackets": "God is the Light of the heavens and the earth (24:35).",
+    "a hadith from a named book": (
+        "As Bukhari reports: none of you truly believes until he loves for his brother "
+        "what he loves for himself."
+    ),
+    "a narrator": (
+        "Narrated Abu Huraira: whoever believes in God and the Last Day, let him speak "
+        "good or keep silent."
+    ),
+}
+
+
+@pytest.mark.parametrize("form", sorted(QUOTED_IN_ENGLISH))
+def test_scripture_in_english_is_never_cut_inside(monkeypatch, form):
+    from sharing import snapshot
+
+    monkeypatch.setattr(snapshot, "MAX_BYTES", 60_000)
+    passage = " ".join([QUOTED_IN_ENGLISH[form]] * 400)
+    messages = [
+        {"id": "q", "role": "user", "content": "A question"},
+        {"id": "a", "role": "assistant", "content": "plain words " * 3000 + passage},
+    ]
+    alone = snapshot.build_chat(messages, lambda run: [])["messages"][-1]
+    assert alone["cut"] is True and alone["text"] == ""
+
+
+# References Sidq's readers find (tadbir.quran/hadith parse_reference), each in a line of
+# words: a paragraph holding one is read as scripture, so it is never cut inside.
+REFERENCES = (
+    "as Surah An-Nur 24:35 says",
+    "Ayatul Kursi",
+    "reciting ayetelkursi",
+    "Quran 2:255",
+    "Sahih al-Bukhari 1",
+    "Sahih Muslim 2564b",
+    "Muslim #2564",
+    "Muwatta Malik 12",
+    "सूरह 2:255",
+    "soorah yaseen 1",
+    "Jami at-Tirmidhi 2516",
+    "Sunan Abi Dawud 4607",
+)
+
+
+def test_every_reference_sidq_reads_counts_as_scripture():
+    from sharing import snapshot
+    from tadbir import hadith, quran
+
+    for written in REFERENCES:
+        assert quran.parse_reference(written) or hadith.parse_reference(written), written
+        assert snapshot._scripture(f"Plain words, then {written}, then more."), written
+    assert not snapshot._scripture("Plain words about a Muslim family, 11/12/2026 at 10.")
+
+
+def test_a_quote_iqtibas_reads_is_never_cut_inside(monkeypatch):
+    from types import SimpleNamespace
+
+    from sharing import snapshot
+    from tadbir import iqtibas
+
+    monkeypatch.setattr(snapshot, "MAX_BYTES", 60_000)
+    words = "light upon light, he guides to his light whom he wills"
+    monkeypatch.setattr(iqtibas, "ready", lambda: object())  # the editions are read
+    monkeypatch.setattr(
+        iqtibas,
+        "quoted",
+        lambda message, quotes=None, model=None: (
+            SimpleNamespace(evidence=6.0) if words in message else None
+        ),
+    )
+    for content, shown in (
+        ("plain words " * 3000 + " ".join([words] * 600), False),
+        ("plain words " * 6000, True),  # no quote where it is cut: cut at a space
+    ):
+        messages = [
+            {"id": "q", "role": "user", "content": "A question"},
+            {"id": "a", "role": "assistant", "content": content},
+        ]
+        alone = snapshot.build_chat(messages, lambda run: [])["messages"][-1]
+        assert alone["cut"] is True and bool(alone["text"]) is shown
+
+
+def _fences(text: str) -> int:
+    return sum(1 for line in text.splitlines() if line.lstrip().startswith(("```", "~~~")))
+
+
+def test_a_cut_never_leaves_a_code_block_open(monkeypatch):
+    from sharing import snapshot
+
+    monkeypatch.setattr(snapshot, "MAX_BYTES", 60_000)
+    words = _paragraphs()
+    block = "```python\n" + "x = 1\n" * 1500 + "\n" + "y = 2\n" * 1500 + "```"
+    messages = [
+        {"id": "q", "role": "user", "content": "A question"},
+        {"id": "a", "role": "assistant", "content": "\n\n".join([*words, block, "After."])},
+    ]
+    cut = snapshot.build_chat(messages, lambda run: [])["messages"][-1]
+    assert cut["cut"] is True
+    assert cut["text"] == "\n\n".join(words)  # the block, blank line and all, left out whole
+    # A code block alone larger than the bound is cut, and its fence closed.
+    for fence in ("```", "~~~~"):
+        lines = "plain words\n" * 3000
+        alone = f"{fence}text\n{lines}\n{lines}{fence}"
+        single = [messages[0], {**messages[1], "content": alone}]
+        shown = snapshot.build_chat(single, lambda run: [])["messages"][-1]
+        assert shown["cut"] is True and shown["text"].startswith(f"{fence}text\nplain words")
+        assert _fences(shown["text"]) == 2 and shown["text"].endswith(f"\n{fence}")
 
 
 def test_no_receipt_no_live_link(api, monkeypatch):

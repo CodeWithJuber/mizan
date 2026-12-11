@@ -13,9 +13,13 @@ Two readers mask them:
   ``/en/s/<article-slug>`` is shared as written. The link is read as a rendered page, a
   browser and the server read it (HTML entities and percent escapes decoded, backslashes
   as slashes, ``.`` and ``..`` segments and doubled slashes resolved), so a capability
-  link is masked however it is written. Route names are matched as written: the
-  server's routes are lower case, and a mixed-case one reaches no capability. A code
-  with no route before it is not a link and is not masked.
+  link is masked however it is written. Markdown emphasis touching a link (``_…_``,
+  ``**…**``, ``~~…~~``, ``--`` after it) is read around it: the page shows the code
+  between the markers, so a route after a run of ``_``/``~`` and a code with markers
+  around it are masked. Route names and the preview's hex are matched as written: the
+  server's routes and capabilities are lower case, and a mixed-case one reaches
+  nothing. A code with no route before it, or a route inside another path
+  (``a/s/<code>``), is not a link that opens anything and is not masked.
 - the access-log filter (``sharing/store.CodeFilter``, ``logged``): logs keep the path,
   as ``/s/[code]``. A request line is always one of MIZAN's own paths, so any code there
   is masked, one with a character too many included.
@@ -30,8 +34,11 @@ import html
 import re
 from urllib.parse import unquote
 
-_TOKEN = r"[A-Za-z0-9_-]{22}"  # secrets.token_urlsafe(16): 128 bits, always 22 characters
-_HEX96 = r"[0-9a-f]{96}"  # workspace/session_client.capability
+# secrets.token_urlsafe(16): 128 bits in 22 characters, the last holding the final 2 bits,
+# so it is always A, Q, g or w; a code ends where no letter or digit follows it (a "-",
+# "_", "*" or "~" after it is Markdown or punctuation, not more of the code).
+_TOKEN = r"[A-Za-z0-9_-]{21}[AQgw](?![A-Za-z0-9])"
+_HEX96 = r"[0-9a-f]{96}(?![0-9a-f])"  # workspace/session_client.capability
 _ANY = r"[A-Za-z0-9_-]+"
 
 # (route, its code as MIZAN makes it, its code as a log may hold it).
@@ -46,8 +53,9 @@ ROUTES: tuple[tuple[str, str, str], ...] = (
     ("/panel/", _TOKEN, r"[A-Za-z0-9_-]{16,}"),
 )
 
+# Emphasis markers may sit between a route and its code (``/s/**<code>**``).
+_AT_START = tuple(re.compile(re.escape(route) + f"[*_~]*({code})") for route, code, _ in ROUTES)
 _END = r"(?![A-Za-z0-9_-])"
-_AT_START = tuple(re.compile(re.escape(route) + f"({code}){_END}") for route, code, _ in ROUTES)
 _LOGGED = tuple(re.compile(f"({re.escape(route)}){code}{_END}") for route, _, code in ROUTES)
 
 SHARED_MARK = "[redacted:link_code]"
@@ -63,6 +71,7 @@ _HOST_NAME = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 _NAME_CHARS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._~%-"
 # Characters of a path segment: a "/" after one of them is inside a path, not its start.
 _IN_PATH = frozenset(_NAME_CHARS + "/")
+_EMPHASIS = "_~"  # Markdown markers that are also path characters ("*" is not one)
 
 
 def _resolved(path: str) -> str:
@@ -111,14 +120,18 @@ def _route(path: str) -> tuple[str, int] | None:
 
 def _path_start(read: str, at: int) -> int:
     """Where the path holding the "/" at ``at`` starts, or -1 when that "/" is inside a
-    path already read: a path starts with nothing of a path before it, after a host
-    written without a scheme (``mizan.example/s/…``), or with ``./`` and ``../``."""
+    path already read: a path starts with nothing of a path before it, after emphasis
+    markers (``_/s/…``, ``~~/s/…``), after a host written without a scheme
+    (``mizan.example/s/…``, also ``_mizan.example/…``), or with ``./`` and ``../``."""
     if at == 0 or read[at - 1] not in _IN_PATH:
         return at
     segment = read[read.rfind("/", 0, at) + 1 : at]
+    markers = len(segment) - len(segment.rstrip(_EMPHASIS))
+    if markers and (markers == at or read[at - markers - 1] not in _IN_PATH):
+        return at
     digits = segment.rstrip("0123456789")
     body = digits[:-1] if digits.endswith(":") and len(digits) < len(segment) else segment
-    name = body[len(body.rstrip(_NAME_CHARS)) :]
+    name = body[len(body.rstrip(_NAME_CHARS)) :].lstrip(_EMPHASIS)
     if _HOST_NAME.fullmatch(name):
         return at
     if segment in (".", "..") and (
