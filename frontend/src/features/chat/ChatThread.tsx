@@ -19,6 +19,7 @@ import { RunTimeline } from "./RunTimeline";
 import { useLiveText } from "./liveStore";
 import { EmptyState } from "./EmptyState";
 import { RegressionDialog } from "./RegressionDialog";
+import { LazyShareDialog } from "../share/LazyShareDialog";
 import { addToast } from "../../components/Toast";
 import { hasResearch, writingApi } from "../writing/api";
 
@@ -68,6 +69,8 @@ export function ChatThread() {
   const admin = useIsAdmin();
   // The answer an admin is turning into a regression task, by its message id.
   const [regression, setRegression] = useState<string | null>(null);
+  // The answer being shared by link, by its message id.
+  const [sharing, setSharing] = useState<string | null>(null);
 
   const scrollToEnd = useCallback((smooth = false) => {
     const element = scrollRef.current;
@@ -108,6 +111,7 @@ export function ChatThread() {
   }, [actions, navigate]);
 
   const onRegression = useCallback((messageId: string) => setRegression(messageId), []);
+  const onShare = useCallback((messageId: string) => setSharing(messageId), []);
   const sessionId = state.sessionId;
   const onSaveDocument = useCallback((messageId: string) => {
     if (!sessionId) return;
@@ -200,6 +204,7 @@ export function ChatThread() {
                 onRetry={index === lastAssistant && !streaming && retryText ? () => void actions.sendMessage(retryText) : undefined}
                 onRegression={admin && message.role === "assistant" && message.messageId && !streaming ? onRegression : undefined}
                 onSaveDocument={message.role === "assistant" && message.messageId && !streaming && hasResearch(message.meta) ? onSaveDocument : undefined}
+                onShare={message.role === "assistant" && message.messageId && !streaming ? onShare : undefined}
               />
             ))}
             {streaming && <LiveReply onNear={followIfNear} />}
@@ -254,6 +259,10 @@ export function ChatThread() {
           onOpenChange={(open) => !open && setRegression(null)}
         />
       )}
+      <LazyShareDialog
+        target={sharing && sessionId ? { chatId: sessionId, messageId: sharing } : null}
+        onClose={() => setSharing(null)}
+      />
     </div>
   );
 }

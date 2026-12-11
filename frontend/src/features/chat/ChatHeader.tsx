@@ -1,7 +1,7 @@
 /** The chat's title, who answers, and what can be done with the chat. */
 import { lazy, Suspense, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { Download, Ellipsis, FileStack, FolderCode, PencilLine, SquarePen, Trash2 } from "lucide-react";
+import { Download, Ellipsis, FileStack, FolderCode, PencilLine, Share2, SquarePen, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
@@ -10,6 +10,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { AgentPicker } from "../agents/AgentPicker";
+import { LazyShareDialog } from "../share/LazyShareDialog";
 import { useChatActions, useChatState } from "./ChatProvider";
 import { chatTitle, useChatRow } from "./sessions";
 import { RenameDialog } from "./RenameDialog";
@@ -24,6 +25,7 @@ export function ChatHeader() {
   const navigate = useNavigate();
   const row = useChatRow(state.sessionId);
   const [renaming, setRenaming] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const hasChat = state.messages.length > 0;
   const previewReady = Boolean(state.workspaceId) && state.livePreview?.workspaceId === state.workspaceId;
   const title = hasChat ? chatTitle(row ?? { first_message: state.messages.find((m) => m.role === "user")?.content }) : "New chat";
@@ -84,6 +86,9 @@ export function ChatHeader() {
               <DropdownMenuItem onClick={() => void actions.exportChat("json")}>JSON (.json)</DropdownMenuItem>
             </DropdownMenuSubContent>
           </DropdownMenuSub>
+          <DropdownMenuItem disabled={!hasChat} onClick={() => setSharing(true)}>
+            <Share2 /> Share chat
+          </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem
             variant="destructive"
@@ -98,6 +103,7 @@ export function ChatHeader() {
       </DropdownMenu>
 
       <RenameDialog sessionId={state.sessionId} current={hasChat ? title : ""} open={renaming} onOpenChange={setRenaming} />
+      <LazyShareDialog target={sharing ? { chatId: state.sessionId } : null} onClose={() => setSharing(false)} />
       {state.showArtifacts && (
         <Suspense fallback={null}>
           <ArtifactsPanel
