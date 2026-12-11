@@ -40,9 +40,40 @@ export const LIMITS = {
   label: 200,
 } as const;
 
+/** What an element may be besides its tag and role; each one makes a link more than a
+ * page to open (backend/devices/browser.py `_FLAGS`). */
+export const FLAGS = [
+  "password",
+  "file",
+  "download",
+  "submits",
+  "card",
+  "form",
+  "editable",
+  "new_tab",
+  "ping",
+  "handler",
+] as const;
+export type Flag = (typeof FLAGS)[number];
+
+/** What MIZAN decided an element is when it checked it. The page may change the
+ * element between MIZAN's look and the act (another address, a new window, a form
+ * around it), so the act is refused unless the live element is still this. */
+export interface Kind {
+  tag: string;
+  role: string;
+  type?: string;
+  /** A link's address as the browser resolved it. */
+  href?: string;
+  flags: Flag[];
+  /** A plain link: the only click that may go without asking after Always. */
+  plain: boolean;
+}
+
 export interface Expect {
   site: string;
   label?: string;
+  kind: Kind;
 }
 
 export interface Step {
@@ -80,6 +111,12 @@ export interface Element {
   submits?: true;
   card?: true;
   form?: true;
+  /** A link that reports its click to other addresses (a `ping` attribute). */
+  ping?: true;
+  /** It carries a script of the page's own in an `on…` attribute (`onclick`…). A
+   * handler a page adds by script cannot be seen from the extension; what it sends is
+   * held like any other request of the tab (lib/hold.ts). */
+  handler?: true;
 }
 
 export interface Held {

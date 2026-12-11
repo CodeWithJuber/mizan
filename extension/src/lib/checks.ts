@@ -1,6 +1,20 @@
 /** Pure checks the extension makes before it touches a page; no browser API here. */
 
-import { ACTIONS, ACTS, type Action, type Expect, KEYS, type Key, LIMITS, type Step, refuse } from "./protocol";
+import {
+  ACTIONS,
+  ACTS,
+  type Action,
+  type Expect,
+  FLAGS,
+  type Flag,
+  KEYS,
+  type Key,
+  type Kind,
+  LIMITS,
+  type Element as Seen,
+  type Step,
+  refuse,
+} from "./protocol";
 
 /** A host name as a browser's URL parser gives it; an IPv4 address matches too (the
  * server's own rule, backend/devices/store.py `_HOST`). */
@@ -108,18 +122,74 @@ function clamp(value: unknown, low: number, high: number, fallback: number): num
   return Math.min(Math.floor(value), high);
 }
 
+function text(value: unknown, limit: number): value is string {
+  return typeof value === "string" && value.length <= limit;
+}
+
+function parseKind(value: unknown): Kind {
+  if (
+    !isRecord(value) ||
+    !text(value.tag, 40) ||
+    !text(value.role, 40) ||
+    (value.type !== undefined && !text(value.type, 40)) ||
+    (value.href !== undefined && !text(value.href, LIMITS.url)) ||
+    !Array.isArray(value.flags) ||
+    !value.flags.every((flag) => FLAGS.includes(flag as Flag)) ||
+    typeof value.plain !== "boolean"
+  ) {
+    // A flag this extension does not know is one it cannot compare: no act on it.
+    refuse("bad_step", "an action must say what MIZAN decided the element is");
+  }
+  return {
+    tag: value.tag,
+    role: value.role,
+    ...(value.type !== undefined ? { type: value.type as string } : {}),
+    ...(value.href !== undefined ? { href: value.href as string } : {}),
+    flags: [...(value.flags as Flag[])],
+    plain: value.plain,
+  };
+}
+
 function parseExpect(value: unknown): Expect {
   if (!isRecord(value) || typeof value.site !== "string" || !HOST.test(value.site)) {
     refuse("bad_step", "an action must carry the site MIZAN checked");
   }
-  const found: Expect = { site: value.site };
-  if (value.label !== undefined) {
-    if (typeof value.label !== "string" || value.label.length > LIMITS.label) {
-      refuse("bad_step", "the element's name MIZAN checked is not readable");
-    }
-    found.label = value.label;
+  const site = value.site;
+  if (value.label !== undefined && !text(value.label, LIMITS.label)) {
+    refuse("bad_step", "the element's name MIZAN checked is not readable");
   }
-  return found;
+  return { site, ...(value.label !== undefined ? { label: value.label as string } : {}), kind: parseKind(value.kind) };
+}
+
+/** An element as MIZAN's checks compare it (backend/devices/browser.py `_kind`). */
+export function kindOf(el: Seen): Omit<Kind, "plain"> {
+  return {
+    tag: el.tag ?? "",
+    role: el.role,
+    ...(el.type ? { type: el.type } : {}),
+    ...(el.href ? { href: el.href } : {}),
+    flags: FLAGS.filter((flag) => el[flag] === true),
+  };
+}
+
+/** Whether the live element is still what MIZAN decided on: the same tag, role, type,
+ * address and flags. A plain link must still look like one here too. */
+export function sameKind(kind: Kind, now: Seen): boolean {
+  const live = kindOf(now);
+  const flags = (list: readonly string[]) => [...new Set(list)].sort().join(" ");
+  if (
+    live.tag !== kind.tag ||
+    live.role !== kind.role ||
+    (live.type ?? "") !== (kind.type ?? "") ||
+    (live.href ?? "") !== (kind.href ?? "") ||
+    flags(live.flags) !== flags(kind.flags)
+  ) {
+    return false;
+  }
+  return (
+    !kind.plain ||
+    (live.tag === "a" && live.role === "link" && /^https?:\/\//i.test(live.href ?? "") && live.flags.length === 0)
+  );
 }
 
 /** A step from the connection as a typed value, or a `bad_step` refusal. */

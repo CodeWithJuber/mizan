@@ -7,7 +7,7 @@
  */
 
 import { parseStep, siteOf } from "./checks";
-import { type Element, type Held, type Key, LIMITS, refuse, type Step } from "./protocol";
+import { type Element, type Held, type Key, type Kind, LIMITS, refuse, type Step } from "./protocol";
 import type { Work } from "./work";
 
 export interface Tab {
@@ -30,6 +30,8 @@ export type PageRequest =
       value?: string;
       key?: Key;
       label?: string;
+      /** What MIZAN decided the element is; the page script compares it with the live one. */
+      kind?: Kind;
       send: boolean;
     };
 
@@ -144,6 +146,7 @@ async function act(step: Step, env: Env, tab: Tab, site: string): Promise<Answer
     ...(step.value !== undefined ? { value: step.value } : {}),
     ...(step.key ? { key: step.key } : {}),
     ...(expected.label !== undefined ? { label: expected.label } : {}),
+    kind: expected.kind,
   };
   let done: Answer;
   let network: Held[] = [];

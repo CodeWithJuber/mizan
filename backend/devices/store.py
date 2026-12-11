@@ -408,6 +408,12 @@ def _host_of(value: str) -> str | None:
         host = urlsplit(text if "//" in text else "//" + text).hostname
     except ValueError:
         return None
+    if host and not host.isascii():
+        # A browser names a Unicode host by its punycode (xn--…): so does MIZAN.
+        try:
+            host = host.encode("idna").decode("ascii")
+        except UnicodeError:
+            return None
     return clean_host(host or "")
 
 

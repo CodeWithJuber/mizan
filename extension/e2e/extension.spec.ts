@@ -1,6 +1,8 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { type BrowserContext, chromium, expect, type Page, test } from "@playwright/test";
+import { kindOf } from "../src/lib/checks";
+import type { Element as Seen } from "../src/lib/protocol";
 import { startMock } from "./mock.mjs";
 
 const dist = fileURLToPath(new URL("../dist/e2e", import.meta.url));
@@ -29,7 +31,7 @@ const SHOP = `<!doctype html><html><head><title>Shop</title></head><body>
 </script></body></html>`;
 
 type Answer = { id: string; ok: boolean; result?: Record<string, any>; error?: string };
-type Element = { ref: string; label: string; role: string; submits?: boolean; password?: boolean };
+type Element = Seen;
 
 function done(answer: Answer): Record<string, any> {
   expect(answer.error, `refused: ${answer.error}`).toBeUndefined();
@@ -108,7 +110,9 @@ test("pair, allow a site, fill a form, hold its submit, pause, Stop, Record, dis
     const find = (label: string) => elements.find((e) => e.label === label) as Element;
     expect(find("Place order").submits).toBe(true);
     expect(find("Password").password).toBe(true);
-    const expect_ = (label: string) => ({ site: SITE, label });
+    // What MIZAN's server sends with an act: the site, the name and what it decided the
+    // element is (none of these is a plain link).
+    const expect_ = (label: string) => ({ site: SITE, label, kind: { ...kindOf(find(label)), plain: false } });
 
     const pw = await mock.step({ action: "fill", ref: find("Password").ref, value: "hunter2", expect: expect_("Password") });
     expect(pw.error).toMatch(/^secure_field: /);

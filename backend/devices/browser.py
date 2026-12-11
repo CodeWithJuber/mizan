@@ -185,9 +185,12 @@ def _norm(text: str) -> str:
 
 
 def _persons_words() -> list[str]:
-    """The person's own messages in this chat and their answers to MIZAN's questions,
-    each normalized; never MIZAN's answers, a page or a tool's result."""
+    """What the person typed in this chat: their messages and their answers to MIZAN's
+    questions, each normalized; never MIZAN's answers, a page or a tool's result, and
+    never text they pasted (a quote, a fenced or quoted block, Amanah's own fence: what
+    Amanah's ``pasted`` finds), so outside words are asked before they are typed."""
     from tadbir import tabayyun
+    from tadbir.tadrib import lesson_text
 
     inquiry = tabayyun.current()
     if inquiry is None:
@@ -206,7 +209,7 @@ def _persons_words() -> list[str]:
                 if isinstance(block, dict) and block.get("type") == "text"
             )
     said.extend(inquiry.answers)
-    return [_norm(text) for text in said if text]
+    return [_norm(lesson_text(text)) for text in said if text]
 
 
 def _person_said(value: str) -> bool:
@@ -267,7 +270,10 @@ _VALUE_ROLES = frozenset(
      "menuitemradio", "menuitemcheckbox", "switch", "checkbox"}
 )  # fmt: skip
 # Flags that make a link more than a page to open.
-_NOT_PLAIN = ("download", "submits", "file", "form", "editable", "card", "password", "new_tab")
+_NOT_PLAIN = (
+    "download", "submits", "file", "form", "editable", "card", "password", "new_tab", "ping",
+    "handler",
+)  # fmt: skip
 
 
 def _quoted(label: str) -> str:
@@ -360,7 +366,10 @@ def _asks(
             reasons.append("it is a card field: typing in it is how you pay")
         if not _person_said(value):
             shown = value if len(value) <= LABEL_SHOWN else value[: LABEL_SHOWN - 1] + "…"
-            reasons.append(f"MIZAN would type “{shown}”, which you did not write")
+            reasons.append(
+                f"MIZAN would type “{shown}”, which you did not type yourself in this chat "
+                "(text you pasted is outside text, not your own words)"
+            )
     if action in {"click", "press"} and params.get("send") is True and not reasons:
         reasons.append("MIZAN says it may send something")
     return subject, reasons
@@ -460,7 +469,13 @@ def _clip(value: Any, limit: int = 200) -> str:
     return str(value or "").strip()[:limit]
 
 
-_FLAGS = ("password", "file", "download", "submits", "card", "form", "editable", "new_tab")
+# What an element may be besides its tag and role (the extension's ``FLAGS``): ``ping``,
+# a link that also posts to other addresses; ``handler``, a script of the page's own in
+# an ``on…`` attribute.
+_FLAGS = (
+    "password", "file", "download", "submits", "card", "form", "editable", "new_tab", "ping",
+    "handler",
+)  # fmt: skip
 
 
 def _element(value: Any, *, href: bool = False) -> dict | None:
@@ -480,6 +495,17 @@ def _element(value: Any, *, href: bool = False) -> dict | None:
         if value.get(flag) is True:
             found[flag] = True
     return found
+
+
+def _kind(element: dict, plain: bool) -> dict:
+    """What MIZAN decided the element is, sent with the act: the extension compares it
+    with the live element and refuses the act if the page changed it meanwhile."""
+    kind: dict = {"tag": str(element.get("tag") or ""), "role": element["role"]}
+    if element.get("type"):
+        kind["type"] = element["type"]
+    if element.get("href"):
+        kind["href"] = element["href"]
+    return {**kind, "flags": sorted(flag for flag in _FLAGS if element.get(flag)), "plain": plain}
 
 
 def _own(device: Any) -> frozenset[str]:
@@ -510,6 +536,15 @@ async def _ask(owner: str, device: str, step: dict, timeout: float) -> tuple[dic
                 "stopped",
                 "The person pressed Stop in their browser. Do not use it again in this "
                 "answer; ask them first.",
+            )
+        if code == "changed":
+            # The extension compared the element (or the tab's site) with what MIZAN
+            # checked and found it changed; the next call looks afresh and asks if needed.
+            return {}, _refusal(
+                "page_changed",
+                "The page changed after MIZAN checked this step, so nothing was done. "
+                "Read the page again, then call the step again: MIZAN checks the element "
+                "afresh and asks the person if it is no longer a plain link to their sites.",
             )
         if code == "paused" or reason.lower().startswith("paused"):
             return {}, _refusal(
@@ -606,7 +641,11 @@ async def before_gate(owner: str, params: dict, context: Any) -> tuple[dict, dic
             "file_field", "That is a file field: the person picks files themselves."
         )
     subject, reasons = _asks(action, params, element, site, page_url, sites, own)
-    step["expect"] = {"site": site, **({"label": element["label"]} if element["label"] else {})}
+    step["expect"] = {
+        "site": site,
+        **({"label": element["label"]} if element["label"] else {}),
+        "kind": _kind(element, _plain_link(element, page_url, sites, own)),
+    }
     if action != "fill":
         # Only a step the person is asked about may let the page send; typing never does.
         step["send"] = bool(reasons)
@@ -708,10 +747,18 @@ def always_key(params: dict | None) -> str:
 
 
 def first_reason(params: dict | None) -> str:
+    """The card for the first act on a site: exactly what Always covers, what still
+    asks, and what no hold can stop (docs/my-browser.md)."""
     site = str(_target(params).get("site") or "this site")
     return (
-        f"MIZAN's first action on {site} in this chat. Allow it once, or Always to let MIZAN "
-        f"click and type on {site} for the rest of this chat."
+        f"MIZAN's first action on {site} in this chat. Allow it once, or Always: then, for "
+        f"the rest of this chat on {site}, MIZAN goes on without asking only to open and "
+        "read pages, take screenshots, follow plain links to your sites, press Tab, Escape "
+        "or an arrow key that changes no value, and type words you typed yourself (not text "
+        "you pasted) into a field. Every other click, Enter in a field and typing anything "
+        "else still ask every time. What MIZAN cannot hold, and so cannot ask about: a link "
+        "that changes something just by being opened, messages a page sends over a "
+        "connection it keeps open, and requests a page's own background worker makes."
     )
 
 

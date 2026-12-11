@@ -150,16 +150,35 @@ async function applyHold(id: number | undefined): Promise<void> {
   await ext.declarativeNetRequest.updateSessionRules({ removeRuleIds: [HOLD_RULE], addRules: rules });
 }
 
-// The session rule outlives a restarted service worker; nothing is held at start.
+// The session rule outlives a restarted service worker: it is cleared first, then put
+// back below if MIZAN was working in its tab when the browser restarted the worker.
 const netHold = new NetHold(
   applyHold,
   ext.declarativeNetRequest.updateSessionRules({ removeRuleIds: [HOLD_RULE] }),
 );
 
-const work = new Work((mode) => {
-  void tellMode(mode);
-  void netHold.mode(mode);
-});
+const work = new Work(
+  (mode) => {
+    void tellMode(mode);
+    void netHold.mode(mode);
+  },
+  (saved) => {
+    // storage.session may be missing (an older Safari): then a restart starts idle.
+    void ext.storage.session?.set({ mizanWork: saved }).catch(() => undefined);
+  },
+);
+
+async function restoreWork(): Promise<void> {
+  try {
+    await netHold.tab(await loadTab());
+    const found = ((await ext.storage.session?.get("mizanWork")) ?? {}) as { mizanWork?: unknown };
+    work.restore(found.mizanWork);
+  } catch (error) {
+    console.warn("MIZAN: what the last worker was doing could not be read", error);
+  }
+}
+
+void restoreWork();
 
 const env: Env = {
   sites: currentSites,

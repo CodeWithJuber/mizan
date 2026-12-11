@@ -25,7 +25,8 @@ function envWith(hold: NetHold, during: (req: PageRequest) => Record<string, unk
   };
 }
 
-const link = { action: "click", ref: "e10", expect: { site: SHOP, label: "Your orders" }, send: false };
+const ORDERS = { tag: "a", role: "link", href: `https://${SHOP}/orders`, flags: [], plain: true };
+const link = { action: "click", ref: "e10", expect: { site: SHOP, label: "Your orders", kind: ORDERS }, send: false };
 const POSTED = { tabId: TAB, method: "POST", url: `https://${SHOP}/api/later` };
 
 describe("the hold on what MIZAN's tab sends", () => {
@@ -135,5 +136,35 @@ describe("the hold on what MIZAN's tab sends", () => {
     hold.tab(undefined);
     await vi.advanceTimersByTimeAsync(0);
     expect(hold.on()).toBeUndefined();
+  });
+
+  it("is put back on MIZAN's tab when the browser restarts the worker while MIZAN works", async () => {
+    let saved: unknown;
+    const old = new Work(
+      () => undefined,
+      (kept) => {
+        saved = kept;
+      },
+    );
+    await execute(link, envWith(hold, () => ({ held: [] })), old);
+    await vi.advanceTimersByTimeAsync(5_000);
+    // The new worker clears the rule left from before (background.ts), finds MIZAN's tab
+    // and the kept mode, and holds again until the working bar would have gone.
+    const order: string[] = [];
+    const restarted = new NetHold(
+      async (tab) => {
+        order.push(tab === undefined ? "off" : `on ${tab}`);
+      },
+      Promise.resolve().then(() => order.push("cleared")),
+    );
+    const again = new Work((mode) => void restarted.mode(mode));
+    await restarted.tab(TAB);
+    again.restore(saved);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(order).toEqual(["cleared", `on ${TAB}`]);
+    expect(restarted.on()).toBe(TAB);
+    await vi.advanceTimersByTimeAsync(IDLE_AFTER_MS - 5_000 + 1);
+    expect(again.mode).toBe("idle");
+    expect(restarted.on()).toBeUndefined();
   });
 });

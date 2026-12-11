@@ -4,9 +4,11 @@
  * extension API here, so it is tested against a real DOM (jsdom).
  */
 
-import { sameLabel } from "../lib/checks";
+import { sameKind, sameLabel } from "../lib/checks";
 import type { PageRequest } from "../lib/executor";
 import { type Element as Described, type Held, type Key, LIMITS, refuse } from "../lib/protocol";
+
+const CHANGED = "The page changed since MIZAN checked this element, so nothing was done: read the page again.";
 
 const SKIP = new Set([
   "SCRIPT",
@@ -233,6 +235,11 @@ export function describe(el: Element, ref: string): Described {
   }
   if (tag === "INPUT" && input.type === "file") found.file = true;
   if (tag === "A" && el.hasAttribute("download")) found.download = true;
+  // A click on such a link also posts to the `ping` addresses.
+  if (tag === "A" && el.hasAttribute("ping")) found.ping = true;
+  // The page's own script, written on the element. One a page adds from its script is
+  // not visible from here (another world); what it sends is held (lib/hold.ts).
+  if (Array.from(el.attributes).some((attr) => /^on[a-z]+$/.test(attr.name))) found.handler = true;
   const form = formOf(el);
   if (form) found.form = true;
   if (form && (tag === "BUTTON" || tag === "INPUT") && ["submit", "image"].includes(input.type)) {
@@ -478,10 +485,21 @@ export function perform(
   if (request.ref) {
     el = refs.find(request.ref);
     if (!el || !visible(el)) refuse("no_element", "That element is not on the page now: read the page again.");
-    const now = describe(el, request.ref);
-    if (request.label !== undefined && !sameLabel(now.label, request.label)) {
-      refuse("changed", "That element is not the one MIZAN checked any more: read the page again.");
-    }
+  } else if (request.action !== "press") {
+    refuse("no_element", "Name the element by its ref from the last read.");
+  } else if (request.kind) {
+    // A key with no ref goes to the focused element: the one MIZAN checked, still.
+    const focused = doc.activeElement;
+    if (!focused || focused === doc.body || !actionable(focused)) refuse("changed", CHANGED);
+    el = focused;
+  }
+  if (el) {
+    const now = describe(el, request.ref ?? "");
+    if (request.label !== undefined && !sameLabel(now.label, request.label)) refuse("changed", CHANGED);
+    // What MIZAN decided on, compared with the element now: a link whose address,
+    // window, download, ping, script, role or form changed since is not clicked; the
+    // server looks again and asks if it is no longer a plain link.
+    if (request.kind && !sameKind(request.kind, now)) refuse("changed", CHANGED);
     if (request.action === "fill" && (now.password || now.file)) {
       refuse(
         "secure_field",
@@ -490,8 +508,6 @@ export function perform(
           : "That is a file field: the person picks files themselves.",
       );
     }
-  } else if (request.action !== "press") {
-    refuse("no_element", "Name the element by its ref from the last read.");
   }
   // What was held before this action is kept: the answer says it.
   forms.sending = request.send;

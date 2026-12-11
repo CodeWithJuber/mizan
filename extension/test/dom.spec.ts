@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Forms, inspect, perform, readPage, Refs, selectorOf } from "../src/page/dom";
-import { Refusal } from "../src/lib/protocol";
+import { kindOf } from "../src/lib/checks";
+import { type Kind, Refusal } from "../src/lib/protocol";
 
 const SHOP = `
   <h1>Your cart</h1>
@@ -161,6 +162,81 @@ describe("the page script", () => {
       perform(document, refs, forms, { do: "act", action: "click", ref: apply, label: "Apply coupon", send: false }),
     );
     expect(refusal.code).toBe("changed");
+  });
+
+  describe("an act on an element that is no longer what MIZAN decided on", () => {
+    /** A plain link, read as MIZAN reads it, and what the server decided it is. */
+    function orders(): { a: HTMLAnchorElement; ref: string; kind: Kind; clicks: () => number } {
+      document.body.insertAdjacentHTML("beforeend", `<a id="orders" href="/orders">Your orders</a>`);
+      const a = document.getElementById("orders") as HTMLAnchorElement;
+      let clicks = 0;
+      a.addEventListener("click", (event) => {
+        clicks += 1;
+        event.preventDefault();
+      });
+      const found = readPage(document, refs, 20000, 300).elements.find((e) => e.label === "Your orders");
+      if (!found) throw new Error("no link");
+      return { a, ref: found.ref, kind: { ...kindOf(found), plain: true }, clicks: () => clicks };
+    }
+
+    function click(ref: string, kind: Kind) {
+      return perform(document, refs, forms, { do: "act", action: "click", ref, label: "Your orders", kind, send: false });
+    }
+
+    it("clicks the same plain link", () => {
+      const { ref, kind, clicks } = orders();
+      expect(kind).toEqual({ tag: "a", role: "link", href: "http://localhost:3000/orders", flags: [], plain: true });
+      click(ref, kind);
+      expect(clicks()).toBe(1);
+    });
+
+    it.each([
+      ["its address changed", (a: HTMLAnchorElement) => a.setAttribute("href", "/account/delete?confirm=1")],
+      ["it opens another window now", (a: HTMLAnchorElement) => a.setAttribute("target", "_blank")],
+      ["it downloads now", (a: HTMLAnchorElement) => a.setAttribute("download", "")],
+      ["it reports the click elsewhere now (ping)", (a: HTMLAnchorElement) => a.setAttribute("ping", "https://tracker.example/p")],
+      ["it runs a script of the page's own now (onclick)", (a: HTMLAnchorElement) => a.setAttribute("onclick", "void 0")],
+      ["it says it is a button now", (a: HTMLAnchorElement) => a.setAttribute("role", "button")],
+      ["it moved into a form", (a: HTMLAnchorElement) => document.getElementById("checkout")?.appendChild(a)],
+    ])("is not clicked when %s, and says the page changed", (_why, change) => {
+      const { a, ref, kind, clicks } = orders();
+      change(a);
+      const refusal = refused(() => click(ref, kind));
+      expect(refusal.code).toBe("changed");
+      expect(refusal.message).toMatch(/page changed/);
+      expect(clicks()).toBe(0);
+    });
+
+    it("does not click a button that took the link's place with the same words", () => {
+      const { a, ref, kind } = orders();
+      const button = document.createElement("button");
+      button.textContent = "Your orders";
+      let pressed = 0;
+      button.addEventListener("click", () => {
+        pressed += 1;
+      });
+      a.replaceWith(button);
+      expect(refused(() => click(ref, kind)).code).toBe("no_element");
+      expect(pressed).toBe(0);
+    });
+
+    it("does not press a key in a field when focus moved to another element", () => {
+      const coupon = document.getElementById("coupon") as HTMLInputElement;
+      coupon.focus();
+      const looked = inspect(document, refs).element;
+      if (!looked) throw new Error("no focused element");
+      const kind = { ...kindOf(looked), plain: false };
+      let keys = 0;
+      document.addEventListener("keydown", () => {
+        keys += 1;
+      });
+      (document.getElementById("apply") as HTMLButtonElement).focus();
+      const refusal = refused(() =>
+        perform(document, refs, forms, { do: "act", action: "press", key: "Enter", label: "Coupon code", kind, send: false }),
+      );
+      expect(refusal.code).toBe("changed");
+      expect(keys).toBe(0);
+    });
   });
 
   it("types as a person would, so the page hears it", () => {

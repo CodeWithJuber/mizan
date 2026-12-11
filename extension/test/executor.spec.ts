@@ -66,10 +66,13 @@ async function refused(promise: Promise<unknown>): Promise<Refusal> {
   throw new Error("expected a refusal");
 }
 
+const PLACE = { tag: "button", role: "button", type: "submit", flags: ["form", "submits"], plain: false };
+const COUPON = { tag: "input", role: "textbox", type: "text", flags: ["editable", "form"], plain: false };
+
 const clickBuy = {
   action: "click",
   ref: "e3",
-  expect: { site: SHOP, label: "Place order" },
+  expect: { site: SHOP, label: "Place order", kind: PLACE },
   send: false,
 };
 
@@ -142,7 +145,8 @@ describe("execute", () => {
       return req.do === "act" ? { held: [{ method: "POST", url: `https://${SHOP}/order` }] } : {};
     };
     const answer = await execute(clickBuy, env, work);
-    expect(env.asked[0]).toMatchObject({ do: "act", action: "click", ref: "e3", label: "Place order", send: false });
+    // What MIZAN decided the element is goes to the page script, which compares it.
+    expect(env.asked[0]).toMatchObject({ do: "act", action: "click", ref: "e3", label: "Place order", kind: PLACE, send: false });
     expect(env.holds).toEqual([true, false]);
     expect(answer).toEqual({
       url: `https://${SHOP}/cart`,
@@ -186,7 +190,7 @@ describe("execute", () => {
   it("always holds while typing, and never sends the typed value back", async () => {
     env.tabNow = { id: 7, windowId: 1, url: `https://${SHOP}/cart`, title: "Cart", active: true };
     const answer = await execute(
-      { action: "fill", ref: "e2", value: "SAVE10", expect: { site: SHOP, label: "Coupon code" } },
+      { action: "fill", ref: "e2", value: "SAVE10", expect: { site: SHOP, label: "Coupon code", kind: COUPON } },
       env,
       work,
     );
@@ -201,7 +205,7 @@ describe("execute", () => {
       throw new Refusal("secure_field", "That is a password field.");
     };
     const refusal = await refused(
-      execute({ action: "fill", ref: "e4", value: "x", expect: { site: SHOP } }, env, work),
+      execute({ action: "fill", ref: "e4", value: "x", expect: { site: SHOP, kind: COUPON } }, env, work),
     );
     expect(refusal.code).toBe("secure_field");
     expect(env.holds).toEqual([true, false]);

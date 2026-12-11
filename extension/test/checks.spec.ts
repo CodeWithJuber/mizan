@@ -4,13 +4,14 @@ import {
   isOwnServer,
   parseStep,
   patternsFor,
+  sameKind,
   serverOrigin,
   siteOf,
   sitesFrom,
   twin,
   whoAmI,
 } from "../src/lib/checks";
-import { Refusal } from "../src/lib/protocol";
+import { type Kind, Refusal } from "../src/lib/protocol";
 
 function refusal(fn: () => unknown): Refusal {
   try {
@@ -135,7 +136,8 @@ describe("serverOrigin", () => {
 });
 
 describe("parseStep", () => {
-  const expectSite = { site: "shop.example.org", label: "Apply coupon" };
+  const button = { tag: "button", role: "button", type: "button", flags: [], plain: false };
+  const expectSite = { site: "shop.example.org", label: "Apply coupon", kind: button };
 
   it("keeps a well-formed step", () => {
     expect(parseStep({ action: "goto", url: "https://shop.example.org/" })).toEqual({
@@ -148,9 +150,36 @@ describe("parseStep", () => {
       expect: expectSite,
       send: false,
     });
+    const field = { tag: "input", role: "textbox", type: "text", flags: ["form", "editable"], plain: false };
     expect(
-      parseStep({ action: "fill", ref: "e2", value: "SAVE10", expect: { site: "shop.example.org" } }),
-    ).toMatchObject({ action: "fill", value: "SAVE10" });
+      parseStep({ action: "fill", ref: "e2", value: "SAVE10", expect: { site: "shop.example.org", kind: field } }),
+    ).toMatchObject({ action: "fill", value: "SAVE10", expect: { kind: field } });
+    const link = { tag: "a", role: "link", href: "https://shop.example.org/orders", flags: [], plain: true };
+    expect(parseStep({ action: "click", ref: "e3", expect: { site: "shop.example.org", kind: link } })).toEqual({
+      action: "click",
+      ref: "e3",
+      expect: { site: "shop.example.org", kind: link },
+      send: false,
+    });
+  });
+
+  it("refuses an act that does not say what MIZAN decided the element is", () => {
+    const site = "shop.example.org";
+    for (const kind of [
+      undefined,
+      {},
+      { ...button, tag: 5 },
+      { ...button, role: "x".repeat(41) },
+      { ...button, href: 7 },
+      { ...button, flags: "form" },
+      { ...button, flags: ["form", "teleports"] }, // a flag this extension cannot check
+      { ...button, plain: "yes" },
+    ]) {
+      expect(
+        refusal(() => parseStep({ action: "click", ref: "e1", expect: { site, kind } })).code,
+        JSON.stringify(kind),
+      ).toBe("bad_step");
+    }
   });
 
   it("caps what a read and a wait may ask for", () => {
@@ -186,6 +215,40 @@ describe("parseStep", () => {
     ]) {
       expect(refusal(() => parseStep(raw)).code, JSON.stringify(raw)).toBe("bad_step");
     }
+  });
+});
+
+describe("sameKind", () => {
+  const link: Kind = { tag: "a", role: "link", href: "https://shop.example.org/orders", flags: [], plain: true };
+  const live = { ref: "e3", role: "link", label: "Your orders", tag: "a", href: "https://shop.example.org/orders" };
+
+  it("matches the element MIZAN decided on, whatever order the flags come in", () => {
+    expect(sameKind(link, live)).toBe(true);
+    const field: Kind = { tag: "input", role: "textbox", type: "text", flags: ["form", "editable"], plain: false };
+    const typed = { ref: "e2", role: "textbox", label: "Coupon", tag: "input", type: "text", editable: true as const, form: true as const };
+    expect(sameKind(field, typed)).toBe(true);
+  });
+
+  it("tells a changed element apart: another address, tag, role, type or flag", () => {
+    for (const now of [
+      { ...live, href: "https://shop.example.org/account/delete" },
+      { ...live, tag: "button" },
+      { ...live, role: "button" },
+      { ...live, type: "submit" },
+      { ...live, new_tab: true as const },
+      { ...live, ping: true as const },
+      { ...live, handler: true as const },
+      { ...live, form: true as const },
+    ]) {
+      expect(sameKind(link, now), JSON.stringify(now)).toBe(false);
+    }
+  });
+
+  it("never calls an element plain that is not a link with an address", () => {
+    expect(sameKind({ ...link, tag: "div", role: "generic" }, { ...live, tag: "div", role: "generic" })).toBe(false);
+    const { href: _gone, ...noAddress } = link;
+    const { href: _none, ...liveNoAddress } = live;
+    expect(sameKind(noAddress as Kind, liveNoAddress)).toBe(false);
   });
 });
 

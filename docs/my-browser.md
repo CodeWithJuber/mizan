@@ -42,23 +42,42 @@ download or is a card field) and which page the tab is on, then:
 - **Never a password.** A password field is never filled, and never asked about: ask
   the person to type it. A file field is never filled: the person picks files.
 - **The first action on each site asks**, in every permission mode. **Always** allows
-  that site for the rest of the chat, never another chat.
+  that site for the rest of the chat, never another chat. The card says exactly what
+  Always covers, what still asks and what cannot be held: "MIZAN's first action on
+  shop.example.org in this chat. Allow it once, or Always: then, for the rest of this
+  chat on shop.example.org, MIZAN goes on without asking only to open and read pages,
+  take screenshots, follow plain links to your sites, press Tab, Escape or an arrow key
+  that changes no value, and type words you typed yourself (not text you pasted) into a
+  field. Every other click, Enter in a field and typing anything else still ask every
+  time. What MIZAN cannot hold, and so cannot ask about: a link that changes something
+  just by being opened, messages a page sends over a connection it keeps open, and
+  requests a page's own background worker makes." (`browser.first_reason`; the web app
+  shows it as it comes, beside **Always in this chat**.)
 - **What Always covers.** MIZAN reads the element, never only its words, so the rule
   holds in every language. After Always, only these go without asking: opening a page
   of your sites, reading, a screenshot, waiting; a click on a plain link (an `a` whose
   address is an http or https page of one of your sites, not `javascript:`, not the
-  same page, not a download, not a new window); Tab, Escape, and the arrow keys outside
-  a list, a slider or a choice; and typing your own words into a field. **Your own
-  words** are words you wrote in this chat (your messages and your answers to MIZAN's
-  questions): the whole value, or a whole run of words of one of them, never a single
-  letter, and never words from a page or a tool.
+  same page, not a download, not a new window, no `ping`, no `on…` attribute); Tab,
+  Escape, and the arrow keys outside a list, a slider or a choice; and typing your own
+  words into a field. **Your own words** are words you typed in this chat (your messages
+  and your answers to MIZAN's questions): the whole value, or a whole run of words of
+  one of them, never a single letter, and never words from a page or a tool. **Text you
+  pasted is not your own words**: before your messages are read, what MIZAN recognises
+  as pasted is set aside (`tadrib.lesson_text`, the rule Tadrib and episodic memory use,
+  after Amanah's "pasted text never maps to an action"): a ``` block, `>` quote lines, a
+  block between `---` lines, a quotation of 30 characters or more, a labelled block
+  (`email:`, `page:`, `text:`, `message:` …) and anything Amanah fenced as outside text.
+  A value from it asks every time, after Always too, and so does Enter in the field it
+  went into; an instruction a page or a paste carried is never typed unasked. Text
+  pasted with no mark at all cannot be told from typed words, and counts as yours.
 - **Asked every time, even after Always:** a click on anything that is not a plain
   link (a button, a control, a `div` the page listens to, part of a form, a link that
-  runs a script, stays on the page or leaves your sites); Enter in any text field or
-  editable element, in a form or not, and Enter on anything that is not a plain link;
-  Space or Backspace outside a text field; an arrow that changes a list or slider's
-  value; a click that submits, starts a download or opens a file picker; typing words
-  you did not write, or into a card field; and any step the model marks `send: true`.
+  runs a script, pings an address, has an `on…` attribute, stays on the page or leaves
+  your sites); Enter in any text field or editable element, in a form or not, and Enter
+  on anything that is not a plain link; Space or Backspace outside a text field; an
+  arrow that changes a list or slider's value; a click that submits, starts a download
+  or opens a file picker; typing words you did not type yourself (pasted ones included),
+  or into a card field; and any step the model marks `send: true`.
   The card says why and that Always in this chat never covers this kind of step. A
   name the page wrote is shown only as the page's words: cut at 80 characters, in
   quotes, never as MIZAN's own sentence. Why every non-link click asks: some things a
@@ -89,6 +108,13 @@ Stop and Continue. The bar goes 30 seconds after the last step.
 A Stop or a pause in the middle of an action does not release what that action holds:
 whatever MIZAN's click made the page try to send stays held until the action ends.
 
+The browser may restart the extension's background worker while MIZAN works. The mode
+and when it was last true are kept in the extension's session storage (which page
+scripts cannot read) at every step, Stop and pause; the new worker clears the old hold
+rule, then puts it back on MIZAN's tab until the bar would have gone (30 seconds after
+the last step), and keeps a Stop or a pause until a Stop would have been forgotten (two
+minutes). Anything it cannot read, or a time to come, starts idle.
+
 ## What is kept
 
 - A **Sakk receipt** for every step sent ([sakk.md](sakk.md)): the step, the device, the
@@ -109,25 +135,37 @@ whatever MIZAN's click made the page try to send stays held until the action end
 ## Steps and answers
 
 The extension answers each step on the device connection ([devices.md](devices.md));
-every act carries what MIZAN checked, so the extension refuses it if the tab moved to
-another site or the element changed meanwhile.
+every act carries what MIZAN checked and decided (`expect`: the site, the element's
+name, and `kind`, what the element is: `{tag, role, type?, href?, flags, plain}`, where
+`flags` are the element's `password`, `file`, `download`, `submits`, `card`, `form`,
+`editable`, `new_tab`, `ping` and `handler` marks and `plain` says MIZAN let it through
+as a plain link). Just before it acts, the extension reads the element again and does
+nothing if anything differs: another site, another name, another tag or role, another
+resolved address, a mark added or taken away (a `target`, `download`, `ping` or `on…`
+attribute added, an `<a>` replaced by a `<button>` with the same name, the element moved
+into a form), or, for a plain link, anything but an `a` with an http(s) address and no
+mark. A key pressed with no `ref` goes to the focused element, which must be the one
+MIZAN checked. MIZAN tells the model `page_changed`: nothing was done; read the page and
+call the step again, and MIZAN checks the element afresh (and asks you if it is no
+longer a plain link to your sites).
 
 | Step sent | Answer |
 |---|---|
-| `{"action": "inspect", "ref"?}` (MIZAN's own, before an act; no ref = the focused element) | `{url, title, element: {ref, role, label, tag?, href?, type?, editable?, new_tab?, password?, file?, download?, submits?, card?, form?}}` |
+| `{"action": "inspect", "ref"?}` (MIZAN's own, before an act; no ref = the focused element) | `{url, title, element: {ref, role, label, tag?, href?, type?, editable?, new_tab?, password?, file?, download?, submits?, card?, form?, ping?, handler?}}` (`ping`: an `a` with a `ping` address; `handler`: an `on…` attribute) |
 | `{"action": "goto", "url"}` | `{url, title, held?}` |
 | `{"action": "read", "max_chars", "max_elements"}` | `{url, title, text, elements: [...], truncated?, held?}` (`held`: what the page tried to send since the last step) |
 | `{"action": "screenshot"}` | `{url, image (base64), media_type}` |
 | `{"action": "wait", "ms"}` | `{url, title, held?}` |
-| `{"action": "click", "ref", "expect": {"site", "label"?}, "send"}` | `{url, title, held: [{method, url}]}` |
-| `{"action": "fill", "ref", "value", "expect": {"site", "label"?}}` | `{url, title, held: [...]}` (typing never lets the page send) |
+| `{"action": "click", "ref", "expect": {"site", "label"?, "kind"}, "send"}` | `{url, title, held: [{method, url}]}` |
+| `{"action": "fill", "ref", "value", "expect": {"site", "label"?, "kind"}}` | `{url, title, held: [...]}` (typing never lets the page send) |
 | `{"action": "press", "key", "ref"?, "expect": {...}, "send"}` | `{url, title, held: [...]}` |
 
 A refusal is `{"id", "ok": false, "error": "<code>: <words>"}`. MIZAN reads `stopped` and
 `paused` itself; the others reach the model with their words: `not_allowed` (not a site
 you allowed; an answer from another site never names it), `no_element`, `secure_field`
 (a password or file field), `changed` (the tab moved to another site, the element is
-not the one checked, or the page went away while it was read), `cannot_type` (not a
+not the one checked or not what MIZAN decided it is, or the page went away while it was
+read; MIZAN turns it into `page_changed`, above), `cannot_type` (not a
 field, read-only, or no such choice in a list), `no_tab` (MIZAN's tab is closed),
 `hidden` (MIZAN's tab is not the one showing, for a screenshot), `no_picture` (the
 browser gives no picture, below), `bad_step` and `failed`.
@@ -172,7 +210,8 @@ cannot set a header on a WebSocket). An address is https, except `localhost`,
 `127.0.0.1` and `[::1]` over http.
 
 Kept in the extension's own storage: the server's address, the credential, the device
-id and name, and the list of sites you allowed; MIZAN's tab id in session storage. No
+id and name, and the list of sites you allowed; MIZAN's tab id and whether it is
+working (the mode and a time) in session storage. No
 page words, values or history are kept. **Disconnect this browser** removes the device
 from MIZAN (`DELETE /api/devices/self`) and forgets the credential; when MIZAN removed
 it (Settings → Devices), the extension sees its connection refused and forgets it too.
@@ -186,7 +225,14 @@ both in your list and granted, and MIZAN's own server is never one: MIZAN must n
 its own approvals. The server refuses it too, by every name it answers on: its public
 address (`MIZAN_PUBLIC_URL`) and the `ALLOWED_ORIGINS` names, each with its `www.` twin,
 the name the browser reached it by (`Host`, `X-Forwarded-Host`), `localhost`,
-`*.localhost` and loopback addresses. Such a site is never kept, the extension is told
+`*.localhost` and loopback addresses; a name in another script (`mïzan.example.com`) is
+compared by its punycode (`xn--…`), as browsers send it. Not refused: MIZAN's server by
+its bare IP address. Knowing it would take a DNS lookup on every step, and such a site
+would have to be both allowed in the extension and granted by the browser by its
+address; MIZAN's sign-in is kept per origin, so its approval buttons are not signed in
+at an IP address; https by IP address normally fails the certificate check; and a
+browser that reached MIZAN by an IP address is already refused through `Host`. Such a
+site is never kept, the extension is told
 to forget it, and a step that would open, act on or read back such a page is refused
 (an answer from it keeps nothing of the page). The list goes to MIZAN on every change; a
 site removed in Settings → Devices is removed in the extension too.
@@ -225,6 +271,9 @@ while it answered counts as done and is never sent to the new page again.
 - **A GET that changes something.** A page can delete or send with a plain GET (a link
   with the action in its address, an image URL, `fetch` with GET); the hold lets every
   GET through, or no page would load.
+- **A listener a page's script adds.** The page script sees `on…` attributes (a link
+  with one asks), not listeners added by script, which run in the page's own world.
+  What such a listener sends that is not a GET is held like anything else.
 
 This is why every click on something that is not a plain link to one of your sites asks
 you first, after Always too: a button can do any of these, and only your answer can

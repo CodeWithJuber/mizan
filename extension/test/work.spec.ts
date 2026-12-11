@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Refusal } from "../src/lib/protocol";
-import { type Mode, Work } from "../src/lib/work";
+import { IDLE_AFTER_MS, type Mode, type Saved, STOP_FORGET_MS, Work } from "../src/lib/work";
 
 async function refused(promise: Promise<unknown>): Promise<Refusal> {
   try {
@@ -103,5 +103,100 @@ describe("Work: Stop and pause", () => {
     work.person();
     expect(work.mode).toBe("idle");
     expect(shown).toEqual([]);
+  });
+});
+
+describe("Work after the browser restarts the extension's worker", () => {
+  let kept: Saved[];
+  let before: Work;
+  let shown: Mode[];
+  let after: Work;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    kept = [];
+    before = new Work(
+      () => undefined,
+      (saved) => kept.push(saved),
+    );
+    shown = [];
+    after = new Work((mode) => shown.push(mode));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("keeps the mode and when it was last true at every step", async () => {
+    await before.admit("read");
+    await vi.advanceTimersByTimeAsync(5_000);
+    before.done();
+    expect(kept.at(-1)).toEqual({ mode: "working", at: Date.now() });
+    before.stop();
+    expect(kept.at(-1)).toEqual({ mode: "stopped", at: Date.now() });
+  });
+
+  it("carries on working where the old worker was, then goes idle on time", async () => {
+    await before.admit("click");
+    before.done();
+    await vi.advanceTimersByTimeAsync(10_000);
+    after.restore(kept.at(-1));
+    expect(after.mode).toBe("working");
+    expect(shown).toEqual(["working"]);
+    await vi.advanceTimersByTimeAsync(IDLE_AFTER_MS - 10_000 + 1);
+    expect(after.mode).toBe("idle");
+  });
+
+  it("does not start working again once the working bar would have gone", async () => {
+    await before.admit("read");
+    before.done();
+    await vi.advanceTimersByTimeAsync(IDLE_AFTER_MS + 1);
+    after.restore(kept.at(-1));
+    expect(after.mode).toBe("idle");
+    expect(shown).toEqual([]);
+  });
+
+  it("keeps a Stop the person pressed, until it would have been forgotten", async () => {
+    await before.admit("read");
+    before.stop();
+    await vi.advanceTimersByTimeAsync(60_000);
+    after.restore(kept.at(-1));
+    expect(after.mode).toBe("stopped");
+    expect((await refused(after.admit("read"))).code).toBe("stopped");
+
+    const late = new Work(() => undefined);
+    await vi.advanceTimersByTimeAsync(STOP_FORGET_MS);
+    late.restore({ mode: "stopped", at: Date.now() - STOP_FORGET_MS - 1 });
+    expect(late.mode).toBe("idle");
+  });
+
+  it("keeps a pause: the next step still waits for Continue", async () => {
+    await before.admit("read");
+    before.person();
+    await vi.advanceTimersByTimeAsync(20_000);
+    after.restore(kept.at(-1));
+    expect(after.mode).toBe("paused");
+    const next = after.admit("click");
+    after.resume();
+    await next;
+    expect(after.mode).toBe("working");
+  });
+
+  it.each([
+    ["nothing kept", undefined],
+    ["not a record", "working"],
+    ["an unknown mode", { mode: "busy", at: 0 }],
+    ["no time", { mode: "working" }],
+    ["a time to come", { mode: "working", at: Number.MAX_SAFE_INTEGER }],
+  ])("starts idle from %s", (_name, saved) => {
+    after.restore(saved);
+    expect(after.mode).toBe("idle");
+    expect(shown).toEqual([]);
+  });
+
+  it("never replaces what the new worker already decided", async () => {
+    await after.admit("read");
+    after.stop();
+    after.restore({ mode: "working", at: Date.now() });
+    expect(after.mode).toBe("stopped");
   });
 });
