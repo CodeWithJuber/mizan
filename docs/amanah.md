@@ -80,6 +80,13 @@ Besides its findings, each run's record (`amanah.bind()`, a `Record`) says wheth
 
 A plain `fence` does not mark it: MIZAN's own facts ("MIZAN's tools"), the person's own request, MIZAN's checks and a program's error output are fenced too, and a tool result fenced again (a stub, a recap, `read_result`) was marked when the tool ran. Sidq opens a link the model wrote only in a run that did not read outside text ([sidq.md](sidq.md#when-links-are-checked)).
 
+## Answers cannot send data out by themselves
+
+An address the model writes into an answer may come from a planted instruction and carry the person's data in its path or query string. Two rules keep an answer from sending it anywhere without the person's click:
+
+- **Links are not checked after outside text.** On the server, Sidq requests a link the model wrote (to see whether it exists) only in a run that read no outside text, as above. In a run that did, no link is resolved or requested; it stays in the answer as written, and the person decides whether to open it.
+- **Pictures are not loaded, in every answer.** In the browser, an answer (`frontend/src/components/Markdown.tsx`, used by chat answers, artifacts, skills and debug mode) never loads a picture from another site by itself, whether the run read outside text or not: the browser has no way to know what the run read. A picture shows on its own only when it is MIZAN's own: a path on MIZAN's origin (`/api/media/…`, a preview) or a `data:image/` PNG, JPEG, GIF or WebP carried in the answer itself. Any other `http(s)` picture, in Markdown (`![…](…)`) or raw HTML (`<img src>`), becomes a small control, "Picture from <host>" with its alt text and a **Show** button; one click loads that one picture with `referrerPolicy="no-referrer"`. While the answer is still arriving the button is off, nothing remembers the choice across answers, and `<source srcset>` is dropped. An address with no host or another scheme (`javascript:`) shows its alt text or Streamdown's "Image blocked" note, never a control.
+
 ## What the user sees
 
 - **In chat:** when an answer's run removed anything, a shield line appears under the message, for example "Amanah: ignored 2 instructions aimed at the AI in web browse". It expands to the kinds and short excerpts. MIZAN's own web answers also say so in the user's language.
