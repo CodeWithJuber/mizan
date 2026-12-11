@@ -161,7 +161,8 @@ sorted form fields with the auth token) and its `AccountSid` is the configured o
   read-only hint or a project's allow rule does not cover a text. What MIZAN checks
   about the answer reaches nothing outside either (D-0210): Sidq opens no link the
   answer holds (checking a link requests it, query string and all, so a forged text
-  could have a link carry the person's notes out), and Ahl al-Dhikr asks only the
+  could have a link carry the person's notes out; since D-0262 it opens none in any
+  run, so a turn started by a text needs no rule of its own), and Ahl al-Dhikr asks only the
   person's own `ilm`, never Wikipedia or a web search, as for a question about the
   deen. Later, a text's words are never recalled in the person's other chats as
   something they said (`Dhikr.recall_conversations` leaves out messages that came

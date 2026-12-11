@@ -2880,9 +2880,6 @@ class BaseAgent:
                 ledger,
                 language=fahm.detect_language(text),
                 max_citation=text.count("](http"),
-                # Checking a link requests it, query string and all: in a turn started
-                # by a text, a link the text asked for would carry data out (D-0210).
-                check_links=not _unproven(),
             )
         except Exception:  # noqa: BLE001 - the gate never loses the answer
             logger.debug("Truth Gate skipped", exc_info=True)

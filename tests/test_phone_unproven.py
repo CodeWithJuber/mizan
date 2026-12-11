@@ -362,17 +362,17 @@ async def test_in_hybrid_mode_sidq_opens_no_link_in_the_answer_to_a_text(
     assert network == {"lookups": [], "requests": []}
 
 
-async def test_in_hybrid_mode_a_web_chat_still_checks_the_links_of_its_answer(
+async def test_in_hybrid_mode_a_web_chat_opens_no_link_in_its_answer_either(
     text_agent, network, monkeypatch
 ):
+    # Main's D-0262 (after this branch's D-0210): no run opens a link its answer holds,
+    # so a turn started by a text needs no rule of its own and a web chat is the same.
     _sidq_only(monkeypatch)
     agent, _ran, provider = text_agent
     agent.ai_client = provider([_words(f"Here is the page you asked for: {LINK}")])
-    await _in_a_web_chat(agent, "which page did we talk about?")
-    assert "evil.example" in network["lookups"]
-    assert any(
-        "evil.example" in sent and "salary-9000-door-4417" in sent for sent in network["requests"]
-    ), network
+    result = await _in_a_web_chat(agent, "which page did we talk about?")
+    assert LINK in result["result"]
+    assert network == {"lookups": [], "requests": []}
 
 
 def _ahl_only(monkeypatch):
