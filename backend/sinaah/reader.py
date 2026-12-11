@@ -11,8 +11,8 @@ no hand-set cut-off, no word list). A person, an animal or a god is refused.
 
 A Roman Hindi or Urdu request is read in both writings (as written and in Devanagari,
 ``qamus.devanagari``: the model learned Hindi in Devanagari) and the two readings are
-averaged. Quoted lettering (a title, a caption) is text, not a picture of what it names
-(``depiction.visible``). The sacred guard (``depiction.py``) stays in front of this one.
+averaged. The full text is read, quoted words too: a name in quotation marks is still in the
+picture. The sacred guard (``depiction.py``) stays in front of this one.
 If the model cannot run, nothing is drawn (``depiction_check_unavailable``).
 """
 
@@ -51,7 +51,7 @@ def _grouped(text: str) -> list[list[str]]:
     as written and, when MIZAN reads Roman Hindi or Urdu words in it, in Devanagari."""
     from tadbir import qamus
 
-    shown = depiction.visible(text).strip()
+    shown = text.strip()
     if not shown:
         return []
     groups = []

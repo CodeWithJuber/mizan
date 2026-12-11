@@ -223,7 +223,7 @@ def check(text: str) -> depiction.Found | None:
     None. Raises ``DepictionUnavailable`` when the list or the readers are not loaded."""
     depiction._ready()
     table = load()
-    for clause in _CLAUSE.split(depiction.visible(text)):
+    for clause in _CLAUSE.split(text):
         pieces = depiction._tokens(clause)
         ruled = _ruled_out(pieces)
         i = 0

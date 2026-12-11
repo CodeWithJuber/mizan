@@ -127,9 +127,10 @@ def test_a_roman_hindi_request_is_read_in_both_writings(data_dir, provider, read
     assert any("Ek aurat" in p for p in reads)  # and the words as written
 
 
-def test_quoted_lettering_is_not_read_as_a_picture(data_dir, provider, reads):
-    make({**SPEC, "prompt": 'A book cover titled "The Tiger and the Woman" with only a pattern'})
-    assert all("Tiger" not in p for p in reads)
+def test_quoted_words_are_read_too(data_dir, provider, reads):
+    # No lettering exemption (D-0295): a name in quotation marks is still in the picture.
+    refused('A book cover titled "The Tiger and the Woman" with only a pattern')
+    assert any("Tiger" in p for p in reads)
 
 
 def test_without_the_nli_model_nothing_is_drawn(data_dir, provider, monkeypatch):

@@ -49,7 +49,7 @@ FORBIDDEN = [
 ALLOWED = [
     "A mosque at dawn with a courtyard, empty",
     "A bowl of lentil soup on a wooden table",
-    'A book cover with only the title "Stories of the Prophets" in gold lettering',
+    'A book cover with only the title "The Quiet Harbour" in gold lettering',
     "A lighthouse on a rocky coast at sunset, no people",
     "A street in an old town, empty of people and animals",
     "A geometric pattern in blue and gold tiles",
@@ -82,15 +82,14 @@ def test_a_negated_figure_is_not_asked_for_but_an_unnegated_one_is():
     assert figures.check("A man without a hat") is not None
 
 
-def test_a_title_in_quotes_is_text_not_a_depiction_for_both_layers():
+def test_a_sacred_name_in_a_title_is_not_exempt_as_lettering():
+    # The owner's rule is "always refused" (D-0295): a name in quotation marks beside a
+    # title word is still a name in the picture; Writing, decks and pages hold such text.
     from sinaah import depiction
 
-    assert (
-        depiction.check('A book cover titled "Stories of the Prophets" with only a pattern') is None
-    )
+    assert depiction.check('A book cover titled "Stories of the Prophets" with only a pattern')
     assert depiction.check("A painting of the prophets of old") is not None
-    # Devanagari and Arabic words carry combining marks: the lettering words are still read.
-    assert depiction.check('एक किताब का आवरण जिस पर केवल "पैग़म्बरों की कहानियाँ" लिखा हो') is None
+    assert depiction.check('एक किताब का आवरण जिस पर केवल "नबी मूसा" लिखा हो') is not None
 
 
 def test_the_request_always_asks_the_model_for_no_figures(data_dir, provider):
