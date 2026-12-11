@@ -652,7 +652,7 @@ def _scripture_recipe(column: dict) -> bool:
     ranked = qasd.ranked(column_words(column))
     family = sum(p for intent, p in ranked if intent.startswith(_SCRIPTURE_INTENTS))
     others = [p for intent, p in ranked if not intent.startswith(_SCRIPTURE_INTENTS)]
-    return family > max(others, default=0.0)
+    return bool(family > max(others, default=0.0))
 
 
 def asks_for_scripture(column: dict) -> bool:
