@@ -9,7 +9,9 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import os
 import secrets as token_secrets
+import signal
 import socket
 import threading
 import time
@@ -597,6 +599,45 @@ async def test_a_reader_that_fails_or_answers_nonsense_is_too_costly(monkeypatch
     assert str(costly.value) == openapi_reader.TOO_COSTLY
 
 
+def running(pid: int) -> bool:
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+    except FileNotFoundError:
+        return False
+    return stat.rsplit(")", 1)[1].split()[0] not in {"Z", "X"}  # a zombie is not running
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="reads /proc")
+async def test_a_reader_stopped_at_its_deadline_takes_what_it_started_with_it(
+    monkeypatch, pets, tmp_path
+):
+    """Re-review note: the reader is killed with its whole process group, not by pid."""
+    from connectors import openapi_reader
+
+    started = tmp_path / "started"
+    program = tmp_path / "reader"
+    program.write_text(
+        f"#!/bin/sh\nsleep 30 </dev/null >/dev/null 2>&1 &\necho $! > {started}\nexec sleep 30\n"
+    )
+    program.chmod(0o755)
+    monkeypatch.setattr(openapi_reader.sys, "executable", str(program))
+    monkeypatch.setattr(openapi_reader, "WALL_SECONDS", 1.0)
+    pid = 0
+    try:
+        with pytest.raises(openapi.OpenApiError) as slow:
+            await openapi_reader.read(json.dumps(pets.spec).encode(), owner="alice")
+        assert slow.value.code == "too_slow"
+        pid = int(started.read_text())
+        for _ in range(100):  # SIGKILL is delivered when the kernel next runs it
+            if not running(pid):
+                break
+            await asyncio.sleep(0.02)
+        assert not running(pid), "a process the reader started outlived it"
+    finally:
+        if pid and running(pid):
+            os.kill(pid, signal.SIGKILL)
+
+
 async def test_one_person_waits_for_their_own_reader_then_is_told_busy(monkeypatch, env):
     from connectors import openapi_reader
 
@@ -890,6 +931,76 @@ def test_headers_that_frame_or_route_a_request_are_never_arguments():
     with pytest.raises(openapi.OpenApiError) as framing:
         openapi.build("https://api.example.com", request, {"type": "object"}, {"u": "h2c"})
     assert framing.value.code == "invalid_arguments"
+
+
+@pytest.mark.parametrize(
+    "path", ["/a/..;/b", "/..;x=1/admin", "/a/.;x/b", "/v1/%2e%2e;/admin", "/a/..%3B/b"]
+)
+def test_a_dot_segment_with_parameters_is_skipped_and_refused(path):
+    """Re-review note: servers that strip ``;`` parameters read ``..;x`` as ``..``."""
+    doc = get_document(
+        {path: {"get": {"operationId": "away"}}, "/ok": {"get": {}}, "/m;v=2": {"get": {}}}
+    )
+    document = openapi.read(openapi.load(json.dumps(doc)))
+    assert [operation.path for operation in document.operations] == ["/ok", "/m;v=2"]
+    assert any(line.startswith(f"GET {path}:") for line in document.skipped), document.skipped
+    request = {"method": "get", "path": path, "arguments": [], "body_arg": None}
+    with pytest.raises(openapi.OpenApiError) as left:
+        openapi.build("https://api.example.com/v1", request, {"type": "object"}, {})
+    assert left.value.code == "invalid_arguments"
+
+
+@pytest.mark.parametrize("value", ["..;x", ".;", "..;"])
+def test_a_path_argument_that_reads_as_a_dot_segment_is_refused(value):
+    request = {
+        "method": "get",
+        "path": "/a/{x}",
+        "arguments": [{"arg": "x", "name": "x", "location": "path"}],
+        "body_arg": None,
+    }
+    with pytest.raises(openapi.OpenApiError) as left:
+        openapi.build("https://api.example.com/v1", request, {"type": "object"}, {"x": value})
+    assert left.value.code == "invalid_arguments"
+    built = openapi.build("https://api.example.com/v1", request, {"type": "object"}, {"x": "m;v"})
+    assert built["url"] == "https://api.example.com/v1/a/m%3Bv"
+
+
+REFUSED_TOO = ["X-Amz-Security-Token", "X-HTTP-Method-Override", "X-Method-Override",
+               "X-Override-Method"]  # fmt: skip
+
+
+def test_a_session_token_and_method_overrides_are_never_arguments():
+    """Re-review note: a credential header and every method-override spelling."""
+    parameters = [{"name": name, "in": "header"} for name in [*REFUSED_TOO, "X-Request-Id"]]
+    doc = get_document(
+        {
+            "/a": {"get": {"operationId": "a", "parameters": parameters}},
+            **{
+                f"/r{index}": {
+                    "get": {
+                        "operationId": f"r{index}",
+                        "parameters": [{"name": name, "in": "header", "required": True}],
+                    }
+                }
+                for index, name in enumerate(REFUSED_TOO)
+            },
+        }
+    )
+    document = openapi.read(openapi.load(json.dumps(doc)))
+    assert [operation.name for operation in document.operations] == ["a"]
+    assert set(document.operations[0].input_schema["properties"]) == {"X-Request-Id"}
+    assert sum(line.startswith("GET /r") for line in document.skipped) == len(REFUSED_TOO)
+    for name in REFUSED_TOO:
+        assert not openapi.model_may_set(name) and not openapi.model_may_set(name.lower())
+        request = {
+            "method": "get",
+            "path": "/a",
+            "arguments": [{"arg": "h", "name": name, "location": "header"}],
+            "body_arg": None,
+        }
+        with pytest.raises(openapi.OpenApiError) as stored:
+            openapi.build("https://api.example.com", request, {"type": "object"}, {"h": "DELETE"})
+        assert stored.value.code == "invalid_arguments"
 
 
 def test_a_moved_argument_is_held_even_when_the_listing_looks_the_same():

@@ -244,7 +244,8 @@ one whose schemas are too large for one tool.
   5 s of CPU, 1 GiB of memory and 15 s of wall time, at most 2 readers at once and
   one per person (waiting at most 30 s), so a hostile document never stalls
   anyone's chat. A process, not a thread: a thread inside the YAML parser or a
-  JSON-schema check cannot be stopped at its deadline. What it answers is checked
+  JSON-schema check cannot be stopped at its deadline. It runs in a session of its
+  own and is stopped with its whole process group. What it answers is checked
   before it is believed. Refusals are 422 with a code and a sentence:
   `too_large` (over 2 MB, 200,000 values or the inlining budget), `too_deep`
   (over 128 levels), `too_many_operations` (over 1,000 declared), `too_slow`,
@@ -265,9 +266,11 @@ one whose schemas are too large for one tool.
   again keeps the stored address. Every call goes there through `net_guard`'s
   pinned transport (public addresses, https, no redirect followed). An
   operation's path stays under the address's path, segment by segment: a path
-  with a `.` or `..` segment, `\`, `?`, `#`, a space or `//`, however many times
-  it is percent-encoded, or not starting with one `/`, is left out when read and
-  refused when called; a path argument that would leave the address is refused;
+  with a `.` or `..` segment (also one with `;` parameters, `..;x`, which servers
+  that strip parameters read as `..`), `\`, `?`, `#`, a space or `//`, however
+  many times it is percent-encoded, or not starting with one `/`, is left out when
+  read and refused when called; a path argument that would leave the address
+  (empty, `.`, `..` or either with `;` parameters) is refused;
   an operation or path whose own `servers` differ from the document's first is
   left out. OAuth is not offered (`oauth_not_supported`).
 - **The key** is a header, sealed with the connector's other secrets, set last
@@ -280,8 +283,10 @@ one whose schemas are too large for one tool.
   sealed too, because it may carry a key in its query, and shown without user,
   query or fragment.
 - **Headers a model may set** are an API's own `x-` headers, except the ones
-  proxies read as routing or as the caller (`X-Forwarded-*`, `X-Real-IP`,
-  `X-Original-*`, `X-HTTP-Method-Override`, …), and `Accept-Language`,
+  proxies read as routing, as the method or as the caller (`X-Forwarded-*`,
+  `X-Real-IP`, `X-Original-*`, `X-HTTP-Method-Override`, `X-Method-Override`,
+  `X-Override-Method`, …) and a cloud session token (`X-Amz-Security-Token`), and
+  `Accept-Language`,
   `If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`,
   `Idempotency-Key` and `Prefer`. `Host`, `Content-Length`, `Transfer-Encoding`,
   `Connection`, `Upgrade`, `Proxy-*`, `Cookie`, `Content-Type`, `Accept` and the
@@ -302,7 +307,9 @@ one whose schemas are too large for one tool.
   requires one is left out; an API's key is sent only as a header, so an API that
   takes its key in the query or a cookie cannot be called with it; a key-like
   query parameter the document does not declare as an `apiKey` security scheme
-  is an ordinary argument the model may fill.
+  is an ordinary argument the model may fill; below the few levels a schema that
+  refers to itself is read, MIZAN accepts any value and leaves the check to the
+  API.
 - **Status.** An API connector has nothing to keep open: it is `connected`
   whenever it is enabled, and **Connect** is not offered.
 
@@ -455,4 +462,8 @@ provider_name, input_per_million, output_per_million, context, vision,
 default}]}` (`api/model_choice.py`), each provider's live list where it has one,
 priced as Iqtisad charges. The model picker (`features/models/ModelPicker.tsx`:
 search, grouped by provider, the price per million tokens, "Price unknown" when
-there is none) shows them in the coding status bar.
+there is none) shows them in the coding status bar. A message's model, or its
+project's default, that no provider here serves is refused with 422
+`model_invalid`, `model_unknown` or `model_not_configured` before any message is
+saved. Known limit: a project's default is checked after the chat is created, so
+a new chat whose first message is refused that way stays in the list, empty.

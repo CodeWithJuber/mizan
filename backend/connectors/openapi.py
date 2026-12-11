@@ -75,10 +75,12 @@ MODEL_HEADERS = frozenset(
      "if-unmodified-since", "idempotency-key", "prefer"}
 )  # fmt: skip
 _X_HEADER = re.compile(r"x-[a-z0-9-]{1,60}")
-# x- headers that proxies and frameworks read as routing or as who is calling.
+# x- headers that proxies and frameworks read as routing, as the method or as who is
+# calling, and a cloud session token.
 _ROUTING_HEADERS = (
     "x-forwarded", "x-real-ip", "x-client-ip", "x-originating-ip", "x-remote-", "x-host",
-    "x-original-", "x-rewrite-", "x-http-method", "x-method-override", "x-proxy", "x-envoy-",
+    "x-original-", "x-rewrite-", "x-http-method", "x-method-override", "x-override-method",
+    "x-proxy", "x-envoy-", "x-amz-security-token",
 )  # fmt: skip
 # Where credentials travel: never a model's argument; the connector's sealed headers
 # supply it, so a required one leaves the operation callable.
@@ -499,9 +501,14 @@ def path_problem(path: str) -> str:
         return "its path is percent-encoded too many times"
     if _NOT_IN_PATH.search(text) or "//" in text:
         return "its path holds a character a path may not (\\, ?, #, a space or //)"
-    if any(segment in {".", ".."} for segment in text.split("/")):
+    if any(_dot_segment(segment) for segment in text.split("/")):
         return "its path has a . or .. segment, which could leave the API's address"
     return ""
+
+
+def _dot_segment(segment: str) -> bool:
+    # Servers that strip ;parameters (Tomcat, Jetty) read "..;x" as "..".
+    return segment.split(";", 1)[0] in {".", ".."}
 
 
 def _own_server(servers: list[str], *places: dict) -> str:
@@ -707,7 +714,7 @@ def build(
         value = arguments[argument.arg]
         if argument.location == "path":
             text = _scalar(value)
-            if text in {"", ".", ".."}:
+            if text == "" or _dot_segment(text):
                 raise OpenApiError(f"{argument.arg} cannot be {text!r}", "invalid_arguments")
             path = path.replace("{" + argument.name + "}", quote(text, safe=""))
         elif argument.location == "query":

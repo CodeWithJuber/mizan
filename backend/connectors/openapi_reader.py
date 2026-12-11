@@ -7,11 +7,11 @@ inline, all on the event loop every chat shares. So the server never reads one
 itself. :func:`read` hands the bytes to a fresh interpreter (``python -m
 connectors.openapi_reader``) that limits its own CPU time and address space before it
 reads anything, runs :func:`openapi.load` and :func:`openapi.read` (with their size,
-depth and operation-count bounds), and is killed when the wall clock runs out; the
-event loop only waits on a pipe. A process and not a thread: a thread inside the YAML
-parser or a JSON-schema check cannot be stopped at its deadline (it would keep the CPU
-and the GIL), has no memory bound, and a crash in libyaml would take the server with
-it. The pattern is ``taqwim/reader.py``'s: at most :data:`PARALLEL` readers at once and
+depth and operation-count bounds), and is killed with its process group when the wall
+clock runs out; the event loop only waits on a pipe. A process and not a thread: a
+thread inside the YAML parser or a JSON-schema check cannot be stopped at its deadline
+(it would keep the CPU and the GIL), has no memory bound, and a crash in libyaml would
+take the server with it. The pattern is ``taqwim/reader.py``'s: at most :data:`PARALLEL` readers at once and
 one of them per person, so one person's documents can never take every slot; waiting
 for a slot is bounded too. What the reader answers is checked before it is believed.
 """
@@ -23,6 +23,7 @@ import contextlib
 import json
 import os
 import re
+import signal
 import sys
 import weakref
 from collections.abc import AsyncIterator
@@ -83,6 +84,18 @@ async def _slot(owner: str) -> AsyncIterator[None]:
             gates.people.pop(owner, None)
 
 
+def _stop(process: asyncio.subprocess.Process) -> None:
+    """Kill the reader's whole process group (cookbook/hardware.py's way): called before
+    it is reaped, so the group id is still its own."""
+    killpg = getattr(os, "killpg", None)
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        if killpg is not None:
+            killpg(process.pid, signal.SIGKILL)
+            return
+    with contextlib.suppress(ProcessLookupError):
+        process.kill()
+
+
 def _texts(value: object, limit: int) -> list[str]:
     if not isinstance(value, list) or len(value) > limit:
         raise ValueError("not a list of text")
@@ -141,11 +154,13 @@ async def read(raw: bytes, *, owner: str) -> openapi.Document:
             f"The document is larger than {openapi.MAX_SPEC_BYTES // 1_000_000} MB", "too_large"
         )
     async with _slot(owner):
-        # -E: no PYTHON* variable reaches it; the environment holds no secret either.
+        # -E: no PYTHON* variable reaches it; the environment holds no secret either. A
+        # session of its own, so stopping its process group stops what it started too.
         process = await asyncio.create_subprocess_exec(
             sys.executable, "-E", "-B", "-m", "connectors.openapi_reader", str(CPU_SECONDS),
             str(MEMORY_BYTES), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL, cwd=str(_BACKEND), env={"PATH": os.defpath},
+            start_new_session=True,
         )  # fmt: skip
         try:
             output, _ = await asyncio.wait_for(process.communicate(raw), WALL_SECONDS)
@@ -155,7 +170,7 @@ async def read(raw: bytes, *, owner: str) -> openapi.Document:
             ) from None
         finally:
             if process.returncode is None:
-                process.kill()
+                _stop(process)
                 await process.wait()
     if process.returncode != 0:  # past its CPU or memory bound, or failed
         raise openapi.OpenApiError(TOO_COSTLY, "too_costly")
