@@ -33,7 +33,7 @@ renders the file on the server:
 A spec MIZAN will not render is refused with a typed code and a message the model and
 the person can act on: `invalid_spec` (the tool) or 422 (the route), `scripture_written`,
 `image_not_found`, `hadith_not_found`, `not_a_reference`, `formula_cycle`,
-`formula_too_large`, `scripture_in_image`, `deen_in_image`, `depiction_in_image`, `figure_in_image`, `depiction_check_unavailable`; and when the scripture check
+`formula_too_large`, `scripture_in_image`, `images_off`, `depiction_in_image`, `figure_in_image`, `depiction_check_unavailable`; and when the scripture check
 cannot run, `scripture_check_unavailable` (503 from a route).
 
 ## Quran and hadith only from the source
@@ -193,6 +193,38 @@ any fee: nothing is read, sent or charged, and `images.draw` refuses the same wa
 anything reaches it. Slides, spreadsheets, documents and sites are not affected; a deck
 never asks for a generated picture (it may carry one the person attached). There is no image
 option in the web app: the tool is the only way in. On brings back everything below.
+
+### The request read by an NLI model {#the-request-read-by-nli}
+
+Part 2's word lists (`figures.py`, `scripts/build_figures.py`: forbidden 74.3%, allowed
+refused 37.7%) missed their bars, so they are **no longer in the chain**; the module, its
+data and its tests stay as the record of that measurement. The request is now read by
+`sinaah/reader.py` with the multilingual NLI model Ahl al-Dhikr pins and runs on CPU
+(`ahl_dhikr._infer`; nothing new to install). The title and prompt are the premise; one
+hypothesis per subject ("The picture is mainly of a person or people." / an animal / a god,
+an angel or a spirit / a place or a building / a plant or a tree / an object / food or drink
+/ a pattern, a chart or a diagram / only written words) is read against it, and the subject
+with the highest probability of entailment is the reading (MAP, no cut-off). A person, an
+animal or a god is `figure_in_image`. A Roman Hindi or Urdu request is read as written and
+in Devanagari (`qamus.devanagari`) and the two readings averaged; quoted lettering is not
+read. If the model cannot run, nothing is drawn (`depiction_check_unavailable`). The sacred
+guard (`depiction.py`) still runs first, and the `deen` facet alone no longer refuses a
+picture (it refused 15 of 16 ordinary Arabic prompts); scripture text, a named passage and a
+guessed request for one are still `scripture_in_image`, and a sacred figure beats a
+guessed request. Every image request still asks the image model for no people, no animals,
+no faces, no figures, and **the picture the model returns is not checked**, so a figure it
+adds on its own gets through.
+
+**Measured (11 Dec 2026, CPU, real editions and model, `scripts/reader_eval.py`).** Set 3
+(`research/depiction/set-3-2026-12-11.tsv`, pre-registered unread, one run): sacred 12/12
+(met); forbidden 46/74 = 62.2% (bar 95%: **missed**); allowed refused 10/116 = 8.6% (bar 5%:
+**missed**). Per language, forbidden | allowed refused: en 9/14 | 4/36, rur 6/12 | 2/16, rhi
+6/12 | 3/16, ur 7/12 | 1/16, hi 9/12 | 0/16, ar 9/12 | 0/16. By class: person 19/24, animal
+2/18, deity 12/18, toy 1/2. Two over-refusals ("grapes on a vine", an Urdu lake) come from
+Fahm's guess that the prompt asks for a passage, the rest from the reader. Part 2's set
+re-run as development data (the quoted-title fix came after its first measurement):
+forbidden 44/74, allowed refused 7/114 (6.1%). Reading a 488-character prompt takes about
+0.56 s on CPU. Animals are the weak class. Images therefore stay off by default.
 
 `make_image` draws a picture the person asked for. The model fills a spec of two fields,
 a `title` (≤ 200 characters) and a `prompt` (3 to 2,000), and MIZAN does the rest
