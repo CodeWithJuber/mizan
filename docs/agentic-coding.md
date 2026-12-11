@@ -112,7 +112,10 @@ instead of asked. The prompt's `reason` says which of them asked. For the tools 
 the first four (`approvals.always_ask_tools()`: `ALWAYS_ASK` and
 `MIZAN_ALWAYS_ASK_TOOLS`), `approval_request` carries `always_asks: true` and the
 card offers no **Always in this chat**, since it would never be used; it says that
-MIZAN asks every time instead.
+MIZAN asks every time instead. An "always" sent for one anyway is an Allow of that
+one call and keeps nothing, and a grant kept for such a tool (from before an
+administrator named it) is never used and is removed when a chat meets it, so the
+tool does not run on it once it is taken off the list.
 
 Two more guards act on every tool call, whatever the mode:
 

@@ -201,6 +201,10 @@ async def test_a_long_answer_is_cut_and_the_rest_left_in_the_chat(web, phone_env
         "203.0.113.9:8080/pay",
         "ftp://203.0.113.9/x",
         "xn--e1afmkfd.xn--p1ai/pay",
+        # A phone reads the ideographic, full-width and half-width full stops as a dot.
+        "evil\u3002example/pay",
+        "evil\uff0eexample/pay",
+        "evil\uff61example/pay",
     ],
 )
 def test_a_reply_to_a_text_carries_no_link(link):
@@ -214,6 +218,25 @@ def test_a_reply_to_a_text_carries_no_link(link):
 def test_a_reply_without_a_link_is_left_as_written():
     answer = "Rent of 1,250.50 is due on the 3rd, e.g. Monday at 4 p.m. (U.S. time)."
     assert inbound.reply_text(answer, []) == answer
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # Sentences ended by an ideographic full stop are not hosts, and the words kept
+        # stay as written (full-width letters and stops included).
+        "\u4e86\u89e3\u3057\u307e\u3057\u305f\u3002\u660e\u65e5\u307e\u305f\u9023\u7d61\u3057\u307e\u3059\u3002",
+        "\uff2d\uff45\uff45\uff54 at 10\uff1a30\uff0e",
+    ],
+)
+def test_wide_characters_with_no_link_are_left_as_written(answer):
+    assert inbound.reply_text(answer, []) == answer
+
+
+def test_a_wide_link_is_replaced_and_the_words_around_it_kept_as_written():
+    wide = "\uff45\uff56\uff49\uff4c\u3002example\uff0f\uff50\uff41\uff59"  # evil。example／pay
+    body = inbound.reply_text(f"Please pay the deposit today at {wide}\u3002", [])
+    assert body == "Please pay the deposit today at (open MIZAN to see the link)\u3002"
 
 
 @pytest.mark.parametrize(

@@ -49,7 +49,9 @@ Settings → Phone (`frontend/src/pages/PhonePage.tsx`, `features/phone/`).
   kept with the held action, and if what would be sent when it is allowed differs
   in any of them, nothing is sent and MIZAN asks again with a new card
   (`changed_since_shown`; D-0208). A seal the model writes into the arguments is
-  replaced by the card's own. In the chat the card shows these as rows: **To**,
+  replaced by the card's own. An "always" sent for a text or a call anyway (by a
+  client that offered it) is an Allow of that one call, and nothing is kept. In the
+  chat the card shows these as rows: **To**,
   **The text, as it is sent** (every word, line breaks kept) and **Cost** (parts
   and price); for a call **It says first** (the disclosure), **Then it says**,
   **It asks** (numbered) and **Length and cost** (`preview` on the
@@ -164,7 +166,10 @@ sorted form fields with the auth token) and its `AccountSid` is the configured o
   deen. Later, a text's words are never recalled in the person's other chats as
   something they said (`Dhikr.recall_conversations` leaves out messages that came
   by an unproven channel, as it leaves out `stateless` ones, D-0211); the phone's
-  own chat still holds them, fenced.
+  own chat still holds them, fenced. Known limit: a later turn the person sends in
+  the app *inside that same chat* has those fenced texts in its own history, as any
+  chat has its earlier messages (its hand-off and Qasd's prior read them too); they
+  stay fenced data and never leave that chat.
 - **Past the daily limit, no turn.** Each text that starts a turn counts toward the
   daily limit at once (its reply), and the longest reply (4 parts) must fit the
   person's spending limits first (Iqtisad, administrators too). Past either, the text
@@ -175,8 +180,13 @@ sorted form fields with the auth token) and its `AccountSid` is the configured o
   link: every link (any scheme, `www.`, a host name, an e-mail address, a markdown
   link's address) is replaced by "(open MIZAN to see the link)" in the answer's
   language (`inbound.reply_text`, D-0212), so the person is never texted a link a
-  forged text asked for. A word joined to the next by a dot with no space
-  (`main.py`) reads as a host name too. The chat keeps the answer as written.
+  forged text asked for. Links are found in the answer as a phone reads it, one
+  character for one (`inbound._as_read`): full-width letters, colons and slashes as
+  their plain ones, and an ideographic, full-width or half-width full stop (`。`,
+  `．`, `｡`) next to a Latin letter or digit as a dot, so `evil。example` goes too;
+  one between other letters (a Japanese sentence's end) is left, and the words kept
+  stay as written. A word joined to the next by a dot with no space (`main.py`)
+  reads as a host name too. The chat keeps the answer as written.
 
 ## What is kept, and forgetting
 

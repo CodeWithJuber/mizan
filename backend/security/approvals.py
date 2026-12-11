@@ -282,6 +282,11 @@ def always_keys(tool_name: str, params: dict | None = None) -> list[str]:
     return [always_key(tool_name, params)]
 
 
+def granted_tool(key: str) -> str:
+    """The tool an "Always" key is for (``bash:^git commit`` → ``bash``)."""
+    return key.split(":", 1)[0]
+
+
 def allowed_always(tool_name: str, params: dict | None, granted: set[str]) -> bool:
     """An earlier "Always" covers this call. For a free command line the tool's bare
     name never does (a grant made before commands were read one by one asks again)."""
@@ -388,11 +393,21 @@ class ApprovalContext:
     def was_granted(self, tool_name: str, params: dict) -> bool:
         return self.granted == (tool_name, params_digest(params))
 
+    def _drop_always(self, tool_name: str) -> None:
+        """A grant this chat holds for a tool that is asked every time is never used,
+        and is removed when met, here and in the store: else the tool would run on it
+        once an administrator takes it off ``MIZAN_ALWAYS_ASK_TOOLS``."""
+        stale = {key for key in self.always if granted_tool(key) == tool_name}
+        if stale:
+            self.always -= stale
+            _forget_grants(self.user_id, self.session_id, stale)
+
     def needs_approval(
         self, tool_name: str, read_only_hint: bool = False, params: dict | None = None
     ) -> bool:
         category = tool_category(tool_name, read_only_hint, params)
         if tool_name in always_ask_tools():
+            self._drop_always(tool_name)
             return True
         if _ask_first.get() and (category != "read" or _ask_every.get()):
             return True  # a recorded skill's replay: every change asks, an Always too
@@ -587,6 +602,10 @@ async def request_decision(
             decision = str(await asyncio.wait_for(future, timeout=timeout))
         except TimeoutError:
             decision = "deny"
+        if decision == "always" and tool_name in always_ask_tools():
+            # Asked every time: an "always" from a client that offered it anyway is this
+            # one call, and nothing is kept for a later one.
+            decision = "allow"
         if decision == "always":
             for key in always_keys(tool_name, params):
                 context.always.add(key)
@@ -680,12 +699,34 @@ def chat_always_store() -> ChatAlways:
     return _ALWAYS_STORES[path]
 
 
+def _forget_grants(owner_id: str, session_id: str, keys: set[str]) -> None:
+    """Remove grants that may never be used (a tool now asked every time)."""
+    try:
+        store = chat_always_store()
+        for key in keys:
+            store.remove(owner_id, session_id, key)
+    except (OSError, sqlite3.Error) as error:
+        # Still never used: needs_approval asks for an always-asked tool first.
+        logger.warning("A grant for a tool asked every time could not be removed: %s", error)
+
+
+def kept_grants(owner_id: str, session_id: str) -> set[str]:
+    """What the person allowed "always" in this chat before, less any grant for a tool
+    that is now asked every time, which is removed as it is read."""
+    keys = chat_always_store().keys(owner_id, session_id)
+    asked = always_ask_tools()
+    stale = {key for key in keys if granted_tool(key) in asked}
+    if stale:
+        _forget_grants(owner_id, session_id, stale)
+    return keys - stale
+
+
 def chat_context(owner_id: str, session_id: str, mode: str) -> ApprovalContext:
     """The approval context of a message in a web chat: a person is reading it, and
     what they allowed "always" in this chat before still holds."""
     context = ApprovalContext(owner_id, session_id, mode, interactive=True, persist_always=True)
     try:
-        context.always |= chat_always_store().keys(owner_id, session_id)
+        context.always |= kept_grants(owner_id, session_id)
     except (OSError, sqlite3.Error) as error:
         # The store lives in MIZAN_DATA_DIR; when it cannot be opened the chat goes on with
         # no remembered grants, so the person is asked again: never fewer questions, and
@@ -1009,7 +1050,7 @@ def client_context(owner_id: str, session_id: str, mode: str, origin: str) -> Ap
         owner_id, session_id, mode, deferred=True, attended=True, origin=origin
     )
     try:
-        context.always |= chat_always_store().keys(owner_id, session_id)
+        context.always |= kept_grants(owner_id, session_id)
     except (OSError, sqlite3.Error) as error:
         # As in chat_context: unreadable grants mean more held actions, never fewer.
         logger.warning("Earlier 'always' grants could not be read for this chat: %s", error)

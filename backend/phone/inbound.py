@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import re
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -174,18 +175,53 @@ _LINK = re.compile(
     re.IGNORECASE,
 )
 _TRAILING = ".,;:!?)]}'\"»”’"
+# The ideographic, full-width and half-width full stops: a phone reads each as a
+# host's dot (UTS #46 label separators).
+_DOTS = frozenset("\u3002\uff0e\uff61")
+
+
+def _plain(char: str) -> str:
+    folded = unicodedata.normalize("NFKC", char)
+    return folded if len(folded) == 1 else char
+
+
+def _as_read(text: str) -> str:
+    """``text`` as a phone reads a link in it, one character for one so every match
+    lies over the words as written: each character NFKC folds to a single one
+    (full-width letters, digits, colons, slashes) is read as that one, and a wide
+    full stop next to a Latin letter or digit as a dot. One between other letters
+    (a Japanese or Chinese sentence's end) is left, so no sentence reads as a host."""
+    plain = [_plain(char) for char in text]
+    for at, char in enumerate(text):
+        if char in _DOTS:
+            near = (plain[at - 1] if at else "") + (plain[at + 1] if at + 1 < len(text) else "")
+            plain[at] = "." if any(c.isascii() and c.isalnum() for c in near) else char
+    return "".join(plain)
+
+
+def _replaced(pattern: re.Pattern[str], text: str, render: Any) -> str:
+    """``text`` with each match of ``pattern``, found in it as a phone reads it
+    (:func:`_as_read`), replaced by ``render(match, text)``; the rest kept as written."""
+    pieces: list[str] = []
+    at = 0
+    for match in pattern.finditer(_as_read(text)):
+        pieces += [text[at : match.start()], str(render(match, text))]
+        at = match.end()
+    return "".join(pieces) + text[at:]
 
 
 def without_links(text: str, pointer: str) -> str:
     """``text`` with every link replaced by ``pointer`` (closing punctuation kept)."""
 
-    def replace(match: re.Match[str]) -> str:
+    def link(match: re.Match[str], written: str) -> str:
         found = str(match.group(0))
         kept = found if found.endswith(">") else found.rstrip(_TRAILING)
-        return pointer + found[len(kept) :]
+        return pointer + written[match.start() + len(kept) : match.end()]
 
-    text = _MARKDOWN_LINK.sub(lambda match: f"{match.group(1)} {pointer}", text)
-    return _LINK.sub(replace, text)
+    def markdown(match: re.Match[str], written: str) -> str:
+        return f"{written[match.start(1) : match.end(1)]} {pointer}"
+
+    return _replaced(_LINK, _replaced(_MARKDOWN_LINK, text, markdown), link)
 
 
 def _pointer(answer: str) -> str:
