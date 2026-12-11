@@ -7368,18 +7368,21 @@ async def plan_wide_research(body: WidePlan, user: TokenPayload = Depends(requir
     else:
         raw, found_by = wide_plan.items_from_text(body.request), "words"
     items, dropped = wide_plan.clean_items(raw)
-    if not items and agent is not None and not body.csv and not body.items:
+    if body.columns is not None:
+        columns = _wide_columns_given(body.columns)
+    else:
+        columns = await _wide_propose_columns(user, agent, body.request)
+    # A table about the deen is never looked up on the web, its items included.
+    deen = await asyncio.to_thread(wide_plan.reading, body.request, columns, items)
+    if not items and agent is not None and not body.csv and not body.items and deen is None:
         items, dropped = wide_plan.clean_items(await _wide_search_items(user, agent, body.request))
         found_by = "search"
     if not items:
         raise _wide_error(
             422, "wide_no_items",
             f"Name the items: a list, a pasted table or a CSV (up to {wide_plan.max_items()})",
+            **({"deen": deen} if deen else {}),
         )  # fmt: skip
-    if body.columns is not None:
-        columns = _wide_columns_given(body.columns)
-    else:
-        columns = await _wide_propose_columns(user, agent, body.request)
     estimate = await _wide_price(user, len(items), model)
     run = await asyncio.to_thread(
         lambda: wide_store.create(
@@ -7457,7 +7460,21 @@ async def start_wide_research(run_id: str, user: TokenPayload = Depends(require_
         )
     if not found["columns"]:
         raise _wide_error(422, "wide_no_columns", "Add at least one column, then press Start")
-    estimate = await _wide_price(user, found["total"], found["model"])
+    deen = found.get("deen")
+    if deen and "text" not in (deen.get("columns") or {}).values():
+        raise _wide_error(
+            409, "wide_deen",
+            f"{deen['message']} No column here asks for an ayah's or a hadith's text, so "
+            "MIZAN has nothing to fill: it starts no helper on the web for it.",
+            deen=deen,
+        )  # fmt: skip
+    if deen:
+        from wide import plan as wide_plan
+
+        # Quoted from MIZAN's own sources: no helper, no model call, no money.
+        estimate = wide_plan.estimate(found["total"], 0.0, cap=0.0, remaining=None)
+    else:
+        estimate = await _wide_price(user, found["total"], found["model"])
     if estimate["refused"]:
         raise _wide_error(
             402, "wide_over_budget",
@@ -7531,6 +7548,14 @@ async def stop_wide_research(run_id: str, user: TokenPayload = Depends(require_a
     return {"run": run}
 
 
+_WIDE_CSV_NOTES = {
+    "not_verified": "not verified",
+    "scripture": "not verified",  # a helper's Quran or hadith text is never kept
+    "ruling": "a ruling: ask a qualified scholar",
+    "deen": "not looked up on the web",
+}
+
+
 def _wide_csv(found: dict, rows: Any) -> str:
     import csv as csv_module
     import io
@@ -7554,12 +7579,16 @@ def _wide_csv(found: dict, rows: Any) -> str:
             cell = cells.get(column["key"])
             if not cells:
                 line += ["", "", ""]
+            elif cell and cell.get("found") and cell.get("from_source"):
+                # Quoted from MIZAN's own Quran or hadith source, by its reference.
+                line += [safe(cell["value"]), safe(cell.get("source") or cell.get("reference")
+                                                   or ""), safe(cell.get("reference") or "")]  # fmt: skip
             elif cell and cell.get("found"):
                 line += [safe(cell["value"]), safe(cell.get("source") or ""),
                          safe(cell.get("quote") or "")]  # fmt: skip
-            elif cell and cell.get("note") == "not_verified":
-                # Its page does not say it: never exported as sourced.
-                line += ["not verified", "", ""]
+            elif cell and cell.get("note") in _WIDE_CSV_NOTES:
+                # Never exported as sourced: why it is empty, in words.
+                line += [_WIDE_CSV_NOTES[cell["note"]], "", ""]
             else:
                 line += ["not found", "", ""]
         writer.writerow(line)

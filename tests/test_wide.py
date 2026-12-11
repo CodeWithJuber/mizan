@@ -765,6 +765,183 @@ def test_a_wide_run_in_hybrid_mode_gives_each_item_a_real_read_only_helper(data_
     assert helpers == [("llm", "plan"), ("llm", "plan")]
     assert statuses(made["id"]) == {"Stripe": "done", "Plaid": "done"}
     assert outcome["usage"]["wide"]["state"] == "done" and outcome["success"]
+    # Review finding 2: never verified wholesale; each cell carries its own grade.
+    assert "task_verified" not in outcome["usage"]
+    assert outcome["usage"]["isnad"]["counts"] == {"sahih": 0, "hasan": 4, "daif": 0, "mawdu": 0}
+    assert "4 of 4 values were checked against their page" in outcome["result"]
+
+
+# ── the deen: Quran and hadith text from the source, no ruling from the web ──
+
+# MIZAN's Quran source, offline: the text a cell must hold verbatim.
+SOURCE_AYAHS = {
+    (112, 1): "قُلْ هُوَ اللَّهُ أَحَدٌ",
+    (113, 1): "قُلْ أَعُوذُ بِرَبِّ الْفَلَقِ",
+}
+AYAH_COLUMN = {"name": "Ayah", "type": "text", "description": "The first ayah's text"}
+RULING_COLUMN = {
+    "name": "Halal", "type": "yes-no", "description": "Is the company's business halal or haram",
+}  # fmt: skip
+
+
+@pytest.fixture
+def quran_source(monkeypatch):
+    from tadbir import quran
+
+    asked = []
+
+    async def fetch(reference, language):
+        asked.append(reference.label)
+        numbers = range(reference.start, (reference.end or reference.start) + 1)
+        ayahs = [
+            {"number": n, "arabic": SOURCE_AYAHS[(reference.surah, n)], "translation": ""}
+            for n in numbers
+        ]
+        return {"reference": reference.label, "ayahs": ayahs, "requested": len(ayahs)}
+
+    monkeypatch.setattr(quran, "fetch", fetch)
+    return asked
+
+
+def person(*names):
+    return [{"name": name, "context": "", "origin": "person"} for name in names]
+
+
+async def test_a_table_asking_for_ayah_text_gets_the_sources_text_or_nothing(
+    data_dir, quran_source
+):
+    made = store.create(
+        OWNER, chat_id="chat-1", request="Give the first ayah of each of these surahs",
+        items=person("Surah Al-Ikhlas", "Surah Al-Falaq", "My favourite ayah"),
+        columns=plan.check_columns([AYAH_COLUMN]), model="test-model",
+    )  # fmt: skip
+    # Said plainly before Start: no web, the text from MIZAN's own source.
+    assert made["deen"]["kind"] == "deen" and made["deen"]["columns"] == {"ayah": "text"}
+    assert "not look it up on Wikipedia or the web" in made["deen"]["message"]
+    store.start(OWNER, made["id"], cap=2.0, estimate={"estimate_usd": 0.0})
+    helpers = Helpers()
+    outcome = await work(helpers, made["id"])
+    assert helpers.calls == []  # no helper: nothing asked of Wikipedia or the web
+    cells = {row["name"]: row["cells"]["ayah"] for row in store.rows(OWNER, made["id"], 200, 0)}
+    assert cells["Surah Al-Ikhlas"] == {
+        "value": SOURCE_AYAHS[(112, 1)], "found": True, "grade": "sahih",
+        "reference": "Surah Al-Ikhlas 112:1", "from_source": "quran",
+    }  # fmt: skip
+    assert cells["Surah Al-Falaq"]["value"] == SOURCE_AYAHS[(113, 1)]
+    assert cells["My favourite ayah"] == {"value": None, "found": False, "note": "no_reference"}
+    assert quran_source == ["Surah Al-Ikhlas 112:1", "Surah Al-Falaq 113:1"]
+    assert "task_verified" not in outcome
+    assert outcome["isnad"]["counts"]["sahih"] == 2 and outcome["isnad"]["counts"]["hasan"] == 0
+    assert "2 quoted from MIZAN's own Quran and hadith sources" in outcome["result"]
+
+
+def test_a_helpers_quran_or_hadith_text_is_never_kept_as_found(monkeypatch):
+    """Outside a deen table a helper still never brings scripture: its Arabic that is
+    (or reads as) an ayah, altered or not, or a value that cites the Quran or a hadith,
+    is not verified, even when the page it fetched holds the words."""
+    from tadbir import fihris, iqtibas
+    from tests.test_sidq import EDITION, KURSI
+
+    words = KURSI.split()
+    words[3] = "الْعَلِيمُ"
+    altered = " ".join(words[:10])
+    tagline = "نحن نبني أفضل المنتجات المالية للعالم كله"
+    page = f"Our motto: {altered}. Our tagline: {tagline}. As Quran 2:255 says, He is near. " + (
+        STRIPE_PAGE
+    )
+    columns = plan.check_columns([
+        {"name": "Motto", "type": "text", "description": "The company's motto"},
+        {"name": "Tagline", "type": "text", "description": "The company's tagline"},
+        {"name": "Belief", "type": "text", "description": "What it says it believes"},
+        COLUMNS[0],
+    ])  # fmt: skip
+    row = {
+        "motto": cell(altered, STRIPE, altered),
+        "tagline": cell(tagline, STRIPE, tagline),
+        "belief": cell("He is near", STRIPE, "As Quran 2:255 says, He is near."),
+        "founders": stripe_row()["founders"],
+    }
+    pages = {research.normal(STRIPE): page}
+    not_kept = {"value": None, "found": False, "note": "scripture", "grade": "daif"}
+    # Without MIZAN's Quran text an Arabic passage cannot be read against it: not kept.
+    monkeypatch.setattr(iqtibas, "_quotes", None)
+    cells = plan.check_row(report(row), columns, pages)["cells"]
+    assert cells["motto"] == not_kept and cells["tagline"] == not_kept
+    assert cells["belief"] == not_kept and cells["founders"]["found"]
+    # With it, the altered ayah is still not kept, and ordinary Arabic is.
+    rows = [(surah, ayah, text) for (surah, ayah), text in EDITION.items()]
+    monkeypatch.setattr(iqtibas, "_quotes", iqtibas.build({v: rows for v in fihris.EDITIONS}))
+    cells = plan.check_row(report(row), columns, pages)["cells"]
+    assert cells["motto"] == not_kept and cells["belief"] == not_kept
+    assert cells["tagline"]["found"] and cells["tagline"]["value"] == tagline
+
+
+def test_a_ruling_question_starts_no_web_helper(api, monkeypatch):
+    from tadbir import express
+
+    main, client, headers, alice, queue = api
+    searched = AsyncMock(side_effect=AssertionError("searched the web for a deen question"))
+    monkeypatch.setattr(main, "_wide_search_items", searched)
+    planned_run = client.post(
+        "/api/wide",
+        json={"request": "Is the business of each of these companies halal: Stripe, Plaid",
+              "columns": [RULING_COLUMN]},
+        headers=headers["alice"],
+    ).json()["run"]  # fmt: skip
+    referral = express.phrase("ahl_ruling", "en")
+    assert planned_run["deen"]["kind"] == "ruling" and referral in planned_run["deen"]["message"]
+    started = client.post(f"/api/wide/{planned_run['id']}/start", headers=headers["alice"])
+    assert started.status_code == 409 and started.json()["detail"]["code"] == "wide_deen"
+    assert queue._tasks == {}  # nothing queued, so no helper ever starts
+    # A deen request that names no items: no web search looks for them either.
+    none_named = client.post(
+        "/api/wide", json={"request": "Give the first ayah of each of these surahs"},
+        headers=headers["alice"],
+    )  # fmt: skip
+    assert none_named.status_code == 422 and not searched.called
+    # Even started some other way, the run starts no helper and ends with the referral.
+    store.start(alice.id, planned_run["id"], cap=2.0, estimate={"estimate_usd": 0.0})
+    helpers = Helpers()
+
+    async def worked():
+        with iqtisad.bind_run():
+            return await run.work(helpers, alice.id, planned_run["id"])
+
+    outcome = asyncio.run(worked())
+    assert helpers.calls == [] and outcome["result"].endswith(referral)
+    for row in store.rows(alice.id, planned_run["id"], 200, 0):
+        assert row["cells"]["halal"] == {"value": None, "found": False, "note": "ruling"}
+
+
+def test_a_deen_table_in_hybrid_mode_gives_no_item_a_helper(data_dir, monkeypatch, quran_source):
+    """The production default: the agent run hands a deen table to the run, which
+    quotes the source and never starts a helper on the model loop."""
+    from unittest.mock import MagicMock
+
+    from agents.specialized import create_agent
+    from tadbir import Tadbir
+
+    monkeypatch.setenv("MIZAN_ORCHESTRATION", "hybrid")
+    izn = MagicMock()
+    izn.check_permission.return_value = {"allowed": True, "reason": "", "requires_approval": False}
+    agent = create_agent("general", name="Lead", wali=MagicMock(), izn=izn)
+
+    async def never(*_args, **_kwargs):
+        raise AssertionError("a helper or Tadbir read a deen table")
+
+    monkeypatch.setattr(agent, "_execute_impl", never)
+    monkeypatch.setattr(Tadbir, "handle", never)
+    made = store.create(
+        OWNER, chat_id="chat-1", request="Give the first ayah of each of these surahs",
+        items=person("Surah Al-Ikhlas"), columns=plan.check_columns([AYAH_COLUMN]),
+        model="test-model",
+    )  # fmt: skip
+    store.start(OWNER, made["id"], cap=2.0, estimate={"estimate_usd": 0.0})
+    with run.requested(OWNER, made["id"]):
+        outcome = asyncio.run(agent.execute("Wide research: first ayahs", {"history": []}))
+    assert outcome["success"] and outcome["usage"]["isnad"]["counts"]["sahih"] == 1
+    [row] = store.rows(OWNER, made["id"], 200, 0)
+    assert row["cells"]["ayah"]["value"] == SOURCE_AYAHS[(112, 1)]
 
 
 # ── storage and erasure ───────────────────────────────────────────────────
@@ -915,8 +1092,9 @@ def test_the_queued_run_works_as_its_owner_and_tells_them_when_done(api, monkeyp
     monkeypatch.setattr(main, "chat_agent_for", AsyncMock(return_value=helpers))
     outcome = asyncio.run(main._process_wide(task.payload))
     assert outcome["state"] == "done"
-    assert told == [(alice.id, "Wide research finished: 3 of 3 rows done.",
-                     f"/research/wide?run={run_id}")]  # fmt: skip
+    # Stripe's three cells and two of Plaid's and Ramp's each, all on their pages.
+    assert told == [(alice.id, "Wide research finished: 3 of 3 rows done. 7 of 7 values were "
+                     "checked against their page.", f"/research/wide?run={run_id}")]  # fmt: skip
     csv_text = client.get(f"/api/wide/{run_id}/export.csv", headers=headers["alice"])
     assert csv_text.headers["content-type"].startswith("text/csv")
     lines = csv_text.text.splitlines()

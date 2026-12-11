@@ -110,12 +110,52 @@ a person is held).
   whitespace folding; kept up to 300 characters). Its Isnad grade is **hasan**: its page
   says it. Otherwise the value is not kept:
   - no link or no quote: **not found** (`no_source`);
+  - the value or the quote is, or cites, the Quran or a hadith (`plan.scripture`: a line
+    that gives a Quran or hadith reference, a mark only the mushaf writes, or a stretch
+    of four or more Arabic words in which Iqtibas finds a run of the Quran's words,
+    altered or not; with the Quran's text not read yet, any such stretch): **not
+    verified** (`scripture`). Scripture never comes from a helper or a page;
   - a link the helper never fetched (a search only listed it), or a quote the page does
     not hold: **not verified** (`not_verified`);
   - Amanah finds an instruction aimed at the AI in it: left out (`flagged`).
 
   Each of these is graded **da'if** (the model's words only), shown so in the table and
   exported without a source.
+- **Never verified as a whole:** the run's answer carries Isnad counts of its cells
+  (`result.isnad`, `usage.isnad`: sahih, hasan, da'if), not `task_verified`, and its
+  sentence says how many values were checked against their page.
+
+## The deen: never from the web
+
+A table about the deen is read as Ahl al-Dhikr reads a question
+([ahl-dhikr.md](ahl-dhikr.md)), with Qasd's `deen` and `ruling` facets
+(`wide.plan.reading`): from the request (or a Quran or hadith reference in it), each
+column's name and description, and each item that names a Quran or hadith reference.
+The reading is kept with the run (`run.deen`) and read again whenever its items or
+columns change. Such a table:
+
+- is never researched on Wikipedia or the web: no helper starts, no search looks for its
+  items, and the card says so plainly before Start (`run.deen.message`);
+- fills a **text** column that asks for an ayah's or a hadith's text (of the requests
+  Qasd knows other than conversation, the Quran or hadith recipe reads it best) from
+  MIZAN's own Quran and hadith sources (`quran.fetch`, `hadith.fetch`), by the
+  reference the item names ("Surah Al-Ikhlas" with "the first ayah's text" →
+  112:1), word for word, graded **sahih**, with the reference (a hadith also with its
+  link and the source's grades). An item that names no reference reads
+  `no_reference`, a passage longer than 10 ayahs `too_long` (never a part shown as the
+  whole), and when the source cannot be reached the row fails and the rest wait for
+  Retry. A requested translation ("English translation of the ayah") is the source's;
+- leaves every other column empty: a ruling (`ruling`) is a scholar's, never a table
+  cell, and the run's sentence ends with the referral to a qualified scholar; anything
+  else about the deen (`deen`) is left for your own sources;
+- costs nothing (no model call: its cap is $0). A table about the deen with no text
+  column is not started (409 `wide_deen`, with the message).
+
+Outside a table about the deen, a helper's Quran or hadith words are never kept (see
+**A cell counts**). Known limits: a translated ayah or hadith given without a reference,
+and a hadith's Arabic given without a reference while the Quran's text is read, are not
+recognised as scripture; a column such as "Belief" may read as about the deen and stop
+a table about companies (the message says why: rename the column).
 - **Never training data:** what the helpers read (pages, found items, their reports) is
   outside text, so it is never a training candidate, even for a person with
   `training: on` (`stateless.no_training` around the helpers).
@@ -141,7 +181,10 @@ admission, not by counting afterwards:
 The page and the card show the rows live (refreshed every 2 seconds while the run
 works), each with its status: waiting, working, done, failed or skipped.
 
-- **Cells:** each found value links to its page, with the quoted sentence beside it.
+- **Cells:** each found value links to its page, with the quoted sentence beside it; a
+  value quoted from MIZAN's own Quran or hadith source shows its reference. An empty
+  cell says why: not found, not verified, a ruling for a scholar, or not looked up on
+  the web.
 - **Retry** tries the failed and skipped rows again; done rows stay. It is priced and
   refused like Start, and a new cap is set from what you have left.
 - **Stop** (with a confirm) starts no waiting row and cancels the working helpers. Rows
@@ -149,12 +192,15 @@ works), each with its status: waiting, working, done, failed or skipped.
   answered keeps its row: the row is checked and written in a worker thread that
   finishes whatever Stop does, so no row is left working.
 - **CSV export:** `wide-research-<run>.csv`, with each column's value, its link and its
-  quote. A cell that would start a spreadsheet formula (`=`, `+`, `-`, `@`) is written
-  with a leading `'`.
+  quote (for a value from MIZAN's own source, its link or reference twice). An empty
+  cell is "not found", "not verified", "a ruling: ask a qualified scholar" or "not looked
+  up on the web", never with a source. A cell that would start a spreadsheet formula
+  (`=`, `+`, `-`, `@`) is written with a leading `'`.
 
-When the run ends (done, stopped, capped or failed), you are told once with one
-sentence ("Wide research finished: 38 of 40 rows done; 2 failed (Retry tries them
-again).") on your devices and linked channels. The notice opens the run.
+When the run ends (done, stopped, capped or failed), you are told once ("Wide research
+finished: 38 of 40 rows done; 2 failed (Retry tries them again). 101 of 112 values were
+checked against their page.") on your devices and linked channels. The notice opens the
+run.
 
 A run cut off by a restart or a time limit resumes: done rows stay, and working rows
 wait again.
@@ -182,11 +228,11 @@ run answers 404 `wide_not_found`. Errors use the usual envelope with a `code`.
 
 | Route | What it does |
 |---|---|
-| `POST /api/wide` | Plan a run: `{request, items?, csv?, columns?}` → `{run, rows, estimate, dropped, found_by}` (`found_by`: items, csv, words or search). 422 `wide_no_items`, `wide_invalid` |
+| `POST /api/wide` | Plan a run: `{request, items?, csv?, columns?}` → `{run, rows, estimate, dropped, found_by}` (`found_by`: items, csv, words or search; `run.deen` the reading above, `run.grades` the cells' Isnad counts). 422 `wide_no_items` (no search for a table about the deen), `wide_invalid` |
 | `GET /api/wide` | Your runs, newest first (`limit` ≤ 100, `offset`) |
 | `GET /api/wide/{id}` | One run and a page of its rows (`limit` ≤ 200, `offset`) |
 | `PATCH /api/wide/{id}` | Change a proposed run's `items` or `columns`; the estimate is redone. 409 `wide_wrong_state` once started |
-| `POST /api/wide/{id}/start` | Start it. 402 `wide_over_budget` (with `estimate`), 422 `wide_no_columns`, 409 `wide_wrong_state` |
+| `POST /api/wide/{id}/start` | Start it. 402 `wide_over_budget` (with `estimate`), 422 `wide_no_columns`, 409 `wide_wrong_state`, 409 `wide_deen` (about the deen, no text column) |
 | `POST /api/wide/{id}/retry` | Try failed and skipped rows again. 402 `wide_over_budget`, 409 when none |
 | `POST /api/wide/{id}/stop` | Stop a queued or running run |
 | `GET /api/wide/{id}/export.csv` | The table as CSV |
@@ -217,7 +263,9 @@ under it, also when the chat is opened again.
   and the refusal, the cap held at admission with helpers working at once, Stop, Retry,
   resume after a restart, Mahw and account erasure while helpers work (they stop, and no
   file is made again), another person's run (404), the CSV, the fenced
-  brief, and a run in hybrid mode with real read-only helpers.
+  brief, a run in hybrid mode with real read-only helpers, and the deen: ayah text from
+  the source or nothing, a helper's altered ayah never kept, a ruling question that
+  starts no helper and no search, a deen table in hybrid mode.
 - `frontend/src/features/wide/logic.spec.ts`: the table's reducer and the card's words.
 - `frontend/e2e/wide.spec.ts`: plan, edit the columns, Start, the live table, Retry, CSV
   export, the refusal over budget, found items and Stop, on desktop and phone, with axe.

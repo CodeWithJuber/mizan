@@ -307,15 +307,38 @@ def on_page(quote: str, page: str | None) -> bool:
     return bool(page) and folded(quote) in folded(page or "")
 
 
+def scripture(text: str) -> bool:
+    """Whether a helper's words are (or cite) the Quran or a hadith, which MIZAN takes
+    only from its own sources: a line that gives a Quran or hadith reference
+    (``ahl_dhikr.cites_scripture``), a mark only the mushaf writes, or a stretch of at
+    least four Arabic words in which Iqtibas finds a run of the Quran's words, altered
+    or not. Without the Quran's text read (Iqtibas off or still loading) such a stretch
+    cannot be told apart from it, so any one counts."""
+    from tadbir import ahl_dhikr, iqtibas, muhasaba, muqabala, quran
+
+    text = str(text or "")
+    if ahl_dhikr.cites_scripture(text) or muqabala.MUSHAF_ONLY.search(text):
+        return True
+    quotes = iqtibas.available()
+    for stretch in muqabala.stretches(text):
+        found = [word.folded for word in stretch.words]
+        if len(found) < muhasaba.LEAST_SHARED:
+            continue
+        if quotes is None or quotes.passage(found, muhasaba.LEAST_SHARED, quran.MAX_AYAHS):
+            return True
+    return False
+
+
 def check_row(report: str, columns: list[dict], pages: Mapping[str, str]) -> dict:
     """The helper's row, checked: ``{"cells", "found", "dropped"}``. Raises ``BadRow``
     when the row does not match the columns. ``pages`` maps each link the helper really
     fetched in this run to the text it got (``research.Opened.pages``). A cell is found
-    only when its quoted sentence is in that page's text; a value with no link or no
-    quote reads "not found" (``no_source``), one whose quote is on no page the helper
-    fetched is not verified (``not_verified``), and one where Amanah finds an
-    instruction aimed at the AI is left out (``flagged``). Each cell that held a value
-    carries its Isnad grade: hasan when its page says it, da'if otherwise."""
+    only when its quoted sentence is in that page's text; a value or quote that is (or
+    cites) the Quran or a hadith is never a helper's to give (``scripture``), a value
+    with no link or no quote reads "not found" (``no_source``), one whose quote is on no
+    page the helper fetched is not verified (``not_verified``), and one where Amanah
+    finds an instruction aimed at the AI is left out (``flagged``). Each cell that held
+    a value carries its Isnad grade: hasan when its page says it, da'if otherwise."""
     from agents.research import normal
     from tadbir import amanah
 
@@ -334,7 +357,9 @@ def check_row(report: str, columns: list[dict], pages: Mapping[str, str]) -> dic
         source = str(given.get("source") or "").strip()
         quote = " ".join(str(given.get("quote") or "").split())
         note = None
-        if not source or not quote:
+        if scripture(str(value)) or scripture(quote):
+            note = "scripture"
+        elif not source or not quote:
             note = "no_source"
         elif not on_page(quote, pages.get(normal(source))):
             note = "not_verified"
@@ -353,6 +378,85 @@ def check_row(report: str, columns: list[dict], pages: Mapping[str, str]) -> dic
         }
         found += 1
     return {"cells": cells, "found": found, "dropped": dropped}
+
+
+# ── the deen: never from the web ─────────────────────────────────────────
+
+# What a column of a table about the deen is filled with: "text" (an ayah's or a
+# hadith's text, from MIZAN's own sources by reference), "ruling" (a scholar's, never
+# a table cell), "deen" (left for the person's own sources).
+_SCRIPTURE_INTENTS = ("quran", "hadith")
+
+
+def column_words(column: dict) -> str:
+    """A column as words to read: its name and description."""
+    about = column.get("description") or ""
+    return f"{column['name']}: {about}" if about else str(column["name"])
+
+
+def _asks_for_text(column: dict) -> bool:
+    """A text column asks for an ayah's or a hadith's text when, of the requests Qasd
+    knows other than plain conversation, the Quran or hadith recipe is the most
+    probable reading of its name and description."""
+    from tadbir import qasd
+
+    if column.get("type") != "text":
+        return False
+    for intent, _probability in qasd.ranked(column_words(column)):
+        if intent != "converse":
+            return intent in _SCRIPTURE_INTENTS
+    return False
+
+
+def reference(name: str, words: str = "") -> Any:
+    """The Quran or hadith reference an item names (``quran.Reference`` or
+    ``hadith.HadithRef``), else None. Read from the item's own name, so a number in the
+    request or a column never applies to every item; a whole surah takes the ayah the
+    column's words count ("the first ayah")."""
+    from tadbir import hadith, quran
+
+    found = quran.parse_reference(name)
+    if found is not None and found.start is None and words:
+        narrowed = quran.parse_reference(f"{name} {words}")
+        if narrowed is not None and narrowed.surah == found.surah:
+            found = narrowed
+    return found if found is not None else hadith.parse_reference(name)
+
+
+def reading(request: str, columns: list[dict], items: list[dict]) -> dict | None:
+    """Whether a table is about the deen, read as Ahl al-Dhikr reads a question (Qasd's
+    ``deen`` and ``ruling`` facets), from the request, each column and each item (one
+    that names a Quran or hadith reference); None when it is not. Such a table is never
+    researched on Wikipedia or the web: ``{"kind": "deen"|"ruling", "columns": {key:
+    "text"|"ruling"|"deen"}, "message"}``, the message said before Start."""
+    from tadbir import ahl_dhikr, express
+
+    asked = {column["key"]: _asks_for_text(column) for column in columns}
+    ruled = {column["key"]: ahl_dhikr.ruling(column_words(column)) for column in columns}
+    religious = {column["key"]: ahl_dhikr.religious(column_words(column)) for column in columns}
+    request_ruling = ahl_dhikr.ruling(request)
+    about = (
+        ahl_dhikr.religious(request, request)
+        or any(asked.values())
+        or any(religious.values())
+        or any(reference(str(item.get("name") or "")) is not None for item in items)
+    )
+    if not about:
+        return None
+    kinds = {
+        key: "text" if asked[key] else "ruling" if ruled[key] or request_ruling else "deen"
+        for key in asked
+    }
+    kind = "ruling" if request_ruling or any(ruled.values()) else "deen"
+    message = (
+        "This table is about the deen, so MIZAN does not look it up on Wikipedia or the "
+        "web. A column that asks for an ayah's or a hadith's text is filled from MIZAN's "
+        "own Quran and hadith sources, by the reference each item names; the other "
+        "columns are left for your own sources."
+    )
+    if kind == "ruling":
+        message += " " + express.phrase("ahl_ruling", "en")
+    return {"kind": kind, "columns": kinds, "message": message}
 
 
 # ── the estimate ─────────────────────────────────────────────────────────

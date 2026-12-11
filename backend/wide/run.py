@@ -7,7 +7,13 @@ plan mode, reads only, a fresh context) through ``_execute_tool_safe``, with Dee
 research's own machinery: ``research.on_angle`` labels its steps and puts the helper on
 the model-driven loop, ``research.collecting`` keeps the pages it fetched (a link a
 search only listed is not one) with their text, and stops it after three empty
-searches; a cell counts only when its quoted sentence is in that page's text. At most ``MIZAN_WIDE_PARALLEL`` helpers work at once.
+searches; a cell counts only when its quoted sentence is in that page's text. At most
+``MIZAN_WIDE_PARALLEL`` helpers work at once.
+
+A table about the deen (``plan.reading``) starts no helper: its ayah and hadith text
+is quoted from MIZAN's own sources by reference, nothing else is looked up, and a
+ruling is left to a scholar. The answer is never verified as a whole: it carries the
+Isnad grades of the cells, counted.
 
 Money: the run's cap (``MIZAN_WIDE_RUN_USD``, never above the money left when it
 started) is bound as an Iqtisad envelope (``iqtisad.bind_cap``), so every helper's model
@@ -264,8 +270,22 @@ def retry(owner: str, run_id: str, *, cap: float | None = None) -> tuple[dict, i
         return found, count, (owner, run_id) not in _LIVE
 
 
+def _checked(run: dict) -> str:
+    """How many of the cells were checked, and against what (Isnad's grades)."""
+    grades = run.get("grades") or {}
+    checked, unchecked = int(grades.get("hasan", 0)), int(grades.get("daif", 0))
+    quoted = int(grades.get("sahih", 0))
+    said = ""
+    if checked + unchecked:
+        said += f" {checked} of {checked + unchecked} values were checked against their page."
+    if quoted:
+        said += f" {quoted} quoted from MIZAN's own Quran and hadith sources."
+    return said
+
+
 def summary(run: dict) -> str:
-    """One sentence for the person: how far the run got."""
+    """For the person: how far the run got, how many of its values were checked against
+    their page, and for a ruling the referral to a scholar."""
     counts = run.get("counts") or {}
     done, total = counts.get("done", 0), run.get("total", 0)
     failed, skipped = counts.get("failed", 0), counts.get("skipped", 0)
@@ -288,16 +308,36 @@ def summary(run: dict) -> str:
     rest = [f"{n} {word}" for n, word in ((failed, "failed"), (skipped, "skipped")) if n]
     if rest and state != "failed":
         text = text[:-1] + f"; {', '.join(rest)} (Retry tries them again)."
+    if state != "failed":
+        text += _checked(run)
+    if (run.get("deen") or {}).get("kind") == "ruling":
+        from tadbir import express
+
+        text += " " + express.phrase("ahl_ruling", "en")
     return text
+
+
+def _isnad(run: dict) -> dict:
+    """The run's Isnad: each cell's own grade, counted (never the run verified as a
+    whole); the cells themselves are the ledger, read with the run."""
+    counts = {grade: int((run.get("grades") or {}).get(grade, 0)) for grade in store.GRADES}
+    claims = sum(counts.values())
+    supported = counts["sahih"] + counts["hasan"]
+    return {
+        "counts": counts,
+        "claims": claims,
+        "supported": round(supported / claims, 3) if claims else None,
+        "ledger": [],
+    }
 
 
 def _outcome(run: dict) -> dict:
     return {
         "success": run["state"] in ("done", "capped", "stopped"),
         "result": summary(run),
-        # MIZAN wrote these words itself: no model's claim to check.
+        # MIZAN wrote these words itself; the cells carry their own grades.
         "orchestrator": "mizan",
-        "task_verified": True,
+        "isnad": _isnad(run),
         "wide": {
             "run_id": run["id"],
             "state": run["state"],
@@ -341,8 +381,85 @@ def _settle(
     learn(model, cost)
 
 
+class _SourceDown(RuntimeError):
+    """MIZAN's Quran or hadith source could not be reached: the rows wait for a Retry."""
+
+
+SOURCE_DOWN = "MIZAN's Quran or hadith source could not be reached: Retry tries again."
+
+
+def _empty(note: str) -> dict:
+    return {"value": None, "found": False, "note": note}
+
+
+async def _source_cell(item: dict, column: dict, kind: str | None) -> dict:
+    """One cell of a table about the deen, never from a helper or a web page: an ayah's
+    or a hadith's text quoted from MIZAN's own source by the reference the item names
+    (Isnad sahih), else empty with why. A ruling is a scholar's; the rest is left for
+    the person's own sources."""
+    from tadbir import hadith, quran
+
+    if kind != "text":
+        return _empty("ruling" if kind == "ruling" else "deen")
+    words = plan.column_words(column)
+    reference = plan.reference(str(item["name"]), words)
+    if reference is None:
+        return _empty("no_reference")
+    language = quran.requested_translation(words) or "ar"
+    field = "arabic" if language == "ar" else "translation"
+    try:
+        if isinstance(reference, quran.Reference):
+            got = await quran.fetch(reference, language)
+            ayahs = got.get("ayahs") or []
+            if not ayahs or int(got.get("requested") or 0) > len(ayahs):
+                return _empty("too_long")  # never a part shown as the whole
+            parts = [str(ayah.get(field) or "").strip() for ayah in ayahs]
+            if not all(parts):
+                return _empty("not_in_source")
+            value = parts[0] if len(parts) == 1 else " ".join(
+                f"{text} ({ayah['number']})" for text, ayah in zip(parts, ayahs, strict=True)
+            )  # fmt: skip
+            return {"value": value, "found": True, "grade": "sahih",
+                    "reference": str(got.get("reference") or reference.label),
+                    "from_source": "quran"}  # fmt: skip
+        got = await hadith.fetch(reference, language)
+    except (quran.QuranUnavailable, hadith.HadithUnavailable):
+        raise _SourceDown from None
+    except hadith.HadithNotFound:
+        return _empty("not_in_source")
+    text = str(got.get(field) or "").strip()
+    if not text:
+        return _empty("not_in_source")
+    return {"value": text, "found": True, "grade": "sahih",
+            "reference": str(got.get("reference") or reference.label), "from_source": "hadith",
+            "source": str(got.get("link") or ""), "grades": got.get("grades") or []}  # fmt: skip
+
+
+async def _from_sources(owner: str, run_id: str, columns: list[dict], kinds: dict) -> None:
+    """A table about the deen: no helper, no web page, no model call; each row filled
+    from MIZAN's own Quran and hadith sources, one at a time."""
+    while True:
+        item = await asyncio.to_thread(store.claim, owner, run_id)
+        if item is None:
+            return
+        try:
+            cells = {
+                column["key"]: await _source_cell(item, column, kinds.get(column["key"]))
+                for column in columns
+            }
+        except _SourceDown:
+            await asyncio.to_thread(
+                store.finish, owner, run_id, item["idx"], "failed", error=SOURCE_DOWN
+            )
+            # The others would wait on the same source: they wait for a Retry instead.
+            await asyncio.to_thread(store.skip_waiting, owner, run_id, SOURCE_DOWN)
+            return
+        await asyncio.to_thread(store.finish, owner, run_id, item["idx"], "done", cells=cells)
+
+
 async def work(agent: Any, owner: str, run_id: str) -> dict:
-    """Research every waiting item of the run, at most ``parallel()`` at once."""
+    """Research every waiting item of the run, at most ``parallel()`` at once; a table
+    about the deen is filled from MIZAN's own sources instead (``_from_sources``)."""
     from agents import research
     from api import iqtisad
     from memory import stateless
@@ -356,6 +473,7 @@ async def work(agent: Any, owner: str, run_id: str) -> dict:
     await asyncio.to_thread(store.resume, owner, run_id)
     await asyncio.to_thread(store.set_state, owner, run_id, "running", only_from=store.ACTIVE)
     columns: list[dict] = found["columns"]
+    deen: dict | None = found.get("deen")
     cap = float(found["cap_usd"] or 0.0)
     # What earlier attempts spent is gone from the cap; the rest is this attempt's.
     left = max(0.0, cap - float(found["cost_usd"] or 0.0))
@@ -453,7 +571,10 @@ async def work(agent: Any, owner: str, run_id: str) -> dict:
             # What the helpers read (pages, found items, their own reports) is outside
             # text: never a training candidate, whatever the person chose.
             with iqtisad.bind_cap(left) as envelope, stateless.no_training("wide research"):
-                await asyncio.gather(*(helper(envelope) for _ in range(width)))
+                if deen:
+                    await _from_sources(owner, run_id, columns, deen.get("columns") or {})
+                else:
+                    await asyncio.gather(*(helper(envelope) for _ in range(width)))
             # No await from here to the end of the block: Retry (``retry``) sees either
             # a live run that will pick its rows up or a finished one it must queue.
             with _GATE:

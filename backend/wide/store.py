@@ -2,8 +2,10 @@
 
 ``runs`` holds each run (the chat it came from, the request, the columns, its state,
 what it has cost and its cap) and ``items`` one row per item (its status and, once
-done, its cells, each with the link and sentence it came from). Every connection sets
-``secure_delete``, so an erased run's bytes are overwritten.
+done, its cells, each with the link and sentence it came from, and its Isnad grade).
+A run also keeps whether it is about the deen (``deen``, ``wide.plan.reading``), read
+again whenever its items or columns change. Every connection sets ``secure_delete``, so
+an erased run's bytes are overwritten.
 
 Run states: proposed (nothing runs until the person presses Start) → queued → running
 → done | stopped | capped | failed. Item states: waiting → working → done | failed |
@@ -27,6 +29,7 @@ from pathlib import Path
 RUN_STATES = ("proposed", "queued", "running", "done", "stopped", "capped", "failed")
 ITEM_STATES = ("waiting", "working", "done", "failed", "skipped")
 ACTIVE = ("queued", "running")
+GRADES = ("sahih", "hasan", "daif", "mawdu")  # Isnad's, as ``tadbir.isnad.GRADES``
 FINISHED = ("done", "stopped", "capped", "failed")
 REQUEST_CAP = 4000
 PAGE_MAX = 200
@@ -66,7 +69,7 @@ def _connect(owner: str) -> Iterator[sqlite3.Connection]:
                     cost_usd REAL NOT NULL DEFAULT 0, cap_usd REAL NOT NULL DEFAULT 0,
                     estimate TEXT, generation INTEGER NOT NULL DEFAULT 0,
                     stopped_by TEXT, error TEXT, notified INTEGER NOT NULL DEFAULT 0,
-                    created REAL NOT NULL, updated REAL NOT NULL);
+                    deen TEXT, created REAL NOT NULL, updated REAL NOT NULL);
                 CREATE INDEX IF NOT EXISTS runs_created ON runs(created);
                 CREATE INDEX IF NOT EXISTS runs_chat ON runs(chat_id);
                 CREATE TABLE IF NOT EXISTS items (
@@ -78,6 +81,9 @@ def _connect(owner: str) -> Iterator[sqlite3.Connection]:
                     PRIMARY KEY (run_id, idx));
                 """
             )
+            known = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
+            if "deen" not in known:  # a file from before runs kept their reading
+                conn.execute("ALTER TABLE runs ADD COLUMN deen TEXT")
             _ready.add(str(where))
         with conn:
             yield conn
@@ -104,13 +110,30 @@ def _counts(conn: sqlite3.Connection, run_id: str) -> dict[str, int]:
     return found
 
 
+def _grades(conn: sqlite3.Connection, run_id: str) -> dict[str, int]:
+    """How many of the run's cells carry each Isnad grade (sahih: quoted from MIZAN's
+    own Quran and hadith sources; hasan: its page says it; da'if: not checked)."""
+    found = dict.fromkeys(GRADES, 0)
+    for grade, count in conn.execute(
+        "SELECT json_extract(cell.value, '$.grade'), COUNT(*) FROM items, "
+        "json_each(items.cells) AS cell WHERE items.run_id = ? AND items.cells IS NOT NULL "
+        "GROUP BY 1",
+        (run_id,),
+    ):
+        if grade in found:
+            found[grade] = int(count)
+    return found
+
+
 def _public(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
     found = dict(row)
     found["columns"] = json.loads(found["columns"] or "[]")
     found["estimate"] = json.loads(found["estimate"]) if found.get("estimate") else None
+    found["deen"] = json.loads(found["deen"]) if found.get("deen") else None
     found["notified"] = bool(found["notified"])
     found["counts"] = _counts(conn, found["id"])
     found["total"] = sum(found["counts"].values())
+    found["grades"] = _grades(conn, found["id"])
     return found
 
 
@@ -124,6 +147,26 @@ def _item_public(row: sqlite3.Row) -> dict:
     found["cells"] = json.loads(found["cells"]) if found.get("cells") else None
     found.pop("run_id", None)
     return found
+
+
+def _read(conn: sqlite3.Connection, run_id: str) -> None:
+    """Keep whether the run is about the deen (``wide.plan.reading``), read again from
+    its request, columns and items each time they change: the run reads it, never
+    the person's browser."""
+    from wide import plan
+
+    row = _run(conn, run_id)
+    if row is None:
+        return
+    items = [
+        {"name": name}
+        for (name,) in conn.execute("SELECT name FROM items WHERE run_id = ?", (run_id,))
+    ]
+    found = plan.reading(row["request"], json.loads(row["columns"] or "[]"), items)
+    conn.execute(
+        "UPDATE runs SET deen = ? WHERE id = ?",
+        (json.dumps(found) if found else None, run_id),
+    )
 
 
 def _put_items(conn: sqlite3.Connection, run_id: str, items: list[dict], now: float) -> None:
@@ -170,6 +213,7 @@ def create(
             ),
         )  # fmt: skip
         _put_items(conn, run_id, items, now)
+        _read(conn, run_id)
         return _public(conn, _run(conn, run_id))  # type: ignore[arg-type]
 
 
@@ -240,6 +284,7 @@ def edit(
                 "UPDATE runs SET estimate = ? WHERE id = ?", (json.dumps(estimate), run_id)
             )
         conn.execute("UPDATE runs SET updated = ? WHERE id = ?", (now, run_id))
+        _read(conn, run_id)
         return _public(conn, _run(conn, run_id))  # type: ignore[arg-type]
 
 
