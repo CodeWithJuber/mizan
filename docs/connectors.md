@@ -8,7 +8,14 @@ back to the initialize handshake for older servers.
 
 ## Adding a server
 
-Open **Settings → Connectors** (`/settings/connectors`). You can:
+Open **Settings → Connectors** (`/settings/connectors`; `?add=1` opens the add
+panel, which the chat's connector menu links to). One search box, **Search your
+connectors and apps**, covers your own connectors, the presets ("Apps you can
+add", each marked **Added** when you have one) and the MCP Registry (asked once
+you stop typing, from two letters); **Set up** on a result opens the form filled
+in. Each of your connectors says in plain words what it lets MIZAN do: which
+tools look things up (run when needed), which change something (asked first),
+which are held until you trust them, and when none is usable now. You can:
 
 - **Pick a preset** (`GET /api/connectors/presets`): curated servers whose URL
   was checked against the vendor's own documentation (below).
@@ -33,27 +40,54 @@ Open **Settings → Connectors** (`/settings/connectors`). You can:
   `https://` address, signed in with headers (no OAuth). It gives MIZAN's agents one
   tool, `mcp__<name>__run`, that asks before each call by default. See
   `docs/agui.md#mizan-as-a-client-outside-ag-ui-agents`.
+- **API (OpenAPI)**, transport `openapi`: any HTTP API described by an OpenAPI
+  3.0 or 3.1 document, from its address or a file. Each operation becomes a tool.
+  See *APIs from an OpenAPI document* below.
 
 Then press **Connect**. The tool list appears; each tool has a policy (below).
 
 ### Presets
 
-Each URL was checked against the page in `docs_url` on 28 Nov 2026.
+Each URL is the one the vendor documents for its own server (`docs_url`), checked
+on the date in `checked`. For OAuth, **registration** says how MIZAN becomes the
+vendor's client, read from the vendor's `/.well-known/oauth-authorization-server`
+and its documentation: **signs in by itself** (`dcr`, dynamic client
+registration, or `cimd`, MIZAN's client metadata document, which needs MIZAN on
+https) or **needs a client you make first** (`client`: the vendor registers no
+outside client, so the person creates one as the preset's `client_setup` says,
+with the `scopes` it lists and this MIZAN's sign-in return address,
+`<MIZAN's address>/api/connectors/oauth/callback`, shown in the form, then enters
+its client ID and secret).
 
-| Preset | Transport | URL or command | Sign-in |
-|--------|-----------|----------------|---------|
-| GitHub | http | `https://api.githubcopilot.com/mcp/` | personal access token (`Authorization: Bearer …`); GitHub's own sign-in needs an OAuth app registered for MIZAN |
-| Notion | http | `https://mcp.notion.com/mcp` | OAuth |
-| Linear | http | `https://mcp.linear.app/mcp` | OAuth |
-| Atlassian (Jira, Confluence) | http | `https://mcp.atlassian.com/v2/mcp` | OAuth |
-| Sentry | http | `https://mcp.sentry.dev/mcp` | OAuth |
-| Stripe | http | `https://mcp.stripe.com` | OAuth (or an agent API key as a header) |
-| Hugging Face | http | `https://huggingface.co/mcp` | access token (`Authorization: Bearer …`) |
-| Cloudflare documentation | http | `https://docs.mcp.cloudflare.com/mcp` | none |
-| Vercel | http | `https://mcp.vercel.com` | OAuth, with MIZAN's client metadata document (needs MIZAN on https) |
-| Files (sandbox) | stdio | `npx -y @modelcontextprotocol/server-filesystem /workspace` | none |
-| Fetch web pages | stdio | `uvx mcp-server-fetch` | none |
-| ForgeKit cortex (sandbox) | stdio | `forge cortex-mcp` | none |
+| Preset | Transport | URL or command | Sign-in | Checked |
+|--------|-----------|----------------|---------|---------|
+| GitHub | http | `https://api.githubcopilot.com/mcp/` | personal access token, sent as a bearer token in the `Authorization` header; GitHub's own sign-in needs an OAuth app registered for MIZAN | 28 Nov 2026 |
+| Notion | http | `https://mcp.notion.com/mcp` | OAuth, signs in by itself | 11 Dec 2026 |
+| Linear | http | `https://mcp.linear.app/mcp` | OAuth, signs in by itself | 11 Dec 2026 |
+| Atlassian (Jira, Confluence) | http | `https://mcp.atlassian.com/v2/mcp` | OAuth, signs in by itself | 11 Dec 2026 |
+| Sentry | http | `https://mcp.sentry.dev/mcp` | OAuth, signs in by itself | 11 Dec 2026 |
+| Stripe | http | `https://mcp.stripe.com` | OAuth, signs in by itself (or an agent API key as a header) | 11 Dec 2026 |
+| Zapier | http | `https://mcp.zapier.com/api/v1/connect` | OAuth, signs in by itself | 11 Dec 2026 |
+| Gmail | http | `https://gmailmcp.googleapis.com/mcp/v1` | OAuth, needs a client you make first (Google Cloud) | 11 Dec 2026 |
+| Google Calendar | http | `https://calendarmcp.googleapis.com/mcp/v1` | OAuth, needs a client you make first (Google Cloud) | 11 Dec 2026 |
+| Google Drive | http | `https://drivemcp.googleapis.com/mcp/v1` | OAuth, needs a client you make first (Google Cloud) | 11 Dec 2026 |
+| Slack | http | `https://mcp.slack.com/mcp` | OAuth, needs a client you make first (an internal Slack app) | 11 Dec 2026 |
+| Asana | http | `https://mcp.asana.com/v2/mcp` | OAuth, needs a client you make first | 11 Dec 2026 |
+| Canva | http | `https://api.canva.com/connect/v1/mcp` | OAuth, needs a client you make first | 11 Dec 2026 |
+| HubSpot | http | `https://mcp.hubspot.com` | OAuth, needs a client you make first | 11 Dec 2026 |
+| Box | http | `https://mcp.box.com` | OAuth, needs a client you make first | 11 Dec 2026 |
+| Dropbox | http | `https://mcp.dropbox.com/mcp` | OAuth, needs a client you make first | 11 Dec 2026 |
+| Hugging Face | http | `https://huggingface.co/mcp` | access token, sent as a bearer token in the `Authorization` header | 28 Nov 2026 |
+| Cloudflare documentation | http | `https://docs.mcp.cloudflare.com/mcp` | none | 28 Nov 2026 |
+| Vercel | http | `https://mcp.vercel.com` | OAuth, with MIZAN's client metadata document (needs MIZAN on https) | 28 Nov 2026 |
+| Files (sandbox) | stdio | `npx -y @modelcontextprotocol/server-filesystem /workspace` | none | 28 Nov 2026 |
+| Fetch web pages | stdio | `uvx mcp-server-fetch` | none | 28 Nov 2026 |
+| ForgeKit cortex (sandbox) | stdio | `forge cortex-mcp` | none | 28 Nov 2026 |
+
+Left out on 11 Dec 2026 rather than pointed at another host: Microsoft 365 and
+Outlook (only tenant-specific preview addresses, no one server to name) and
+Instagram (Meta publishes servers for Ads, developer tools and WhatsApp only).
+Any of them, or any other server, can still be added by hand.
 
 The ForgeKit cortex preset starts the `forge-cortex` MCP server
 ([ForgeKit's integration guide](https://github.com/CodeWithJuber/forgekit/blob/main/docs/INTEGRATIONS.md))
@@ -164,6 +198,121 @@ signs in. The agent never waits on a browser window.
   live event `tool_progress` (`{tool, server, progress, total, message}`).
 - **Tool list changes.** When a server says its tools changed
   (`notifications/tools/list_changed`), MIZAN lists them again and re-pins.
+
+## Switching a connector off for one chat
+
+A chat starts with every connector of its owner on. The chat's connector menu
+(the plug button beside the composer's "+", `features/connectors/ConnectorMenuButton.tsx`,
+its panel `ConnectorMenu.tsx` loaded when it first opens) lists
+them with a switch each: **Use … in this chat**. Off means its tools are not
+offered in that chat (the model loop, Tadbir's tool requests and tool discovery
+all leave them out) and a call to one anyway is refused with `connector_off`
+before any approval is asked; a sub-agent or delegate of that chat's run obeys
+the same switches. A connector added later is on everywhere until switched off.
+A connector that is disabled, or has no usable tool, shows "Off on the Connectors
+page" and cannot be switched on here.
+
+- **Kept** per person in `private/<sha256(owner)>/chat_connectors.json`: only the
+  ids each chat switched off, never names or words of the chat, for at most
+  5,000 chats. Deleting a chat (Mahw) drops its entry.
+- **Fails closed.** A file that exists but cannot be read switches every
+  connector off in a chat until the person chooses again (the bad file kept as
+  `chat_connectors.json.bad-<UTC time>`), and the menu says so; a fault never
+  switches back on what the person switched off.
+- `GET /api/chat/{id}/connectors?limit=&offset=` (your own chat; another
+  person's is 404) answers `{session_id, readable, total, limit, offset,
+  connectors: [{id, name, transport, status, enabled, usable, tools, on}]}`;
+  `PUT` with `{off: [ids]}` saves the chat's choice (an id that is not one of
+  your connectors is 422 `unknown_connector`).
+
+## APIs from an OpenAPI document
+
+Add one from **Add a connector → API (OpenAPI)**, by the document's address or a
+file (JSON or YAML, up to 2 MB), with the API's address (optional: the
+document's first server is used) and the header its key goes in, if it needs
+one. Each operation becomes one tool, `mcp__<name>__<operation>`: its name from
+`operationId` (else method and path), its arguments from the operation's
+parameters and JSON body, its description from the summary, with the method and
+path. Nothing else in the document reaches the model. Up to 100 operations
+become tools; the rest, and operations MIZAN cannot call, are listed on the card
+as left out with the reason: one that requires a body that is not JSON, a cookie,
+a header a model may not set (below), or the API's key in its query or a cookie;
+one whose path could leave the API's address; one that names a server of its own;
+one whose schemas are too large for one tool.
+
+- **Read off the server's loop.** The document is read in a process of its own
+  (`connectors/openapi_reader.py`, the pattern of `taqwim/reader.py`; D-0248):
+  5 s of CPU, 1 GiB of memory and 15 s of wall time, at most 2 readers at once and
+  one per person (waiting at most 30 s), so a hostile document never stalls
+  anyone's chat. A process, not a thread: a thread inside the YAML parser or a
+  JSON-schema check cannot be stopped at its deadline. It runs in a session of its
+  own and is stopped with its whole process group. What it answers is checked
+  before it is believed. Refusals are 422 with a code and a sentence:
+  `too_large` (over 2 MB, 200,000 values or the inlining budget), `too_deep`
+  (over 128 levels), `too_many_operations` (over 1,000 declared), `too_slow`,
+  `too_costly` (past the CPU or memory bound), and 429 `reader_busy`.
+- **The document is data.** It is read by MIZAN's own reader
+  (`connectors/openapi.py`, D-0246): YAML without anchors or aliases (counted on
+  the parser's events before anything is built, with libyaml where installed),
+  OpenAPI 3.0 or 3.1 only; every `$ref` must point inside the document (`#/…`), and
+  a reference to any other file or address is refused, never fetched. A schema
+  that refers to itself is read a few levels deep and left open; each operation's
+  schemas inline to at most 20,000 values and 64 levels, and each description in
+  them is cut to 300 characters, so one fan-out of `allOf`s skips that operation,
+  not the document. A document fetched by its address goes through `net_guard`
+  (https, public addresses, at most 3 redirects, each checked again, 2 MB).
+- **One destination.** The API's address is fixed when the connector is created
+  (D-0247): editing the address is 422 `server_fixed`, the transport cannot be
+  changed to or from `openapi` (`transport_fixed`), and reading the document
+  again keeps the stored address. Every call goes there through `net_guard`'s
+  pinned transport (public addresses, https, no redirect followed). An
+  operation's path stays under the address's path, segment by segment: a path
+  with a `.` or `..` segment (also one with `;` parameters, `..;x`, which servers
+  that strip parameters read as `..`), `\`, `?`, `#`, a space or `//`, however
+  many times it is percent-encoded, or not starting with one `/`, is left out when
+  read and refused when called; a path argument that would leave the address
+  (empty, `.`, `..` or either with `;` parameters) is refused;
+  an operation or path whose own `servers` differ from the document's first is
+  left out. OAuth is not offered (`oauth_not_supported`).
+- **The key** is a header, sealed with the connector's other secrets, set last
+  over any header of its name in any case (one value is ever sent), taken out of
+  anything the API answers, and never logged. No argument is offered whose name
+  is a sealed header's in any place and any case, an `apiKey` security scheme's,
+  or `Authorization`, so the model can neither send its own key nor read the
+  sealed one; a stored request that names one sends the sealed value instead.
+  Replace the key by editing the connector's headers. The document's address is
+  sealed too, because it may carry a key in its query, and shown without user,
+  query or fragment.
+- **Headers a model may set** are an API's own `x-` headers, except the ones
+  proxies read as routing, as the method or as the caller (`X-Forwarded-*`,
+  `X-Real-IP`, `X-Original-*`, `X-HTTP-Method-Override`, `X-Method-Override`,
+  `X-Override-Method`, …) and a cloud session token (`X-Amz-Security-Token`), and
+  `Accept-Language`,
+  `If-Match`, `If-None-Match`, `If-Modified-Since`, `If-Unmodified-Since`,
+  `Idempotency-Key` and `Prefer`. `Host`, `Content-Length`, `Transfer-Encoding`,
+  `Connection`, `Upgrade`, `Proxy-*`, `Cookie`, `Content-Type`, `Accept` and the
+  rest frame or route a request, so neither the document nor the model sets them.
+- **Reads and changes.** GET and HEAD operations are reads (`allow`); every
+  other method asks first (`ask`) and is held when no one is watching, like any
+  connector tool. Answers are cut at 2 MB read and 20,000 characters shown, and
+  are outside text to Amanah.
+- **Read again.** **Read again** on the card (or **Choose new file** for one
+  added from a file; `POST /api/connectors/{id}/openapi/refresh`) reads the
+  document anew: an operation whose description, arguments, method or path
+  changed is held until you trust it, a new one is marked new, and the card
+  says what changed ("1 changed (held until you trust it) · 1 new"). The pin
+  covers where each argument goes (method, path, each argument's place and name),
+  so an operation moved to another path or an argument moved from the path to the
+  query is held even when the tool's listing reads the same.
+- **Known limits.** Cookie parameters are never sent, so an operation that
+  requires one is left out; an API's key is sent only as a header, so an API that
+  takes its key in the query or a cookie cannot be called with it; a key-like
+  query parameter the document does not declare as an `apiKey` security scheme
+  is an ordinary argument the model may fill; below the few levels a schema that
+  refers to itself is read, MIZAN accepts any value and leaves the check to the
+  API.
+- **Status.** An API connector has nothing to keep open: it is `connected`
+  whenever it is enabled, and **Connect** is not offered.
 
 ## Connection lifetime and health
 
@@ -287,7 +436,7 @@ Writes need the user role.
 | `GET /` | your servers (secrets masked, live status) and `capabilities` |
 | `GET /presets` | curated servers |
 | `GET /registry?search=&cursor=` | browse the MCP Registry |
-| `POST /` | add `{name, transport: "http" \| "sse", url, headers?, oauth?, timeouts?}`, `{name, transport: "agui", url, headers?, timeouts?}` or `{name, transport: "stdio", command, args, env, timeouts?}` |
+| `POST /` | add `{name, transport: "http" \| "sse", url, headers?, oauth?, timeouts?}`, `{name, transport: "agui", url, headers?, timeouts?}`, `{name, transport: "openapi", url?, headers?, openapi: {spec_url} \| {document}}` or `{name, transport: "stdio", command, args, env, timeouts?}` |
 | `GET` / `PATCH` / `DELETE /{id}` | read; update (`name`, `url`, `transport`, `command`, `args`, `enabled`, `headers` and `env` merged per key with `null` removing one, `oauth` (`null` removes the client), `timeouts`, `disabled_tools`); remove. OAuth tokens are kept unless the URL or the OAuth client changes |
 | `POST /{id}/connect` | connect; may return `authorization_required` with `authorization_url` |
 | `GET /{id}/oauth/status` | `pending` · `connected` · `error` for the sign-in window |
@@ -301,9 +450,22 @@ Writes need the user role.
 | `POST /{id}/tools/policy` | `{tool, policy: "allow" \| "ask" \| "never"}` |
 | `POST /{id}/tools/ack` | `{tools}`: clear the `new` mark |
 | `POST /{id}/disconnect` | disconnect |
+| `POST /{id}/openapi/refresh` | read an API connector's document again (from its sealed address, or `{document}` / `{spec_url}` given): `{connector, changes: {changed, new, removed}}` |
 | `GET /oauth/callback` | browser return from the authorization server (public) |
 | `POST /oauth/complete` | finish a sign-in this user started |
 | `GET /oauth/client-metadata.json` | MIZAN's OAuth client metadata document (public) |
 
 Also `POST /api/chat/elicitations/{id}` answers a server's question in a live
-chat.
+chat, `GET`/`PUT /api/chat/{id}/connectors` switch connectors per chat (above),
+and `GET /api/models?search=&limit=&offset=` lists the models a person may pick
+for a chat: `{default, total, limit, offset, models: [{id, name, provider,
+provider_name, input_per_million, output_per_million, context, vision,
+default}]}` (`api/model_choice.py`), each provider's live list where it has one,
+priced as Iqtisad charges. The model picker (`features/models/ModelPicker.tsx`:
+search, grouped by provider, the price per million tokens, "Price unknown" when
+there is none) shows them in the coding status bar and in the composer's "+" menu
+(`features/models/LazyModelPicker.tsx`, loaded when the menu opens). A message's model, or its
+project's default, that no provider here serves is refused with 422
+`model_invalid`, `model_unknown` or `model_not_configured` before any message is
+saved. Known limit: a project's default is checked after the chat is created, so
+a new chat whose first message is refused that way stays in the list, empty.

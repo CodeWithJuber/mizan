@@ -5,8 +5,11 @@
  */
 
 export type ConnectorStatus = "connected" | "connecting" | "disconnected" | "error" | "auth_required" | "disabled";
-// agui: an outside agent speaking AG-UI 1.0, one tool `run` (docs/agui.md).
-export type Transport = "http" | "sse" | "stdio" | "agui";
+// agui: an outside agent speaking AG-UI 1.0, one tool `run` (docs/agui.md);
+// openapi: an API's OpenAPI document, one tool per operation (docs/connectors.md).
+export type Transport = "http" | "sse" | "stdio" | "agui" | "openapi";
+/** How MIZAN registers with a preset's sign-in server. */
+export type Registration = "dcr" | "cimd" | "client";
 export type ToolPolicy = "allow" | "ask" | "never";
 export type HeldReason = "new" | "changed" | "poisoned";
 export type AuthType = "none" | "oauth" | "headers";
@@ -58,6 +61,18 @@ export interface ToolCounts {
   new: number;
 }
 
+/** What an API connector was read from (never its sealed address). */
+export interface OpenApiInfo {
+  spec_url: string | null;
+  from_file: boolean;
+  title: string;
+  version: string;
+  sha256: string;
+  /** Operations left out, each with why. */
+  skipped: string[];
+  read_at: string | null;
+}
+
 export interface Connector {
   id: string;
   name: string;
@@ -76,6 +91,7 @@ export interface Connector {
   auth: ConnectorAuth;
   timeouts: ConnectorTimeouts;
   instructions: string | null;
+  openapi: OpenApiInfo | null;
   counts: ToolCounts;
   tools: ConnectorTool[];
 }
@@ -102,6 +118,13 @@ export interface Preset {
   header_hint?: string;
   docs_url: string;
   official: boolean;
+  /** OAuth presets: dcr and cimd register by themselves; client needs one made first. */
+  registration?: Registration;
+  scopes?: string[];
+  /** Plain words on making that client, when the vendor requires one. */
+  client_setup?: string;
+  /** When the vendor's own docs were last checked (YYYY-MM-DD). */
+  checked?: string;
 }
 
 export interface RegistryField {
@@ -182,7 +205,8 @@ const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filt
 const list = (value: unknown): Raw[] => (Array.isArray(value) ? value.map(record) : []);
 
 const STATUSES: ConnectorStatus[] = ["connected", "connecting", "disconnected", "error", "auth_required", "disabled"];
-const TRANSPORTS: Transport[] = ["http", "sse", "stdio", "agui"];
+const TRANSPORTS: Transport[] = ["http", "sse", "stdio", "agui", "openapi"];
+const REGISTRATIONS: Registration[] = ["dcr", "cimd", "client"];
 const POLICIES: ToolPolicy[] = ["allow", "ask", "never"];
 const REASONS: HeldReason[] = ["new", "changed", "poisoned"];
 
@@ -264,6 +288,7 @@ export function normalizeConnector(raw: unknown): Connector {
     },
     timeouts: { connect_s: count(timeouts.connect_s), call_s: count(timeouts.call_s) },
     instructions: text(server.instructions) || null,
+    openapi: normalizeOpenApi(server.openapi),
     counts: {
       total: count(counts.total) ?? tools.length,
       // Held tools are not usable, so they never count as enabled.
@@ -272,6 +297,20 @@ export function normalizeConnector(raw: unknown): Connector {
       new: count(counts.new) ?? tools.filter((tool) => tool.new).length,
     },
     tools,
+  };
+}
+
+function normalizeOpenApi(raw: unknown): OpenApiInfo | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const info = record(raw);
+  return {
+    spec_url: text(info.spec_url) || null,
+    from_file: flag(info.from_file),
+    title: text(info.title),
+    version: text(info.version),
+    sha256: text(info.sha256),
+    skipped: strings(info.skipped),
+    read_at: text(info.read_at) || null,
   };
 }
 
@@ -342,6 +381,10 @@ export function normalizePreset(raw: unknown): Preset {
     ...(text(preset.header_hint) ? { header_hint: text(preset.header_hint) } : {}),
     docs_url: text(preset.docs_url),
     official: flag(preset.official),
+    ...(REGISTRATIONS.includes(preset.registration as Registration) ? { registration: preset.registration as Registration } : {}),
+    ...(strings(preset.scopes).length ? { scopes: strings(preset.scopes) } : {}),
+    ...(text(preset.client_setup) ? { client_setup: text(preset.client_setup) } : {}),
+    ...(text(preset.checked) ? { checked: text(preset.checked) } : {}),
   };
 }
 

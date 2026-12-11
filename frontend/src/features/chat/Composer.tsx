@@ -2,8 +2,9 @@
  * The message box. Everything that is not the message lives behind "+" and
  * shows as a small removable chip only when it differs from the default:
  * deep research, the permission mode, debug compare, a model for the next
- * message, an attached project. "/" opens commands and the person's skills;
- * images can be pasted or dropped.
+ * message (picked from the providers' models), an attached project. The plug
+ * beside "+" switches this chat's connectors. "/" opens commands and the
+ * person's skills; images can be pasted or dropped.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -18,7 +19,6 @@ import { Command, CommandEmpty, CommandGroup, CommandItem, CommandList } from "@
 import { Switch } from "@/components/ui/switch";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Label } from "@/components/ui/label";
-import { Input } from "@/components/ui/input";
 import { ChatAttachments } from "../../components/ChatAttachments";
 import { VoiceInput } from "../../components/VoiceInput";
 import { PERMISSION_LABELS } from "../../components/PermissionModeSwitch";
@@ -29,6 +29,8 @@ import { CHAT_INPUT_LIMIT } from "../../utils/chatRecovery.ts";
 import { allowedLabel, PERMISSION_MODES, type PermissionMode } from "../../utils/agentActivity";
 import { agentStarterPrompts } from "../../utils/agentSettings.ts";
 import { useSelectedAgent } from "../agents/agents";
+import { ConnectorMenu } from "../connectors/ConnectorMenuButton";
+import { LazyModelPicker } from "../models/LazyModelPicker";
 import { type SteerPriority, useChatActions, useChatState } from "./ChatProvider";
 import { PlanApproval, useAllowedAlways } from "./ChatControls";
 
@@ -363,7 +365,8 @@ export function Composer() {
               >
                 <Plus />
               </PopoverTrigger>
-              <PopoverContent side="top" align="start" className="w-80 p-0">
+              <PopoverContent side="top" align="start" aria-label="Attach and options"
+                className="max-h-(--available-height) w-80 overflow-y-auto p-0">
                 <div className="p-1">
                   <button
                     type="button"
@@ -437,15 +440,10 @@ export function Composer() {
                   </RadioGroup>
                 </div>
                 <div className="space-y-2 border-t p-3">
-                  <Label htmlFor="model-override" className="text-xs font-medium text-muted-foreground">
-                    Model for the next message (optional)
-                  </Label>
-                  <Input
-                    id="model-override"
-                    placeholder="e.g. claude-opus-5-5"
-                    value={state.chatModelOverride}
-                    onChange={(event) => actions.setChatModelOverride(event.target.value.trim())}
-                  />
+                  {/* With a project the server fills in its default model first (api/main.py). */}
+                  <LazyModelPicker idPrefix="composer-model" value={state.chatModelOverride}
+                    onChange={actions.setChatModelOverride}
+                    ownModel={state.workspaceId ? "the project's, else the agent's" : agent?.model} />
                   {state.debugAllowed && (
                     <div className="flex items-center justify-between gap-3 pt-1">
                       <Label htmlFor="debug-compare" className="flex items-center gap-2 font-normal">
@@ -457,6 +455,8 @@ export function Composer() {
                 </div>
               </PopoverContent>
             </Popover>
+            {/* A chat exists on the server from its first message. */}
+            <ConnectorMenu chatId={state.messages.length > 0 ? state.sessionId : null} />
             <input
               ref={fileRef}
               type="file"
