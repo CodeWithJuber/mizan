@@ -505,3 +505,34 @@ async def test_a_regression_task_holding_the_chats_words_is_reported(stores, mon
 
     assert "regression tasks" not in receipt["removed"]
     assert receipt["traces_by_store"].get("regression tasks", 0) > 0
+
+
+async def test_a_chats_citations_of_your_files_go_with_it_and_the_files_stay(stores):
+    from personal import knowledge
+
+    chat, private, folder = stores
+    knowledge.add(OWNER, "me", "handbook.md", b"The Noor Bakery closes on the 25th of December.")
+    await chat.authorize_session("chat-cites", OWNER, create=True)
+    await chat.save_message("chat-cites", "user", "When does the bakery close in December?")
+    snippet = "The Noor Bakery closes on the 25th"
+    await chat.save_message(
+        "chat-cites",
+        "assistant",
+        "It closes on the 25th.",
+        metadata={"usage": {"knowledge": [{"id": "x-0", "file": "handbook.md", "passage": snippet}]}},
+    )
+    receipt = await mahw.erase_chat(
+        chat_db=chat.db_path,
+        artifacts_db=chat.db_path,
+        private=private,
+        owner=OWNER,
+        session_id="chat-cites",
+    )
+    assert await chat.get_messages("chat-cites") == []
+    with sqlite3.connect(chat.db_path) as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM agent_messages WHERE instr(metadata, ?) > 0", (snippet,)
+        ).fetchone()[0] == 0
+    # The file is the person's own and stays; the receipt says so and where to remove it.
+    assert knowledge.listing(OWNER)[1] == 1
+    assert any("My knowledge" in line for line in receipt["kept"])

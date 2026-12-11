@@ -782,6 +782,12 @@ def _erase_chat_rows(
         "Action receipts (Sakk) stay: which tool ran and how it ended, with keyed "
         "digests only; no words from this chat are in them"
     ]
+    if any('"knowledge"' in str(row[3] or "") for row in messages):
+        # The passages this chat cited went with its messages; the files are the person's own.
+        kept.append(
+            "Files you gave MIZAN (My knowledge) stay; this chat's citations of them are gone. "
+            "Remove a file in Library → My knowledge"
+        )
     if unlinked:
         kept.append(
             f"{unlinked} preference(s) you set in this chat stay in your Daftar "
