@@ -33,6 +33,15 @@ export interface ApprovalRequest {
   quickAllows?: number;
   /** Where the action happens and whether it can be taken back (sent by the server). */
   scope?: ApprovalScope;
+  /** What the server left out of the request before it reached the page (a value longer
+   *  than one event carries), so the card says so instead of cutting silently. */
+  cut?: CutAt[];
+}
+
+/** A place something was left out ("input.code", "preview.diff") and how many characters. */
+export interface CutAt {
+  at: string;
+  more: number;
 }
 
 /** Where an asked-for action happens, and whether it can be taken back:
@@ -61,6 +70,16 @@ function parseScope(value: unknown): ApprovalScope | undefined {
   }
   if ((UNDO_KINDS as readonly unknown[]).includes(item.undo)) scope.undo = item.undo as ApprovalScope["undo"];
   return scope;
+}
+
+function parseCut(value: unknown): CutAt[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const cut = value
+    .filter((item): item is { at: string; more: number } => !!item && typeof item === "object"
+      && typeof item.at === "string" && typeof item.more === "number" && Number.isFinite(item.more) && item.more > 0)
+    .slice(0, 500)
+    .map((item) => ({ at: item.at, more: Math.round(item.more) }));
+  return cut.length ? cut : undefined;
 }
 
 function quickAllows(value: unknown): number | undefined {
@@ -174,6 +193,7 @@ export function reduceActivity(state: AgentActivity, event: Record<string, unkno
           ...(parsePreview(event.preview) ? { preview: parsePreview(event.preview) } : {}),
           ...(quickAllows(event.fatigue) ? { quickAllows: quickAllows(event.fatigue) } : {}),
           ...(parseScope(event.scope) ? { scope: parseScope(event.scope) } : {}),
+          ...(parseCut(event.cut) ? { cut: parseCut(event.cut) } : {}),
         }],
       };
     }
@@ -532,24 +552,144 @@ const BLOCK_TITLES: Partial<Record<Detail, (verb: string) => string>> = {
   path: (verb) => `${verb} this file`,
 };
 
-/**
- * What an approval card shows of the action it asks about: a title, and the exact
- * command, address or path whole. A value that fits one line is part of the title
- * ("Run npm test"); a longer one, or one of several lines, comes in a block of its own
- * under "Run this command". What the person allows is never cut short (the one-line
- * label of a decided action, approvalHeadline, may be).
- */
-export function approvalParts(tool: string, input: unknown): { title: string; exact?: string } {
+/** One piece of what an approval card shows whole, and how many characters of it never
+ *  reached the page (the server cut a value longer than one event carries). */
+export interface ExactPart {
+  text: string;
+  more?: number;
+}
+
+export interface ApprovalShown {
+  title: string;
+  /** What the person allows, whole, in a block of its own. */
+  exact?: ExactPart[];
+  /** Characters cut from parts of the request the card does not show. */
+  unshown?: number;
+  /** Characters cut from the change (the diff) shown with it. */
+  changeCut?: number;
+}
+
+/** Ids the server binds itself: the card's scope line names the project instead. */
+const BOUND_IDS = new Set(["workspace_id", "session_id"]);
+
+/** A value as a person reads it: text as written, anything else as indented JSON. */
+function readable(value: unknown): string {
+  if (typeof value === "string") return value;
+  try {
+    return JSON.stringify(value, null, 2) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
+type Piece = { text: string; at?: string };
+
+/** "key: value", one per argument, each with the place in the request it shows. */
+function argumentLines(fields: Record<string, unknown>, skip: (key: string) => boolean = () => false): Piece[] {
+  return Object.entries(fields)
+    .filter(([key]) => !skip(key))
+    .map(([key, value]) => ({ text: `${key}: ${readable(value)}`, at: `input.${key}` }));
+}
+
+const under = (at: string, place: string) => at === place || at.startsWith(`${place}.`) || at.startsWith(`${place}[`);
+
+/** What the person allows, before the server's cuts are placed on it. */
+function approvalPieces(tool: string, input: unknown, changeShown: boolean): { title: string; pieces: Piece[] } {
+  // A request too large even for a shortened event arrives as a summary in words.
+  if (typeof input === "string") return { title: approvalHeadline(tool, {}), pieces: [{ text: input, at: "input" }] };
   const fields = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
-  const known = tool.startsWith("mcp__") ? undefined : IMPERATIVES[tool];
+  if (tool.startsWith("mcp__")) return { title: approvalHeadline(tool, fields), pieces: argumentLines(fields) };
+  const ours = (key: string) => BOUND_IDS.has(key);
+  if (tool === "python_exec") {
+    const code = text(fields.code);
+    return {
+      title: code.trim() ? "Run this Python code" : "Run Python code",
+      pieces: [...(code ? [{ text: code, at: "input.code" }] : []), ...argumentLines(fields, (key) => key === "code" || ours(key))],
+    };
+  }
+  if (tool === "http_post") {
+    // As the request goes out: the method and address, its headers, then its body.
+    const url = text(fields.url);
+    const headers = fields.headers && typeof fields.headers === "object" ? fields.headers as Record<string, unknown> : {};
+    return {
+      title: "Send this request",
+      pieces: [
+        { text: `POST ${url}`, at: "input.url" },
+        ...Object.entries(headers).map(([key, value]) => ({ text: `${key}: ${readable(value)}`, at: `input.headers.${key}` })),
+        // The body: `data`, sent as JSON (agents/base.py _tool_http_post).
+        ...(fields.data === undefined ? [] : [{ text: `\n${readable(fields.data)}`, at: "input.data" }]),
+        ...argumentLines(fields, (key) => ["url", "headers", "data"].includes(key) || ours(key)),
+      ],
+    };
+  }
+  if (tool === "workspace_git") {
+    const action = text(fields.action);
+    const inline = !!action && action.length <= LINE_ROOM && !action.includes("\n");
+    return {
+      title: inline ? `Use Git in the project: ${action}` : "Use Git in the project",
+      pieces: argumentLines(fields, (key) => (inline && key === "action") || ours(key)),
+    };
+  }
+  const known = IMPERATIVES[tool];
   const kind = known?.[1];
-  if (!known || !kind) return { title: approvalHeadline(tool, input) };
+  // No one value to name: every argument, one line each.
+  if (!known || !kind) return { title: approvalHeadline(tool, fields), pieces: argumentLines(fields, ours) };
   const verb = known[0];
+  // The argument the title names (as detailOf reads it), and the others, one line each:
+  // a file's new text only when no diff shows it.
+  const key = VALUE_KEYS[kind].find((name) => text(fields[name]).trim());
+  const others = kind === "path" && changeShown ? [] : argumentLines(fields, (name) => name === key || ours(name));
   // The address as it will be contacted, scheme and all.
-  const value = kind === "url" ? text(fields.url) || text(fields.link) : detailOf(kind, fields);
-  if (!value.trim()) return { title: verb };
-  if (value.length <= LINE_ROOM && !value.includes("\n")) return { title: `${verb} ${value.trim()}` };
-  return { title: BLOCK_TITLES[kind]?.(verb) ?? verb, exact: value };
+  const value = key ? (kind === "url" ? text(fields[key]) : detailOf(kind, fields)) : "";
+  if (!value.trim()) return { title: verb, pieces: others };
+  if (value.length <= LINE_ROOM && !value.includes("\n")) return { title: `${verb} ${value.trim()}`, pieces: others };
+  return { title: BLOCK_TITLES[kind]?.(verb) ?? verb, pieces: [{ text: value, at: `input.${key}` }, ...others] };
+}
+
+/** The arguments detailOf reads each kind of value from, in its order. */
+const VALUE_KEYS: Record<Detail, readonly string[]> = {
+  path: ["path", "file"],
+  url: ["url", "link"],
+  command: ["command", "cmd"],
+  pattern: ["pattern", "glob"],
+  name: ["name", "package"],
+  topic: ["objective", "query"],
+  query: ["query", "pattern", "q", "objective"],
+};
+
+/**
+ * What an approval card shows of the action it asks about: a title, and what the person
+ * allows whole: the command, address or path; the Python code; a request's method,
+ * address and body; a connector's or any other tool's arguments as "key: value" lines.
+ * A command, address or path that fits one line is part of the title ("Run npm test");
+ * a file's new text is left to the diff when one is shown (`changeShown`).
+ * Nothing is cut here; where the server cut a value before it reached the page
+ * (`cut`), the count rides on the part it belongs to, or on `unshown`/`changeCut`, so
+ * the card says so in words (the one-line label of a decided action, approvalHeadline,
+ * may be short).
+ */
+export function approvalParts(
+  tool: string, input: unknown, cut: CutAt[] = [], { changeShown = false }: { changeShown?: boolean } = {},
+): ApprovalShown {
+  const { title, pieces } = approvalPieces(tool, input, changeShown);
+  const parts: ExactPart[] = pieces.map((piece) => ({ text: piece.text }));
+  let unshown = 0;
+  let changeCut = 0;
+  for (const item of cut) {
+    if (under(item.at, "preview")) {
+      changeCut += item.more;
+      continue;
+    }
+    const index = pieces.findIndex((piece) => piece.at !== undefined && under(item.at, piece.at));
+    if (index < 0) unshown += item.more;
+    else parts[index].more = (parts[index].more ?? 0) + item.more;
+  }
+  return {
+    title,
+    ...(parts.length ? { exact: parts } : {}),
+    ...(unshown ? { unshown } : {}),
+    ...(changeCut ? { changeCut } : {}),
+  };
 }
 
 export function approvalHeadline(tool: string, input: unknown): string {

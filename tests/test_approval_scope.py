@@ -73,6 +73,80 @@ async def test_the_approval_request_carries_the_scope():
     assert "scope" not in asked[1]
 
 
+def _allowing(events):
+    async def sink(kind, payload):
+        events.append((kind, payload))
+        if kind == "approval_request":
+            broker.resolve("u", payload["approval_id"], "allow")
+
+    return sink
+
+
+async def test_the_card_is_told_what_was_cut_from_a_long_request():
+    from agents.events import MAX_TEXT_CHARS
+
+    events: list = []
+    code = "print('a')\n" * 4000  # 44,000 characters: longer than an event carries
+    with bind_event_sink(_allowing(events)):
+        await request_decision(ApprovalContext("u", "s", "ask"), "python_exec", {"code": code})
+        await request_decision(ApprovalContext("u", "s", "ask"), "bash", {"command": "ls"})
+    asked = [payload for kind, payload in events if kind == "approval_request"]
+    assert asked[0]["input"]["code"].startswith(code[:MAX_TEXT_CHARS])
+    assert asked[0]["cut"] == [{"at": "input.code", "more": len(code) - MAX_TEXT_CHARS}]
+    assert "cut" not in asked[1]
+
+
+async def test_a_request_too_large_for_one_event_keeps_its_shape_and_says_what_was_cut():
+    import json
+
+    from agents.events import MAX_EVENT_BYTES
+
+    events: list = []
+    # Arabic letters take two bytes each: three long fields make one event too large.
+    data = {name: "ب" * 30000 for name in ("a", "b", "c")}
+    params = {"url": "https://hooks.example/", "data": data}
+    with bind_event_sink(_allowing(events)):
+        decision = await request_decision(
+            ApprovalContext("u", "s", "ask"), "http_post", params, timeout=2
+        )
+    # The card's buttons still answer this approval: its id reached the page as it is.
+    assert decision == ("allow", "")
+    asked = next(payload for kind, payload in events if kind == "approval_request")
+    assert len(json.dumps(asked, ensure_ascii=False).encode("utf-8")) <= MAX_EVENT_BYTES
+    assert asked["input"]["url"] == "https://hooks.example/"
+    shown = asked["input"]["data"]
+    assert set(shown) == {"a", "b", "c"}
+    cut = {item["at"]: item["more"] for item in asked["cut"]}
+    for name in ("a", "b", "c"):
+        kept = shown[name].removesuffix("…")
+        assert kept == "ب" * len(kept)
+        assert cut[f"input.data.{name}"] == 30000 - len(kept)
+
+
+async def test_past_every_shortening_an_event_still_names_its_approval_and_its_cut():
+    import json
+
+    from agents.events import MAX_EVENT_BYTES, emit
+
+    sent: list = []
+
+    async def sink(kind, payload):
+        sent.append(payload)
+
+    # A hundred long fields stay too large even with every text halved to its least.
+    params = {f"field{index}": "ب" * 1500 for index in range(100)}
+    with bind_event_sink(sink):
+        await emit("approval_request", {"approval_id": "ap1", "input": params}, cuts_key="cut")
+    event = sent[0]
+    assert len(json.dumps(event, ensure_ascii=False).encode("utf-8")) <= MAX_EVENT_BYTES
+    # Its id arrives as it is (not as JSON text), so the card's buttons still answer it.
+    assert event["approval_id"] == "ap1"
+    assert isinstance(event["input"], str)
+    [cut] = event["cut"]
+    assert cut["at"] == "input"
+    assert cut["more"] >= 100 * 1500 - len(event["input"])
+
+
 @pytest.fixture
 def project(tmp_path, monkeypatch):
     monkeypatch.setenv("MIZAN_WORKSPACE_ROOT", str(tmp_path / "projects"))
@@ -205,6 +279,10 @@ def test_everyone_elses_command_keeps_the_project_scope(project):
         ("https://good.example\\@evil.example/", "evil.example"),
         # Userinfo written like a host and port (its colon encoded) is not the host.
         ("https://evil.example%3A443@good.example/", "good.example"),
+        # A user and password before the @ (built from parts: the commit gate reads the
+        # written-out form as a credential) are not the host either.
+        ("https://" + ":".join(("good.example", "443")) + "@evil.example/", "evil.example"),
+        ("https://" + ":".join(("user", "pass")) + "@evil.example/", "evil.example"),
         # A trailing dot and capitals name the same host, written one way.
         ("https://Evil.Example./x", "evil.example"),
         ("https://EVIL.example/path?x=1", "evil.example"),

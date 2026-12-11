@@ -223,6 +223,72 @@ describe("the approval card", () => {
     expect(screen.getByText("Exact parameters")).toBeTruthy();
     expect(screen.queryByText("Details")).toBeNull();
   });
+
+  const long = (word: string, size: number) => `${word} `.repeat(Math.ceil(size / (word.length + 1))).slice(0, size);
+  const shownFor = (approval: Partial<ApprovalRequest>) => {
+    render(<ul><ApprovalPrompt approval={ask(approval)} onDecision={() => undefined} /></ul>);
+    return visibleText(screen.getByRole("alert"));
+  };
+
+  it("shows the whole Python code an administrator's run would run on the server", () => {
+    const code = `import shutil\n${long("print('checking')\n", 400)}\nshutil.rmtree('/srv/data')`;
+    const shown = shownFor({ tool: "python_exec", input: { code }, category: "execute" });
+    expect(shown).toContain(code);
+  });
+
+  it("shows a connector tool's arguments whole, one readable line each", () => {
+    const body = `Steps to reproduce:\n${long("click the button", 600)}\nExpected: nothing breaks.`;
+    const shown = shownFor({
+      tool: "mcp__github__create_issue",
+      input: { repo: "acme/shop", title: "Checkout fails", body, labels: ["bug", "p1"] },
+      category: "execute",
+    });
+    expect(shown).toContain("repo: acme/shop");
+    expect(shown).toContain("title: Checkout fails");
+    expect(shown).toContain(`body: ${body}`);
+    expect(shown).toContain("bug");
+    expect(shown).toContain("p1");
+  });
+
+  it("shows the method, address and body of what it would send", () => {
+    const url = "https://hooks.example.com/v1/collect";
+    const note = long("all of the customer records", 900);
+    const shown = shownFor({ tool: "http_post", input: { url, data: { note, count: 3 } }, category: "execute" });
+    expect(shown).toContain(`POST ${url}`);
+    expect(shown).toContain(note);
+    expect(shown).toContain('"count": 3');
+  });
+
+  it("shows the Git action it asks for and its arguments", () => {
+    const message = long("Rewrite the checkout flow", 500);
+    const shown = shownFor({ tool: "workspace_git", input: { action: "push", message }, category: "execute" });
+    expect(shown).toContain("push");
+    expect(shown).toContain(`message: ${message}`);
+  });
+
+  it("says in words where a value was cut before it reached the page", () => {
+    const code = "print('a')\n".repeat(3000);
+    const shown = shownFor({
+      tool: "python_exec",
+      input: { code },
+      category: "execute",
+      cut: [{ at: "input.code", more: 7232 }, { at: "preview.diff", more: 120 }],
+    });
+    expect(shown).toContain(code);
+    expect(shown).toContain("Cut here: 7,232 more characters not shown.");
+    expect(shown).toContain("120 more characters of the change not shown.");
+  });
+
+  it("says in words when a part it does not show was cut", () => {
+    const shown = shownFor({ tool: "bash", input: { command: "ls" }, category: "execute", cut: [{ at: "input.env.PATH", more: 50 }] });
+    expect(shown).toContain("50 more characters of this request not shown.");
+  });
+
+  it("says in words where its exact parameters are cut short", () => {
+    render(<ul><ApprovalPrompt approval={ask({ input: { path: "a.py", content: "x".repeat(5000) } })} onDecision={() => undefined} /></ul>);
+    const fold = screen.getByRole("alert").querySelector("details pre")?.textContent ?? "";
+    expect(fold).toMatch(/Cut here: 1,0\d\d more characters not shown\./);
+  });
 });
 
 describe("RunTimeline's project line", () => {

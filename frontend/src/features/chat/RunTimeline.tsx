@@ -5,7 +5,7 @@
  * ("Done · 12s · 5 steps", "Stopped by you · …") above the answer. The plan stays
  * outside the fold.
  */
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   Check, ChevronRight, CircleDashed, CircleSlash, Eye, FolderPlus, Hand, ListTodo, LoaderCircle, ShieldAlert, Sparkles, Square, X,
@@ -14,8 +14,8 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { DiffView, type ApprovalDecision } from "../../components/AgentActivity";
 import {
-  type AgentActivity, type ApprovalRequest, type ApprovalScope, type ToolCall, approvalHeadline, approvalParts, latestNote,
-  toolLabel,
+  type AgentActivity, type ApprovalRequest, type ApprovalScope, type ExactPart, type ToolCall, approvalHeadline, approvalParts,
+  latestNote, toolLabel,
 } from "../../utils/agentActivity";
 import { useScrollStop } from "../../hooks/useScrollStop";
 import { OUTCOME_LABELS, type RunOutcome } from "./runOutcome";
@@ -41,11 +41,17 @@ function useElapsed(startedAt: number | undefined): number {
   return startedAt ? now - startedAt : 0;
 }
 
+/** Characters of the exact parameters a fold shows. */
+const FOLD_ROOM = 4000;
+const count = (n: number) => n.toLocaleString("en-US");
+
 function inputPreview(input: unknown): string {
   if (input == null) return "";
   try {
     const text = JSON.stringify(input, null, 2);
-    return text.length > 4000 ? `${text.slice(0, 4000)}…` : text;
+    return text.length > FOLD_ROOM
+      ? `${text.slice(0, FOLD_ROOM)}…\nCut here: ${count(text.length - FOLD_ROOM)} more characters not shown.`
+      : text;
   } catch {
     return String(input);
   }
@@ -112,9 +118,10 @@ const WHERE: Record<NonNullable<ApprovalScope["where"]>["kind"], string> = {
   server: "On the server itself",
 };
 
-/** The exact command, address or path, whole: wrapped, and scrolled in its box when long. */
-function ExactValue({ value }: { value: string }) {
-  const box = useScrollStop<HTMLPreElement>(value);
+/** What the person allows, whole: wrapped, and scrolled in its box when long. Where the
+ *  server cut a part before it reached the page, the box says so at that place. */
+function ExactValue({ parts }: { parts: ExactPart[] }) {
+  const box = useScrollStop<HTMLPreElement>(parts.map((part) => `${part.more ?? 0}:${part.text}`).join("\n"));
   return (
     <pre
       ref={box}
@@ -122,7 +129,17 @@ function ExactValue({ value }: { value: string }) {
       aria-label="Exactly what it would run or act on"
       className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted p-2 font-mono text-xs text-foreground focus-ring"
     >
-      {value}
+      {parts.map((part, index) => (
+        <Fragment key={index}>
+          {index > 0 && "\n"}
+          {part.text}
+          {part.more ? (
+            <span className="my-1 block border-y border-border py-0.5 font-sans font-medium">
+              Cut here: {count(part.more)} more characters not shown.
+            </span>
+          ) : null}
+        </Fragment>
+      ))}
     </pre>
   );
 }
@@ -168,7 +185,7 @@ export function ApprovalPrompt({
   };
   const where = approval.scope?.where;
   const undo = approval.scope?.undo;
-  const asked = approvalParts(approval.tool, approval.input);
+  const asked = approvalParts(approval.tool, approval.input, approval.cut, { changeShown: !!diff });
   return (
     // The alert is inside the list item: a list may only hold list items (axe "list").
     <li>
@@ -178,7 +195,12 @@ export function ApprovalPrompt({
           <div className="min-w-0 flex-1">
             <p className="text-xs text-muted-foreground">MIZAN asks before it does this</p>
             <p className="mt-0.5 break-words text-sm font-medium" title={approval.tool}>{asked.title}</p>
-            {asked.exact && <ExactValue value={asked.exact} />}
+            {asked.exact && <ExactValue parts={asked.exact} />}
+            {asked.unshown ? (
+              <p className="mt-1 text-xs font-medium text-foreground">
+                Cut before it reached this page: {count(asked.unshown)} more characters of this request not shown.
+              </p>
+            ) : null}
             {(where || undo) && (
               <p className="mt-1 text-xs text-muted-foreground">
                 {where && (
@@ -202,6 +224,11 @@ export function ApprovalPrompt({
               </p>
             )}
             {diff && <div className="mt-2"><DiffView diff={diff} maxLines={120} /></div>}
+            {asked.changeCut ? (
+              <p className="mt-1 text-xs font-medium text-foreground">
+                Cut here: {count(asked.changeCut)} more characters of the change not shown.
+              </p>
+            ) : null}
             <details className="mt-1.5">
               <summary className="inline-flex min-h-6 cursor-pointer items-center text-xs text-muted-foreground hover:text-foreground">
                 Exact parameters

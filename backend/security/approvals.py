@@ -511,6 +511,8 @@ async def request_decision(
                 # Approval fatigue: the prompt suggests "Always" or a project rule.
                 **({"fatigue": {"quick_allows": streak}} if streak >= FATIGUE_STREAK else {}),
             },
+            # What a value too long for one event lost on the way: the card says so.
+            cuts_key="cut",
         )
         try:
             decision = str(await asyncio.wait_for(future, timeout=timeout))

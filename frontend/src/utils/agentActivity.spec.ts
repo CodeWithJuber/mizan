@@ -171,6 +171,16 @@ describe("approval scope", () => {
     expect(state.approvals[0].scope).toEqual({ where: { kind: "server" }, undo: "none" });
   });
 
+  it("keeps what the server says it cut from the request, and only what it can read", () => {
+    const state = reduceActivity(emptyActivity(), {
+      type: "approval_request", approval_id: "c1", tool: "python_exec", input: { code: "x" },
+      cut: [{ at: "input.code", more: 7232 }, { at: "input.env", more: -3 }, { at: 4, more: 9 }, "nothing"],
+    });
+    expect(state.approvals[0].cut).toEqual([{ at: "input.code", more: 7232 }]);
+    const none = reduceActivity(emptyActivity(), { type: "approval_request", approval_id: "c2", tool: "bash" });
+    expect(none.approvals[0].cut).toBeUndefined();
+  });
+
   it("drops a scope it cannot read", () => {
     const state = reduceActivity(emptyActivity(), {
       type: "approval_request", approval_id: "s2", tool: "http_post",

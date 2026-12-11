@@ -291,10 +291,19 @@ The chat folds these into one block above the answer (`features/chat/RunTimeline
   line says **Waiting for your approval** (or answer) beside a still hand icon,
   never a spinner. A project the run made is a line of its own, **Created project
   todo-app · Open**, whose link opens the project beside this chat.
-- **An approval card** says what, whole: the command, address or path the person
-  allows is never cut short ("Run npm test"; a longer or multi-line one sits in a
-  wrapped, scrollable block under **Run this command**), with the diff of an edit
-  and **New file**. It says where (`scope.where`: in the project *name*, on *host*,
+- **An approval card** says what, whole, with nothing to open: the command, address
+  or path the person allows is never cut short ("Run npm test"; a longer or
+  multi-line one sits in a wrapped, scrollable block under **Run this command**);
+  Python code whole; an HTTP POST as it goes out (`POST` *address*, its headers, then
+  its body); a connector's or any other tool's arguments, and a Git action's, as
+  `key: value` lines; a file's new text as the diff of an edit with **New file** (as
+  lines when no diff came). A value longer than one event carries is cut by the server
+  (`agents/events.fit`: text over 32K characters, and an event over 96 KB keeps its
+  shape with its text halved, never its ids), and `approval_request` names each cut
+  (`cut`: `[{at: "input.code", more: N}]`), so the card says **Cut here: N more
+  characters not shown.** where it is (the change's own cut under the diff, any other
+  under the title); the folded exact parameters say the same past 4,000 characters.
+  It says where (`scope.where`: in the project *name*, on *host*,
   through the connector *name*, or **On the server itself** for an administrator's
   `bash`, `python_exec` or `write_file`, which run on the server and not in the bound
   project) and whether it can be undone (`scope.undo`: `checkpoint` = Rewind puts it
