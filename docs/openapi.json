@@ -14523,8 +14523,42 @@
   "/api/providers": {
    "get": {
     "summary": "List Providers",
-    "description": "List all LLM providers with their status, models, and configuration.\nInspired by OpenClaw's multi-provider architecture.",
+    "description": "List all LLM providers with their status, models, and configuration.\nInspired by OpenClaw's multi-provider architecture. A local server's address\n(``base_url``) is the server's network and shown to administrators only.",
     "operationId": "list_providers_api_providers_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
     "responses": {
      "200": {
       "description": "Successful Response",
@@ -14533,9 +14567,19 @@
         "schema": {}
        }
       }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
      }
     },
-    "x-mizan-access": "user",
+    "x-mizan-access": "user (more for admin)",
     "security": [
      {
       "bearer": []
@@ -14636,7 +14680,7 @@
   "/api/providers/{provider_name}/health": {
    "get": {
     "summary": "Provider Health",
-    "description": "Health check for a specific provider.\nVerifies API keys are valid and the provider is reachable.",
+    "description": "Health check for a specific provider.\nVerifies API keys are valid and the provider is reachable. Anyone who is not an\nadministrator reads only whether it is healthy: the rest (the account's spend\nand limit, a failure's text, an endpoint) is the server's.",
     "operationId": "provider_health_api_providers__provider_name__health_get",
     "parameters": [
      {
@@ -14646,6 +14690,38 @@
       "schema": {
        "type": "string",
        "title": "Provider Name"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
       }
      }
     ],
@@ -14669,7 +14745,7 @@
       }
      }
     },
-    "x-mizan-access": "user",
+    "x-mizan-access": "user (more for admin)",
     "security": [
      {
       "bearer": []
@@ -15951,8 +16027,42 @@
   "/api/preferences": {
    "get": {
     "summary": "Get Preferences",
-    "description": "Return all persisted user preferences.",
+    "description": "Saved preferences. An administrator reads them all; anyone else only the keys\nthat are theirs (their default agent), decided from who is signed in.",
     "operationId": "get_preferences_api_preferences_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
     "responses": {
      "200": {
       "description": "Successful Response",
@@ -15961,9 +16071,19 @@
         "schema": {}
        }
       }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
      }
     },
-    "x-mizan-access": "user",
+    "x-mizan-access": "user (more for admin)",
     "security": [
      {
       "bearer": []
@@ -15978,16 +16098,16 @@
     "description": "Save one or more preferences. Body: {\"key\": \"value\", ...}",
     "operationId": "save_preferences_api_preferences_post",
     "requestBody": {
+     "required": true,
      "content": {
       "application/json": {
        "schema": {
-        "additionalProperties": true,
         "type": "object",
+        "additionalProperties": true,
         "title": "Req"
        }
       }
-     },
-     "required": true
+     }
     },
     "responses": {
      "200": {
@@ -23229,8 +23349,42 @@
   "/api/ruh/status": {
    "get": {
     "summary": "Get Ruh Model Status",
-    "description": "Get Rūḥ Model availability and configuration.",
+    "description": "Get Rūḥ Model availability and configuration. The chat models are those of the\nagents the caller may see; the checkpoint's path is shown to administrators only.",
     "operationId": "get_ruh_model_status_api_ruh_status_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
     "responses": {
      "200": {
       "description": "Successful Response",
@@ -23239,9 +23393,19 @@
         "schema": {}
        }
       }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
      }
     },
-    "x-mizan-access": "user",
+    "x-mizan-access": "user (more for admin)",
     "security": [
      {
       "bearer": []
@@ -24316,7 +24480,7 @@
   "/api/ruh/{agent_id}": {
    "get": {
     "summary": "Get Ruh Energy",
-    "description": "Get Ruh energy state for an agent.",
+    "description": "Get Ruh energy state for an agent you may use.",
     "operationId": "get_ruh_energy_api_ruh__agent_id__get",
     "parameters": [
      {
@@ -24326,6 +24490,38 @@
       "schema": {
        "type": "string",
        "title": "Agent Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
       }
      }
     ],

@@ -541,16 +541,16 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 
 | Method | Path | Who | What it does |
 |---|---|---|---|
-| GET | `/api/preferences` | user | Return all persisted user preferences. |
+| GET | `/api/preferences` | user (more for admin) | Saved preferences. An administrator reads them all; anyone else only the keys that are theirs (their default agent), decided from who is signed in. |
 | POST | `/api/preferences` | admin | Save one or more preferences. Body: {"key": "value", ...} |
 
 ## providers
 
 | Method | Path | Who | What it does |
 |---|---|---|---|
-| GET | `/api/providers` | user | List all LLM providers with their status, models, and configuration. Inspired by OpenClaw's multi-provider architecture. |
+| GET | `/api/providers` | user (more for admin) | List all LLM providers with their status, models, and configuration. Inspired by OpenClaw's multi-provider architecture. A local server's address (``base_url``) is the server's network and shown to administrators only. |
 | POST | `/api/providers/switch` | admin | Switch the default LLM provider and model: every agent that follows the default moves; an agent given its own provider and model keeps them. Persists choice to database so it survives restarts. |
-| GET | `/api/providers/{provider_name}/health` | user | Health check for a specific provider. Verifies API keys are valid and the provider is reachable. |
+| GET | `/api/providers/{provider_name}/health` | user (more for admin) | Health check for a specific provider. Verifies API keys are valid and the provider is reachable. Anyone who is not an administrator reads only whether it is healthy: the rest (the account's spend and limit, a failure's text, an endpoint) is the server's. |
 | GET | `/api/providers/{provider_name}/models` | user | List available models for a specific provider. For OpenRouter: fetches the live catalog with search/filter/pagination. For Ollama: fetches locally installed models. |
 
 ## public
@@ -591,10 +591,10 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | GET | `/api/ruh/checkpoints` | user | List available model checkpoints with metadata. |
 | GET | `/api/ruh/data-stats` | user | Get training data composition and statistics. |
 | POST | `/api/ruh/generate` | user | Generate text using the local Rūḥ Model. |
-| GET | `/api/ruh/status` | user | Get Rūḥ Model availability and configuration. |
+| GET | `/api/ruh/status` | user (more for admin) | Get Rūḥ Model availability and configuration. The chat models are those of the agents the caller may see; the checkpoint's path is shown to administrators only. |
 | POST | `/api/ruh/tasrif-demo` | user | Apply tasrif morphophonemic operators to articulatory feature vectors. |
 | POST | `/api/ruh/tokenize` | user | Tokenize text using the Bayān tokenizer and return analysis. |
-| GET | `/api/ruh/{agent_id}` | user | Get Ruh energy state for an agent. |
+| GET | `/api/ruh/{agent_id}` | user | Get Ruh energy state for an agent you may use. |
 
 ## runs
 

@@ -2194,6 +2194,17 @@ def _default_agent_key(user_id: str) -> str:
     return f"default_agent:{user_id}"
 
 
+def _own_preference_keys(user_id: str) -> frozenset[str]:
+    """The keys of the preferences store that belong to one person. Every other key
+    is the server's (the active provider and model, keys an administrator saved)."""
+    return frozenset({_default_agent_key(user_id)})
+
+
+# Server-wide preference keys a person who is not an administrator may read. None:
+# the web app reads its own settings from owner-scoped routes, not from this store.
+_SHARED_PREFERENCES: frozenset[str] = frozenset()
+
+
 async def _default_agent_id(user_id: str) -> str | None:
     """The person's own default agent, when it still exists and they may use it."""
     if not user_id:
@@ -8467,12 +8478,22 @@ async def upload_file(
 
 
 @app.get("/api/providers")
-async def list_providers():
+async def list_providers(user: TokenPayload = Depends(require_auth)):
     """
     List all LLM providers with their status, models, and configuration.
-    Inspired by OpenClaw's multi-provider architecture.
+    Inspired by OpenClaw's multi-provider architecture. A local server's address
+    (``base_url``) is the server's network and shown to administrators only.
     """
-    return get_provider_status()
+    status = get_provider_status()
+    if user.has_role("admin"):
+        return status
+    return {
+        **status,
+        "providers": [
+            {key: value for key, value in provider.items() if key != "base_url"}
+            for provider in status.get("providers", [])
+        ],
+    }
 
 
 @app.get("/api/providers/{provider_name}/models")
@@ -8527,13 +8548,20 @@ async def list_provider_models(
 
 
 @app.get("/api/providers/{provider_name}/health")
-async def provider_health(provider_name: str):
+async def provider_health(provider_name: str, user: TokenPayload = Depends(require_auth)):
     """
     Health check for a specific provider.
-    Verifies API keys are valid and the provider is reachable.
+    Verifies API keys are valid and the provider is reachable. Anyone who is not an
+    administrator reads only whether it is healthy: the rest (the account's spend
+    and limit, a failure's text, an endpoint) is the server's.
     """
     result = await check_provider_health(provider_name)
-    return result
+    if user.has_role("admin"):
+        return result
+    return {
+        "provider": result.get("provider", provider_name),
+        "healthy": bool(result.get("healthy")),
+    }
 
 
 class ProviderSwitchRequest(BaseModel):
@@ -8999,10 +9027,14 @@ async def owned_export(user: TokenPayload = Depends(require_auth)):
 
 
 @app.get("/api/preferences")
-async def get_preferences():
-    """Return all persisted user preferences."""
+async def get_preferences(user: TokenPayload = Depends(require_auth)):
+    """Saved preferences. An administrator reads them all; anyone else only the keys
+    that are theirs (their default agent), decided from who is signed in."""
     prefs = await memory.get_all_preferences()
-    return {"preferences": prefs}
+    if user.has_role("admin"):
+        return {"preferences": prefs}
+    readable = _own_preference_keys(user.user_id) | _SHARED_PREFERENCES
+    return {"preferences": {key: value for key, value in prefs.items() if key in readable}}
 
 
 @app.post("/api/preferences")
@@ -11495,8 +11527,9 @@ class RuhTokenizeRequest(BaseModel):
 
 
 @app.get("/api/ruh/status")
-async def get_ruh_model_status():
-    """Get Rūḥ Model availability and configuration."""
+async def get_ruh_model_status(user: TokenPayload = Depends(require_auth)):
+    """Get Rūḥ Model availability and configuration. The chat models are those of the
+    agents the caller may see; the checkpoint's path is shown to administrators only."""
     ruh_enabled = os.getenv("RUH_ENABLED", "").lower() in ("true", "1", "yes")
     ruh_path = os.getenv("RUH_MODEL_PATH", "")
     agents = [*active_agents.values(), *_user_agents.values()]
@@ -11505,7 +11538,7 @@ async def get_ruh_model_status():
     ]
     return {
         "enabled": ruh_enabled,
-        "model_path": ruh_path,
+        "model_path": ruh_path if user.has_role("admin") else "",
         "device": os.getenv("RUH_DEVICE", "cpu"),
         "loaded": any(getattr(p, "_loaded", False) for p in local_providers),
         "checkpoint_exists": bool(ruh_path and Path(ruh_path).exists()),
@@ -11516,7 +11549,7 @@ async def get_ruh_model_status():
         "active_chat_models": sorted(
             {
                 f"{getattr(a.ai_client, 'provider_name', 'unavailable')}: {a.ai_model}"
-                for a in active_agents.values()
+                for a in _visible_agents(user).values()
             }
         ),
         "automatic_weight_training": False,
@@ -12283,11 +12316,9 @@ async def get_model_architecture():
 # Declared after every fixed /api/ruh/... route: a path parameter here would
 # otherwise answer /api/ruh/checkpoints and /api/ruh/architecture as an agent id.
 @app.get("/api/ruh/{agent_id}")
-async def get_ruh_energy(agent_id: str):
-    """Get Ruh energy state for an agent."""
-    if agent_id not in active_agents:
-        raise HTTPException(404, "Agent not found")
-    agent = active_agents[agent_id]
+async def get_ruh_energy(agent_id: str, user: TokenPayload = Depends(require_auth)):
+    """Get Ruh energy state for an agent you may use."""
+    agent = _visible_agent(user, agent_id)
     state = agent.ruh.get_state(agent_id)
     return {
         "agent_id": agent_id,
