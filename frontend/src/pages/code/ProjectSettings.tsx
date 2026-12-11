@@ -395,6 +395,11 @@ export default function ProjectSettings() {
                 The sandbox's allowed hosts are the same for every project and are set by the server's administrator.
               </p>
             </Section>
+            <Section id="settings-sites" title="Sites" hint="The project's built dist/ folder, published as a site with its own link.">
+              <Link to={`/code/${encodeURIComponent(project.id)}/sites`} className="inline-flex rounded text-sm text-brand underline focus-ring">
+                Published sites
+              </Link>
+            </Section>
             <History projectId={project.id} />
           </>
         )}

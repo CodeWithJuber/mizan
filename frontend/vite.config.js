@@ -8,6 +8,7 @@ import tailwindcss from '@tailwindcss/vite'
 const target = process.env.MIZAN_API_TARGET || 'http://localhost:8000'
 const proxy = {
   '/api': target,
+  '/sites': target,
   '/ws': { target: target.replace(/^http/, 'ws'), ws: true },
 }
 

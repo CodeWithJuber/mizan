@@ -703,6 +703,80 @@ function documentExportApi(res, url, path) {
   });
   res.end(Buffer.from(body, "latin1"));
 }
+
+// Hosted sites (docs/coding-workspaces.md#publishing-a-site): a draft is a snapshot of the
+// project's dist/, published by its digest, served at /sites/<capability>/ under the
+// sandbox policy with no login; a revoked site's link is 404.
+const sites = new Map();
+const SITE_CSP = "sandbox allow-scripts allow-forms allow-popups";
+const siteMissing = (res) => json(res, 404, { detail: { code: "site_not_found", message: "No such site of yours." } });
+
+function publicSite({ cap: _cap, project: _project, snapshot: _snapshot, ...site }) {
+  return site;
+}
+
+async function sitesApi(req, res, url, method) {
+  const [, , , projectId, , siteId, action] = url.pathname.split("/").map(decodeURIComponent);
+  const project = projects.get(projectId);
+  if (!project) return json(res, 404, { detail: "Workspace not found" });
+  const mine = [...sites.values()].filter((site) => site.project === project.id);
+  if (!siteId && method === "GET") {
+    const live = mine.filter((site) => site.status === "published" || Date.parse(site.expires_at) > Date.now());
+    return json(res, 200, { sites: live.map(publicSite), total: live.length, limit: 100, offset: 0 });
+  }
+  if (!siteId && method === "POST") {
+    const built = [...project.files.entries()].filter(([path]) => path.startsWith("dist/"));
+    if (!built.length) {
+      return json(res, 422, { detail: { code: "site_not_built", message: "The project has no dist/ folder." } });
+    }
+    if (!built.some(([path]) => path === "dist/index.html")) {
+      return json(res, 422, { detail: { code: "site_no_index", message: "dist/ has no index.html, so the site would have no first page." } });
+    }
+    const snapshot = new Map(built.map(([path, text]) => [path.slice("dist/".length), text]));
+    const now = Date.now();
+    const cap = sha(randomUUID());
+    const site = {
+      id: randomUUID().replaceAll("-", ""), workspace_id: project.id, status: "draft", url: `/sites/${cap}/`,
+      digest: sha(JSON.stringify([...snapshot.entries()].sort())), files: snapshot.size,
+      bytes: [...snapshot.values()].reduce((sum, text) => sum + Buffer.byteLength(text), 0),
+      paths: [...snapshot.keys()].sort(), indexable: false, created_at: new Date(now).toISOString(), published_at: null,
+      expires_at: new Date(now + 15 * 60_000).toISOString(), cap, project: project.id, snapshot,
+    };
+    sites.set(site.id, site);
+    return json(res, 201, { site: publicSite(site) });
+  }
+  const site = sites.get(siteId);
+  if (!site || site.project !== project.id) return siteMissing(res);
+  if (action === "publish" && method === "POST") {
+    const body = await readBody(req);
+    if (site.status !== "draft") return json(res, 409, { detail: { code: "site_not_draft", message: "This site is already published." } });
+    if (body.digest !== site.digest) {
+      return json(res, 409, { detail: { code: "site_changed", message: "This is not the draft you looked at; look at it again before publishing." } });
+    }
+    Object.assign(site, { status: "published", published_at: new Date().toISOString(), expires_at: null, indexable: Boolean(body.indexable) });
+    return json(res, 200, { site: publicSite(site) });
+  }
+  if (!action && method === "DELETE") {
+    sites.delete(site.id);
+    return json(res, 200, { removed: site.id, was: site.status });
+  }
+  return siteMissing(res);
+}
+
+function siteServe(res, path) {
+  const [, , cap, ...rest] = path.split("/");
+  const site = [...sites.values()].find((item) => item.cap === cap);
+  const headers = { "Content-Security-Policy": SITE_CSP, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" };
+  const wanted = rest.join("/") || "index.html";
+  const text = site && site.snapshot.get(wanted);
+  if (text === undefined) {
+    res.writeHead(404, { ...headers, "Content-Type": "text/plain" });
+    return res.end("Not found");
+  }
+  if (!site.indexable) headers["X-Robots-Tag"] = "noindex";
+  res.writeHead(200, { ...headers, "Content-Type": wanted.endsWith(".html") ? "text/html; charset=utf-8" : "text/plain" });
+  res.end(text);
+}
 // === end Finished files ===
 
 // Connectors: two to start with (one signed in with a held and a new tool,
@@ -1298,6 +1372,8 @@ const server = http.createServer(async (req, res) => {
   if (path === "/api/chat/stream" && method === "POST") return stream(req, res);
   if (path.startsWith("/api/files/")) return filesApi(res, url, method);
   if (path.startsWith("/api/media/") && method === "GET") return mediaApi(res, path);
+  if (/^\/api\/workspaces\/[^/]+\/sites(\/|$)/.test(path)) return sitesApi(req, res, url, method);
+  if (path.startsWith("/sites/") && method === "GET") return siteServe(res, path);
   if (method === "GET" && documentExport(path, url)) return documentExportApi(res, url, path);
   if (path === "/api/workspaces" || path.startsWith("/api/workspaces/")) return workspaces(req, res, url);
   if (path === "/api/connectors" || path.startsWith("/api/connectors/")) return connectorsApi(req, res, url);

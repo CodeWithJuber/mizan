@@ -24,6 +24,7 @@ const LoginPage = lazy(() => import("../pages/LoginPage"));
 const WelcomePage = lazy(() => import("../pages/WelcomePage"));
 const CodePage = lazy(() => import("../pages/code/CodePage"));
 const ProjectSettingsPage = lazy(() => import("../pages/code/ProjectSettings"));
+const ProjectSitesPage = lazy(() => import("../pages/code/ProjectSites"));
 const AgentsPage = lazy(() => import("../pages/AgentsPage"));
 const OversightPage = lazy(() => import("../pages/OversightPage"));
 const MajlisPage = lazy(() => import("../pages/MajlisPage"));
@@ -149,6 +150,7 @@ export const router = createBrowserRouter([
       { path: "chat/:sessionId?", element: <ChatPage /> },
       { path: "code/:projectId?", element: <CodePage /> },
       { path: "code/:projectId/settings", element: <ProjectSettingsPage /> },
+      { path: "code/:projectId/sites", element: <ProjectSitesPage /> },
       {
         path: "agents",
         element: <SectionLayout title="Agents" tabs={[{ to: "/agents", label: "Your agents", end: true }, { to: "/agents/standup", label: "Standup" }, { to: "/agents/majlis", label: "Majlis" }]} />,

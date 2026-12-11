@@ -348,6 +348,10 @@ async def remove_project(owner_id: str, workspace_id: str) -> None:
             await session_client.stop(owner_id, workspace_id)
         except HTTPException:
             pass  # the runner reaps sessions whose project is gone
+    from sinaah import sites
+
+    # Its public links go first: a deleted project's site must not outlive it.
+    await asyncio.to_thread(sites.remove_project, owner_id, workspace_id)
     store.remove(workspace_id)
 
 

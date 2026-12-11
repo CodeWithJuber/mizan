@@ -670,6 +670,8 @@ _PUBLIC_API = {
 # Dev-server previews: the capability in the path is the credential, and every
 # response carries a CSP sandbox (opaque origin), so no session is involved.
 _PUBLIC_API_PREFIXES = ("/api/workspaces/preview/",)
+# Hosted sites: the same, for a published snapshot (sinaah/sites.py).
+_SITE_PREFIXES = ("/sites/",)
 # Read-only pages anyone may see (the reliability scorecard, signed Sakk roots).
 _OPEN_API_PREFIXES = ("/api/public/",)
 _ADMIN_PREFIXES = (
@@ -712,7 +714,7 @@ async def enforce_api_access(request: HTTPConnection):
         yield
         return
     if request.url.path in _PUBLIC_API or request.url.path.startswith(
-        _PUBLIC_API_PREFIXES + _OPEN_API_PREFIXES
+        _PUBLIC_API_PREFIXES + _OPEN_API_PREFIXES + _SITE_PREFIXES
     ):
         yield
         return
@@ -858,8 +860,9 @@ async def security_headers_middleware(request: Request, call_next):
     """Add security headers to all responses"""
     response = await call_next(request)
 
-    if request.url.path.startswith(_PUBLIC_API_PREFIXES):
-        # Previews are framed by Mizan itself and keep their own sandbox policy.
+    if request.url.path.startswith(_PUBLIC_API_PREFIXES + _SITE_PREFIXES):
+        # Previews and hosted sites are framed by Mizan itself and keep their own
+        # sandbox policy.
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response
@@ -7893,7 +7896,9 @@ def _made_images(receipts) -> list[dict]:
     for receipt in receipts or []:
         made = receipt.get("result") if receipt.get("name") == "make_image" else None
         image = made.get("image") if isinstance(made, dict) else None
-        sha = str(image.get("sha", "")) if isinstance(image, dict) else ""
+        if not isinstance(image, dict):
+            continue
+        sha = str(image.get("sha", ""))
         if len(sha) == 64 and set(sha) <= set("0123456789abcdef"):
             found.append({"sha": sha, "media_type": str(image.get("media_type", ""))})
     return found
@@ -8000,6 +8005,144 @@ async def delete_file(file_id: str, user: TokenPayload = Depends(require_auth)):
     except store.Missing:
         raise _file_error(404, "file_not_found", "No such file of yours") from None
     return {"removed": removed}
+
+
+# Hosted sites (docs/coding-workspaces.md#publishing-a-site): a project's built dist/
+# as an immutable snapshot at /sites/<capability>/, published only by the person.
+
+
+def _site_log_filter() -> None:
+    import logging
+
+    from sinaah import sites
+
+    access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(kept, sites.LinkFilter) for kept in access.filters):
+        access.addFilter(sites.LinkFilter())
+
+
+_site_log_filter()
+
+
+class SitePublish(BaseModel):
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    indexable: bool = False
+
+
+async def _site_call(owner: str, workspace_id: str, work, *args):
+    """Run a sites operation on one of the person's own projects (404 otherwise)."""
+    from sinaah import sites
+    from workspace.store import WorkspaceStore
+
+    await asyncio.to_thread(WorkspaceStore(owner).project, workspace_id)
+    try:
+        return await asyncio.to_thread(work, owner, workspace_id, *args)
+    except sites.SiteError as exc:
+        raise _file_error(exc.status, exc.code, exc.message) from None
+    except OSError:
+        raise _file_error(503, "storage_unavailable", "Site storage is unavailable") from None
+
+
+def _site_editor(user: TokenPayload = Depends(require_auth)) -> TokenPayload:
+    from api.coding_workspace import require_editor
+
+    return require_editor(user)
+
+
+@app.get("/api/workspaces/{workspace_id}/sites")
+async def list_sites(
+    workspace_id: str,
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    user: TokenPayload = Depends(require_auth),
+):
+    """The sites and drafts made from one of your projects, newest first."""
+    from sinaah import sites
+
+    return await _site_call(user.user_id, workspace_id, sites.listed, limit, offset)
+
+
+@app.post("/api/workspaces/{workspace_id}/sites", status_code=201)
+async def make_site_draft(workspace_id: str, user: TokenPayload = Depends(_site_editor)):
+    """Snapshot the project's built dist/ as a draft you can look at before publishing."""
+    from sinaah import sites
+
+    return {"site": await _site_call(user.user_id, workspace_id, sites.draft)}
+
+
+@app.post("/api/workspaces/{workspace_id}/sites/{site_id}/publish")
+async def publish_site(
+    workspace_id: str,
+    site_id: str,
+    req: SitePublish,
+    user: TokenPayload = Depends(_site_editor),
+):
+    """Publish the draft you looked at (named by its digest): only your own click."""
+    from inbox.service import clicked
+    from sinaah import sites
+
+    if not clicked(user):
+        raise _file_error(
+            403, "click_required", "Only you, signed in, can publish a site, by clicking Publish"
+        )
+    published = await _site_call(
+        user.user_id, workspace_id, sites.publish, site_id, req.digest, req.indexable
+    )
+    return {"site": published}
+
+
+@app.delete("/api/workspaces/{workspace_id}/sites/{site_id}")
+async def revoke_site(workspace_id: str, site_id: str, user: TokenPayload = Depends(_site_editor)):
+    """Take a site down; its link is 404 from now on."""
+    from sinaah import sites
+
+    return await _site_call(user.user_id, workspace_id, sites.revoke, site_id)
+
+
+def _site_missing() -> Response:
+    from sinaah import sites
+
+    return Response(
+        "Not found", status_code=404, media_type="text/plain", headers=sites.headers("", False)
+    )
+
+
+@app.api_route("/sites/{cap}", methods=["GET", "HEAD"], include_in_schema=False)
+async def site_root(cap: str):
+    from fastapi.responses import RedirectResponse
+
+    from sinaah import sites
+
+    if not sites.well_formed(cap):
+        return _site_missing()
+    return RedirectResponse(f"/sites/{cap}/", status_code=307)
+
+
+@app.api_route("/sites/{cap}/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
+async def site_file(cap: str, path: str, request: Request):
+    """A file of a live site: no login (the capability is the link), sandboxed so it
+    never runs as MIZAN's origin, revalidated each time so a revoked site is gone."""
+    import sqlite3
+
+    from sinaah import sites
+
+    try:
+        found = await asyncio.to_thread(sites.resolve, cap, path)
+    except (OSError, sqlite3.Error):
+        return Response(
+            "Site storage is unavailable",
+            status_code=503,
+            media_type="text/plain",
+            headers=sites.headers("", False),
+        )
+    if found is None:
+        return _site_missing()
+    data, content_type, sha, indexable = found
+    headers = sites.headers(sha, indexable)
+    seen = request.headers.get("if-none-match", "")
+    if any(tag.strip().removeprefix("W/") == headers["ETag"] for tag in seen.split(",")):
+        return Response(status_code=304, headers=headers)
+    return Response(data, media_type=content_type, headers=headers)
 
 
 # === PROVIDERS (Ruh al-Ilm - روح العلم) ===

@@ -2,7 +2,8 @@
 
 A person asks for a file and gets a real one to download: a slide deck, a spreadsheet
 or an image made in the chat, or one of their Writing documents as Word or PDF (see
-below); a hosted site is the last step of this work. `backend/sinaah/`, the
+below). A project's built `dist/` is published as a hosted site from the Code page
+([coding-workspaces.md](coding-workspaces.md#publishing-a-site), `sinaah/sites.py`). `backend/sinaah/`, the
 `make_slides`, `make_spreadsheet` and `make_image` tools, the `/api/files/*` routes in
 `backend/api/main.py`, and the card under the answer
 (`frontend/src/features/files/FileCard.tsx`).

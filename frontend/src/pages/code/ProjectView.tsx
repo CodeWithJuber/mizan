@@ -7,7 +7,7 @@
  */
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Link, useBlocker, useLocation, useSearchParams } from "react-router-dom";
-import { ArrowLeft, Check, ChevronDown, FolderCode, MessageSquare, Plus, Settings2 } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, FolderCode, Globe, MessageSquare, Plus, Settings2 } from "lucide-react";
 import { Group, Panel, Separator, useDefaultLayout } from "react-resizable-panels";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { confirmDialog } from "@/components/ui/confirm";
@@ -289,6 +289,15 @@ export default function ProjectView({ projectId }: { projectId: string }) {
           onPick={(sessionId) => setParams({ chat: sessionId })}
           onNew={() => setParams({ new: "1" })}
         />
+        <Link
+          to={`/code/${encodeURIComponent(projectId)}/sites`}
+          // On a phone the header keeps room for the project's name: the settings page links here.
+          className="hidden rounded p-1.5 text-muted-foreground hover:text-foreground focus-ring md:inline-flex"
+          aria-label="Published sites"
+          title="Published sites"
+        >
+          <Globe className="size-4" />
+        </Link>
         <Link
           to={`/code/${encodeURIComponent(projectId)}/settings`}
           className="rounded p-1.5 text-muted-foreground hover:text-foreground focus-ring"

@@ -380,3 +380,63 @@ named), as is a title or description holding one. The files are read once, so th
 Requests send `X-GitHub-Api-Version: 2026-03-10`. Each pull request is a Sakk receipt like
 any tool call, and its body ends with a line saying MIZAN opened it after its owner
 allowed it.
+
+<a id="publishing-a-site"></a>
+## Publishing a site
+
+A project's built `dist/` folder can be published as a site with its own link, from
+**Published sites** (`/code/<id>/sites`: the globe in the project's header, or Settings →
+Sites on a phone). Only the person publishes it, only what they looked at goes out, and a
+site never runs as MIZAN (`backend/sinaah/sites.py`).
+
+1. **Build.** A site is the project's `dist/` as the project store holds it. Run
+   `npm run build` with the project's **Run** (a one-shot run writes `dist/` back). A build in
+   a live session's terminal stays in its container, because `dist/` is a heavy folder that
+   is not synced back. For Vite, set `base: './'` so the page asks for its files relative to
+   the site's link.
+2. **Draft.** `POST /api/workspaces/{id}/sites` snapshots `dist/`: each file kept once by
+   its SHA-256 under `private/<sha256(owner)>/sites/blobs/`, the snapshot's manifest (path,
+   digest, size, type) in `private/<sha256(owner)>/sites.sqlite3`, and a `digest` over the
+   manifest. The draft is served at its own link right away, so the page shows it in an
+   iframe with the same sandbox. A draft not published within 15 minutes is gone. A later
+   build never changes a snapshot. Refused: no `dist/` (422 `site_not_built`), no
+   `dist/index.html` (422 `site_no_index`), more than `MIZAN_SITE_MAX_MB` (413
+   `site_too_large`; default 10, the size of a project), or 20 sites and drafts held at once
+   (409 `too_many_sites`).
+3. **Publish.** `POST /api/workspaces/{id}/sites/{site}/publish {"digest", "indexable"}`
+   publishes that draft only when the digest is the one the person saw (409
+   `site_changed`), it has not expired (409 `site_expired`) and the request is a signed-in
+   person's own click (`inbox.service.clicked`: an API key, a watcher, a queued task or a
+   channel gets 403 `click_required`). The page asks first. The link stays the draft's.
+4. **Revoke.** `DELETE /api/workspaces/{id}/sites/{site}` takes it down: its record and its
+   link go at once, and bytes no other site names are deleted. Deleting the project takes
+   every site of it down first (`api.coding_workspace.remove_project`), and account deletion
+   calls `sites.erase_owner`.
+
+`GET /api/workspaces/{id}/sites?limit=&offset=` lists a project's sites and open drafts,
+newest first. Another person's project or site is 404 on every route.
+
+**The link.** `/sites/<capability>/`: 256 random bits, the only credential (no login). A
+global index (`$MIZAN_DATA_DIR/sites.sqlite3`) holds the SHA-256 of each capability and the
+owner's folder name, never the link itself. A path naming no file of the snapshot and with
+no `.` in its last part gets `index.html` (a single-page app's own routes); `..`, `.` and
+empty segments are 404. Every file, and every 404, is served with:
+
+| Header | Value |
+|--------|-------|
+| `Content-Security-Policy` | `sandbox allow-scripts allow-forms allow-popups` (never `allow-same-origin`: the page runs in an opaque origin and cannot read MIZAN's storage or cookies) |
+| `X-Robots-Tag` | `noindex`, unless the person chose to let search engines list it |
+| `Referrer-Policy` | `no-referrer` |
+| `X-Content-Type-Options` | `nosniff` (types from a fixed list by extension, else `application/octet-stream`) |
+| `X-Frame-Options` | `SAMEORIGIN` (MIZAN's own page shows the draft) |
+| `Access-Control-Allow-Origin` | `*` (a module script or font asked for from the opaque origin is a CORS request; the files are public anyway) |
+| `Cache-Control` | `no-cache`, with an `ETag` of the file's SHA-256, so a revoked site is gone on the next load |
+
+**Receipts.** Each publish is a Sakk receipt `site_publish` (project, site, digest, files,
+bytes, indexable) and each unpublish of a published site `site_unpublish` (`why`:
+`revoked` or `project_deleted`). Neither holds the link. Dropping a draft writes none.
+
+**Serving.** nginx passes `/sites/` to the backend (both `docker/nginx*.conf`, with no access
+log there), as Vite's dev and preview proxy does. The backend's access log writes a site's
+path as `/sites/[link]/…` (`sites.LinkFilter` on `uvicorn.access`), so the link is in no log. The page is served from MIZAN's own host: the sandbox, not a
+separate domain, keeps it from MIZAN's origin.
