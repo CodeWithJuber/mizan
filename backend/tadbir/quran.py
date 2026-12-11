@@ -345,20 +345,30 @@ _CLOSING = ")]\ufd3e\ufd3f"
 
 
 def parse_citation(text: str) -> Reference | None:
+    """The reference ``citation`` reads, without saying how it was written."""
+    found = citation(text)
+    return None if found is None else found[0]
+
+
+def citation(text: str) -> tuple[Reference, bool] | None:
     """The Quran reference a citation line gives: everything ``parse_reference`` reads, and
     the short forms written under a quoted ayah (``Q 112:1``, ``Q. 112:1``, ``(112:1)``,
     ``[112:1]``, ``﴿112:1﴾``, ``Al-Ikhlas 112:1``), in any digits. A bare ``112:1`` or a
     number in brackets with nothing around it that says Quran is not one in a request
     (``parse_reference`` stays strict for the chat); here the surrounding marks or a
-    surah name that agrees with the number say it is."""
+    surah name that agrees with the number say it is. The second value is True for a *bare*
+    number, one only brackets say is a citation (``(112:1)``, ``[112:1]``, ``﴿112:1﴾``): any
+    other form names the Quran or a surah and is an explicit citation."""
     found = parse_reference(text)
     if found is not None and found.start is None:
         # "Surah Al-Ikhlas, 1": the number after a comma is the verse
         verse = re.search(r",\s*(\d{1,3})(?:\s*[-–]\s*(\d{1,3}))?\s*[.)\]]*\s*$", text)
         if verse and int(verse[1]) != found.surah:
-            return _validated(found.surah, int(verse[1]), int(verse[2] or verse[1])) or found
+            return (
+                _validated(found.surah, int(verse[1]), int(verse[2] or verse[1])) or found
+            ), False
     if found is not None:
-        return found
+        return found, False
     for count, match in enumerate(_NUMERIC.finditer(text)):
         if count >= _CITATION_MATCHES:
             break  # a line of numbers is not a citation line; reading stays linear
@@ -378,7 +388,8 @@ def parse_citation(text: str) -> Reference | None:
                 named = number == surah
                 break
         if bracketed or lettered or named:
-            return _validated(surah, ayah, int(match[3] or ayah))
+            checked = _validated(surah, ayah, int(match[3] or ayah))
+            return None if checked is None else (checked, not (lettered or named))
     return None
 
 

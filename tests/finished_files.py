@@ -140,6 +140,48 @@ def scripture_sources(monkeypatch):
     return built
 
 
+# A double for ayah 9:30: the index and the source hold, under that number, the words of
+# Al-Ikhlas 112:1-3 (the real 9:30 is not in these tests; only its number matters to them).
+DOUBLE_930 = "قل هو الله أحد الله الصمد لم يلد ولم يولد"
+DOUBLE_930_WRITTEN = "قُلْ هُوَ ٱللَّهُ أَحَدٌ ٱللَّهُ ٱلصَّمَدُ لَمْ يَلِدْ وَلَمْ يُولَدْ"
+
+
+def with_ayah_930(monkeypatch) -> None:
+    """``scripture.sources`` and ``quran.fetch`` also hold the double of 9:30 above."""
+    from sinaah import quotes, scripture
+    from tadbir import iqtibas, quran
+
+    rows = {
+        view: [*rows, (9, 30, DOUBLE_930 if view == "ar" else "double")]
+        for view, rows in QURAN_ROWS.items()
+    }
+    built_quran = iqtibas.build(rows)
+    built = scripture.Sources(built_quran, quotes.holdings(built_quran, HADITHS))
+
+    async def sources():
+        return built
+
+    monkeypatch.setattr(scripture, "sources", sources)
+    held = quran.fetch
+
+    async def fetch(reference, language):
+        if reference.surah != 9:
+            return await held(reference, language)
+        return {
+            "reference": "Quran 9:30",
+            "surah": 9,
+            "surah_name": "At-Tawbah",
+            "ayahs": [{"number": 30, "arabic": DOUBLE_930_WRITTEN, "translation": "double"}],
+            "translation": "double",
+            "source": "double",
+            "shown": (30, 30),
+            "requested": 1,
+            "total": 1,
+        }
+
+    monkeypatch.setattr(quran, "fetch", fetch)
+
+
 def quran_index(monkeypatch) -> None:
     """MIZAN's Quran and hadith texts as if their editions were read (the rows above)."""
     scripture_sources(monkeypatch)

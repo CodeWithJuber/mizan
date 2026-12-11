@@ -102,20 +102,22 @@ def _agrees(claimed: str, value: calc.Number) -> bool:
     )
 
 
-def _cited_lines(text: str) -> list[tuple[Any, list[int]]]:
-    """Each reference the text gives, with the Arabic lines that follow it.
+def _cited_lines(text: str) -> list[tuple[Any, list[int], bool]]:
+    """Each reference the text gives, with the Arabic lines that follow it and whether the
+    reference is a bare number in brackets (``(9:30)``: it may be a time, a page, a score).
 
     A reference names a number, so a verse's own words are never read as one;
     each Arabic line belongs to the reference given most recently above it, or
     on the same line."""
-    groups: list[tuple[Any, list[int]]] = []
+    groups: list[tuple[Any, list[int], bool]] = []
     for index, line in enumerate(text.splitlines()):
-        found = quran.parse_citation(line) or hadith.parse_reference(line)
+        said = quran.citation(line)
+        found, bare = said if said is not None else (hadith.parse_reference(line), False)
         if found is not None:
-            groups.append((found, []))
+            groups.append((found, [], bare))
         if muqabala.fold_arabic(line) and groups:
             groups[-1][1].append(index)
-    return [(reference, lines) for reference, lines in groups if lines]
+    return [(reference, lines, bare) for reference, lines, bare in groups if lines]
 
 
 # Consecutive words an Arabic passage given with no reference must share with
@@ -190,13 +192,16 @@ def _index() -> iqtibas.Quotes | None:
     return quotes if quotes is not None and quotes.mushaf else None
 
 
-def _quranic(index: iqtibas.Quotes | None, reference: Any, text: str, lines: list[int]) -> bool:
-    """Whether the Arabic beside a Quran reference reads as Quranic text at all: Iqtibas
-    finds a span of it in the Quran, or more than half of its words (at least two) are
-    words of the cited ayah. A time in brackets ("(9:30)") before an ordinary sentence is
-    not a citation of anything. Without the Quran text, or for a hadith, it is read as
-    cited, as before."""
-    if index is None or not isinstance(reference, quran.Reference):
+def _quranic(
+    index: iqtibas.Quotes | None, reference: Any, text: str, lines: list[int], bare: bool
+) -> bool:
+    """Whether the Arabic after a reference is to be read as a quotation of it. A reference
+    that names the Quran or a surah ("Quran 9:30", "Q 9:30", "Surah At-Tawbah 9:30"), and a
+    hadith, always cites what follows it: altered text under it is found, whatever it
+    says. Only a bare number in brackets ("(9:30)": a time, a page) needs the words beside it
+    to read as the ayah's: Iqtibas finds a span of them in the Quran, or at least a third of
+    them (and two) are words of the cited ayah. Without the Quran text it is read as cited."""
+    if not bare or index is None or not isinstance(reference, quran.Reference):
         return True
     every = text.splitlines()
     run = [
@@ -210,13 +215,22 @@ def _quranic(index: iqtibas.Quotes | None, reference: Any, text: str, lines: lis
         return True
     cited = index.ayah_words(reference.surah, reference.start, reference.end)
     shared = sum(word in cited for word in run)
-    return shared >= 2 and 2 * shared > len(run)
+    return shared >= 2 and 3 * shared >= len(run)
 
 
-async def _read(
-    text: str, lines: list[int], reference: Any, strict: bool = False
-) -> tuple[str, str, dict] | None:
-    """The quote check of these lines of the text against the reference's source. An
+async def _off(strict: bool, work: Any, *args: Any) -> Any:
+    """``work(*args)`` in a worker thread when the check is strict (reading a long text is
+    CPU work that must not stall the loop other people are served on), else inline."""
+    return await asyncio.to_thread(work, *args) if strict else work(*args)
+
+
+def _body(text: str, lines: list[int]) -> str:
+    every = text.splitlines()
+    return "\n".join(every[i] for i in lines if i < len(every))
+
+
+async def _read(body: str, reference: Any, strict: bool = False) -> tuple[str, str, dict] | None:
+    """The quote check of this part of a text against the reference's source. An
     unreadable source is None, or ``SourceDown`` when ``strict``."""
     try:
         label, source = await _source(reference)
@@ -230,8 +244,7 @@ async def _read(
             raise SourceDown(_label(reference))
         return None
     quoted = "\n".join(f"> {line}" for line in source.splitlines() if line.strip())
-    every = text.splitlines()
-    return label, source, muqabala.quote_check("\n".join(every[i] for i in lines), quoted)
+    return label, source, await _off(strict, muqabala.quote_check, body, quoted)
 
 
 async def scripture(
@@ -250,20 +263,16 @@ async def scripture(
     passage is read (more than ``STRICT_LIMIT`` raises ``TooManyQuotations``), a source
     that cannot be read raises ``SourceDown``, and ``index`` (the Quran text the caller
     holds) is read against when given."""
-    if len(muqabala.fold_arabic(text)) < 4:
+    if len(await _off(strict, muqabala.fold_arabic, text)) < 4:
         return []
     findings: list[dict] = []
     read: set[int] = set()  # lines whose Arabic was read as a quote of a reference
-    # reading a long text is CPU work: a strict check (a page, a document) does it in a
-    # thread so one slow file never stalls the loop other people are served on
-    cited = await asyncio.to_thread(_cited_lines, text) if strict else _cited_lines(text)
-    if strict and len(cited) > STRICT_LIMIT:
-        raise TooManyQuotations(len(cited))
+    # reading a long text is CPU work: a strict check (a page, a document) does all of it in
+    # worker threads so one hostile file never stalls the loop other people are served on
     quotes = index or _index()
-    for reference, indexes in cited if strict else cited[:4]:
-        if not _quranic(quotes, reference, text, indexes):
-            continue  # Arabic that does not read as Quranic is not a quote of this reference
-        result = await _read(text, indexes, reference, strict)
+    groups = await _off(strict, _groups, text, quotes, strict)
+    for reference, indexes, body in groups:
+        result = await _read(body, reference, strict)
         if result is None:
             continue
         label, source, check = result
@@ -273,6 +282,22 @@ async def scripture(
             continue
         findings.append(_finding(label, source, check, quoted or indexes))
     return findings + await _unreferenced(text, read, strict=strict, index=index)
+
+
+def _groups(
+    text: str, quotes: iqtibas.Quotes | None, strict: bool
+) -> list[tuple[Any, list[int], str]]:
+    """The references of a text to read, each with its Arabic lines and their text. A
+    strict check reads them all (more than ``STRICT_LIMIT`` raises ``TooManyQuotations``);
+    a bare number in brackets is dropped unless the Arabic beside it reads as Quranic."""
+    cited = _cited_lines(text)
+    if strict and len(cited) > STRICT_LIMIT:
+        raise TooManyQuotations(len(cited))
+    return [
+        (reference, indexes, _body(text, indexes))
+        for reference, indexes, bare in (cited if strict else cited[:4])
+        if _quranic(quotes, reference, text, indexes, bare)
+    ]
 
 
 def _finding(label: str, source: str, check: dict, lines: list[int], **extra: Any) -> dict:
@@ -309,23 +334,22 @@ async def _unreferenced(
     """Quotes of the Quran given with no reference that differ from the ayah."""
     index = index or _index()
     if index is None:
-        if strict and any(len(st.words) >= LEAST_SHARED for st in muqabala.stretches(text)):
+        if strict and await _off(strict, _has_run, text):
             raise SourceDown("the Quran text")
         return []
     findings: list[dict] = []
     passages = 0
-    for stretch in muqabala.stretches(text):
+    for stretch, reference in await _off(strict, _placed, text, index):
         if passages >= (STRICT_LIMIT if strict else MAX_PASSAGES):
             if strict:
                 raise TooManyQuotations(passages + 1)
             break
-        if read.intersection(stretch.lines) or len(stretch.words) < LEAST_SHARED:
-            continue
-        reference = _place(stretch, index)
-        if reference is None:
+        if read.intersection(stretch.lines) or reference is None:
             continue
         passages += 1
-        result = await _read(text, list(stretch.lines), reference, strict)
+        # only the stretch's own text is read: a line that holds many of them (one hostile
+        # line) is never read again for each
+        result = await _read(text[stretch.start : stretch.end], reference, strict)
         if result is None or not _mostly(result[2], stretch):
             continue
         read.update(stretch.lines)
@@ -333,6 +357,21 @@ async def _unreferenced(
         if check["status"] in {"differs", "close"}:
             findings.append(_finding(label, source, check, list(stretch.lines), unreferenced=True))
     return findings
+
+
+def _has_run(text: str) -> bool:
+    return any(len(st.words) >= LEAST_SHARED for st in muqabala.stretches(text))
+
+
+def _placed(
+    text: str, index: iqtibas.Quotes
+) -> list[tuple[muqabala.Stretch, quran.Reference | None]]:
+    """Each stretch of Arabic with the ayah it quotes, None for a stretch too short or that
+    MIZAN's Quran text does not hold (one pass over the text)."""
+    return [
+        (stretch, _place(stretch, index) if len(stretch.words) >= LEAST_SHARED else None)
+        for stretch in muqabala.stretches(text)
+    ]
 
 
 async def mushaf_script(text: str, reported: Iterable[int] = ()) -> list[dict]:
@@ -368,7 +407,7 @@ async def mushaf_script(text: str, reported: Iterable[int] = ()) -> list[dict]:
         reference = _place(stretch, index) if passages < MAX_PASSAGES else None
         if reference is not None:
             passages += 1
-            result = await _read(text, list(stretch.lines), reference)
+            result = await _read(_body(text, list(stretch.lines)), reference)
             if result is not None and result[2]["status"] in {"matches", "excerpt"}:
                 continue
         shown = stretch.words[loose[0] : loose[-1] + 1]

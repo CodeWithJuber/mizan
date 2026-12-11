@@ -387,23 +387,45 @@ class Stretch(NamedTuple):
     continued: str
 
 
+_CONTINUATION = 400  # characters of what follows a passage on its line that are read
+
+
 def stretches(text: str) -> list[Stretch]:
-    """Each stretch of Arabic in the text, with its words."""
+    """Each stretch of Arabic in the text, with its words.
+
+    One pass over the text: the line numbers, the start and end of the line each stretch is
+    on are carried from the stretch before it, and only the first ``_CONTINUATION``
+    characters after a passage are read as its continuation, so one very long line of
+    many stretches is read in linear time."""
     found = []
+    counted = 0  # the text before this offset has `lines_before` newlines
+    lines_before = 0
+    line_start = 0
+    previous = 0
+    line_end = -1  # the end of the line the last stretch is on (-1: not looked for yet)
     for match in _ARABIC_SPAN.finditer(text):
         run = words(match.group())
         if not run:
             continue
         start = match.start()
         end = start + len(match.group().rstrip())
-        first, last = text.count("\n", 0, start), text.count("\n", 0, end)
-        line_end = text.find("\n", end)
-        rest = text[end : len(text) if line_end < 0 else line_end].strip()
-        before = text[text.rfind("\n", 0, start) + 1 : start].rstrip()
-        presented = first < last or not before or not before[-1].isalnum()
-        continued = (
-            rest if presented and rest[:1].isalpha() and quran.parse_reference(rest) is None else ""
-        )
+        lines_before += text.count("\n", counted, start)
+        counted = start
+        first = lines_before
+        last = first + text.count("\n", start, end)
+        newline = text.rfind("\n", previous, start)
+        if newline >= 0:
+            line_start = newline + 1
+        previous = start
+        if line_end < end:
+            line_end = text.find("\n", end)
+            line_end = len(text) if line_end < 0 else line_end
+        back = start
+        while back > line_start and text[back - 1].isspace():
+            back -= 1
+        presented = first < last or back == line_start or not text[back - 1].isalnum()
+        rest = text[end : min(line_end, end + _CONTINUATION)].strip() if presented else ""
+        continued = rest if rest[:1].isalpha() and quran.parse_reference(rest) is None else ""
         found.append(Stretch(run, start, end, tuple(range(first, last + 1)), continued))
     return found
 

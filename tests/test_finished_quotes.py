@@ -258,10 +258,36 @@ UNRELATED = [
     "<p>أوقات العمل (9:30) صباحا</p><p>مرحبا بكم في مخبزنا الجديد</p>",
     "<p>(9:30)</p><p>یہ ایک عام اردو جملہ ہے جو قرآن کا حصہ نہیں</p>",
     "<p>[2:1]</p><p>مرحبا بكم في موقعنا الجديد</p>",
-    "<p>Q 3:1 What is this?</p><p>مرحبا بكم في موقعنا الجديد</p>",
-    "<p>Q 3:1 یہ کیا ہے؟</p><p>مرحبا بكم في موقعنا الجديد</p>",
+    # "Q 3:1 ..." was listed here in the third round; "Q 3:1" names the Quran (D-0305), so
+    # whatever follows it is read as its quotation and these two moved to EXPLICIT_UNRELATED
     "<p>مواعيد الدوام ﴿8:30﴾</p><p>نحن نعمل كل يوم من الصباح</p>",
 ]
+
+
+EXPLICIT_UNRELATED = [
+    "<p>Q 3:1 What is this?</p><p>مرحبا بكم في موقعنا الجديد</p>",
+    "<p>Q 3:1 یہ کیا ہے؟</p><p>مرحبا بكم في موقعنا الجديد</p>",
+]
+
+
+@pytest.mark.parametrize("page", EXPLICIT_UNRELATED)
+def test_arabic_after_an_explicit_reference_is_read_as_its_quotation(api, page):
+    """ "Q 3:1" says the Quran: the Arabic under it is checked (a design decision of round 5,
+    D-0305; d25e921 did the same), so it is not published when it is not the ayah."""
+    from tadbir import quran
+
+    async def fetch(reference, language):
+        return {
+            "reference": "Quran 3:1", "surah": 3, "surah_name": "Ali 'Imran",
+            "ayahs": [{"number": 1, "arabic": "الم", "translation": "t"}],
+            "translation": "t", "source": "quran.com", "shown": (1, 1), "requested": 1, "total": 1,
+        }  # fmt: skip
+
+    from _pytest.monkeypatch import MonkeyPatch
+
+    with MonkeyPatch.context() as patch:
+        patch.setattr(quran, "fetch", fetch)
+        refuses_altered(api, {"dist/index.html": f"<!doctype html>{page}".encode()})
 
 
 @pytest.mark.parametrize("page", UNRELATED)
@@ -370,3 +396,33 @@ def test_a_source_that_cannot_be_read_is_said_not_silent(api, monkeypatch):
     assert listed["altered"] == [] and listed["unchecked"]
     out = api.client.get(f"/api/writing/{doc}/export?format=docx", headers=api.headers["alice"])
     assert out.status_code == 200 and "x-unchecked-quotes" in out.headers
+
+
+# ── an explicit reference always cites, however little of the ayah is left ────
+
+HALF_930 = "قل ربي الله كتاب الله نبي لم رسول ولم عبد"  # every second word of the double replaced
+EXPLICIT_930 = ["Quran 9:30", "Surah At-Tawbah 9:30", "Q 9:30", "(9:30)"]
+
+
+@pytest.fixture
+def ayah_930(monkeypatch):
+    from tests.finished_files import with_ayah_930
+
+    with_ayah_930(monkeypatch)
+
+
+@pytest.mark.parametrize("citation", EXPLICIT_930)
+def test_a_half_altered_ayah_refuses_the_publish_under_any_reference(api, ayah_930, citation):
+    page = f"<!doctype html><p>{citation}</p><p>{HALF_930}</p>"
+    refuses_altered(api, {"dist/index.html": page.encode()}, "index.html")
+
+
+@pytest.mark.parametrize("citation", EXPLICIT_930)
+def test_the_export_marks_a_half_altered_ayah_under_any_reference(api, ayah_930, citation):
+    doc = make_doc(api, f"{citation}\n\n{HALF_930}\n")
+    listed = api.client.get(f"/api/writing/{doc}/quotes", headers=api.headers["alice"]).json()
+    assert [found["reference"] for found in listed["altered"]] == ["Quran 9:30"]
+    out = api.client.get(f"/api/writing/{doc}/export?format=docx", headers=api.headers["alice"])
+    assert out.status_code == 200 and out.headers["x-altered-quotes"] == "Quran 9:30"
+    kept = api.client.get(f"/api/writing/{doc}", headers=api.headers["alice"]).json()
+    assert kept["markdown"] == f"{citation}\n\n{HALF_930}\n"

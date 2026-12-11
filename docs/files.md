@@ -129,7 +129,14 @@ escapes read as the letters they write. Two kinds of quotation are checked:
 - Arabic given under a Quran or hadith reference, against that reference. References are
   read in the usual written forms (`quran.parse_citation`: `Q 112:1`, `Q. 112:1`,
   `Al-Ikhlas 112:1`, `Surah Al-Ikhlas, 1`, `(112:1)`, `[112:1]`, `﴿112:1﴾`, any digits),
-  besides everything `parse_reference` reads; the chat's own parser is unchanged.
+  besides everything `parse_reference` reads; the chat's own parser is unchanged. A reference
+  that names the Quran or a surah (`Quran 9:30`, `Q 9:30`, `Surah At-Tawbah 9:30`) always
+  cites what follows it, so altered text under it is found whatever it says. Only a *bare*
+  number in brackets (`(9:30)`, `[9:30]`, `﴿9:30﴾`: a time, a page, a score) needs the Arabic
+  beside it to read as that ayah's (`muhasaba._quranic`): Iqtibas finds a span of four
+  Quranic words in it, or at least two and a third of its words are the cited ayah's own, so
+  an ayah with half its words changed is still refused and a time before ordinary Arabic or
+  Urdu prose is not a citation (D-0305).
 - A run of four or more Quranic words given with no reference, against its nearest ayah
   (Iqtibas), as Sidq does.
 
@@ -143,6 +150,17 @@ compared), it does not run code or decode base64, so a verse a script builds at 
 not seen, and Arabic lines that follow a reference are read as its quotation, so an Arabic
 page that cites a reference and then writes other Arabic text is refused until it is
 rearranged.
+
+The whole strict reading (citations, Quranic spans, the quote comparison) runs in worker
+threads, so one hostile file never stalls the server's event loop, and its time grows about
+linearly with the text. Measured (11 Dec 2026, this CPU, one hostile line, three shapes;
+`tests/test_finished_strict.py`): 80 KB of `(9:30) <Arabic>` repeated is read in 0.8 s with
+the loop's longest pause 73 ms (21.7 s of stall before), 320 KB in 4.0 s (206 ms), 1 MB in
+15 s (471 ms); `Quran 2:255 <Arabic>` 1.4 s, 3.7 s, 12.3 s (74, 187, 532 ms); a megabyte of
+`12:30 ` is read in 0.01 s. About 12 to 15 s of one worker thread per megabyte of dense
+Arabic is the stated cost of the largest file a person can send; a passage that is a quote is
+read on its own text, never on the whole line it shares with others, and only the first 400
+characters after a passage are read as its continuation.
 
 ## Slide decks
 
