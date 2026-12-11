@@ -142,7 +142,7 @@ Learned state is the adaptive store, in the same SQLite file as the agent's memo
 | **One backend worker** | Approvals are simple in-process futures; runs share the learned state without a broker | One process bounds throughput; rate limits and pending approvals live in memory |
 | **SQLite and files under `$MIZAN_DATA_DIR`** | Self-hosted with no database server; one volume to back up | Concurrency is bounded by SQLite; no multi-host deployment |
 | **Code runs on a separate runner host** | Programs, sessions and the browser never run in the backend's process or on its host | Another host to set up and keep running; without it, MIZAN runs no code |
-| **Unverified answers are checked before they are shown** | Arithmetic, quotes and links are corrected, and claims are graded and sourced | Latency for answers in words. Ahl al-Dhikr reports under the answer and never rewrites it, so a reader must read the report |
+| **Unverified answers are checked before they are shown** | Arithmetic and quotes are corrected, fabricated actions and citations removed, links the model wrote counted and never opened, and claims are graded and sourced | Latency for answers in words. Ahl al-Dhikr reports under the answer and never rewrites it, so a reader must read the report |
 
 ## Integration points
 

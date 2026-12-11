@@ -64,7 +64,7 @@
   ],
   "cards": [
     { "dot": "amber", "title": "Who decides", "items": ["Fahm reads the request by evidence (naive Bayes posteriors, MAP); no word lists", "Tadbir plans and runs every tool itself; the model never controls a tool", "Unrecognised requests: the agent answers in words with zero tools"] },
-    { "dot": "emerald", "title": "What reaches the person", "items": ["MIZAN-verified results are marked verified_by_mizan", "Other answers pass Sidq (fix arithmetic, quotes, links) and Isnad grades", "Ahl al-Dhikr asks sources about factual claims and reports under the answer"] },
+    { "dot": "emerald", "title": "What reaches the person", "items": ["MIZAN-verified results are marked verified_by_mizan", "Other answers pass Sidq (fixes arithmetic and quotes; links counted, never opened) and Isnad grades", "Ahl al-Dhikr asks sources about factual claims and reports under the answer"] },
     { "dot": "rose", "title": "Limits and trust", "items": ["Approvals hold changing actions; unattended runs defer them", "Hudud limits writes of programs MIZAN runs", "Iqtisad admits every paid model call before it is sent"] }
   ]
 }
