@@ -159,9 +159,15 @@ sessions.set("chat-cut", {
   title: "Invoices", started: new Date().toISOString(),
   messages: [{ id: nextId++, role: "user", content: "Check the three invoices", created_at: new Date().toISOString(), metadata: {} }],
 });
+// The chat standup.spec.ts continues an interrupted run in. "Continue the run" sends its
+// request again, so the chat other specs read (chat-cut) must not be the one it writes to.
+sessions.set("chat-resume", {
+  title: "Cut-off run", started: new Date().toISOString(),
+  messages: [{ id: nextId++, role: "user", content: "Check the three invoices", created_at: new Date().toISOString(), metadata: {} }],
+});
 // The chat share.spec.ts shares. Only that spec reads it and nothing writes to it, so it
 // reads the same in the phone run as in the desktop run (standup.spec.ts continues the
-// run in chat-cut, which adds its request again).
+// run in chat-resume, which adds its request again).
 sessions.set("chat-share", {
   title: "Orchard lease", started: new Date().toISOString(),
   messages: [{ id: nextId++, role: "user", content: "Summarise the orchard lease terms", created_at: new Date().toISOString(), metadata: {} }],
@@ -908,10 +914,10 @@ function replay() {
 }
 
 // A run a restart cut off after one finished call (Siyaq: continue it from its record).
-function interrupted() {
+function interrupted(id = "b", session = "chat-cut") {
   const t = Date.now() / 1000 - 600;
   return {
-    id: "b".repeat(32), session: "chat-cut", agent: "coder", request: "Check the three invoices", started: t, status: "interrupted", verdict: null, note: null, intact: true,
+    id: id.repeat(32), session, agent: "coder", request: "Check the three invoices", started: t, status: "interrupted", verdict: null, note: null, intact: true,
     steps: [
       { seq: 0, at: t, kind: "request", text: "Check the three invoices" },
       { seq: 1, at: t + 3, kind: "tool", tool: "http_get", input: { url: "https://example.com/1" }, result: { status: 200 }, ok: true, params_sha256: "c".repeat(64) },
@@ -1652,6 +1658,7 @@ const server = http.createServer(async (req, res) => {
   }
   if (path === `/api/runs/${"a".repeat(32)}`) return json(res, 200, replay());
   if (path === `/api/runs/${"b".repeat(32)}`) return json(res, 200, interrupted());
+  if (path === `/api/runs/${"e".repeat(32)}`) return json(res, 200, interrupted("e", "chat-resume"));
   if (path === "/api/memory/list") return json(res, 200, { results: [] });
   if (path === "/api/chat/preferences") return json(res, 200, { preferences: [...preferences.values()] });
   if (path === "/api/tadrib/lessons") return json(res, 200, { lessons: [], total: 0, limit: 20, offset: 0 });
