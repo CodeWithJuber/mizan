@@ -74,7 +74,7 @@ const withHeld = restoredMessageFields("Ready.", {
 });
 check("held actions are restored for the approval card", withHeld.held?.length === 1 && withHeld.held[0].tool === "bash");
 check("a message without held actions has none", restoredMessageFields("Hi", {}).held === undefined);
-for (const code of ["document_unsupported", "document_scanned", "document_unreadable", "document_too_large"]) {
+for (const code of ["document_unsupported", "document_scanned", "document_unreadable", "document_too_large", "document_busy", "attachments_too_large"]) {
   const refused = { code, message: "report.docx is a Word file, and MIZAN cannot read those yet." };
   check(`a document MIZAN cannot read (${code}) is a refusal with the server's words`, failureEnvelope({ detail: refused }) === refused);
 }

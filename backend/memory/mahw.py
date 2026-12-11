@@ -43,6 +43,7 @@ logger = logging.getLogger("mizan.mahw")
 # match means a copy survived.
 PIECE = 20
 MAX_PROBES = 400
+DOCUMENT_PROBES = 200  # pieces of a chat's erased documents, beside the messages' own
 
 _LOCKS: dict[str, asyncio.Lock] = {}
 
@@ -573,9 +574,10 @@ def _erase_chat_rows(
     )
     from perception import qiraah
 
-    removed["documents"] = qiraah.erase(
-        owner, [sha for sha in documents if sha not in read_elsewhere]
-    )
+    erased = [sha for sha in documents if sha not in read_elsewhere]
+    # Their texts are looked for in the other stores too: a copy is a trace.
+    erased_texts = [doc.text for sha in erased if (doc := qiraah.load(owner, sha)) is not None]
+    removed["documents"] = qiraah.erase(owner, erased)
     removed["chat summary"] = _run(
         chat_db, "DELETE FROM session_summaries WHERE session_id = ?", (session_id,)
     )
@@ -746,6 +748,7 @@ def _erase_chat_rows(
     return {
         "removed": removed,
         "texts": texts,
+        "documents": erased_texts,
         "note_ids": note_ids,
         "kept": kept,
         "chat_db": chat_db,
@@ -771,7 +774,9 @@ def _finish_chat(private: Any, owner: str, session_id: str, parts: dict, vectors
     places = _owner_places(
         parts["chat_db"], private.db_path, parts["learner"], parts["debug"], owner, session_id
     )
-    probes = pieces(parts["texts"])
+    # A document's pieces have their own share, so a long file never crowds out the
+    # pieces of the messages.
+    probes = pieces(parts["texts"]) + pieces(parts["documents"], DOCUMENT_PROBES)
     checks, traces, where = _probe(places, probes, kept_text)
     from imtihan import ibrah
 

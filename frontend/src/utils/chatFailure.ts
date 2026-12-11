@@ -118,8 +118,17 @@ function heldActions(value: unknown): ChatMessage["held"] {
   return items.length ? items : undefined;
 }
 
-/** A document MIZAN cannot read is refused before anything runs (HTTP 413/415/422). */
-export const DOCUMENT_REFUSALS = ["document_unsupported", "document_scanned", "document_unreadable", "document_too_large"];
+/** Files MIZAN cannot read, or cannot read now, are refused before anything runs
+ * (HTTP 413/415/422/503): a document it cannot read, its PDF readers busy, or more
+ * than the composer's 36 MB of files together. */
+export const DOCUMENT_REFUSALS = [
+  "document_unsupported",
+  "document_scanned",
+  "document_unreadable",
+  "document_too_large",
+  "document_busy",
+  "attachments_too_large",
+];
 
 /** JSON failures may be returned directly or inside an HTTP detail object. */
 export function failureEnvelope(body: unknown): Record<string, unknown> | undefined {

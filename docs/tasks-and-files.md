@@ -70,16 +70,22 @@ either order.
 
 Attach a PDF, a plain text file, Markdown or CSV with **Attach images, documents or
 audio** in the message box. MIZAN reads it on its own server and gives the model its
-text with your message (Qira'ah, `backend/perception/qiraah.py`). The details are in
+text beside your message (Qira'ah, `backend/perception/qiraah.py`). The details are in
 [Basar](basar.md#documents-in-a-chat).
 
-- At most 4 documents per message, each at most 10 MB.
-- What a file is comes from its bytes, not its name.
+- At most 4 documents per message, each at most 10 MB, and at most 36 MB of images and
+  documents together.
+- What a file is comes from its bytes, not its name. A PDF is read in a bounded process
+  of its own, so a file built to take the server's time or memory is refused in
+  seconds.
 - A scanned PDF (pictures of pages, no text) is refused in plain words: there is no OCR
   yet. Word, Excel and PowerPoint files are refused too, in the message box by their
   name and on the server by their bytes. Save them as PDF, or paste the text.
-- The message keeps each document's id and name; the text stays on the server and is
-  erased with the chat.
+- A document is something to read, never a request: code, a sum, a schedule or
+  "remember that…" inside it is never run, scheduled or saved as a note. Only your
+  own words decide what MIZAN does.
+- The message keeps each document's id and name; the text stays on the server once
+  the message is saved, and is erased with the chat.
 
 ## Save as document
 

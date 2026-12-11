@@ -18,7 +18,7 @@ import time
 from typing import Any
 
 from api.iqtisad import BudgetExhausted, bind_task
-from perception import basar
+from perception import basar, qiraah
 from providers import REASONING_EFFORT, effective_limits, provider_retry_delay
 
 from . import amanah, tajdid, trace, wazn
@@ -266,17 +266,20 @@ class Lisan:
         if task:
             self.last.setdefault(task, {})["model"] = model
         purpose = task or sys._getframe(1).f_code.co_name  # the Lisan task that asked
+        # The turn's documents go with what Lisan writes, never with what chooses an
+        # action (Qira'ah); what it was asked is recorded as the person's words alone.
+        sent = user if purpose in qiraah.OWN_WORDS else qiraah.attach(user)
         before = self.calls
         # Iqtisad records the call's spend under this task.
         with bind_task(purpose):
             try:
                 if not trace.active():
-                    reply = await self._ask(system, user, max_tokens, model)
+                    reply = await self._ask(system, sent, max_tokens, model)
                 else:
                     with trace.span(
-                        "chat", f"lisan.{purpose}", system=system, user=user, model=model
+                        "chat", f"lisan.{purpose}", system=system, user=sent, model=model
                     ) as record:
-                        reply = await self._ask(system, user, max_tokens, model)
+                        reply = await self._ask(system, sent, max_tokens, model)
                         record["attributes"]["reply"] = reply
                 self.exchange[purpose] = {
                     "user": user,

@@ -27,7 +27,7 @@ A chat that is still answering cannot be deleted (409). Stop it first.
 
 ## The check
 
-After erasing, Mahw cuts every erased text (messages, summary, notes) into 20-character pieces, at most 400 of them. A 20-character run of someone's words almost never recurs by chance. It looks for each piece in:
+After erasing, Mahw cuts every erased text (messages, summary, notes) into 20-character pieces, at most 400 of them, and the text of the chat's erased documents into at most 200 more, so a long file never crowds out the messages' own pieces. A 20-character run of someone's words almost never recurs by chance. It looks for each piece in:
 
 - your remaining chat messages and summaries
 - notes

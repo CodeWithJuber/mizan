@@ -2735,19 +2735,45 @@ def _prepare_images(owner: str, images: list[ImageIn]) -> list[Any]:
     return prepared
 
 
-_DOCUMENT_STATUS = {"document_unsupported": 415, "document_too_large": 413}
+_DOCUMENT_STATUS = {"document_unsupported": 415, "document_too_large": 413, "document_busy": 503}
+# What the composer sends with one message at most, images and documents together
+# (frontend/src/utils/chatDocuments.ts MAX_TOTAL_BYTES); a client that sends more is refused.
+MAX_ATTACHMENT_BYTES = 36 * 1024 * 1024
 
 
-def _prepare_documents(owner: str, documents: list[DocumentIn]) -> list[Any]:
-    """Each attached document read (Qira'ah) and kept for its owner; a file MIZAN
-    cannot read is refused before anything runs, with a plain sentence saying why."""
+def _attachment_bytes(items: list[ImageIn] | list[DocumentIn]) -> int:
+    """How many bytes base64 attachments decode to, counted without decoding them."""
+    total = 0
+    for item in items:
+        body = item.data.split(",", 1)[1] if item.data.startswith("data:") else item.data
+        total += len(body) * 3 // 4 - body[-2:].count("=")
+    return total
+
+
+def _check_attachments(images: list[ImageIn], documents: list[DocumentIn]) -> None:
+    if _attachment_bytes(images) + _attachment_bytes(documents) > MAX_ATTACHMENT_BYTES:
+        raise HTTPException(
+            413,
+            {
+                "code": "attachments_too_large",
+                "message": "The files attached to this message are more than 36 MB together. "
+                "Send fewer or smaller files, or send them over more than one message.",
+            },
+        )
+
+
+async def _read_documents(owner: str, documents: list[DocumentIn]) -> list[Any]:
+    """Each attached document read (Qira'ah), all of them before any is kept: a file
+    MIZAN cannot read is refused before anything runs, with a plain sentence saying why,
+    and leaves nothing on disk (:func:`_keep_documents` keeps them once the message that
+    names them is saved)."""
     from perception import qiraah
 
     prepared = []
     for item in documents:
         name = qiraah.clean_name(item.name)
         try:
-            raw = basar.decode(item.data)
+            raw = await asyncio.to_thread(basar.decode, item.data)
         except basar.ImageError:
             raise HTTPException(
                 422,
@@ -2757,14 +2783,24 @@ def _prepare_documents(owner: str, documents: list[DocumentIn]) -> list[Any]:
                 },
             ) from None
         try:
-            document = qiraah.read(name, raw)
+            document = await qiraah.read(name, raw, owner=owner)
         except qiraah.DocumentError as exc:
             raise HTTPException(
                 _DOCUMENT_STATUS.get(exc.code, 422), {"code": exc.code, "message": str(exc)}
             ) from None
-        qiraah.store(owner, document)
         prepared.append(document)
     return prepared
+
+
+def _keep_documents(owner: str, documents: list[Any]) -> None:
+    """The texts of a saved message's documents, kept so the next turn can read them."""
+    from perception import qiraah
+
+    for document in documents:
+        try:
+            qiraah.store(owner, document)
+        except OSError as exc:  # the turn still reads it; the next one will not
+            logger.warning("A document's text could not be kept: %s", type(exc).__name__)
 
 
 def _user_metadata(message: dict) -> dict:
@@ -2956,10 +2992,12 @@ async def _chat_turn(
         resume = await asyncio.to_thread(katib.resumable, user.user_id, req.continue_run)
         if resume is None or resume["session"] != req.session_id:
             raise HTTPException(404, "No interrupted run of yours to continue in this chat")
+    _check_attachments(req.images, req.documents)
     # Decoding and re-encoding is CPU work; keep it off the event loop.
     attached = await asyncio.to_thread(_prepare_images, user.user_id, req.images)
-    # Reading a PDF is CPU work too; a document MIZAN cannot read stops here.
-    documents = await asyncio.to_thread(_prepare_documents, user.user_id, req.documents)
+    # A PDF is read in a bounded process of its own; a document MIZAN cannot read stops
+    # here, before any of them is kept.
+    documents = await _read_documents(user.user_id, req.documents)
     request_id, message_id = str(req.request_id), str(uuid.uuid4())
     ledger = ChatStreamLedger(memory._get_conn, memory._release_conn)
     previous = ledger.claim(
@@ -3288,6 +3326,9 @@ async def _chat_turn(
                     **({"stateless": True} if req.stateless else {}),
                 },
             )
+            # Kept only now that a message names them, so Mahw finds every one it keeps.
+            if documents:
+                await asyncio.to_thread(_keep_documents, user.user_id, documents)
             session["history"].append({"role": "user", "content": req.content})
             ledger.update(user.user_id, request_id, "running")
             lease.update(status="running", phase="context_preparation")
@@ -3326,12 +3367,6 @@ async def _chat_turn(
                     memory=memory,
                     active_agents=_visible_agents(user),
                 )
-            if read_now and not cmd_result.get("is_command"):
-                from perception import qiraah
-
-                # Fenced as outside data: Amanah reads it as pasted material, Fahm never
-                # as the person's own words, so a document never maps to an action.
-                task_content = f"{task_content}\n\n{qiraah.for_model(read_now)}"
             if cmd_result.get("is_command"):
                 result = {"success": True, "result": cmd_result["response"], "usage": {}}
             else:
@@ -3409,6 +3444,7 @@ async def _chat_turn(
                             context["resume"] = resume
                         await phase_cb("queued")
                         from agents import research, steering
+                        from perception import qiraah
 
                         with (
                             stateless.bind(req.stateless),
@@ -3416,6 +3452,11 @@ async def _chat_turn(
                             bind_approvals(approval_context),
                             bind_timezone(req.timezone),
                             basar.bind(seen),
+                            # The documents go to the model beside the task, never in it:
+                            # Fahm, Tadbir's recipes, Qasd's learning, the learner and
+                            # "remember" read the person's words alone, so a document
+                            # never maps to an action (Qira'ah).
+                            qiraah.bind(read_now),
                             # Messages sent while this run works join it (Steer, "next").
                             steering.bind(user.user_id, req.session_id),
                             # AG-UI: what this run holds becomes its interrupts.

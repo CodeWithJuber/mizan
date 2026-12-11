@@ -58,6 +58,13 @@ MAX_TRACE_BYTES = 16_000
 SHOWN_PER_STEP = 1500
 
 
+def _reading() -> bool:
+    """A document is read with this request (Qira'ah): its steps depend on the file."""
+    from perception import qiraah
+
+    return bool(qiraah.current())
+
+
 def enabled() -> bool:
     return os.getenv("MIZAN_REPLAY", "on").strip().lower() not in {"off", "0", "false", "no"}
 
@@ -381,6 +388,8 @@ def learn(
     """One verified run: first test the family's prediction for it, then learn from it."""
     if not steps or len(steps) > MAX_STEPS or any(s.get("outcome") != "done" for s in steps):
         return None
+    if _reading():
+        return None  # the steps followed a document the request's words do not name
     kept = [{"tool": s["tool"], "params": s.get("params") or {}} for s in steps]
     # A trace with an irreversible step never replays, so it is not kept either:
     # its raw arguments (a shell command, a message) have no reason to stay.
@@ -429,6 +438,8 @@ def decide(store: Any, request: str, owner: str = "", scope: str = "") -> dict:
     learned, ``scope_of``): the plan, or why not."""
     from core.adaptive import anytime_lower
 
+    if _reading():
+        return {"replay": False, "reason": "document"}
     best: dict = {"replay": False, "reason": "no_family"}
     for family in _load(store):
         if family.get("scope", "") != scope:
