@@ -248,7 +248,7 @@ the shared store that administrators use (rows there carry no owner, so they can
 apart); the mail MIZAN already sent (reset links, notices) and copies pushed to Telegram or
 another service; what a connector's remote service holds; spans a telemetry endpoint received.
 
-### The receipt chain (D-0084)
+### The receipt chain (D-0217)
 
 Sakk's chain holds HMAC digests and no content, and signed Merkle checkpoints cover every
 chain's head, so deleting rows would break checkpoints already published. The chain is kept

@@ -60,6 +60,7 @@ Wall-clock budgets supplement the provider SDK's socket inactivity timeout:
 | `MIZAN_LLM_FIRST_PROGRESS_SECONDS` | 60 | 1–180 | First progress: text, tool arguments or streamed reasoning |
 | `MIZAN_LLM_BUFFERED_FIRST_PROGRESS_SECONDS` | 180 | 1–900 | Same, for providers without streaming deltas |
 | `MIZAN_LLM_PROGRESS_SECONDS` | 60 | 1–180 | Subsequent meaningful progress |
+| `MIZAN_LLM_THINKING_SECONDS` | 300 | 1–1800 | Silence while a Claude thinking block is open (never past the call cap) |
 | `MIZAN_LLM_MAX_CALL_SECONDS` | 600 | 1–1800 | Entire provider call |
 | `MIZAN_CHAT_RUN_SECONDS` | 1800 | 30–7200 | Context preparation, agent queue and execution |
 
@@ -70,6 +71,19 @@ is visibly reasoning is not cut off as stalled; `MIZAN_LLM_MAX_CALL_SECONDS`
 still bounds the whole call. (On 27 Oct 2026 a reasoning model on production
 thought for more than 60 s before its first word and was cut off with "exceeded
 its wait limit".)
+
+**A long think is not a stall.** A Claude request asks for adaptive thinking with
+a display mode fixed per model (`providers.thinking_display`): `updates` on the
+models that write short progress notes between tool calls, `summarized` on the
+other adaptive models. With the API's default, `omitted`, a thinking block
+streams nothing, so a think longer than 60 s was cut off as `provider_timeout`.
+While a thinking block is open (from its start event to its stop event) the
+call may be silent for up to `MIZAN_LLM_THINKING_SECONDS`; outside one the 60 s
+rule stands. Each progress note becomes a plain status line in the run's
+timeline (a `note` event, scrubbed by Amanah like an answer); it is never answer
+text and is never kept. Reasoning summaries are neither shown nor kept. The mode
+is fixed per model, never changed between calls, so the prompt cache and the
+thinking kept across tool calls stay valid (D-0082).
 A local timeout closes the stream where supported; it cannot establish whether
 the upstream provider stopped or charged for its work.
 
@@ -98,6 +112,23 @@ A stream that closes before a completion or error event is incomplete on that
 connection. The chat keeps the received text and a visible notice, and never
 automatically repeats an uncertain POST: it waits for the server's run and then
 reads history.
+
+**The page notices, and keeps checking.** The server sends a heartbeat every
+15 s; a stream silent for 45 s (`STREAM_IDLE_MS`, three missed heartbeats) is a
+connection that died without closing, which is what a phone that changes
+network or a proxy that drops the stream leaves behind. A page that slept (a
+locked phone) wakes with that timer already due, so the bytes that waited with
+it get 5 s more before the stream is called lost (`frontend/src/utils/chatSse.ts`).
+The answer then says "Connection lost." and the banner beneath it says, while
+the server still has the run, "MIZAN is still working; the answer appears here
+when it is saved." When the request itself never got through, it says "Could not
+reach MIZAN. Your message may not have arrived." instead of the browser's own
+words. An outcome the server could not confirm is checked again by itself after
+2, 4, 8, 16 and then every 30 s, for at most 30 minutes; a confirmed active run
+every 5 s. When the person comes back (the page is shown again, the network
+returns, or the page is restored from the back/forward cache), it checks at
+once (`frontend/src/hooks/useChatRecovery.ts`). Every check is a GET: none
+sends the message again or frees Send before the outcome is known.
 
 After a deploy, a browser tab opened earlier still runs the old app. When it
 first opens a page whose code file the new build no longer has, Vite reports
@@ -199,6 +230,27 @@ An upstream failure does not end the reply when it can be recovered safely:
   `providers.token_scale`, bounded to 0.75–3x).
 - **Ambiguous failures are never replayed.** Timeouts, dropped connections
   and 504s may still be running upstream; they end the reply as before.
+- **An overload inside the stream.** The provider can stop a stream it has
+  begun with an `error` event (`overloaded_error`, `api_error`,
+  `rate_limit_error`); the SDK reports it with the stream's own status, 200, so
+  MIZAN reads the error's type instead (`providers.provider_error_status`: 529,
+  500, 429). Before any text the same request is sent again, as for a 529,
+  even when a tool call's arguments had begun to arrive: no tool runs until a
+  response is complete, so nothing of the stopped call ran.
+  After text, what the person already read is kept as history and the answer
+  is continued once per run, from where it stopped (`_INTERRUPTED_PROMPT`);
+  nothing of the interrupted call ran, so continuing repeats no action. A
+  second such stop ends the run as `provider_unavailable`, whose message says
+  the text is kept and to ask again (D-0084). It stays a definite ending on the
+  client: the server has already saved what was written (D-0085).
+- **A continued answer keeps its tools.** An answer cut off by the output limit
+  is continued, and a run at its step budget wraps up, in a call that may run
+  no tool. On the native Claude provider that call still carries the tools of
+  the call before it, with `tool_choice: none` (`providers.TOOLS_HELD`); taking
+  them away changes the tool set in the middle of the conversation, which loses
+  the cached prefix and the thinking kept so far and costs another request.
+  Other providers are sent no tools, as before; a tool asked for in such a call
+  is never run (D-0086).
 - When retries and fallbacks are exhausted the reply ends with
   `provider_unavailable` instead of the generic `agent_failed`.
 - **Reasoning that used the whole output limit.** A reasoning model can end

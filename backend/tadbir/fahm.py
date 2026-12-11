@@ -231,6 +231,31 @@ _EVERY = re.compile(
     re.IGNORECASE,
 )
 _CLOCK = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.|baje)\b", re.IGNORECASE)
+# The "at" before such a clock ("at 8 am"), taken out of the task with it.
+_AT_BEFORE_CLOCK = re.compile(
+    r"\bat\s+(?=\d{1,2}(?::\d{2})?\s*(?:am|pm|a\.m\.|p\.m\.|baje)\b)", re.IGNORECASE
+)
+# "every morning at 7", "every day at 18:30": a clock time with no am/pm. It only reads
+# a time; whether the message asks for a watcher is Qasd's to judge (its "schedule"
+# finding is one piece of evidence among the rest).
+_AT_CLOCK = re.compile(
+    r"\bat\s+(\d{1,2})(?::(\d{2}))?\b(?!\s*(?:%|min|mins|minute|minutes|mint|minat|[.,:]\d))",
+    re.IGNORECASE,
+)
+# The part of the day a request names, and the hours a clock time without am/pm means
+# in it: "night at 12" is midnight, "night at 2" is 02:00, "evening at 7" is 19:00.
+# An hour the part of the day does not cover, or two parts named, read as no time.
+_PARTS_OF_DAY = (
+    ("morning", re.compile(r"\b(?:subah|subha|morning)\b", re.IGNORECASE)),
+    ("evening", re.compile(r"\b(?:shaam|sham|evening)\b", re.IGNORECASE)),
+    ("night", re.compile(r"\b(?:raat|night)\b", re.IGNORECASE)),
+)
+_HOURS_OF = {
+    "morning": {hour: hour for hour in range(4, 12)},
+    "evening": {hour: hour + 12 for hour in range(4, 12)},
+    "night": {**{hour: hour + 12 for hour in range(7, 12)}, 12: 0,
+              **{hour: hour for hour in range(1, 5)}},
+}  # fmt: skip
 _OFFSET = re.compile(r"\b(\d{1,3})\s*(?:min|mins|minute|minutes|mint|minat)\b", re.IGNORECASE)
 _AYAH_WORD = re.compile(r"\b(?:ayat|ayah|aayat|verse)\b|آیت|آية|आयत", re.IGNORECASE)
 _REMINDER = re.compile(
@@ -248,6 +273,13 @@ def _prayer_named(message: str) -> str | None:
     return None
 
 
+def _hour_of_day(hour: int, message: str) -> int | None:
+    """The hour a clock time without am/pm means in the one part of the day the message
+    names; None when it names none, more than one, or an hour that part does not hold."""
+    named = [part for part, words in _PARTS_OF_DAY if words.search(message)]
+    return _HOURS_OF[named[0]].get(hour) if len(named) == 1 else None
+
+
 def _trigger(message: str) -> dict | None:
     """When a standing request fires: around a prayer, or daily at a clock time."""
     relative = _RELATIVE.search(message)
@@ -263,10 +295,28 @@ def _trigger(message: str) -> dict | None:
     if clock and _EVERY.search(message):
         hour, minute = int(clock.group(1)), int(clock.group(2) or 0)
         meridiem = clock.group(3).lower().replace(".", "")
-        if (meridiem == "pm" or (meridiem == "baje" and _EVENING.search(message))) and hour < 12:
+        read = _hour_of_day(hour, message) if meridiem == "baje" else None
+        if read is not None:
+            hour = read  # "har raat 12 baje": midnight
+        elif (meridiem == "pm" or (meridiem == "baje" and _EVENING.search(message))) and hour < 12:
             hour += 12
         elif meridiem == "am" and hour == 12:
             hour = 0
+        if hour > 23 or minute > 59:
+            return None
+        return {"kind": "daily", "time": f"{hour:02d}:{minute:02d}"}
+    bare = _AT_CLOCK.search(message)
+    if bare and _EVERY.search(message):
+        written, minute = bare.group(1), int(bare.group(2) or 0)
+        hour = int(written)
+        # No am/pm. A 24-hour time says itself (0, 13-23, or a leading zero: "07:30");
+        # any other hour is read by the part of the day named, and with none named it
+        # is not guessed ("every day at 7" may be morning or evening).
+        if not (hour == 0 or hour >= 13 or written.startswith("0")):
+            read = _hour_of_day(hour, message)
+            if read is None:
+                return None
+            hour = read
         if hour > 23 or minute > 59:
             return None
         return {"kind": "daily", "time": f"{hour:02d}:{minute:02d}"}
@@ -298,7 +348,9 @@ def watch_request(message: str) -> dict | None:
 
 def _bare(text: str) -> str:
     """The thing asked for, without its schedule and filler words."""
+    text = _AT_BEFORE_CLOCK.sub(" ", text)
     text = _RELATIVE.sub(" ", _CLOCK.sub(" ", _EVERY.sub(" ", _OFFSET.sub(" ", text))))
+    text = _AT_CLOCK.sub(" ", text)
     text = re.sub(r"\s+", " ", text).strip(" ,.!?")
     for _ in range(3):
         text = _FILLER.sub("", text).strip(" ,.!?")

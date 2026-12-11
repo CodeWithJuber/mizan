@@ -4,7 +4,7 @@
  */
 
 import { useState, useEffect, useCallback } from "react";
-import type { PageProps, ScheduledJob, Webhook } from "../types";
+import type { ApiClient, PageProps, ScheduledJob, Webhook } from "../types";
 import { SkeletonCard } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
 import { confirmDialog } from "@/components/ui/confirm";
@@ -17,75 +17,30 @@ import {
 import { useProjects } from "../features/code/projects";
 import { JobCopiesDialog } from "../features/automation/JobCopiesDialog";
 import { JobProjectDialog, type JobWithProject } from "../features/automation/JobProjectDialog";
-import { useMe } from "../app/auth";
+import { AgentSelect, useAgentChoices } from "../features/automation/AgentSelect";
+import { RunHistory } from "../features/automation/RunHistory";
+import { SchedulePicker } from "../features/automation/SchedulePicker";
+import { jobRuns } from "../features/automation/runs";
+import { browserZone, cronProblem, describeJob } from "../features/automation/schedule";
+import { detailMessage } from "../features/compare/logic";
+import { ApiError } from "../hooks/useApi";
+import { useIsAdmin, useMe } from "../app/auth";
 
-const WEEKDAYS = [
-  "Sunday",
-  "Monday",
-  "Tuesday",
-  "Wednesday",
-  "Thursday",
-  "Friday",
-  "Saturday",
-];
+const PAGE = 100;
 
-/** Inline validation for the 5-field cron format. Returns an error string or null. */
-function validateCron(cron: string): string | null {
-  const parts = cron.trim().split(/\s+/);
-  if (parts.length !== 5)
-    return "Enter 5 fields: minute hour day month weekday (for example 0 9 * * *)";
-  const ranges: [number, number][] = [
-    [0, 59],
-    [0, 23],
-    [1, 31],
-    [1, 12],
-    [0, 7],
-  ];
-  const names = ["minute", "hour", "day", "month", "weekday"];
-  for (let i = 0; i < 5; i++) {
-    for (const token of parts[i].split(",")) {
-      const m = token.match(/^\*(\/(\d+))?$|^(\d+)(?:-(\d+))?(\/(\d+))?$/);
-      if (!m) return `Could not read "${parts[i]}" in the ${names[i]} field`;
-      const nums = [m[2], m[3], m[4], m[6]]
-        .filter(Boolean)
-        .map((n) => parseInt(n as string, 10));
-      const [lo, hi] = ranges[i];
-      for (const n of nums) {
-        if (n < lo || n > hi)
-          return `${names[i]} must be between ${lo} and ${hi}`;
-      }
-    }
-  }
-  return null;
+/** The server's own words for a refusal (a typed code's message), else the error's. */
+function refusal(error: unknown): string {
+  if (error instanceof ApiError) return detailMessage(error.detail) ?? error.message;
+  return error instanceof Error ? error.message : "";
 }
 
-function formatTime12h(h: string, mi: string): string {
-  const hh = parseInt(h, 10);
-  const mm = mi.padStart(2, "0");
-  if (Number.isNaN(hh)) return `${h}:${mm}`;
-  const suffix = hh >= 12 ? "PM" : "AM";
-  const h12 = hh % 12 === 0 ? 12 : hh % 12;
-  return `${h12}:${mm} ${suffix}`;
-}
-
-/** Plain-English preview for common cron patterns. */
-function describeCron(cron: string): string {
-  if (validateCron(cron)) return "Custom schedule";
-  const [mi, h, dom, mon, dow] = cron.trim().split(/\s+/);
-  if (mi === "*" && h === "*" && dom === "*" && mon === "*" && dow === "*")
-    return "Runs every minute";
-  if (mi === "0" && h === "*" && dom === "*" && mon === "*" && dow === "*")
-    return "Runs every hour";
-  if (dom === "*" && mon === "*" && dow === "*")
-    return `Runs every day at ${formatTime12h(h, mi)}`;
-  if (dom === "*" && mon === "*" && dow !== "*") {
-    const d = parseInt(dow, 10);
-    const day = Number.isNaN(d) ? dow : WEEKDAYS[d % 7];
-    return `Runs every week on ${day} at ${formatTime12h(h, mi)}`;
-  }
-  if (mon === "*" && dow === "*")
-    return `Runs every month on day ${dom} at ${formatTime12h(h, mi)}`;
-  return "Custom schedule";
+/** One job's last runs, loaded when opened (`GET /api/automation/jobs/{id}/runs`). */
+function JobRunHistory({ api, job }: { api: ApiClient; job: ScheduledJob }) {
+  const load = useCallback(
+    async () => jobRuns(await api.get(`/automation/jobs/${encodeURIComponent(job.id)}/runs`)),
+    [api, job.id],
+  );
+  return <RunHistory load={load} label={`Last runs of ${job.name}`} />;
 }
 
 /** The full address to give another service for a webhook's route. */
@@ -97,19 +52,22 @@ function webhookUrl(path: string): string {
   }
 }
 
-const CRON_PRESETS = [
-  { label: "Every day", cron: "0 9 * * *" },
-  { label: "Every week", cron: "0 9 * * 1" },
-  { label: "Every hour", cron: "0 * * * *" },
-  { label: "Custom…", cron: "custom" },
-];
-
 export default function AutomationPage({ api, addTerminalLine }: PageProps) {
   const { addToast } = useToast();
   const [activeTab, setActiveTab] = useState("jobs");
   const [jobs, setJobs] = useState<ScheduledJob[]>([]);
+  const [jobTotal, setJobTotal] = useState(0);
+  const [maxJobs, setMaxJobs] = useState<number | null>(null);
+  // The least minutes between two runs the server allows you (null: none, administrators).
+  const [minInterval, setMinInterval] = useState<number | null>(null);
+  const [moreFailed, setMoreFailed] = useState(false);
   const [webhooks, setWebhooks] = useState<Webhook[]>([]);
-  const [agents, setAgents] = useState<{ id: string; name: string }[]>([]);
+  const { agents, failed: agentsFailed } = useAgentChoices(api);
+  const isAdmin = useIsAdmin();
+  // The person's own clock: the picker writes cron on it and the job keeps it as `tz`.
+  const [zone] = useState(browserZone);
+  // The jobs whose last runs are open.
+  const [runsOpen, setRunsOpen] = useState<Set<string>>(() => new Set());
   const [showAddJob, setShowAddJob] = useState(false);
   const [showAddWebhook, setShowAddWebhook] = useState(false);
   const [newJob, setNewJob] = useState({
@@ -141,18 +99,33 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
   } | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
-  const [cronIsCustom, setCronIsCustom] = useState(false);
-  const [cronError, setCronError] = useState<string | null>(null);
+  const cronError = cronProblem(newJob.cron);
 
   const loadJobs = useCallback(async () => {
     try {
-      const data = await api.get("/automation/jobs");
+      const data = await api.get(`/automation/jobs?limit=${PAGE}`);
       setJobs((data.jobs as ScheduledJob[]) || []);
+      setJobTotal(typeof data.total === "number" ? data.total : 0);
+      setMaxJobs(typeof data.max_jobs === "number" ? data.max_jobs : null);
+      setMinInterval(typeof data.min_interval_minutes === "number" ? data.min_interval_minutes : null);
+      setMoreFailed(false);
       return true;
     } catch {
       return false;
     }
   }, [api]);
+
+  const loadMoreJobs = async () => {
+    setMoreFailed(false);
+    try {
+      const data = await api.get(`/automation/jobs?limit=${PAGE}&offset=${jobs.length}`);
+      const page = (data.jobs as ScheduledJob[]) || [];
+      setJobs((known) => [...known, ...page.filter((job) => !known.some((item) => item.id === job.id))]);
+      if (typeof data.total === "number") setJobTotal(data.total);
+    } catch {
+      setMoreFailed(true);
+    }
+  };
 
   const loadWebhooks = useCallback(async () => {
     try {
@@ -164,58 +137,65 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
     }
   }, [api]);
 
-  const loadAgents = useCallback(async () => {
-    try {
-      const data = await api.get("/agents");
-      if (Array.isArray(data.agents)) {
-        setAgents(
-          data.agents.map(
-            (a: { id: string; name?: string }) =>
-              ({ id: a.id, name: a.name || a.id }) as {
-                id: string;
-                name: string;
-              },
-          ),
-        );
-      }
-    } catch {
-      // Optional — modals fall back to a free-text agent input.
-    }
-  }, [api]);
+  // Webhooks are an administrator's (the server refuses anyone else): only they load them.
+  const fetchAll = useCallback(async () => {
+    const [jobsOk, whOk] = await Promise.all([loadJobs(), isAdmin ? loadWebhooks() : Promise.resolve(false)]);
+    return !jobsOk && (!isAdmin || !whOk);
+  }, [isAdmin, loadJobs, loadWebhooks]);
 
   useEffect(() => {
+    let live = true;
+    void fetchAll().then((failed) => {
+      if (!live) return;
+      setLoadError(failed);
+      setLoading(false);
+    });
+    return () => {
+      live = false;
+    };
+  }, [fetchAll]);
+
+  const reload = async () => {
     setLoading(true);
     setLoadError(false);
-    Promise.all([loadJobs(), loadWebhooks(), loadAgents()]).then(
-      ([jobsOk, whOk]) => {
-        if (!jobsOk && !whOk) setLoadError(true);
-        setLoading(false);
-      },
-    );
-  }, [loadJobs, loadWebhooks, loadAgents]);
+    setLoadError(await fetchAll());
+    setLoading(false);
+  };
+
+  // Only an administrator has the Webhooks tab: anyone else is on the jobs.
+  const shownTab = isAdmin ? activeTab : "jobs";
 
   const resetJobForm = () => {
     setNewJob({ name: "", cron: "0 9 * * *", task: "", agent_id: "" });
     setJobProject(NO_JOB_PROJECT);
-    setCronIsCustom(false);
-    setCronError(null);
   };
 
+  const toggleRuns = (jobId: string) =>
+    setRunsOpen((open) => {
+      const next = new Set(open);
+      if (next.has(jobId)) next.delete(jobId);
+      else next.add(jobId);
+      return next;
+    });
+
+  const agentName = (agentId: string | undefined) =>
+    agentId ? (agents.find((agent) => agent.id === agentId)?.name ?? "an agent no longer yours") : "your default agent";
+
   const addJob = async () => {
-    const err = validateCron(newJob.cron);
-    setCronError(err);
-    if (err) return;
+    if (cronError) return;
     try {
-      await api.post("/automation/jobs", { ...newJob, ...jobProjectBody(jobProject) });
+      await api.post("/automation/jobs", { ...newJob, tz: zone, ...jobProjectBody(jobProject) });
       addToast({ type: "success", title: "Job created" });
       addTerminalLine?.(`Job created: ${newJob.name}`, "gold");
       setShowAddJob(false);
       resetJobForm();
       loadJobs();
     } catch (e) {
+      // A typed refusal (job_limit, an agent not yours) says what to do in its message.
       addToast({
         type: "error",
-        title: (e as Error).message || "Could not create the job",
+        title: "Could not create the job",
+        description: refusal(e) || "Check your connection, then try again.",
       });
       addTerminalLine?.("Failed to create job", "error");
     }
@@ -307,12 +287,14 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
           <button className="btn-gold btn-sm min-h-[44px]" onClick={openAddJob}>
             + Add Job
           </button>
-          <button
-            className="btn-secondary btn-sm min-h-[44px]"
-            onClick={() => setShowAddWebhook(true)}
-          >
-            + Add Webhook
-          </button>
+          {isAdmin && (
+            <button
+              className="btn-secondary btn-sm min-h-[44px]"
+              onClick={() => setShowAddWebhook(true)}
+            >
+              + Add Webhook
+            </button>
+          )}
         </div>
       </div>
 
@@ -323,13 +305,13 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
       <div className="tab-bar">
         {[
           { id: "jobs", label: "Scheduled Jobs" },
-          { id: "webhooks", label: "Webhooks" },
+          ...(isAdmin ? [{ id: "webhooks", label: "Webhooks" }] : []),
         ].map((tab) => (
           <button
             key={tab.id}
-            className={`tab ${activeTab === tab.id ? "active" : ""}`}
+            className={`tab ${shownTab === tab.id ? "active" : ""}`}
             onClick={() => setActiveTab(tab.id)}
-            aria-selected={activeTab === tab.id}
+            aria-selected={shownTab === tab.id}
             role="tab"
           >
             {tab.label}
@@ -354,28 +336,21 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
             <button
               className="btn-gold btn-sm min-h-[44px] mt-3"
               onClick={() => {
-                setLoading(true);
-                setLoadError(false);
-                Promise.all([loadJobs(), loadWebhooks()]).then(
-                  ([jobsOk, whOk]) => {
-                    if (!jobsOk && !whOk) setLoadError(true);
-                    setLoading(false);
-                  },
-                );
+                void reload();
               }}
             >
               Try again
             </button>
           </div>
         )}
-        {!loadError && activeTab === "jobs" && (
+        {!loadError && shownTab === "jobs" && (
           <>
             {jobs.length === 0 && (
               <div className="empty-state">
                 <div className="empty-arabic">قدر</div>
                 <div className="empty-text">No scheduled jobs</div>
                 <div className="empty-sub">
-                  Run things automatically on a schedule
+                  Run a task on a schedule, as you: choose + Add Job.
                 </div>
               </div>
             )}
@@ -398,7 +373,7 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
                         {job.name}
                       </div>
                       <div className="text-2xs text-mizan-gold truncate" title={job.cron}>
-                        {describeCron(job.cron)}
+                        {describeJob(job.cron, job.tz, zone)}
                       </div>
                     </div>
                   </div>
@@ -414,6 +389,14 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
                           : "Not scheduled yet."}
                       </div>
                     </div>
+                    <button
+                      className="btn-secondary btn-sm min-h-[44px]"
+                      aria-expanded={runsOpen.has(job.id)}
+                      aria-controls={`job-runs-${job.id}`}
+                      onClick={() => toggleRuns(job.id)}
+                    >
+                      Runs
+                    </button>
                     <button
                       className="btn-secondary btn-sm min-h-[44px]"
                       onClick={() => toggleJob(job.id, job.enabled)}
@@ -450,6 +433,9 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
                 <div className="detail-panel font-mono text-xs text-muted-foreground wrap-break-word">
                   Task: {job.task}
                 </div>
+                <div className="text-2xs text-muted-foreground mt-1">
+                  Done by {agentName(job.agent_id)}
+                </div>
                 {job.workspace_id && (
                   <div className="text-2xs text-muted-foreground mt-1">
                     {job.fresh_copy ? "On a fresh copy of " : "On "}
@@ -461,12 +447,29 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
                 {job.note && (
                   <div className="text-2xs text-muted-foreground mt-1">{job.note}</div>
                 )}
+                {runsOpen.has(job.id) && (
+                  <div id={`job-runs-${job.id}`}>
+                    <JobRunHistory api={api} job={job} />
+                  </div>
+                )}
               </div>
             ))}
+            {jobs.length < jobTotal && (
+              <div className="flex flex-wrap items-center gap-2 mt-2">
+                <button className="btn-secondary btn-sm min-h-[44px]" onClick={() => void loadMoreJobs()}>
+                  Show more ({jobTotal - jobs.length} left)
+                </button>
+                {moreFailed && (
+                  <span className="text-xs text-muted-foreground" aria-live="polite">
+                    More could not be loaded. Check your connection, then try again.
+                  </span>
+                )}
+              </div>
+            )}
           </>
         )}
 
-        {!loadError && activeTab === "webhooks" && (
+        {!loadError && shownTab === "webhooks" && (
           <>
             {createdSecret && (
               <div className="detail-panel mb-3" aria-live="polite">
@@ -601,12 +604,18 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
             className="modal"
             role="dialog"
             aria-modal="true"
+            aria-labelledby="schedule-job-title"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-title">
               <span className="font-arabic text-2xl text-mizan-gold">قدر</span>
-              Schedule New Job
+              <span id="schedule-job-title">Schedule New Job</span>
             </div>
+            {maxJobs !== null && (
+              <p className="text-2xs text-muted-foreground -mt-2 mb-3">
+                It runs as you, on your clock ({zone}). Each person may keep up to {maxJobs} scheduled jobs.
+              </p>
+            )}
 
             <div className="form-group">
               <label className="form-label" htmlFor="job-name">
@@ -622,69 +631,12 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
             </div>
 
             <div className="form-group">
-              <label className="form-label" htmlFor="job-cron">
-                How often?
-              </label>
-              <div className="flex gap-2 flex-wrap">
-                {CRON_PRESETS.map((preset) => {
-                  const isActive =
-                    preset.cron === "custom"
-                      ? cronIsCustom
-                      : !cronIsCustom && newJob.cron === preset.cron;
-                  return (
-                    <button
-                      key={preset.label}
-                      className={`btn-sm min-h-[44px] px-3 rounded-lg border text-xs font-medium ${
-                        isActive ? "btn-gold" : "btn-secondary"
-                      }`}
-                      onClick={() => {
-                        if (preset.cron === "custom") {
-                          setCronIsCustom(true);
-                        } else {
-                          setCronIsCustom(false);
-                          setCronError(null);
-                          setNewJob({ ...newJob, cron: preset.cron });
-                        }
-                      }}
-                    >
-                      {preset.label}
-                    </button>
-                  );
-                })}
-              </div>
-              {!cronIsCustom && (
-                <div className="text-xs text-muted-foreground mt-1.5">
-                  {describeCron(newJob.cron)}{" "}
-                  <span className="font-mono">({newJob.cron})</span>
-                </div>
-              )}
-              {cronIsCustom && (
-                <>
-                  <input
-                    id="job-cron"
-                    className="form-input mt-2 font-mono"
-                    placeholder="0 9 * * *"
-                    value={newJob.cron}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      setNewJob({ ...newJob, cron: v });
-                      setCronError(validateCron(v));
-                    }}
-                  />
-                  <div className="text-2xs text-muted-foreground/80 mt-1">
-                    minute hour day month weekday — * ka matlab "har"
-                  </div>
-                  {cronError ? (
-                    <div className="text-xs text-red-500 dark:text-red-400 mt-1">
-                      {cronError}
-                    </div>
-                  ) : (
-                    <div className="text-xs text-emerald-600 dark:text-emerald-400 mt-1">
-                      {describeCron(newJob.cron)}
-                    </div>
-                  )}
-                </>
-              )}
+              <SchedulePicker
+                cron={newJob.cron}
+                zone={zone}
+                minInterval={minInterval}
+                onChange={(cron) => setNewJob({ ...newJob, cron })}
+              />
             </div>
 
             <div className="form-group">
@@ -701,37 +653,14 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
             </div>
 
             <div className="form-group">
-              <label className="form-label" htmlFor="job-agent">
-                Agent{" "}
-                <span className="font-normal text-gray-400">(optional)</span>
-              </label>
-              {agents.length > 0 ? (
-                <select
-                  id="job-agent"
-                  className="form-select"
-                  value={newJob.agent_id}
-                  onChange={(e) =>
-                    setNewJob({ ...newJob, agent_id: e.target.value })
-                  }
-                >
-                  <option value="">Any available agent</option>
-                  {agents.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input
-                  id="job-agent"
-                  className="form-input"
-                  placeholder="Agent ID (optional)"
-                  value={newJob.agent_id}
-                  onChange={(e) =>
-                    setNewJob({ ...newJob, agent_id: e.target.value })
-                  }
-                />
-              )}
+              <AgentSelect
+                id="job-agent"
+                label="Agent that does it"
+                value={newJob.agent_id}
+                onChange={(agent_id) => setNewJob({ ...newJob, agent_id })}
+                agents={agents}
+                failed={agentsFailed}
+              />
             </div>
 
             <div className="form-group">
@@ -790,11 +719,12 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
             className="modal"
             role="dialog"
             aria-modal="true"
+            aria-labelledby="create-webhook-title"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="modal-title">
               <span className="font-arabic text-2xl text-mizan-gold">خطاف</span>
-              Create Webhook
+              <span id="create-webhook-title">Create Webhook</span>
             </div>
 
             <div className="form-group">
@@ -834,37 +764,14 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
             </div>
 
             <div className="form-group">
-              <label className="form-label" htmlFor="webhook-agent">
-                Agent{" "}
-                <span className="font-normal text-gray-400">(optional)</span>
-              </label>
-              {agents.length > 0 ? (
-                <select
-                  id="webhook-agent"
-                  className="form-select"
-                  value={newWebhook.agent_id}
-                  onChange={(e) =>
-                    setNewWebhook({ ...newWebhook, agent_id: e.target.value })
-                  }
-                >
-                  <option value="">Any available agent</option>
-                  {agents.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input
-                  id="webhook-agent"
-                  className="form-input"
-                  placeholder="Agent ID (optional)"
-                  value={newWebhook.agent_id}
-                  onChange={(e) =>
-                    setNewWebhook({ ...newWebhook, agent_id: e.target.value })
-                  }
-                />
-              )}
+              <AgentSelect
+                id="webhook-agent"
+                label="Agent that does it"
+                value={newWebhook.agent_id}
+                onChange={(agent_id) => setNewWebhook({ ...newWebhook, agent_id })}
+                agents={agents}
+                failed={agentsFailed}
+              />
             </div>
 
             <div className="form-group">

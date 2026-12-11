@@ -279,11 +279,14 @@ async def test_a_run_binds_the_project_as_a_chat_turn_does(data_dir):
         assert workspace_context.bound_workspace_id() == workspace
         assert workspace_context.busy("alice", workspace)
         assert iqtisad.project_cap_usd() == 0.25
+        # An approval in the run may promise Rewind back to the checkpoint it kept.
+        kept = workspace_context.turn_checkpoint(workspace)
     assert workspace_context.bound_workspace_id() is None
+    assert workspace_context.turn_checkpoint(workspace) is None
     assert not workspace_context.busy("alice", workspace)
-    assert [item["message"] for item in store.checkpoints(workspace)] == [
-        "Before a background job (queue)"
-    ]
+    saved = store.checkpoints(workspace)
+    assert [item["message"] for item in saved] == ["Before a background job (queue)"]
+    assert kept == saved[0]["id"]
 
 
 async def test_a_fresh_copy_run_works_on_the_copy(data_dir):

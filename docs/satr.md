@@ -21,8 +21,18 @@ ported from ForgeKit's `src/secrets.js`) covers each secret-shaped value with
 - **Live activity events** (`agents.events.bounded`: tool starts, approval prompts,
   results): a value under a key that mentions a secret word is shown as `[redacted]`, and
   every string value is covered too, so `curl -H "Authorization: Bearer …"` inside a
-  `bash` command never reaches the browser whole. The person still approves the exact
-  parameters (an approval is bound to their SHA-256), only the display is covered.
+  `bash` command never reaches the browser whole. A value is covered before it is cut
+  to fit an event, so a credential the cut would split never shows its start (a marker
+  the cut would split is kept whole). Only the value's start is covered: to the cut
+  plus a 16 KB margin (`COVER_MARGIN`), longer than anything Satr matches (a JWT's three
+  parts; a private key with no end in the margin is covered to its end), so a secret
+  that starts before the cut is covered whole and a value of megabytes costs what its
+  start does. What is shown is what covering the whole value would show: where secrets
+  covered before the cut bring it near the margin's end, MIZAN covers further once and
+  shows no more than is settled (`agents.events._covered`). This is the display path
+  only: a tool result is still covered whole before the model, history, memory and the
+  Sakk receipt see it. The person still approves the exact parameters (an approval is
+  bound to their SHA-256), only the display is covered.
 
 ## What is covered
 

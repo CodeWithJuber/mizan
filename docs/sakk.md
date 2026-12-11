@@ -15,6 +15,7 @@ Code: `backend/security/sakk.py`, the `/api/sakk*` and `/api/public/*` routes in
 | `erase` | you deleted a chat (Mahw), with how much was removed and how many traces were found |
 | `scorecard` | an administrator published an AGI-test result (owner `system`) |
 | `talim` | an administrator kept or undid a Ta'lim batch (owner `system`): the batch, the model taught, how many examples, by whom, and its P(worse) |
+| `share`, `share_update`, `share_revoke` | you made, updated or turned off a share link: its id and chat as keyed digests, its kind and expiry, never the code or any words ([sharing.md](sharing.md)) |
 | `browse` | each step of a Shahid browser run: the step, its URL, the SHA-256 of the page snapshot, text and screenshot, the requests held and those the person allowed |
 
 **Evaluations write no receipt.** An AGI-test run and a debug comparison are bound as evaluations (`memory/stateless.py` `evaluation`), and Sakk's `record_tool` and `record` write nothing inside one. What an evaluation's tools do in their sandbox is not an action of the administrator who started it, so it is kept out of their chain. The check is `stateless.evaluating()`, not `stateless.active()`: a person's own chat sent with `stateless: true` is not an evaluation, it acts for them, and every one of its tool calls keeps its receipt.

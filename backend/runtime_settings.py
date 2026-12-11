@@ -234,6 +234,23 @@ SETTINGS: tuple[Setting, ...] = (
             "instructions aimed at the AI. evidence adds a model trained on licensed "
             "prompt-injection datasets to the patterns; rules uses the patterns alone.",
             "evidence", ("evidence", "rules")),
+    Setting("MIZAN_AUTOMATION_MAX_JOBS", "Model", "Scheduled jobs per person", "int",
+            "How many scheduled jobs (Automations → Schedules) each person may keep. Each "
+            "runs as its owner, under their spending limit.",
+            "20", minimum=1, maximum=500),
+    Setting("MIZAN_AUTOMATION_MIN_INTERVAL_MINUTES", "Model", "Least time between runs", "int",
+            "The fewest minutes between two runs of one person's scheduled job, checked when "
+            "it is saved and again at each run, so raising it holds jobs saved before "
+            "(administrators' jobs are not held to it). 60 is at most once an hour.",
+            "60", minimum=1, maximum=1440),
+    Setting("MIZAN_AUTOMATION_RUNS_PER_PERSON", "Model", "Scheduled runs at once per person",
+            "int",
+            "How many of one person's scheduled jobs run at the same time; the rest wait "
+            "their turn while other people's jobs go ahead.",
+            "2", minimum=1, maximum=8),
+    Setting("MIZAN_AUTOMATION_RUNS_AT_ONCE", "Model", "Scheduled runs at once", "int",
+            "How many scheduled jobs run at the same time on this server.",
+            "4", minimum=1, maximum=32),
     Setting("MIZAN_MURAQABAH", "Model", "Watchers (Muraqabah)", "choice",
             "Each user's watchers run on schedule (daily, around prayers, on Hijri days, or "
             "when a page changes), quiet during salah, within a daily attention budget.",
@@ -283,6 +300,13 @@ SETTINGS: tuple[Setting, ...] = (
             "clears the cost-derived bar; a step that sends, pays, deletes or uses a "
             "connector tool that is not read-only is never replayed. off always asks the "
             "model (docs/automatic-learning.md).",
+            "on", ("on", "off")),
+    Setting("MIZAN_SKILL_REPLAY", "Model", "Replay of skills you recorded (Tadwin)", "choice",
+            "on: a request that asks for a skill the person recorded from a run and saved, "
+            "and gives every input, runs its recorded steps again with no model call; every "
+            "step that changes something asks the person first, in every mode, and a failing "
+            "step hands the rest to the model with the skill active. off: the skill is only "
+            "activated for the model to follow (docs/skill-recorder.md).",
             "on", ("on", "off")),
     Setting("MIZAN_TADQIQ", "Model", "Audit of MIZAN's own answers (Tadqiq)", "choice",
             "on: a random sample of the answers MIZAN gave with no model call is asked of the "
@@ -440,6 +464,9 @@ SETTINGS: tuple[Setting, ...] = (
             "First progress timeout, non-streaming (s)", "int", "", "180", (), 1, 900),
     Setting("MIZAN_LLM_PROGRESS_SECONDS", "Chat limits", "Progress timeout (s)", "int",
             "Wait between meaningful progress.", "60", (), 1, 180),
+    Setting("MIZAN_LLM_THINKING_SECONDS", "Chat limits", "Silence while thinking (s)", "int",
+            "How long a Claude call may be silent while a thinking block is open; never past "
+            "the max model call.", "300", (), 1, 1800),
     Setting("MIZAN_LLM_MAX_CALL_SECONDS", "Chat limits", "Max model call (s)", "int",
             "", "600", (), 1, 1800),
     Setting("MIZAN_CHAT_RUN_SECONDS", "Chat limits", "Max chat run (s)", "int",

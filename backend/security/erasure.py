@@ -322,7 +322,7 @@ async def _erase_receipts(t: Targets) -> int:
 async def _receipt_chain(t: Targets) -> int:
     """The chain holds digests and no content, and signed checkpoints cover it, so it
     stays under a tombstone: one last receipt, then the digest key is deleted and
-    nothing can link the digests to content again (D-0084)."""
+    nothing can link the digests to content again (D-0217)."""
     from security import sakk
 
     sakk.record(t.user_id, "account_erased", {"by": "owner"}, "account erased")

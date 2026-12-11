@@ -51,6 +51,25 @@ describe("SourcesAndChecks", () => {
     expect(container.innerHTML).toBe("");
   });
 
+  it("never shows a chip that only says Details: the row names what it holds", () => {
+    render(<SourcesAndChecks meta={{ completion_status: "evidence_observed" } as MessageUsageMeta} />);
+    const row = screen.getByRole("button", { expanded: false });
+    expect(row.textContent).toContain("Tool results observed");
+    expect(row.textContent).not.toContain("Details");
+    cleanup();
+    // Debug mode with nothing measured: no row that opens onto nothing.
+    const { container } = render(<SourcesAndChecks meta={{} as MessageUsageMeta} cognitive={{}} debug />);
+    expect(container.innerHTML).toBe("");
+  });
+
+  it("says each check in plain words, its name as a tooltip, and nothing under 12 px", () => {
+    const sidq = { checked: 2, corrected: [{ kind: "arithmetic", before: "2+2=5", after: "2+2=4" }], removed: [], flagged: [] };
+    const { container } = render(<SourcesAndChecks meta={{ isnad, sidq } as unknown as MessageUsageMeta} />);
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    expect(screen.getByText("Sources — what supports each claim").getAttribute("title")).toMatch(/^Isnad/);
+    expect(container.innerHTML).not.toMatch(/text-\[(9|10|11)px\]/);
+  });
+
   it("shows the raw metadata only in debug mode", () => {
     render(<SourcesAndChecks meta={{ model: "m-1" } as MessageUsageMeta} debug />);
     fireEvent.click(screen.getByRole("button"));

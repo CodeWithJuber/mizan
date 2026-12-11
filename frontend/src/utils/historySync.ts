@@ -35,6 +35,8 @@ export interface HistoryMessage {
   interrupted?: boolean;
   stopped?: boolean;
   notStarted?: boolean;
+  /** A run's live steps: kept by this page only, never by the server. */
+  activity?: unknown;
 }
 
 /** Cache hydration may seed an empty view, never replace newer local activity. */
@@ -108,6 +110,8 @@ export interface HistoryFetchResult {
   hasMore?: boolean;
   /** The chat's project (null: none); undefined when the server did not say. */
   workspaceId?: string | null;
+  /** The agent the chat is bound to (null: none, or it is gone); undefined when the server did not say. */
+  agentId?: string | null;
   /** The last error, when ok === false. */
   error?: Error;
 }
@@ -142,7 +146,10 @@ export async function fetchChatHistoryWithRetry(
       const workspaceId = typeof data?.workspace_id === "string" || data?.workspace_id === null
         ? (data.workspace_id as string | null)
         : undefined;
-      return { ok: true, messages, missing: false, hasMore: data?.has_more === true, workspaceId };
+      const agentId = typeof data?.agent_id === "string" || data?.agent_id === null
+        ? (data.agent_id as string | null)
+        : undefined;
+      return { ok: true, messages, missing: false, hasMore: data?.has_more === true, workspaceId, agentId };
     } catch (err) {
       if (!isCurrent()) return { ok: false, messages: [], missing: false };
       lastError = err instanceof Error ? err : new Error(String(err));
@@ -178,6 +185,10 @@ export function mergeHistoryMessages<T extends HistoryMessage>(
           interrupted: message.stopped ? false : saved.interrupted,
         };
       }
+      // The server keeps no live steps: what this page saw of the run stays with its row,
+      // so a stopped run still says what it had changed after a resync.
+      if (message.activity !== undefined && merged[matched].activity === undefined)
+        merged[matched] = { ...merged[matched], activity: message.activity };
       continue;
     }
     const legacyDuplicate = !needsIdentity(message) && server.some((row) =>

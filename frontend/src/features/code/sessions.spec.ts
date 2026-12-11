@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { groupSessions, liveStatus, statusWord } from "./sessions";
+import { chatMarker, groupSessions, liveStatus, statusWord } from "./sessions";
 
 const chat = (id: string, project = "p1") => ({ session_id: id, workspace_id: project, first_message: id });
 
@@ -44,5 +44,23 @@ describe("statusWord", () => {
     expect(statusWord("needs_you")).toBe("Needs you");
     expect(statusWord("working")).toBe("Working");
     expect(statusWord(undefined)).toBe("Idle");
+  });
+});
+
+describe("chatMarker", () => {
+  const live = new Map<string, "needs_you" | "working">([["a", "needs_you"], ["b", "working"]]);
+  it("shows Standup's status for any chat with a live run", () => {
+    expect(chatMarker(live, "a", { current: "z", streaming: false })).toBe("needs_you");
+    expect(chatMarker(live, "b", { current: "z", streaming: false })).toBe("working");
+  });
+  it("marks the open chat working while it streams, before Standup has seen the run", () => {
+    expect(chatMarker(new Map(), "c", { current: "c", streaming: true })).toBe("working");
+    expect(chatMarker(new Map(), "c", { current: "c", streaming: false })).toBeUndefined();
+  });
+  it("keeps a waiting approval over the local stream", () => {
+    expect(chatMarker(live, "a", { current: "a", streaming: true })).toBe("needs_you");
+  });
+  it("marks nothing for a chat with no run", () => {
+    expect(chatMarker(live, "q", { current: "a", streaming: true })).toBeUndefined();
   });
 });

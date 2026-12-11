@@ -654,6 +654,15 @@ def _erase_chat_rows(
         removed["run records"] = katib.forget_chat(owner, session_id)
     except Exception:  # noqa: BLE001 - the chat is still erased; reported as 0
         removed["run records"] = 0
+    # Skill drafts made from those runs (docs/skill-recorder.md); a skill the person
+    # saved from one stays theirs and no longer names the chat.
+    from agent_skills import drafts as skill_drafts
+
+    try:
+        saved_skills = skill_drafts.saved_from(owner, session_id)
+        removed["skill drafts"] = skill_drafts.forget_chat(owner, session_id)
+    except Exception:  # noqa: BLE001 - the chat is still erased; reported as 0
+        saved_skills, removed["skill drafts"] = 0, 0
     # Cases the person handed to an administrator about this chat, its runs or held actions.
     from security import escalation
 
@@ -673,6 +682,14 @@ def _erase_chat_rows(
         removed["regression tasks"] = ibrah.forget_chat(session_id)
     except Exception:  # noqa: BLE001 - the chat is still erased; reported as 0
         removed["regression tasks"] = 0
+    # Links that share this chat, an answer in it or one of its files (docs/sharing.md):
+    # each snapshot and its code. A copy left behind is found by the check below.
+    from sharing import store as shares
+
+    try:
+        removed["shared links"] = shares.forget_chat(owner, session_id)
+    except Exception:  # noqa: BLE001 - the chat is still erased; reported as 0
+        removed["shared links"] = 0
     folder = private_dir(owner)
     learner = folder / "learner.sqlite3"
     rows = _select(
@@ -716,6 +733,11 @@ def _erase_chat_rows(
             f"{unlinked} preference(s) you set in this chat stay in your Daftar "
             "(forget them there); they no longer point to this chat"
         )
+    if saved_skills:
+        kept.append(
+            f"{saved_skills} skill(s) you saved from this chat's runs stay in your skills "
+            "(delete them there); they no longer point to this chat"
+        )
     return {
         "removed": removed,
         "texts": texts,
@@ -753,6 +775,16 @@ def _finish_chat(private: Any, owner: str, session_id: str, parts: dict, vectors
     checks, traces = checks + more, traces + found
     if found:
         where["regression tasks"] = found
+    from sharing import store as shares
+
+    try:
+        shared = [_normal(" ".join(_strings(item))) for item in shares.snapshots(owner)]
+    except Exception:  # noqa: BLE001 - an unreadable store is checked as empty
+        shared = []
+    more, found = _probe_held(shared, probes, kept_text)
+    checks, traces = checks + more, traces + found
+    if found:
+        where["shared links"] = found
     return _receipt(
         owner,
         "chat",

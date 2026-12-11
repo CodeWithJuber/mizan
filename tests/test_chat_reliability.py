@@ -402,6 +402,102 @@ class TestPreCompletion:
         assert order.index("retract") > order.index("Fixed.")
         assert texts[-1] == "Checked: fixed."
 
+    async def test_only_the_draft_is_withdrawn_and_the_steps_before_it_stay(self):
+        agent = make_test_agent()
+        # The model says what it will do, changes the file, then drafts its answer.
+        narrated = LLMResponse(
+            content=[
+                ContentBlock(type="text", text="I will fix a.py."),
+                ContentBlock(
+                    type="tool_use", id="p1", name="bash", input={"command": "sed -i s/x/y/ a.py"}
+                ),
+            ],
+            stop_reason="tool_use",
+        )
+        agent.ai_client = RecordingProvider(
+            [narrated, text_resp("Fixed."), text_resp("Checked: fixed.")]
+        )
+        frames: list[tuple[str, dict]] = []
+
+        async def stream(chunk="", **kwargs):
+            frames.append((chunk, kwargs))
+
+        async def run_tool(name, params):
+            return {"ok": True}
+
+        agent._execute_tool_safe = run_tool
+        answer = await agent._model_turn("use bash to fix a.py", None, stream)
+        # Only the draft leaves the reply: what the person read before the tool ran stays,
+        # and the checked answer starts its own paragraph after it.
+        retracts = [kwargs for _chunk, kwargs in frames if kwargs.get("chunk_type") == "retract"]
+        assert retracts == [{"chunk_type": "retract", "text": "\n\nFixed."}]
+        assert answer == "I will fix a.py.\n\nChecked: fixed."
+        shown = ""
+        for chunk, kwargs in frames:
+            if kwargs.get("chunk_type") == "retract":
+                assert shown.endswith(kwargs["text"])  # a transport drops exactly this
+                shown = shown[: len(shown) - len(kwargs["text"])]
+            elif not kwargs:
+                shown += chunk
+        assert shown == answer
+
+    async def test_the_loop_keeps_the_steps_before_a_withdrawn_draft(self):
+        agent = make_test_agent()
+        narrated = LLMResponse(
+            content=[
+                ContentBlock(type="text", text="I will fix a.py."),
+                ContentBlock(
+                    type="tool_use", id="p1", name="workspace_edit", input={"path": "a.py"}
+                ),
+            ],
+            stop_reason="tool_use",
+        )
+        agent.ai_client = RecordingProvider(
+            [narrated, text_resp("Fixed."), text_resp("Checked: fixed.")]
+        )
+        from agents.base import _RETRACT_MARKER
+
+        chunks = await self.run(agent)
+        # The marker withdraws only what the last model call wrote: its length is the
+        # loop's to say, so a reader never has to guess where the draft began.
+        kept = ""
+        for chunk in chunks:
+            if chunk == _RETRACT_MARKER:
+                kept = kept[: len(kept) - agent._withdrawn_chars]
+            elif not chunk.startswith("\n[Tool:"):
+                kept += chunk
+        assert agent._withdrawn_chars == len("Fixed.")
+        assert kept == "I will fix a.py.Checked: fixed."
+
+    async def test_a_retract_without_its_own_length_never_reuses_an_earlier_one(self):
+        from agents.base import _RETRACT_MARKER
+
+        agent = make_test_agent()
+
+        async def think(task, context, stream=False, qalb_reading=None):
+            yield "Draft."
+            agent._withdrawn_chars = len("Draft.")
+            yield _RETRACT_MARKER
+            yield "Step one. "
+            yield "Draft!"  # as long as the first draft: a stale length would fit it
+            yield _RETRACT_MARKER  # names no length of its own
+            agent._last_llm_call = {"response": text_resp("Answer.")}
+            yield "Answer."
+
+        agent.think = think
+        frames: list[tuple[str, dict]] = []
+
+        async def stream(chunk="", **kwargs):
+            frames.append((chunk, kwargs))
+
+        assert await agent._model_turn("fix a.py", None, stream) == "Answer."
+        retracts = [
+            kwargs["text"] for _c, kwargs in frames if kwargs.get("chunk_type") == "retract"
+        ]
+        # The second retract withdraws the whole turn, as before the loop gave lengths,
+        # never only the earlier draft's length of it.
+        assert retracts == ["Draft.", "Step one. Draft!"]
+
     async def test_a_capability_nudge_retracts_its_draft_from_the_stream_too(self):
         agent = make_test_agent()
         agent.ai_client = RecordingProvider(

@@ -94,7 +94,7 @@ export function AccessChecklist() {
     <details className="rounded-lg border p-3 text-sm">
       <summary className="cursor-pointer font-medium">Before you give this agent more access</summary>
       <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-muted-foreground">
-        <li>Check what it may do without asking (its permission mode, under Behaviour) and which tools it has.</li>
+        <li>Check what it may do without asking (its permission mode, under Advanced settings) and which tools it has.</li>
         <li>Give it only the connectors it needs: each one can read or change what that account can.</li>
         <li>Keep secrets and other people&apos;s data out of its instructions and starter prompts.</li>
         <li>Try it first on small, low-risk tasks, in Plan or Ask mode, and read its run records (Settings → Oversight).</li>
