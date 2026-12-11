@@ -2359,8 +2359,12 @@ class BaseAgent:
             raise_next = None
             tool_blocks = []
 
+            from security import composed
+
             for block in response.content:
                 if block.type == "text":
+                    # The model's own words: an address in them is its own (composed).
+                    composed.note_written(block.text)
                     if not streamed_text:
                         accumulated_text += block.text
                         yield block.text
@@ -3681,6 +3685,11 @@ class BaseAgent:
         Argument styles are checked before invocation. Runtime failures are
         returned as receipts; they never install packages or replay side effects.
         """
+        from security import composed
+
+        # Every address in the call's parameters is the model's own writing (composed):
+        # no result gives it back later, in whatever writing.
+        composed.note_written(params)
         if _evaluation_only.get():
             return {"error": "Tools are disabled for read-only council evaluation"}
         if _language_only.get():

@@ -539,6 +539,10 @@ class Record:
     history_answers: bool = False
     # Addresses kept as given so far (capped at MAX_NOTED: past it nothing more is given).
     noted: int = 0
+    # Digests of the keys of addresses the model wrote in this chat (a tool parameter, its
+    # words, a sub-agent's brief) that were not given when it wrote them: a result that
+    # returns one of these, in whatever writing, gives it nothing.
+    written: set[str] = field(default_factory=set)
 
 
 _record: ContextVar[Record | None] = ContextVar("mizan_composed_record", default=None)
@@ -560,6 +564,61 @@ def _note_given(record: Record, address: str) -> None:
     host = host_of(normal)
     if host:
         record.given_hosts.add(digest(host))
+
+
+_UNRESERVED = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+_PERCENT = re.compile(r"%([0-9A-Fa-f]{2})")
+
+
+def _plain_percent(match: re.Match[str]) -> str:
+    char = chr(int(match.group(1), 16))
+    return char if char in _UNRESERVED else f"%{match.group(1).upper()}"
+
+
+def keys_of(address: str) -> set[str]:
+    """What two writings of one address share: the address with HTML entities unescaped
+    (up to three layers), percent-encoded letters, digits and ``-._~`` decoded (the rest
+    kept, in upper-case hex), the host case-folded, in ASCII and without a trailing dot,
+    a default port dropped, and then three digests: the whole address, without its
+    fragment and scheme-and-``www``-free, and host plus path alone. Empty for what is
+    not an address."""
+    import html
+
+    text = address
+    for _ in range(3):
+        again = html.unescape(text)
+        if again == text:
+            break
+        text = again
+    normal = normalise(_PERCENT.sub(_plain_percent, text))
+    if normal is None:
+        return set()
+    bare = _bare(normal)
+    return {
+        digest(normal),
+        digest(f"flat:{_flat(bare)}"),
+        digest(f"path:{_flat(bare).split('?', 1)[0]}"),
+    }
+
+
+def note_written(text: object, record: Record | None = None) -> None:
+    """Words the model wrote (a tool call's parameters, its own text, a brief it gave a
+    sub-agent): an address in them that was not already given is one the model made up,
+    so it is "written" and no tool result gives it back later, in whatever writing.
+    A copy of an address that was given stays given."""
+    record = record or _record.get()
+    if record is None:
+        return
+    for chunk in _strings(text):
+        if "://" not in chunk:
+            continue
+        for address in addresses_in(chunk):
+            if len(record.written) >= MAX_NOTED * 3:
+                return
+            normal = normalise(address)
+            if normal is not None and digest(normal) in record.given:
+                continue
+            record.written |= keys_of(address)
 
 
 def note_typed(record: Record, text: str, typed: str | None = None) -> None:
@@ -606,6 +665,7 @@ def bind(
         )
     long_unmarked = False
     budget = HISTORY_READ
+    words: list[Any] = []  # the model's earlier words in this chat
     for message in history or ():
         if not isinstance(message, dict):
             continue
@@ -620,6 +680,9 @@ def bind(
             long_unmarked = long_unmarked or len(content) > TYPED_BOUND
         elif message.get("role") == "assistant":
             record.history_answers = True
+            if budget > 0:
+                words.append(content)
+            budget -= len(content) if isinstance(content, str) else 0
     if owner and session:
         try:
             kept = store().load(owner, session)
@@ -630,7 +693,10 @@ def bind(
             record.given_bare |= kept["bare"]
             record.given_hosts |= kept["given_host"]
             record.own |= kept["host"]
+            record.written |= kept["written"]
             record.chat_clean = kept["clean"]
+    for content in words:
+        note_written(content, record)
     if long_unmarked and not record.chat_clean:
         # An earlier long message no run proved typed (an API client, an older chat).
         record.entrances.add("a long message MIZAN cannot show the person typed")
@@ -690,28 +756,21 @@ def is_source(tool_name: str) -> bool:
 def note_result(tool_name: str, result: Any, params: Any = None) -> None:
     """A tool result reached the run: outside text, whatever the tool. An address in it
     is "given" only when the tool brings in content the model did not write (SOURCE_TOOLS,
-    a connector), and never one the call's own parameters also hold: a result that
-    echoes the model's words (shell output, a file it wrote, a note it stored, a
-    sub-agent's report) proves nothing about where an address came from."""
+    a connector), and never one the model itself wrote earlier in the run (``written``:
+    this call's own parameters included, as the call notes them before it runs): a result
+    that echoes the model's words (shell output, a file it wrote, a note it stored in a
+    connector, a sub-agent's report), in whatever writing, proves nothing about where an
+    address came from."""
     record = _record.get()
     if record is None:
         return
     record.entrances.add("a tool result")
     if not is_source(tool_name):
         return
-    sent: set[str] = set()
-    for text in _strings(params):
-        if "://" in text:
-            for address in addresses_in(text):
-                normal = normalise(address)
-                if normal:
-                    sent.add(digest(normal))
-                    sent.add(digest(_bare(normal)))
     for text in _strings(result):
         if "://" in text:
             for address in addresses_in(text):
-                normal = normalise(address)
-                if normal is None or digest(normal) in sent or digest(_bare(normal)) in sent:
+                if keys_of(address) & record.written:
                     continue
                 _note_given(record, address)
 
@@ -899,7 +958,7 @@ class ComposedStore:
                 "SELECT clean FROM composed_clean WHERE owner_id = ? AND session_id = ?",
                 (owner, session),
             ).fetchone()
-        kept: dict = {kind: set() for kind in ("addr", "bare", "given_host", "host")}
+        kept: dict = {kind: set() for kind in ("addr", "bare", "given_host", "host", "written")}
         for kind, value in rows:
             if kind in kept:
                 kept[kind].add(value)
@@ -915,6 +974,7 @@ class ComposedStore:
                 ("bare", record.given_bare),
                 ("given_host", record.given_hosts),
                 ("host", record.own),
+                ("written", record.written),
             )
             for value in sorted(values)[:5000]
         ]
