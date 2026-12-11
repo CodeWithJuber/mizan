@@ -275,8 +275,7 @@ MIZAN's own material (`wide/scripture_words.py`): the words used far more in its
 hadith and worship requests than in its other requests (log rate ratio, one-sided 95%,
 read through stems), the words its own surah, ayah and hadith parsers recognise, and,
 once the sources are loaded, the words the Quran's English text and the six books use
-at least ten times as often as English does. A word the seeds never use in any script
-(Roman "Sunnat", Devanagari "तफसीर", Urdu "سنت", Arabic "سنة") is missed there; give the
+at least ten times as often as English does. A word the requests never used as written is also read by its sound (`scripture_words.spelled`: q as k, e as i, o as u, doubled letters once, no final h, apostrophes dropped), so "Koran", "Qoran" and "Qur'an" read like "Quran" (49 of the 67 names tried read, 47 before). Still missed, with no seed or parser that reads them: "Sunnat", "Fatwa", "Fiqh", "Dhikr", "Ruling", "Kalam", "Wahy", "Ilm", Devanagari "तफसीर" and "कुरान", Urdu "سنت", "فتویٰ", Arabic "سنة", "صلاة"; "Sunnah" and "Scripture" are read only once the sources are loaded. A word the seeds never use in any script is missed there; give the
 column a description. Measured with the real editions on 56 spellings in five scripts:
 49 read; of 206 ordinary column names (SQL columns across MIZAN, CSV headers of
 shipped tools, scikit-learn datasets and this suite's entity columns) 7 are refused:

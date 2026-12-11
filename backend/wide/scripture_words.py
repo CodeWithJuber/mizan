@@ -37,8 +37,20 @@ _ARTICLE = "ال"
 _HAMZA = "ء"
 
 
+def spelled(word: str) -> str:
+    """A Latin word as one spelling of its sound, the way people write the deen's words
+    ("Koran", "Qoran", "Quran", "Qur'an"): letters only, q as k, doubled letters once, e
+    as i and o as u (``quran._loose`` folds the same two vowels for surah names), no
+    final h. Other scripts are left as they are."""
+    if not word.isascii():
+        return word
+    plain = re.sub(r"[^a-z]", "", word.lower())
+    plain = re.sub(r"(.)\1+", r"\1", plain.replace("q", "k").translate(str.maketrans("eo", "iu")))
+    return plain[:-1] if plain.endswith("h") and len(plain) > 3 else plain
+
+
 @cache
-def _requests() -> tuple[Counter, Counter, int, int]:
+def _requests() -> tuple[Counter, Counter, Counter, Counter, int, int]:
     """How many of MIZAN's request seeds use each word: (in scripture requests, in the
     others, scripture seeds, other seeds). Shipped seeds only, so the answer for a word
     does not change with what an administrator taught."""
@@ -52,10 +64,14 @@ def _requests() -> tuple[Counter, Counter, int, int]:
     ]
     deen: Counter = Counter()
     other: Counter = Counter()
+    deen_spelled: Counter = Counter()
+    other_spelled: Counter = Counter()
     for text, scripture in rows:
-        (deen if scripture else other).update(set(fihris.words(text)))
+        said = set(fihris.words(text))
+        (deen if scripture else other).update(said)
+        (deen_spelled if scripture else other_spelled).update({spelled(word) for word in said})
     asked = sum(1 for _text, scripture in rows if scripture)
-    return deen, other, asked, len(rows) - asked
+    return deen, other, deen_spelled, other_spelled, asked, len(rows) - asked
 
 
 def _stems(word: str) -> list[str]:
@@ -70,17 +86,29 @@ def _stems(word: str) -> list[str]:
     return found
 
 
+def _rate(a: int, b: int, asked: int, rest: int) -> bool:
+    ratio = math.log((a + 0.5) / (asked + 1)) - math.log((b + 0.5) / (rest + 1))
+    return ratio / math.sqrt(1 / (a + 0.5) + 1 / (b + 0.5)) >= Z
+
+
 def _asked(word: str) -> str | None:
     from tadbir import ahl_dhikr
 
-    deen, other, asked, rest = _requests()
+    deen, other, deen_spelled, other_spelled, asked, rest = _requests()
     for stem in _stems(word):
         a, b = deen[stem], other[stem]
         if not a or ahl_dhikr.information(stem) <= ahl_dhikr.average_information():
             continue
-        ratio = math.log((a + 0.5) / (asked + 1)) - math.log((b + 0.5) / (rest + 1))
-        if ratio / math.sqrt(1 / (a + 0.5) + 1 / (b + 0.5)) >= Z:
+        if _rate(a, b, asked, rest):
             return stem
+    # A word no request used as written is read by its sound: "Koran" as "Quran".
+    for stem in _stems(word):
+        if deen[stem] or other[stem]:
+            continue
+        sound = spelled(stem)
+        a, b = deen_spelled[sound], other_spelled[sound]
+        if a and _rate(a, b, asked, rest):
+            return sound
     return None
 
 
@@ -144,4 +172,5 @@ def reading(word: str) -> str | None:
 
 def reads_as_scripture(text: str) -> bool:
     """Whether any word of a column's name is the deen's own."""
-    return any(reading(word) for word in dict.fromkeys(re.findall(r"[^\W_]+", text)))
+    plain = re.sub(r"['\u2019`\u02bc]", "", text)  # "Qur'an" is one word
+    return any(reading(word) for word in dict.fromkeys(re.findall(r"[^\W_]+", plain)))

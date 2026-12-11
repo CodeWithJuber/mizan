@@ -2312,6 +2312,19 @@ def test_a_number_the_sentence_does_not_hold_is_still_not_verified():
     assert got["found"] is False and got["note"] == "not_verified"
 
 
+# ── fourth review, item 5: spellings of the deen's own words, read by the same measures ──
+
+
+@pytest.mark.parametrize("name", ["Koran", "Qur'an", "Qur\u2019an", "Quran", "Qoran"])
+def test_a_spelling_of_quran_reads_like_quran(name):
+    assert plan.asks_for_scripture({"name": name, "type": "text", "description": ""}), name
+
+
+@pytest.mark.parametrize("name", ["Kernel", "Coran Bakery", "Karen", "Cure", "Korean"])
+def test_the_spelling_fold_does_not_make_ordinary_names_scripture(name):
+    assert not plan.asks_for_scripture({"name": name, "type": "text", "description": ""}), name
+
+
 # ── storage and erasure ───────────────────────────────────────────────────
 
 
