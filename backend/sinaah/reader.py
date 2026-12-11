@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from collections.abc import Callable
 
 from . import depiction, figures
@@ -40,24 +41,27 @@ CLASSES: tuple[tuple[str, str], ...] = (
 )
 HYPOTHESIS = "The picture is mainly of {x}."
 # The model reads at most 512 tokens (premise and hypothesis); a longer request is read in
-# overlapping windows of at most WINDOW tokens, so a figure named late is not cut off.
+# overlapping windows of at most WINDOW tokens, so a figure named late is not cut off, and
+# in units (sentences, windows of UNIT tokens) so padding cannot dilute a short subject.
 WINDOW = 400
 OVERLAP = 100
+UNIT = 64
+_SENTENCE = re.compile(r"(?<=[.!?؟।。])\s+|\n+")
 FORBIDDEN = frozenset({"person", "animal", "god"})
 
 
 def _grouped(text: str) -> list[list[str]]:
-    """The request as the model reads it, window by window (see ``_windows``): each window
-    as written and, when MIZAN reads Roman Hindi or Urdu words in it, in Devanagari."""
+    """The request as the model reads it, unit by unit (see ``_units``): each unit as
+    written and, when MIZAN reads Roman Hindi or Urdu words in it, in Devanagari."""
     from tadbir import qamus
 
     shown = text.strip()
     if not shown:
         return []
     groups = []
-    for window in _windows(shown):
-        written = qamus.devanagari(window)
-        groups.append([window] if written == window else [window, written])
+    for unit in _units(shown):
+        written = qamus.devanagari(unit)
+        groups.append([unit] if written == unit else [unit, written])
     return groups
 
 
@@ -73,25 +77,39 @@ def _count(text: str) -> int:
     return len(tokenizer.encode(text, add_special_tokens=False).ids)
 
 
-def _windows(text: str) -> list[str]:
-    """``text`` as overlapping windows of at most WINDOW tokens, cut between words."""
+def _windows(text: str, size: int = WINDOW, overlap: int = OVERLAP) -> list[str]:
+    """``text`` as overlapping windows of at most ``size`` tokens, cut between words."""
     words = text.split()
-    if _count(text) <= WINDOW:
+    if _count(text) <= size:
         return [text]
     windows: list[str] = []
     start = 0
     while start < len(words):
         end = start + 1
-        while end < len(words) and _count(" ".join(words[start : end + 1])) <= WINDOW:
+        while end < len(words) and _count(" ".join(words[start : end + 1])) <= size:
             end += 1
         windows.append(" ".join(words[start:end]))
         if end >= len(words):
             break
         back = end
-        while back > start + 1 and _count(" ".join(words[back - 1 : end])) <= OVERLAP:
+        while back > start + 1 and _count(" ".join(words[back - 1 : end])) <= overlap:
             back -= 1
         start = max(back, start + 1)
     return windows
+
+
+def _units(text: str) -> list[str]:
+    """What the model reads: the whole request (in windows when it is long), each sentence
+    alone, and short overlapping windows of about UNIT tokens. Padding that dilutes a
+    figure in a long premise cannot dilute it in a unit of its own. A unit is never one
+    clause: "without any people" is read with the words it negates."""
+    units = _windows(text)
+    sentences = [part.strip() for part in _SENTENCE.split(text) if part.strip()]
+    if len(sentences) > 1:
+        units += sentences
+    if _count(text) > UNIT:
+        units += _windows(text, UNIT, UNIT // 2)
+    return list(dict.fromkeys(units))
 
 
 async def subject(text: str, infer: Callable | None = None) -> str | None:

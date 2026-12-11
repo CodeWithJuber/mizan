@@ -13,6 +13,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PrivateAttr,
+    field_validator,
     model_validator,
 )
 
@@ -126,6 +127,7 @@ _SHEET_FORBIDDEN = frozenset("[]:*?/\\")
 CellText = Annotated[str, Field(max_length=1000), AfterValidator(_writable)]
 Header = Annotated[str, Field(min_length=1, max_length=120), AfterValidator(_writable)]
 MAX_CELLS = 100_000
+MAX_PROMPT = 1_000
 
 
 def _sheet_name(value: str) -> str:
@@ -250,7 +252,17 @@ class ImageSpec(_Spec):
     """A picture an image provider draws (``images.py``): what to draw, in words."""
 
     title: Title
-    prompt: Annotated[str, Field(min_length=3, max_length=2000), AfterValidator(_writable)]
+    prompt: Annotated[str, Field(min_length=3), AfterValidator(_writable)]
+
+    @field_validator("prompt")
+    @classmethod
+    def _short(cls, value: str) -> str:
+        if len(value) > MAX_PROMPT:
+            raise ValueError(
+                f"a picture prompt is at most {MAX_PROMPT:,} characters (this one has "
+                f"{len(value):,}): an image model does not need more, so say it shorter"
+            )
+        return value
 
     def texts(self) -> list[tuple[str, list[str]]]:
         return [("image title", [self.title]), ("image prompt", self.prompt.splitlines())]

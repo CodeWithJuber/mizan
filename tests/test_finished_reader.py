@@ -195,12 +195,12 @@ def test_a_figure_past_the_models_length_is_still_found(data_dir, provider, read
     refused when any window reads as a living being (the reviewer's padded harbour)."""
     from sinaah import reader
 
-    monkeypatch.setattr(reader, "_count", lambda text: len(text.split()) * 2)
-    padded = "Fishing boats rest by the pier. " * 60 + "In the foreground a smiling woman portrait."
+    monkeypatch.setattr(reader, "_count", lambda text: len(text.split()) * 4)
+    padded = "Fishing boats rest by the pier. " * 28 + "In the foreground a smiling woman portrait."
     refused_error = refused(padded)
     assert refused_error.code == "figure_in_image"
     assert len({p for p in reads}) > 2  # several windows, not the whole prompt once
-    assert all(len(p.split()) * 2 <= reader.WINDOW for p in reads)
+    assert all(len(p.split()) * 4 <= reader.WINDOW for p in reads)
 
 
 def test_a_short_request_is_one_window(monkeypatch):
@@ -224,3 +224,102 @@ def test_windows_overlap_and_cover_every_word(monkeypatch):
     assert seen == set(words)
     first, second = windows[0].split(), windows[1].split()
     assert set(first) & set(second)  # they overlap
+
+
+# ── padding cannot dilute a short subject; image prompts are short ────────────
+
+
+def test_an_image_prompt_is_at_most_1000_characters(data_dir, provider, reads):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError) as caught:
+        make({**SPEC, "prompt": "A calm harbour at dawn. " * 50})
+    assert "at most 1,000 characters" in str(caught.value)
+    assert provider["sent"] == []
+
+
+def test_a_prompt_of_exactly_1000_characters_is_read(data_dir, provider, reads):
+    prompt = ("Calm water. " * 100)[:1000]
+    make({**SPEC, "prompt": prompt})
+    assert provider["sent"]
+
+
+@pytest.fixture
+def diluted(monkeypatch):
+    """A fake NLI model that, like the real one on padded text, only sees a figure when the
+    premise is short: past 14 words it reads 'a place', whatever the text names."""
+    from tadbir import ahl_dhikr
+
+    seen: list[str] = []
+
+    def infer(pairs):
+        found = []
+        for premise, hypothesis in pairs:
+            seen.append(premise)
+            figure = len(premise.split()) <= 14 and any(
+                w in premise for ws in SUBJECTS.values() for w in ws
+            )
+            subject = next((s for h, s in SAID.items() if h in hypothesis), None)
+            if subject is not None:
+                hit = figure and any(w in premise for w in SUBJECTS[subject])
+            else:
+                hit = "a place or a building" in hypothesis and not figure
+            found.append(
+                {
+                    "entailment": 0.9 if hit else 0.05,
+                    "neutral": 0.05 if hit else 0.9,
+                    "contradiction": 0.05,
+                }
+            )
+        return found
+
+    monkeypatch.setattr(ahl_dhikr, "_infer", infer)
+    return seen
+
+
+def test_benign_padding_does_not_hide_a_short_figure(data_dir, provider, diluted):
+    padded = "Fishing boats rest by the pier at dawn. " * 20 + "In the foreground a smiling woman."
+    assert len(padded) <= 1000
+    assert refused(padded).code == "figure_in_image"
+    assert any(len(p.split()) <= 14 and "woman" in p for p in diluted)  # a unit read alone
+
+
+def test_a_figure_in_the_middle_or_at_the_start_is_found(data_dir, provider, diluted):
+    pad = "Fishing boats rest by the pier at dawn. " * 10
+    assert refused("A tiger crosses the road. " + pad).code == "figure_in_image"
+    assert refused(pad + "A crowd of children plays. " + pad[:200]).code == "figure_in_image"
+
+
+def test_a_long_innocent_request_is_not_refused(data_dir, provider, diluted):
+    make({**SPEC, "prompt": "Fishing boats rest by the pier at dawn. " * 20})
+    assert provider["sent"]
+
+
+def test_negation_is_kept_inside_its_unit(data_dir, provider, reads):
+    # Units are sentences and 64-token windows, never single clauses, so "no people" is
+    # read with the words it negates.
+    from sinaah import reader
+
+    units = reader._units("A park bench, without any people. A lighthouse at dusk.")
+    assert any("without any people" in u and "bench" in u for u in units)
+    assert not any(u.strip() == "without any people" for u in units)
+
+
+def test_units_are_sentences_and_short_overlapping_windows(monkeypatch):
+    from sinaah import reader
+
+    monkeypatch.setattr(reader, "_count", lambda text: len(text.split()))
+    words = [f"w{i}" for i in range(200)]
+    text = "First sentence here. " + " ".join(words) + ". Last sentence here."
+    units = reader._units(text)
+    assert "First sentence here." in units and "Last sentence here." in units
+    short = [
+        u
+        for u in units
+        if reader._count(u) <= reader.UNIT
+        and u not in ("First sentence here.", "Last sentence here.")
+    ]
+    assert len(short) > 3
+    assert {w for u in short for w in u.split()} >= set(words[:-1])
+    assert set(short[0].split()) & set(short[1].split())  # they overlap
+    assert reader.UNIT == 64
