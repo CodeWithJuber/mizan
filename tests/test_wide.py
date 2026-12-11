@@ -2387,6 +2387,38 @@ def test_a_long_clause_is_cut_to_a_window_around_the_value(no_sources):
     assert len(got["quote"]) <= plan.CLAUSE_LETTERS
 
 
+@pytest.mark.parametrize(
+    ("written", "surah"),
+    [
+        ("सूरह यूसुफ", 12), ("सूरा यूसुफ", 12), ("सूरह मरयम", 19), ("सूरह मरियम", 19),
+        ("सूरह इब्राहीम", 14), ("सूरह लुक़मान", 31), ("सूरह लुकमान", 31),
+        ("सूरह अल-बकरा", 2), ("सूरह यूसुफ 12:4", 12), ("सूरह यासीन", 36), ("सूरह फ़ातिहा", 1),
+    ],
+)  # fmt: skip
+def test_a_hindi_surah_name_with_its_word_is_a_surah_reference(written, surah):
+    found = plan.reference(written)
+    assert found is not None and found.surah == surah, written
+
+
+@pytest.mark.parametrize(
+    "name", ["यूसुफ", "मरयम", "इब्राहीम", "लुक़मान", "ताहा", "सूरज", "सूरत सिंह", "यूसुफ़ पठान"]
+)
+def test_a_hindi_name_without_its_context_is_not_a_surah(name):
+    assert plan.reference(name) is None, name
+
+
+def test_the_hindi_surah_table_does_not_make_the_people_list_a_surah_list():
+    columns = plan.check_columns([{"name": "Birthplace", "type": "text", "description": ""}])
+    people = person("Ibrahim", "Yusuf", "Maryam", "यूसुफ", "लुक़मान", "John")
+    assert plan.reading(NEUTRAL, columns, people) is None
+    assert plan.reading(NEUTRAL, columns, person("सूरह यूसुफ", "John")) is not None
+
+
+@pytest.mark.parametrize("name", ["कुरान", "क़ुरान", "कुर'आन", "क़ुरआन", "कुरआन"])
+def test_a_devanagari_spelling_of_quran_is_the_quran_column_word(name):
+    assert plan.asks_for_scripture({"name": name, "type": "text", "description": ""}), name
+
+
 # ── storage and erasure ───────────────────────────────────────────────────
 
 

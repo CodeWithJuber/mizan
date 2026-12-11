@@ -240,6 +240,95 @@ def _loose_number(name: str) -> int | None:
     return None
 
 
+# Devanagari read as Latin letters, one letter for each (ISO 15919 / Hunterian, without
+# diacritics): the scheme Hindi names of the surahs are written in. Vowels are kept
+# (a consonant with no vowel sign says "a", and a word-final one says none: schwa
+# deletion), so a spelling can be read by sound (``scripture_words.spelled``) or by its
+# consonants (``_skeleton``).
+_DEV_CONSONANTS = {
+    "क": "k", "ख": "kh", "ग": "g", "घ": "gh", "ङ": "n", "च": "ch", "छ": "ch", "ज": "j",
+    "झ": "jh", "ञ": "n", "ट": "t", "ठ": "th", "ड": "d", "ढ": "dh", "ण": "n", "त": "t",
+    "थ": "th", "द": "d", "ध": "dh", "न": "n", "प": "p", "फ": "f", "ब": "b", "भ": "bh",
+    "म": "m", "य": "y", "र": "r", "ल": "l", "व": "w", "श": "sh", "ष": "sh", "स": "s",
+    "ह": "h",
+}  # fmt: skip
+_DEV_NUKTA = {"क": "q", "ख": "kh", "ग": "g", "ज": "z", "ड": "r", "ढ": "rh", "फ": "f"}
+_DEV_VOWELS = {
+    "अ": "a", "आ": "aa", "इ": "i", "ई": "ii", "उ": "u", "ऊ": "uu", "ए": "e", "ऐ": "ai",
+    "ओ": "o", "औ": "au", "ऑ": "o", "ऋ": "ri",
+}  # fmt: skip
+_DEV_SIGNS = {
+    "ा": "aa", "ि": "i", "ी": "ii", "ु": "u", "ू": "uu", "े": "e", "ै": "ai", "ो": "o",
+    "ौ": "au", "ॉ": "o", "ृ": "ri", "ं": "n", "ँ": "",
+}  # fmt: skip
+
+
+def translit(text: str) -> str:
+    """Devanagari as Latin letters (lower case), other characters kept: "कुरान" is
+    "kuraan", "यूसुफ" is "yuusuf", "इब्राहीम" is "ibraahiim"."""
+    chars = unicodedata.normalize("NFD", text)
+    out: list[str] = []
+    index = 0
+    while index < len(chars):
+        char = chars[index]
+        index += 1
+        if char in _DEV_CONSONANTS:
+            nukta = index < len(chars) and chars[index] == "\u093c"
+            if nukta:
+                index += 1
+            out.append(_DEV_NUKTA[char] if nukta and char in _DEV_NUKTA else _DEV_CONSONANTS[char])
+            after = chars[index] if index < len(chars) else ""
+            if after in _DEV_SIGNS and after not in ("ं", "ँ"):
+                continue  # its vowel sign follows and is written next
+            if after == "\u094d":
+                index += 1  # virama: no vowel
+            elif after in _DEV_CONSONANTS or after in _DEV_VOWELS:
+                out.append("a")  # inherent vowel, deleted at the end of a word
+        elif char in _DEV_VOWELS:
+            out.append(_DEV_VOWELS[char])
+        elif char in _DEV_SIGNS:
+            out.append(_DEV_SIGNS[char])
+        elif char not in ("\u093c", "\u094d"):
+            out.append(char)
+    return "".join(out)
+
+
+def _skeleton(latin: str) -> str:
+    """A name's consonants, as its Latin and its Devanagari spellings share them: q, c as
+    k, v as w, z as s, a digraph's h dropped, vowels, doubled letters and a final h
+    dropped ("Yusuf" and "यूसुफ" are "ysf", "Maryam" and "मरयम" are "mrym")."""
+    text = re.sub(r"[^a-z]", "", latin.lower())
+    text = text.translate(str.maketrans("qcvz", "kkws"))
+    text = re.sub(r"(?<=[bcdgjkpstr])h", "", text)
+    text = re.sub(r"[aeiou]", "", text)
+    text = re.sub(r"(.)\1+", r"\1", text)
+    return text[:-1] if text.endswith("h") and len(text) > 2 else text
+
+
+_SKELETONS: dict[str, int] = {}
+_SKELETON_AMBIGUOUS: set[str] = set()
+for _number, (_latin, _arabic, _count) in enumerate(SURAHS, start=1):
+    _words = re.sub(r"[^a-z ]+", "", _latin.lower().replace("-", " ")).split()
+    _read = _skeleton("".join(_words[1:] if _words[0] in _ARTICLES else _words))
+    if _SKELETONS.setdefault(_read, _number) != _number:
+        _SKELETON_AMBIGUOUS.add(_read)
+for _read in _SKELETON_AMBIGUOUS:
+    del _SKELETONS[_read]
+
+
+def _devanagari_number(name: str) -> int | None:
+    """The surah a Hindi spelling names, by its consonants against the Latin names of
+    the source's own index ("यूसुफ", "मरयम", "इब्राहीम", "लुक़मान", "अल-बकरा"); None when
+    two surahs share them."""
+    latin = translit(re.sub(r"(?:सूरह|सूरा|सूरत)", " ", name))
+    words = re.sub(r"[^a-z ]+", "", latin.replace("-", " ")).split()
+    if not words:
+        return None
+    if words[0] in _ARTICLES:
+        words = words[1:]
+    return _SKELETONS.get(_skeleton("".join(words)))
+
+
 _NAMED_SURAH = re.compile(
     r"\s*(?P<name>[^\d:：]+?)[\s,]*"
     r"(?:(?P<n>\d{1,3})\s*[:：]\s*(?P<a>\d{1,3})(?:\s*[-–]\s*(?P<e>\d{1,3}))?"
@@ -265,6 +354,8 @@ def named_surah(text: str) -> Reference | None:
         number = _loose_number(name)
     if number is None and re.search(r"[\u0600-\u06ff\u0900-\u097f]", name):
         number = surah_number(name)  # a name written in its script, aliases included
+        if number is None and re.search(r"[\u0900-\u097f]", name):
+            number = _devanagari_number(name)
     if number is None:
         return None
     if match["n"] and int(match["n"]) != number:

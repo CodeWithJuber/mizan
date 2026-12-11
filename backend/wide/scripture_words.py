@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from collections import Counter
 from functools import cache
 
@@ -41,7 +42,12 @@ def spelled(word: str) -> str:
     """A Latin word as one spelling of its sound, the way people write the deen's words
     ("Koran", "Qoran", "Quran", "Qur'an"): letters only, q as k, doubled letters once, e
     as i and o as u (``quran._loose`` folds the same two vowels for surah names), no
-    final h. Other scripts are left as they are."""
+    final h. Devanagari is read as the Latin letters it spells (``quran.translit``); other
+    scripts are left as they are."""
+    if re.search("[\u0900-\u097f]", word):
+        from tadbir import quran
+
+        word = quran.translit(word)  # "कुरान" is "kuraan", read as "kuran"
     if not word.isascii():
         return word
     plain = re.sub(r"[^a-z]", "", word.lower())
@@ -173,4 +179,7 @@ def reading(word: str) -> str | None:
 def reads_as_scripture(text: str) -> bool:
     """Whether any word of a column's name is the deen's own."""
     plain = re.sub(r"['\u2019`\u02bc]", "", text)  # "Qur'an" is one word
-    return any(reading(word) for word in dict.fromkeys(re.findall(r"[^\W_]+", plain)))
+    # Words split at spaces and punctuation, never inside a word: a Devanagari vowel sign
+    # is a combining mark, which ``\w`` does not match.
+    words = "".join(c if c.isalnum() or unicodedata.category(c)[0] == "M" else " " for c in plain)
+    return any(reading(word) for word in dict.fromkeys(words.split()))

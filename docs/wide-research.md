@@ -318,7 +318,15 @@ number or `n:m` ("Yusuf 12:4", "Maryam 19"), or the article that marks a surah's
 ("Al-Fatiha", "Alfatihah", "الفاتحة"); the loose spellings (vowels, doubled letters, a
 joined article) are read only then. A bare "Ibrahim", "Yusuf", "Maryam", "Luqman", "Taha"
 or "Yasin" is a person's name or a word, so one such item no longer makes a table about
-the deen. Not caught: a real list of bare surah names ("Fatiha", "Ikhlas") is researched
+the deen. Hindi names read the same way (fifth review): "सूरह यूसुफ", "सूरा मरयम",
+"सूरह अल-बकरा", "सूरह यूसुफ 12:4" are surahs, spelled by transliterating Devanagari to
+Latin letters (`quran.translit`, ISO 15919 style, no name list) and looking the consonant
+skeleton up in the source's own surah index (101 of 114 skeletons name one surah; the 13
+that name two are never read). A bare "यूसुफ", "मरयम" or "लुक़मान" stays a name, so a people
+list is not a surah list. A Devanagari spelling of the Quran ("कुरान", "क़ुरान", "कुरआन")
+is read as the Quran column word through the same transliteration
+(`scripture_words.spelled`; a column name is split at spaces and punctuation, never inside a
+word, `reads_as_scripture`). Not caught: a real list of bare surah names ("Fatiha", "Ikhlas") is researched
 on the web like any names; write "Surah Ikhlas". An article name that is also a name
 ("Al-Hadid", a company) reads as the surah when it is the whole item.
 - **Never training data:** what the helpers read (pages, found items, their reports) is
