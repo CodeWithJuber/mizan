@@ -55,7 +55,7 @@ Links, codes and the poll positions live in `$MIZAN_DATA_DIR/bab.db`.
 
 ### The agent that answers in each app
 
-Each person may choose the agent that answers them in Telegram, Slack, email and WhatsApp, one per app (`PUT /api/bab/agents/{channel}`; kept as the preference `channel_agent:<app>:<person>`). Only an agent they may use (shared, or their own) can be chosen (404 otherwise). It is checked again at each message: if it was deleted or is no longer theirs, MIZAN's own agent answers, the reply ends with a note saying so, and `GET /api/bab/agents` shows the note until another is chosen. None chosen: their default agent answers, as before.
+Each person may choose the agent that answers them in Telegram, Slack, email and WhatsApp, one per app (`PUT /api/bab/agents/{channel}`; kept in the person's own row of `app_agents` in `bab.db`, read and written only under their own id, so it is in no shared list such as `GET /api/preferences` and no one else's request can read or change it; a store that cannot be written answers 503 `store_unavailable`, and one that cannot be read leaves the default agent answering). Only an agent they may use (shared, or their own) can be chosen (404 otherwise). It is checked again at each message: if it was deleted or is no longer theirs, MIZAN's own agent answers, the reply ends with a note saying so, and `GET /api/bab/agents` shows the note until another is chosen. None chosen: their default agent answers, as before.
 
 ### Settings → Connected apps
 

@@ -2,6 +2,7 @@
 job, watcher and messaging app uses, and the morning brief (docs/automation.md,
 docs/muraqabah.md, docs/bab.md)."""
 
+import asyncio
 import sqlite3
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
@@ -268,7 +269,10 @@ async def test_run_history_is_bounded_kept_and_goes_with_its_job(data_dir):
         await scheduler.run_due()
     runs = scheduler.runs(job.id)
     assert len(runs) == RUNS_KEPT
-    assert runs[0]["outcome"] == "failed" and "provider down" in runs[0]["detail"]
+    # A failure is said in plain words with its code; the exception's own text is only
+    # in the server's log (review F7).
+    assert runs[0]["outcome"] == "failed" and "run_failed" in runs[0]["detail"]
+    assert "provider down" not in runs[0]["detail"]
     kept = QadrScheduler()
     kept.load(AutomationStore(path))
     assert [run["at"] for run in kept.runs(job.id)] == [run["at"] for run in runs]
@@ -485,7 +489,12 @@ async def test_a_part_of_the_brief_that_cannot_be_read_says_so(store, data_dir, 
 @pytest.mark.parametrize(
     ("message", "time", "task"),
     [
-        ("every morning at 7 send me today's to-dos and prayer times", "07:00", "morning_brief"),
+        # The person's own task, never swapped for the brief (review F3).
+        (
+            "every morning at 7 send me today's to-dos and prayer times",
+            "07:00",
+            "today's to-dos and prayer times",
+        ),
         ("every evening at 7 send me the news", "19:00", "the news"),
         ("every day at 18:30 remind me to call my mother", "18:30", "remind:call my mother"),
     ],
@@ -519,14 +528,29 @@ async def test_the_morning_request_makes_a_watcher_and_its_card(chat_agent):
     result = await chat_agent.execute("every morning at 7 send me today's to-dos and prayer times")
     assert result["task_verified"], result.get("result")
     (watcher,) = muraqabah.default_store().watchers("amina")
-    assert watcher["task"] == "morning_brief" and watcher["trigger"]["time"] == "07:00"
+    # The person's own words are the task (review F3): the brief is a kind on the
+    # Watchers page, never what a chat request is turned into.
+    assert watcher["task"] == "today's to-dos and prayer times"
+    assert watcher["trigger"]["time"] == "07:00"
     card = result["usage"]["watcher"]
     assert card["id"] == watcher["id"] and card["when"] == watcher["when"]
-    assert card["title"] == "Morning brief" and "to-dos" in card["does"]
+    assert card["title"] == watcher["title"] and "to-dos" in card["does"]
     assert card["next"] == watcher["next_due"] and card["enabled"] is True
     assert card["agent_id"] is None
-    # The brief is MIZAN's own: no agent and no model run it, so the card names none.
-    assert card["by_agent"] is False
+    # The person's default agent runs it each morning, so the card says an agent does.
+    assert card["by_agent"] is True
+
+
+async def test_a_built_in_watcher_made_in_the_chat_names_no_agent(chat_agent):
+    result = await chat_agent.execute(
+        "Har subah Fajr ke baad ek ayat aur Hijri date bhejo, Karachi"
+    )
+    assert result["task_verified"], result.get("result")
+    (watcher,) = muraqabah.default_store().watchers("amina")
+    assert watcher["task"] == "ayah_of_the_day"
+    card = result["usage"]["watcher"]
+    # The ayah of the day is MIZAN's own: no agent and no model run it.
+    assert card["id"] == watcher["id"] and card["by_agent"] is False
 
 
 def test_a_card_says_whether_an_agent_runs_the_watcher():
@@ -569,7 +593,10 @@ def test_each_messaging_app_names_the_agent_that_answers_there(api):
 
 async def test_a_message_from_an_app_is_answered_by_that_apps_agent(api):
     main = api.main
-    await main.memory.set_preference(main._channel_agent_key("telegram", api.alice.id), "alices")
+    chose = api.client.put(
+        "/api/bab/agents/telegram", json={"agent_id": "alices"}, headers=api.headers(api.alice)
+    )
+    assert chose.status_code == 200
     template, note = await main._agent_for_app(api.alice.id, "telegram")
     assert template is api.agents["alices"] and note is None
     api.agents["alices"].owner_id = api.bilal.id
@@ -577,3 +604,478 @@ async def test_a_message_from_an_app_is_answered_by_that_apps_agent(api):
     assert template is api.agents["mizan"] and "MIZAN's own" in note
     template, note = await main._agent_for_app(api.alice.id, "slack")
     assert template is api.agents["mizan"] and note is None  # no choice: the default
+
+
+# ── Review fixes (docs/automation.md, docs/muraqabah.md, docs/bab.md) ─────
+
+PAST = "2000-01-01T00:00:00+00:00"
+
+
+async def _until(check, seconds: float = 3.0) -> None:
+    """Wait for ``check()`` in 10 ms steps; fail after ``seconds``."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + seconds
+    while not check():
+        if loop.time() > end:
+            raise AssertionError("timed out waiting")
+        await asyncio.sleep(0.01)
+
+
+def _codes(answer) -> tuple[int, str | None]:
+    detail = answer.json().get("detail")
+    return answer.status_code, detail.get("code") if isinstance(detail, dict) else None
+
+
+# F1 (a): a minimum interval between runs for everyone but administrators.
+
+
+def test_a_schedule_may_run_at_most_once_an_hour(api, monkeypatch):
+    monkeypatch.delenv("MIZAN_AUTOMATION_MIN_INTERVAL_MINUTES", raising=False)
+    alice = api.headers(api.alice)
+    body = {"name": "Often", "task": "Check", "cron": "*/5 * * * *"}
+    refused = api.client.post("/api/automation/jobs", json=body, headers=alice)
+    assert _codes(refused) == (422, "schedule_too_often")
+    assert refused.json()["detail"]["message"].startswith("Schedules can run at most once an hour")
+    # Two runs an hour apart are fine; one hour apart is the minimum, not less.
+    hourly = make_job(api, api.alice, cron="0 * * * *")
+    changed = api.client.patch(
+        f"/api/automation/jobs/{hourly['id']}", json={"cron": "*/30 * * * *"}, headers=alice
+    )
+    assert _codes(changed) == (422, "schedule_too_often")
+    assert api.scheduler.get_job(hourly["id"]).cron == "0 * * * *"
+    # Two times close together on the same day are as often as their gap.
+    close = api.client.post(
+        "/api/automation/jobs", json={**body, "cron": "0,20 9 * * *"}, headers=alice
+    )
+    assert _codes(close) == (422, "schedule_too_often")
+    # Administrators keep any schedule.
+    make_job(api, api.root, cron="*/5 * * * *")
+    listed = api.client.get("/api/automation/jobs", headers=alice).json()
+    assert listed["min_interval_minutes"] == 60
+    assert (
+        api.client.get("/api/automation/jobs", headers=api.headers(api.root)).json()[
+            "min_interval_minutes"
+        ]
+        is None
+    )
+
+
+def test_the_minimum_interval_is_a_setting_and_says_itself_in_words(api, monkeypatch):
+    monkeypatch.setenv("MIZAN_AUTOMATION_MIN_INTERVAL_MINUTES", "1440")
+    alice = api.headers(api.alice)
+    refused = api.client.post(
+        "/api/automation/jobs",
+        json={"name": "Hourly", "task": "Check", "cron": "0 * * * *"},
+        headers=alice,
+    )
+    assert _codes(refused) == (422, "schedule_too_often")
+    assert "once a day" in refused.json()["detail"]["message"]
+    make_job(api, api.alice, cron="0 9 * * *")  # once a day is allowed
+    monkeypatch.setenv("MIZAN_AUTOMATION_MIN_INTERVAL_MINUTES", "120")
+    two = api.client.post(
+        "/api/automation/jobs",
+        json={"name": "Hourly", "task": "Check", "cron": "0 * * * *"},
+        headers=alice,
+    )
+    assert "once every 2 hours" in two.json()["detail"]["message"]
+
+
+# F1 (b): due jobs run side by side, within limits per job, per person and in all.
+
+
+def _slow_scheduler(release: asyncio.Event, started: list[str], slow: set[str]) -> QadrScheduler:
+    async def executor(task, agent_id, owner_id):
+        started.append(task)
+        if owner_id in slow:
+            await release.wait()
+        return {"result": "fine"}
+
+    scheduler = QadrScheduler()
+    scheduler.set_executor(executor)
+    return scheduler
+
+
+async def test_one_persons_backlog_does_not_hold_up_anothers_job(data_dir, monkeypatch):
+    monkeypatch.delenv("MIZAN_AUTOMATION_RUNS_PER_PERSON", raising=False)
+    monkeypatch.delenv("MIZAN_AUTOMATION_RUNS_AT_ONCE", raising=False)
+    release, started = asyncio.Event(), []
+    scheduler = _slow_scheduler(release, started, {"mallory"})
+    for n in range(3):
+        job = await scheduler.add_job(f"Slow {n}", "0 9 * * *", f"slow {n}", owner_id="mallory")
+        job.next_run = PAST
+    first = await scheduler.add_job("First", "0 9 * * *", "alice first", owner_id="alice")
+    first.next_run = PAST
+    tick = asyncio.create_task(scheduler.run_due())
+    # Due in the same minute: alice's job does not wait behind mallory's.
+    await _until(lambda: bool(scheduler.runs(first.id)))
+    # One person runs at most two jobs at a time; the third waits its turn.
+    assert sorted(task for task in started if task.startswith("slow")) in (
+        ["slow 0", "slow 1"], ["slow 0", "slow 2"], ["slow 1", "slow 2"]
+    )  # fmt: skip
+    # A job of alice's that comes due while mallory's still run is not held up either.
+    later = await scheduler.add_job("Later", "0 9 * * *", "alice later", owner_id="alice")
+    later.next_run = PAST
+    assert await asyncio.wait_for(scheduler.run_due(), 3) == (1, [])
+    assert [run["outcome"] for run in scheduler.runs(later.id)] == ["done"]
+    release.set()
+    assert await asyncio.wait_for(tick, 3) == (4, [])
+    assert len([task for task in started if task.startswith("slow")]) == 3
+
+
+async def test_a_job_still_running_when_it_comes_due_again_is_skipped_and_says_so(data_dir):
+    path = str(data_dir / "automation.db")
+    release, started = asyncio.Event(), []
+    scheduler = _slow_scheduler(release, started, {"alice"})
+    scheduler.load(AutomationStore(path))
+    job = await scheduler.add_job("Long", "0 9 * * *", "long", owner_id="alice")
+    job.next_run = PAST
+    first = asyncio.create_task(scheduler.run_due())
+    await _until(lambda: started == ["long"])
+    job.next_run = PAST  # due again while its run goes on
+    assert await asyncio.wait_for(scheduler.run_due(), 3) == (0, [])
+    assert started == ["long"]  # not started twice
+    [skipped] = scheduler.runs(job.id)
+    assert skipped["outcome"] == "skipped"
+    assert skipped["detail"] == "Not run: its run before had not finished."
+    release.set()
+    assert await asyncio.wait_for(first, 3) == (1, [])
+    runs = scheduler.runs(job.id)
+    assert [run["outcome"] for run in runs] == ["skipped", "done"]  # newest first
+    kept = QadrScheduler()
+    kept.load(AutomationStore(path))
+    assert [run["outcome"] for run in kept.runs(job.id)] == ["skipped", "done"]
+    assert job.run_count == 1  # a skip is not a run
+
+
+async def test_no_more_runs_go_at_once_than_the_server_allows(data_dir, monkeypatch):
+    monkeypatch.setenv("MIZAN_AUTOMATION_RUNS_AT_ONCE", "2")
+    release, started = asyncio.Event(), []
+    scheduler = _slow_scheduler(release, started, {"a", "b", "c"})
+    for owner in ("a", "b", "c"):
+        job = await scheduler.add_job(owner, "0 9 * * *", owner, owner_id=owner)
+        job.next_run = PAST
+    tick = asyncio.create_task(scheduler.run_due())
+    await _until(lambda: len(started) == 2)
+    await asyncio.sleep(0.1)
+    assert len(started) == 2
+    release.set()
+    assert await asyncio.wait_for(tick, 3) == (3, [])
+    assert sorted(started) == ["a", "b", "c"]
+
+
+async def test_the_scheduler_loop_starts_due_runs_without_waiting_for_them(data_dir):
+    release, started = asyncio.Event(), []
+    scheduler = _slow_scheduler(release, started, {"alice"})
+    job = await scheduler.add_job("Long", "0 9 * * *", "long", owner_id="alice")
+    job.next_run = PAST
+    running = scheduler.start_due(datetime.now(UTC))
+    assert len(running) == 1  # started, not awaited
+    await _until(lambda: started == ["long"])
+    release.set()
+    await asyncio.wait_for(asyncio.gather(*running), 3)
+    assert [run["outcome"] for run in scheduler.runs(job.id)] == ["done"]
+
+
+# F1 (c): a job's chat keeps its last runs only.
+
+
+async def test_a_jobs_chat_keeps_only_its_last_runs(api):
+    main = api.main
+    job = make_job(api, api.alice)
+    api.scheduler.set_executor(main._scheduled_run)
+    for _ in range(RUNS_KEPT + 3):
+        api.scheduler.get_job(job["id"]).next_run = PAST
+        assert await api.scheduler.run_due() == (1, [])
+    chat = main.job_session(api.alice.id, job["id"])
+    messages = await main.memory.get_messages(chat, limit=None)
+    assert len(messages) == 2 * RUNS_KEPT
+    # Whole runs are kept: the task, then its answer.
+    assert [m["role"] for m in messages[:2]] == ["user", "assistant"]
+
+
+# F2: a local time that happens twice runs once; one that does not happen runs once.
+
+
+def _walk(cron: str, tz: str, start: str, count: int) -> list[str]:
+    from automation.qadr import next_run_after
+
+    moments, now = [], datetime.fromisoformat(start)
+    for _ in range(count):
+        moment = next_run_after(cron, tz, now)
+        assert moment is not None
+        moments.append(moment)
+        now = datetime.fromisoformat(moment)
+    return moments
+
+
+@pytest.mark.parametrize(
+    ("tz", "start", "expected"),
+    [
+        # London's clocks go back on 25 October 2026: 01:30 comes twice.
+        ("Europe/London", "2026-10-23T12:00:00+00:00",
+         ["2026-10-24T00:30:00+00:00", "2026-10-25T00:30:00+00:00",
+          "2026-10-26T01:30:00+00:00", "2026-10-27T01:30:00+00:00"]),
+        # New York's on 1 November 2026.
+        ("America/New_York", "2026-10-30T12:00:00+00:00",
+         ["2026-10-31T05:30:00+00:00", "2026-11-01T05:30:00+00:00",
+          "2026-11-02T06:30:00+00:00", "2026-11-03T06:30:00+00:00"]),
+    ],
+)  # fmt: skip
+def test_a_local_time_that_happens_twice_runs_once(tz, start, expected):
+    assert _walk("30 1 * * *", tz, start, 4) == expected
+
+
+def test_an_hourly_job_runs_once_in_the_hour_that_comes_twice():
+    # 01:00 BST (00:00Z), then 01:00 GMT is the same wall time again: skipped.
+    assert _walk("0 * * * *", "Europe/London", "2026-10-24T23:30:00+00:00", 3) == [
+        "2026-10-25T00:00:00+00:00",
+        "2026-10-25T02:00:00+00:00",
+        "2026-10-25T03:00:00+00:00",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("tz", "start", "days"),
+    [
+        # London's clocks go forward on 29 March 2026: 01:30 does not happen.
+        ("Europe/London", "2026-03-28T12:00:00+00:00", [29, 30, 31]),
+        # New York's on 8 March 2026: 02:30 does not happen.
+        ("America/New_York", "2026-03-07T12:00:00+00:00", [8, 9, 10]),
+    ],
+)
+def test_a_local_time_that_does_not_happen_still_runs_once(tz, start, days):
+    from zoneinfo import ZoneInfo
+
+    cron = "30 1 * * *" if tz == "Europe/London" else "30 2 * * *"
+    moments = _walk(cron, tz, start, 3)
+    assert [datetime.fromisoformat(m).astimezone(ZoneInfo(tz)).day for m in moments] == days
+
+
+# F3: a chat request keeps its own task; the brief is a kind on the Watchers page.
+
+
+@pytest.mark.parametrize(
+    ("message", "task"),
+    [
+        ("every day at 8 am post my agenda to the team slack channel",
+         "post my agenda to the team slack channel"),
+        ("every morning at 7 send me today's to-dos and prayer times",
+         "today's to-dos and prayer times"),
+        ("every night at 12 send me my agenda", "my agenda"),
+        ("every evening at 7 check the calendar of the mosque website and tell me new events",
+         "check the calendar of the mosque website and tell me new events"),
+    ],
+)  # fmt: skip
+def test_a_request_naming_the_agenda_keeps_its_own_task(message, task):
+    found = fahm.watch_request(message)
+    assert found is not None and found["task"] == task
+
+
+def test_no_chat_request_becomes_the_morning_brief():
+    for message in (
+        "every day at 8 post my agenda to the team slack channel",
+        "every morning at 7 am send me my calendar",
+        "har subah 7 baje mujhe todo list bhejo",
+    ):
+        assert (fahm.watch_request(message) or {}).get("task") != "morning_brief", message
+
+
+# F4: midnight is midnight; an hour with no part of the day is not guessed.
+
+
+@pytest.mark.parametrize(
+    ("message", "time"),
+    [
+        ("every night at 12 remind me to sleep", "00:00"),
+        ("har raat 12 baje mujhe news bhejo", "00:00"),
+        ("every night at 2 check the backups", "02:00"),
+        ("every night at 10 send me the news", "22:00"),
+        ("every evening at 7 send me the news", "19:00"),
+        ("har shaam 7 baje mujhe news bhejo", "19:00"),
+        ("every morning at 7 send me the news", "07:00"),
+        ("har roz 7 baje mujhe news bhejo", "07:00"),
+        ("every day at 18:30 remind me to call my mother", "18:30"),
+        ("every day at 07:30 send me the news", "07:30"),
+    ],
+)
+def test_a_clock_time_is_read_by_the_part_of_the_day_it_names(message, time):
+    found = fahm.watch_request(message)
+    assert found is not None and found["trigger"] == {"kind": "daily", "time": time}
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "every day at 7 send me the news",
+        "every day at 12 send me the news",
+        "every day at 2:30 send me my agenda",
+        "the meeting is every day at 7 in room 5",
+    ],
+)
+def test_an_hour_with_no_part_of_the_day_is_not_guessed(message):
+    assert fahm.watch_request(message) is None
+
+
+async def test_a_statement_with_a_time_in_it_makes_no_watcher(chat_agent):
+    await chat_agent.execute("the meeting is every day at 7 in room 5")
+    assert muraqabah.default_store().watchers("amina") == []
+
+
+# F5: the agent each app uses is the person's own, in a store of their own.
+
+
+async def test_one_persons_app_agent_is_seen_and_changed_by_no_one_else(api):
+    main = api.main
+    alice, bilal = api.headers(api.alice), api.headers(api.bilal)
+    chose = api.client.put("/api/bab/agents/telegram", json={"agent_id": "alices"}, headers=alice)
+    assert chose.status_code == 200
+    for path in ("/api/preferences", "/api/chat/preferences", "/api/bab/agents"):
+        seen = api.client.get(path, headers=bilal)
+        assert seen.status_code == 200, path
+        assert api.alice.id not in seen.text and "alices" not in seen.text, path
+    # Writing the old shared key names nothing of alice's.
+    api.client.post(
+        "/api/preferences", json={f"channel_agent:telegram:{api.alice.id}": "helper"},
+        headers=bilal,
+    )  # fmt: skip
+    template, note = await main._agent_for_app(api.alice.id, "telegram")
+    assert template is api.agents["alices"] and note is None
+    mine = api.client.get("/api/bab/agents", headers=alice).json()["agents"]["telegram"]
+    assert mine["agent_id"] == "alices"
+
+
+# F6: a job's run never makes watchers.
+
+
+async def test_a_jobs_run_never_makes_a_watcher(chat_agent):
+    request = "every morning at 7 send me today's to-dos and prayer times"
+    made = await chat_agent.execute(request)
+    assert made["task_verified"], made.get("result")
+    assert len(muraqabah.default_store().watchers("amina")) == 1
+
+    async def executor(task, agent_id, owner_id):
+        return await chat_agent.execute(task)
+
+    scheduler = QadrScheduler()
+    scheduler.set_executor(executor)
+    job = await scheduler.add_job("Morning", "0 7 * * *", request, owner_id="amina")
+    job.next_run = PAST
+    executed, _errors = await scheduler.run_due()
+    assert executed == 1
+    assert len(muraqabah.default_store().watchers("amina")) == 1
+
+
+# F7: an erased chat is not pointed at; a failure is said in plain words.
+
+
+async def test_erasing_a_jobs_chat_clears_its_runs_links_and_says_so(api, tmp_path):
+    from memory.dhikr import DhikrMemorySystem
+
+    main = api.main
+    api.agents["mizan"].memory = DhikrMemorySystem(str(tmp_path / "own.db"))
+    job = make_job(api, api.alice)
+    api.scheduler.set_executor(main._scheduled_run)
+    api.scheduler.get_job(job["id"]).next_run = PAST
+    await api.scheduler.run_due()
+    [run] = api.scheduler.runs(job["id"])
+    chat = run["chat_id"]
+    assert chat
+    erased = api.client.delete(f"/api/chat/{chat}", headers=api.headers(api.alice))
+    assert erased.status_code == 200, erased.text
+    [run] = api.client.get(
+        f"/api/automation/jobs/{job['id']}/runs", headers=api.headers(api.alice)
+    ).json()["runs"]
+    assert run["chat_id"] is None and run["chat_erased"] is True
+    kept = QadrScheduler()
+    kept.load(AutomationStore(api.store.path))
+    [stored] = kept.runs(job["id"])
+    assert stored["chat_id"] is None and stored["chat_erased"] is True
+
+
+async def test_a_failed_run_says_so_in_plain_words_and_logs_the_detail(api, caplog):
+    main = api.main
+
+    async def broken(task, context=None):
+        raise RuntimeError("socket closed at /srv/internal/provider.py")
+
+    api.agents["alices"].execute = broken
+    job = make_job(api, api.alice, agent_id="alices")
+    api.scheduler.set_executor(main._scheduled_run)
+    api.scheduler.get_job(job["id"]).next_run = PAST
+    with caplog.at_level("ERROR"):
+        await api.scheduler.run_due()
+    [run] = api.scheduler.runs(job["id"])
+    assert run["outcome"] == "failed" and "run_failed" in run["detail"]
+    assert "/srv/internal" not in run["detail"]
+    messages = await main.memory.get_messages(main.job_session(api.alice.id, job["id"]))
+    said = messages[-1]["content"]
+    assert "could not finish" in said and "run_failed" in said and "/srv/internal" not in said
+    assert "/srv/internal" in caplog.text  # the detail is in the server's log
+
+
+# F8: a zone cleared back to UTC; a schedule that never comes; switched-off owners.
+
+
+def test_a_jobs_time_zone_can_be_cleared_back_to_utc(api):
+    made = make_job(api, api.alice, tz="Europe/London")
+    cleared = api.client.patch(
+        f"/api/automation/jobs/{made['id']}", json={"tz": None}, headers=api.headers(api.alice)
+    )
+    assert cleared.status_code == 200 and cleared.json()["tz"] is None
+    reloaded = QadrScheduler()
+    reloaded.load(AutomationStore(api.store.path))
+    assert reloaded.get_job(made["id"]).tz is None
+    # Leaving tz out changes nothing.
+    renamed = api.client.patch(
+        f"/api/automation/jobs/{made['id']}", json={"name": "Renamed"},
+        headers=api.headers(api.alice),
+    )  # fmt: skip
+    assert renamed.json()["tz"] is None
+
+
+def test_a_schedule_that_never_comes_is_refused(api):
+    alice = api.headers(api.alice)
+    never = {"name": "Never", "task": "Check", "cron": "0 0 31 2 *"}
+    refused = api.client.post("/api/automation/jobs", json=never, headers=alice)
+    assert _codes(refused) == (422, "schedule_never_runs")
+    assert "never" in refused.json()["detail"]["message"]
+    made = make_job(api, api.alice)
+    changed = api.client.patch(
+        f"/api/automation/jobs/{made['id']}", json={"cron": "0 0 30 2 *"}, headers=alice
+    )
+    assert _codes(changed) == (422, "schedule_never_runs")
+
+
+async def test_a_switched_off_accounts_watcher_task_runs_nothing(api):
+    main = api.main
+    main.auth.get_user(api.alice.id).enabled = False
+    assert await main._watcher_task(api.alice.id, "news please") == ""
+    assert await main._watcher_page(api.alice.id, "https://example.org") is None
+    assert all(agent.ran == [] for agent in api.agents.values())
+
+
+async def test_watchers_of_a_switched_off_or_deleted_account_do_not_run(api):
+    main = api.main
+    store = muraqabah.default_store()
+    daily = {"kind": "daily", "time": "09:00"}
+    mine = store.add(api.alice.id, "News", daily, "news please")
+    gone = store.add("no-such-person", "News", daily, "news please")
+    now = datetime.now(UTC)
+    for watcher in (mine, gone):
+        store._run(
+            "UPDATE watchers SET next_due = ? WHERE id = ?",
+            (muraqabah._utc(now - timedelta(minutes=1)), watcher["id"]),
+        )
+    main.auth.get_user(api.alice.id).enabled = False
+    await main._muraqabah_pass(now)
+    assert (
+        store.runs(api.alice.id, mine["id"]) == []
+        and store.runs("no-such-person", gone["id"]) == []
+    )
+    assert all(agent.ran == [] for agent in api.agents.values())
+    # Still due: switched back on, it runs at the next pass.
+    main.auth.get_user(api.alice.id).enabled = True
+    await main._muraqabah_pass(now)
+    assert [run["outcome"] for run in store.runs(api.alice.id, mine["id"])] in (
+        ["notice"], ["quiet"]
+    )  # fmt: skip

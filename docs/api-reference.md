@@ -88,7 +88,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 
 | Method | Path | Who | What it does |
 |---|---|---|---|
-| GET | `/api/automation/jobs` | user | Your scheduled jobs (administrators: everyone's), each with its owner, a page at a time (oldest first). |
+| GET | `/api/automation/jobs` | user (more for admin) | Your scheduled jobs (administrators: everyone's), each with its owner, a page at a time (oldest first). |
 | POST | `/api/automation/jobs` | user | Create a scheduled job; it runs as you, and what needs you is held for you. On one of your projects (``workspace_id``), checked now and at each run, or on a fresh copy of it each run (``fresh_copy``, counted against your project quota). |
 | DELETE | `/api/automation/jobs/{job_id}` | user | Remove one of your scheduled jobs |
 | PATCH | `/api/automation/jobs/{job_id}` | user | Change or pause one of your jobs. An administrator saving a job that has no owner (made before jobs had owners) becomes its owner. Its project (or a fresh copy of it) is changed only by the job's owner, checked as when the job is saved. |
@@ -115,7 +115,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | Method | Path | Who | What it does |
 |---|---|---|---|
 | GET | `/api/bab/agents` | user | The agent that answers you in each messaging app (none: your default agent). |
-| PUT | `/api/bab/agents/{channel}` | user | Choose the agent that answers you in one messaging app; null goes back to your default agent. Only an agent you may use (shared or your own) can be chosen. |
+| PUT | `/api/bab/agents/{channel}` | user | Choose the agent that answers you in one messaging app; null goes back to your default agent. Only an agent you may use (shared or your own) can be chosen. The choice is kept under your own id only: no one else's request reads or changes it. |
 | GET | `/api/bab/email` | user | Whether MIZAN reads its own mailbox, its address, and whether your address is linked. |
 | DELETE | `/api/bab/email/link` | user | Email unlink |
 | POST | `/api/bab/email/link` | user | A one-time code (10 minutes): mail "link <code>" to MIZAN from your own address. |

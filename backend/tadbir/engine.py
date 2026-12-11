@@ -2955,12 +2955,14 @@ class Tadbir:
 
     async def _watch(self, task: str, u: fahm.Understanding) -> Outcome:
         """A standing request: MIZAN saves a watcher (Muraqabah) and says when it runs."""
-        from automation import muraqabah
+        from automation import muraqabah, qadr
         from security.auth import current_user_id
 
         owner = current_user_id()
-        if not owner or muraqabah.inside_watcher():
-            raise Defer  # a watcher's own task never creates watchers
+        if not owner or muraqabah.inside_watcher() or qadr.running_job():
+            # A watcher's or a scheduled job's own task never creates watchers: a task
+            # that reads like a schedule would otherwise make one on every run.
+            raise Defer
         from memory import stateless
 
         if stateless.evaluating():

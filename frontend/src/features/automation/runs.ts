@@ -24,6 +24,8 @@ const OUTCOMES: Record<string, { label: string; tone: RunTone }> = {
   quiet: { label: "Nothing to say", tone: "muted" },
   held: { label: "Waiting for you", tone: "warning" },
   failed: { label: "Failed", tone: "destructive" },
+  // Due while its run before was still going (docs/automation.md, Runs at once).
+  skipped: { label: "Skipped", tone: "muted" },
 };
 
 const NOTICE_STATUS: Record<string, string> = {
@@ -53,13 +55,16 @@ export function jobRuns(data: unknown): RunRow[] {
     const row = run as Record<string, unknown>;
     const at = text(row.at);
     if (!at) return [];
+    // Its chat was erased (Mahw): no link, and the history says so.
+    const erased = row.chat_erased === true;
+    const detail = [text(row.detail), erased ? "Its chat was erased." : null].filter(Boolean).join(" ");
     return [{
       at,
       ...outcome(row.outcome),
-      detail: text(row.detail),
+      detail: detail || null,
       note: text(row.note),
       agent: text(row.agent),
-      chatId: text(row.chat_id),
+      chatId: erased ? null : text(row.chat_id),
       runRecord: text(row.run_record),
     }];
   });

@@ -9,6 +9,8 @@ import {
   cronProblem,
   describe,
   fromCron,
+  intervalWords,
+  kindsOffered,
   nextRun,
   toCron,
   type Schedule,
@@ -26,7 +28,18 @@ function label(date: Date, zone: string): string {
   }
 }
 
-export function SchedulePicker({ cron, onChange, zone }: { cron: string; onChange: (cron: string) => void; zone: string }) {
+export function SchedulePicker({
+  cron,
+  onChange,
+  zone,
+  minInterval = null,
+}: {
+  cron: string;
+  onChange: (cron: string) => void;
+  zone: string;
+  /** The least minutes between two runs the server allows you (null: no minimum). */
+  minInterval?: number | null;
+}) {
   const id = useId();
   // "Next run" is counted from when the picker opened; it is a preview, not a promise.
   const [now] = useState(() => new Date());
@@ -36,7 +49,11 @@ export function SchedulePicker({ cron, onChange, zone }: { cron: string; onChang
   const day = schedule?.kind === "weekly" ? schedule.day : 1;
 
   const choose = (next: Schedule) => onChange(toCron(next));
-  const kind = schedule?.kind ?? "custom";
+  const offered = kindsOffered(minInterval);
+  // A saved schedule the picker no longer offers (every hour, under a longer minimum)
+  // shows as a custom one, so the list never holds a choice the server would refuse.
+  const kind = schedule && offered.includes(schedule.kind) ? schedule.kind : "custom";
+  const limit = minInterval != null ? ` Runs at most ${intervalWords(minInterval)}.` : "";
 
   return (
     <fieldset className="space-y-2">
@@ -57,7 +74,7 @@ export function SchedulePicker({ cron, onChange, zone }: { cron: string; onChang
           >
             <option value="daily">Every day</option>
             <option value="weekly">Every week</option>
-            <option value="hourly">Every hour</option>
+            {offered.includes("hourly") && <option value="hourly">Every hour</option>}
             {kind === "custom" && <option value="custom">A custom schedule</option>}
           </select>
         </label>
@@ -93,7 +110,7 @@ export function SchedulePicker({ cron, onChange, zone }: { cron: string; onChang
         )}
       </div>
       <p className="text-xs text-foreground" aria-live="polite" id={`${id}-said`}>
-        {schedule
+        {schedule && kind !== "custom"
           ? `${describe(schedule)}, ${zone} time. Next run: ${label(nextRun(schedule, zone, now), zone)}.`
           : problem
             ? "Fix the cron under Advanced, or choose how often above."
@@ -116,7 +133,7 @@ export function SchedulePicker({ cron, onChange, zone }: { cron: string; onChang
             onChange={(event) => onChange(event.target.value)}
           />
           <p id={`${id}-cron-help`} className={problem ? "text-destructive" : "text-muted-foreground"}>
-            {problem ?? `Read on ${zone} time. * means every: 0 9 * * 1-5 is 09:00 on weekdays.`}
+            {problem ?? `Read on ${zone} time. * means every: 0 9 * * 1-5 is 09:00 on weekdays.${limit}`}
           </p>
         </div>
       </details>

@@ -927,6 +927,8 @@ const jobRunRows = {
     { at: "2026-12-08T02:00:04Z", outcome: "done", detail: "Fixed 3 warnings", chat_id: "chat-job1", run_record: "a".repeat(32), agent: "Khalifah", note: null },
     { at: "2026-12-07T02:00:03Z", outcome: "held", detail: "1 action waits for you", chat_id: "chat-job1", run_record: null, agent: "Khalifah", note: null },
     { at: "2026-12-06T02:00:05Z", outcome: "failed", detail: "The project could not be copied", chat_id: null, run_record: null, agent: null, note: null },
+    { at: "2026-12-05T02:00:00Z", outcome: "skipped", detail: "Not run: its run before had not finished.", chat_id: null, run_record: null, agent: null, note: null },
+    { at: "2026-12-04T02:00:02Z", outcome: "done", detail: "Fixed 1 warning", chat_id: null, chat_erased: true, run_record: null, agent: "Khalifah", note: null },
   ],
 };
 async function automationApi(req, res, url, method) {
@@ -934,7 +936,7 @@ async function automationApi(req, res, url, method) {
   if (path === "/api/automation/jobs" && method === "GET") {
     const limit = Number(url.searchParams.get("limit") || 100);
     const offset = Number(url.searchParams.get("offset") || 0);
-    return json(res, 200, { jobs: scheduledJobs.slice(offset, offset + limit), total: scheduledJobs.length, limit, offset, max_jobs: MAX_JOBS });
+    return json(res, 200, { jobs: scheduledJobs.slice(offset, offset + limit), total: scheduledJobs.length, limit, offset, max_jobs: MAX_JOBS, min_interval_minutes: 60 });
   }
   if (path === "/api/automation/jobs" && method === "POST") {
     const body = await readBody(req);

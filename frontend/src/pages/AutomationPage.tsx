@@ -58,6 +58,8 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
   const [jobs, setJobs] = useState<ScheduledJob[]>([]);
   const [jobTotal, setJobTotal] = useState(0);
   const [maxJobs, setMaxJobs] = useState<number | null>(null);
+  // The least minutes between two runs the server allows you (null: none, administrators).
+  const [minInterval, setMinInterval] = useState<number | null>(null);
   const [moreFailed, setMoreFailed] = useState(false);
   const [webhooks, setWebhooks] = useState<Webhook[]>([]);
   const { agents, failed: agentsFailed } = useAgentChoices(api);
@@ -105,6 +107,7 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
       setJobs((data.jobs as ScheduledJob[]) || []);
       setJobTotal(typeof data.total === "number" ? data.total : 0);
       setMaxJobs(typeof data.max_jobs === "number" ? data.max_jobs : null);
+      setMinInterval(typeof data.min_interval_minutes === "number" ? data.min_interval_minutes : null);
       setMoreFailed(false);
       return true;
     } catch {
@@ -631,6 +634,7 @@ export default function AutomationPage({ api, addTerminalLine }: PageProps) {
               <SchedulePicker
                 cron={newJob.cron}
                 zone={zone}
+                minInterval={minInterval}
                 onChange={(cron) => setNewJob({ ...newJob, cron })}
               />
             </div>

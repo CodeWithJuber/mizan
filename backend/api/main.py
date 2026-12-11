@@ -15,6 +15,7 @@ import hashlib
 import json
 import logging
 import os
+import sqlite3
 import sys
 import time
 import unicodedata
@@ -427,19 +428,11 @@ async def lifespan(app: FastAPI):
 
     async def watch_for_users() -> None:
         # Muraqabah: each user's watchers, judged against salah and attention.
-        from automation import muraqabah
-
         await asyncio.sleep(30)
         while True:
             if os.getenv("MIZAN_MURAQABAH", "on").lower() not in {"off", "0", "false", "no"}:
                 try:
-                    await muraqabah.tick(
-                        _muraqabah_store(),
-                        datetime.now(UTC),
-                        run_task=_watcher_task,
-                        deliver=_watcher_deliver,
-                        read_page=_watcher_page,
-                    )
+                    await _muraqabah_pass(datetime.now(UTC))
                 except Exception as exc:
                     logger.warning("Muraqabah pass failed: %s", exc)
             try:
@@ -1191,6 +1184,7 @@ class JobUpdateRequest(BaseModel):
     # off (read from the fields sent, so null is a change, not "left out").
     workspace_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     fresh_copy: bool | None = None
+    # Its zone; sent as null, back to UTC (left out, unchanged).
     tz: str | None = Field(default=None, max_length=64)
 
     @field_validator("tz")
@@ -2533,6 +2527,9 @@ async def delete_chat(session_id: str, user: TokenPayload = Depends(require_auth
     )
     active_sessions.pop(session_id, None)
     _stream_runs.pop(key, None)
+    # A scheduled job's own chat: its runs no longer point at it, and say it was erased
+    # (the job's next run starts the chat again, empty).
+    scheduler.forget_chat(user.user_id, session_id)
     from security import sakk
 
     sakk.record(
@@ -5758,6 +5755,17 @@ def job_session(owner_id: str, job_id: str) -> str:
     return "schedule-" + hashlib.sha256(f"{owner_id}:{job_id}".encode()).hexdigest()[:16]
 
 
+async def _keep_job_chat(chat: str) -> None:
+    """A job's chat keeps its last runs only (each the task and its answer), as its run
+    history does: older messages go, with their checks, so it never grows without end."""
+    from automation.qadr import RUNS_KEPT
+
+    try:
+        await memory.keep_latest_messages(chat, 2 * RUNS_KEPT)
+    except Exception as exc:  # noqa: BLE001 - the run itself is done and recorded
+        logger.warning("A scheduled job's chat was not trimmed: %s", exc)
+
+
 async def _scheduled_run(
     task: str,
     agent_id: str | None,
@@ -5770,7 +5778,7 @@ async def _scheduled_run(
     """A scheduled job's run, as its owner, with the agent it names (checked again
     now). Run by Qadr, it is kept in the job's own chat (the task as the person's
     message, the answer as MIZAN's) and returns what the run history records."""
-    from automation.qadr import running_job
+    from automation.qadr import failure, running_job
     from security.approvals import collecting_held
 
     template, note = await _chosen_agent(owner_id, agent_id)
@@ -5792,10 +5800,14 @@ async def _scheduled_run(
             held = list(found)
     except Exception as exc:
         if chat and owner_id:
+            # Plain words and the error's code; the exception's own text is in the log
+            # (Qadr logs it with the job's id).
+            code, said = failure(exc)
             await memory.save_message(
-                chat, "assistant", f"This run could not finish: {exc}",
-                metadata={"schedule": job, "status": "error"},
+                chat, "assistant", said,
+                metadata={"schedule": job, "status": "error", "error_code": code},
             )  # fmt: skip
+            await _keep_job_chat(chat)
         raise
     if chat and owner_id:
         failed = bool(result.get("error"))
@@ -5810,6 +5822,7 @@ async def _scheduled_run(
             metadata={"schedule": job, "status": "error" if failed else "complete",
                       **({"held": held} if held else {}), "usage": result.get("usage") or {}},
         )  # fmt: skip
+        await _keep_job_chat(chat)
     return {
         **result,
         "chat_id": chat,
@@ -5839,19 +5852,39 @@ def _start_automation():
     return store
 
 
+async def _muraqabah_pass(now: datetime) -> dict[str, int]:
+    """One pass of every person's watchers (the loop runs it each minute). A watcher whose
+    owner's account is gone or switched off is not run, as a scheduled job is not: it
+    stays due until its owner may sign in again."""
+    from automation import muraqabah
+
+    counts = await muraqabah.tick(
+        _muraqabah_store(),
+        now,
+        run_task=_watcher_task,
+        deliver=_watcher_deliver,
+        read_page=_watcher_page,
+        owner_active=lambda owner: _unattended_principal(owner) is not None,
+    )
+    return cast(dict[str, int], counts)
+
+
 async def _watcher_task(owner_id: str, task: str) -> str:
     """Run a watcher's task as its owner, through their own agent and its gates;
-    actions that need a person are held for the owner (no one is watching)."""
+    actions that need a person are held for the owner (no one is watching). An owner
+    whose account is gone or switched off gets nothing run."""
     from automation import muraqabah
     from security import approvals
 
-    user = _owner_token(owner_id)
+    user = _unattended_principal(owner_id)
+    if user is None:
+        return ""
     # The watcher's own agent while the owner may use it (else MIZAN's own, with a
     # note in its run history); their default agent when it names none.
     template, note = await _chosen_agent(owner_id, muraqabah.current_watcher_agent())
     if note:
         muraqabah.note_run(note)
-    if user is None or template is None:
+    if template is None:
         return ""
 
     agent = await chat_agent_for(user, template)
@@ -5875,8 +5908,9 @@ async def _watcher_task(owner_id: str, task: str) -> str:
 
 
 async def _watcher_page(owner_id: str, url: str) -> str | None:
-    """A watched page's text, read through the web tool and Amanah, as the owner."""
-    user = _owner_token(owner_id)
+    """A watched page's text, read through the web tool and Amanah, as the owner (none
+    for an owner whose account is gone or switched off)."""
+    user = _unattended_principal(owner_id)
     template = _tadbir_coordinator()
     if user is None or template is None:
         return None
@@ -6372,21 +6406,26 @@ async def _bab_hear(owner_id: str, session_id: str, audio: bytes, mime: str) -> 
 BAB_APPS = ("telegram", "slack", "email", "whatsapp")
 
 
-def _channel_agent_key(channel: str, user_id: str) -> str:
-    return f"channel_agent:{channel}:{user_id}"
+def _app_agent_choice(owner_id: str, channel: str) -> str | None:
+    """The agent this person chose for one app, from their own row in the Bab store;
+    None when they chose none or it cannot be read (their default agent answers)."""
+    from gateway import store as bab_store
+
+    if channel not in BAB_APPS:
+        return None
+    try:
+        chosen = bab_store.store().app_agent(owner_id, channel)
+    except (OSError, sqlite3.Error) as exc:
+        logger.warning("The agent chosen for a messaging app could not be read: %s", exc)
+        return None
+    return str(chosen) if chosen else None
 
 
 async def _agent_for_app(owner_id: str, channel: str) -> tuple[Any, str | None]:
     """The agent that answers this person in a messaging app: the one they chose for
     it (Settings → Connected apps) while they may still use it, else MIZAN's own with
     a note; none chosen: their default agent."""
-    chosen = ""
-    if channel in BAB_APPS:
-        try:
-            chosen = await memory.get_preference(_channel_agent_key(channel, owner_id))
-        except Exception:  # noqa: BLE001 - a preference read must not stop a reply
-            chosen = ""
-    return await _chosen_agent(owner_id, chosen or None)
+    return await _chosen_agent(owner_id, _app_agent_choice(owner_id, channel))
 
 
 class AppAgentRequest(BaseModel):
@@ -6395,10 +6434,7 @@ class AppAgentRequest(BaseModel):
 
 
 async def _app_agent_view(user: TokenPayload, channel: str) -> dict:
-    try:
-        chosen = await memory.get_preference(_channel_agent_key(channel, user.user_id))
-    except Exception:  # noqa: BLE001
-        chosen = ""
+    chosen = _app_agent_choice(user.user_id, channel)
     agent = active_agents.get(chosen) if chosen else None
     usable = agent is not None and _agent_visible(user, agent)
     return {
@@ -6421,12 +6457,25 @@ async def set_app_agent(
     channel: str, req: AppAgentRequest, user: TokenPayload = Depends(require_auth)
 ):
     """Choose the agent that answers you in one messaging app; null goes back to your
-    default agent. Only an agent you may use (shared or your own) can be chosen."""
+    default agent. Only an agent you may use (shared or your own) can be chosen. The
+    choice is kept under your own id only: no one else's request reads or changes it."""
+    from gateway import store as bab_store
+
     if channel not in BAB_APPS:
         raise HTTPException(404, "No such messaging app")
     if req.agent_id:
         _visible_agent(user, req.agent_id)
-    await memory.set_preference(_channel_agent_key(channel, user.user_id), req.agent_id or "")
+    try:
+        bab_store.store().set_app_agent(user.user_id, channel, req.agent_id or None)
+    except (OSError, sqlite3.Error) as exc:
+        logger.warning("The agent chosen for a messaging app could not be saved: %s", exc)
+        raise HTTPException(
+            503,
+            {
+                "code": "store_unavailable",
+                "message": "Your choice could not be saved just now. Try again in a minute.",
+            },
+        ) from exc
     return await _app_agent_view(user, channel)
 
 
@@ -10454,13 +10503,36 @@ def _owned_trigger(user: TokenPayload, webhook_id: str):
     return trigger
 
 
-def _checked_cron(cron: str) -> str:
-    from automation.qadr import valid_cron
+def _checked_cron(cron: str, user: TokenPayload) -> str:
+    """A schedule that can be kept: 5 cron fields, a day that exists, and, for everyone
+    but administrators, no two runs closer than ``min_interval_minutes()``."""
+    from automation import qadr
 
-    if not valid_cron(cron):
+    if not qadr.valid_cron(cron):
         raise HTTPException(
             422, "Enter 5 cron fields: minute hour day month weekday (for example 0 9 * * *)"
         )
+    if qadr.never_runs(cron):
+        raise HTTPException(
+            422,
+            {
+                "code": "schedule_never_runs",
+                "message": "This schedule would never run: it names a day that does not "
+                "exist (such as 31 February). Choose another day.",
+            },
+        )
+    if not user.has_role("admin"):
+        least = qadr.min_interval_minutes()
+        gap = qadr.shortest_gap(cron)
+        if gap is not None and gap < least:
+            raise HTTPException(
+                422,
+                {
+                    "code": "schedule_too_often",
+                    "message": f"Schedules can run at most {qadr.interval_words(least)}. "
+                    "Choose a schedule with more time between runs.",
+                },
+            )
     return cron
 
 
@@ -10497,6 +10569,12 @@ def max_jobs() -> int:
     return max(1, min(value, 500))
 
 
+def _min_interval() -> int:
+    from automation.qadr import min_interval_minutes
+
+    return int(min_interval_minutes())
+
+
 @app.get("/api/automation/jobs")
 async def list_jobs(
     user: TokenPayload = Depends(require_auth),
@@ -10513,6 +10591,9 @@ async def list_jobs(
         "limit": limit,
         "offset": offset,
         "max_jobs": max_jobs(),
+        # The least time between two runs of your jobs (none for administrators): the
+        # schedule picker offers nothing closer.
+        "min_interval_minutes": None if user.has_role("admin") else _min_interval(),
     }
 
 
@@ -10536,7 +10617,7 @@ async def create_job(req: ScheduleJobRequest, user: TokenPayload = Depends(requi
     fresh copy of it each run (``fresh_copy``, counted against your project quota)."""
     from workspace import jobs
 
-    _checked_cron(req.cron)
+    _checked_cron(req.cron, user)
     if req.agent_id:
         _visible_agent(user, req.agent_id)
     limit = max_jobs()
@@ -10576,8 +10657,10 @@ async def update_job(
 
     job = _owned_job(user, job_id)
     changes = req.model_dump(exclude_none=True, exclude={"workspace_id", "fresh_copy"})
+    if "tz" in req.model_fields_set:
+        changes["tz"] = req.tz  # sent as null: back to UTC
     if "cron" in changes:
-        _checked_cron(changes["cron"])
+        _checked_cron(changes["cron"], user)
     if changes.get("agent_id"):
         _visible_agent(user, changes["agent_id"])
     if job.owner_id is None:

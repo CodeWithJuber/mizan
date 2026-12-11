@@ -80,11 +80,17 @@ test("a job's runs say how each ended and link to its chat and record", async ({
   await runs.click();
   await expect(runs).toHaveAttribute("aria-expanded", "true");
   const list = page.getByRole("region", { name: "Last runs of Nightly lint" });
-  await expect(list.getByText("Done", { exact: true })).toBeVisible();
+  // Two runs finished: the newest, and an older one whose chat was erased.
+  await expect(list.getByText("Done", { exact: true })).toHaveCount(2);
   await expect(list.getByText("Waiting for you")).toBeVisible();
   await expect(list.getByText("Failed")).toBeVisible();
   await expect(list.getByText("The project could not be copied")).toBeVisible();
-  // The two runs that left a chat link to it; the failed one did not.
+  // A run that came due while the one before still ran is skipped, in words.
+  await expect(list.getByText("Skipped", { exact: true })).toBeVisible();
+  await expect(list.getByText("Not run: its run before had not finished.")).toBeVisible();
+  // A run whose chat was erased keeps its outcome and says so, with no link.
+  await expect(list.getByText("Fixed 1 warning Its chat was erased.")).toBeVisible();
+  // The two runs that left a chat link to it; the failed, skipped and erased ones did not.
   await expect(list.getByRole("link", { name: "Open chat" })).toHaveCount(2);
   await expect(list.getByRole("link", { name: "Open chat" }).first()).toHaveAttribute("href", "/chat/chat-job1");
   await expect(list.getByRole("link", { name: "Run record" })).toHaveAttribute("href", `/settings/oversight?run=${"a".repeat(32)}`);

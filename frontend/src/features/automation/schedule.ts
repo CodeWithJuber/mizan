@@ -57,6 +57,25 @@ export function fromCron(cron: string): Schedule | null {
   return { kind: "weekly", day: Number(dow) % 7, time };
 }
 
+export type ScheduleKind = Schedule["kind"];
+
+/** The kinds the picker offers when the server keeps `minInterval` minutes between two
+ * runs (null: no minimum, as for administrators): it never offers what would be refused. */
+export function kindsOffered(minInterval: number | null | undefined): ScheduleKind[] {
+  const kinds: ScheduleKind[] = ["daily", "weekly"];
+  if (minInterval == null || minInterval <= 60) kinds.push("hourly");
+  return kinds;
+}
+
+/** The minimum in the words the server's refusal uses: 60 → "once an hour". */
+export function intervalWords(minutes: number): string {
+  if (minutes === 1) return "once a minute";
+  if (minutes === 1440) return "once a day";
+  if (minutes === 60) return "once an hour";
+  if (minutes % 60 === 0) return `once every ${minutes / 60} hours`;
+  return `once every ${minutes} minutes`;
+}
+
 /** The schedule in words: "Every day at 09:00", "Every Monday at 08:30", "Every hour". */
 export function describe(schedule: Schedule): string {
   if (schedule.kind === "hourly") return "Every hour";

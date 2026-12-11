@@ -7984,7 +7984,7 @@
   "/api/bab/agents/{channel}": {
    "put": {
     "summary": "Set App Agent",
-    "description": "Choose the agent that answers you in one messaging app; null goes back to your\ndefault agent. Only an agent you may use (shared or your own) can be chosen.",
+    "description": "Choose the agent that answers you in one messaging app; null goes back to your\ndefault agent. Only an agent you may use (shared or your own) can be chosen. The\nchoice is kept under your own id only: no one else's request reads or changes it.",
     "operationId": "set_app_agent_api_bab_agents__channel__put",
     "parameters": [
      {
@@ -20989,7 +20989,7 @@
       }
      }
     },
-    "x-mizan-access": "user",
+    "x-mizan-access": "user (more for admin)",
     "security": [
      {
       "bearer": []

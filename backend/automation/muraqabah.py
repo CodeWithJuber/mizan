@@ -1038,10 +1038,15 @@ def _missed(watcher: dict) -> tuple[str, dict | None] | None:
 
 
 async def tick(store: Store, now: datetime, *, run_task: RunTask, deliver: Deliver,
-               read_page: ReadPage) -> dict[str, int]:  # fmt: skip
-    """One pass: fire what is due, then deliver, hold or digest what waits."""
+               read_page: ReadPage,
+               owner_active: Callable[[str], bool] | None = None) -> dict[str, int]:  # fmt: skip
+    """One pass: fire what is due, then deliver, hold or digest what waits. A watcher
+    whose owner is not ``owner_active`` (the account is gone or switched off) is not
+    fired and stays due: it runs again only once its owner may sign in again."""
     fired = 0
     for watcher in store.due(now):
+        if owner_active is not None and not owner_active(str(watcher["owner_id"])):
+            continue
         try:
             await fire(store, watcher, now, run_task, read_page)
             fired += 1

@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS triggers (
     trigger_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS job_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL, owner_id TEXT, at TEXT NOT NULL,
-    outcome TEXT NOT NULL, detail TEXT, chat_id TEXT, run_record TEXT, agent TEXT, note TEXT);
+    outcome TEXT NOT NULL, detail TEXT, chat_id TEXT, run_record TEXT, agent TEXT, note TEXT,
+    chat_erased INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS idx_job_runs_job ON job_runs(job_id, id);
 """
 
@@ -53,8 +54,14 @@ _MIGRATIONS = {
         ("fresh_copy", "ALTER TABLE jobs ADD COLUMN fresh_copy INTEGER NOT NULL DEFAULT 0"),
         ("tz", "ALTER TABLE jobs ADD COLUMN tz TEXT"),
     ),
+    "job_runs": (
+        (
+            "chat_erased",
+            "ALTER TABLE job_runs ADD COLUMN chat_erased INTEGER NOT NULL DEFAULT 0",
+        ),
+    ),
 }
-_TABLE_INFO = {"jobs": "PRAGMA table_info(jobs)"}
+_TABLE_INFO = {"jobs": "PRAGMA table_info(jobs)", "job_runs": "PRAGMA table_info(job_runs)"}
 
 # Written out in full: no part of any statement is built from a value.
 _SQL = {
@@ -92,20 +99,25 @@ _SQL = {
 _RUNS_SQL = {
     "insert": (
         "INSERT INTO job_runs (job_id, owner_id, at, outcome, detail, chat_id, run_record, "
-        "agent, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        "agent, note, chat_erased) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ),
+    # Newest first by when each run was due (a long run ends after the skips it caused).
     "trim": (
         "DELETE FROM job_runs WHERE job_id = ? AND id NOT IN "
-        "(SELECT id FROM job_runs WHERE job_id = ? ORDER BY id DESC LIMIT ?)"
+        "(SELECT id FROM job_runs WHERE job_id = ? ORDER BY at DESC, id DESC LIMIT ?)"
     ),
     "select": (
-        "SELECT job_id, owner_id, at, outcome, detail, chat_id, run_record, agent, note "
-        "FROM job_runs WHERE job_id = ? ORDER BY id DESC LIMIT ?"
+        "SELECT job_id, owner_id, at, outcome, detail, chat_id, run_record, agent, note, "
+        "chat_erased FROM job_runs WHERE job_id = ? ORDER BY at DESC, id DESC LIMIT ?"
     ),
     "delete": "DELETE FROM job_runs WHERE job_id = ?",
+    "erase_chat": (
+        "UPDATE job_runs SET chat_id = NULL, chat_erased = 1 WHERE owner_id = ? AND chat_id = ?"
+    ),
 }
 _RUN_COLUMNS = (
     "job_id", "owner_id", "at", "outcome", "detail", "chat_id", "run_record", "agent", "note",
+    "chat_erased",
 )  # fmt: skip
 _COLUMNS = {
     "jobs": (
@@ -236,7 +248,8 @@ class AutomationStore:
             return False
         try:
             with self._lock, self._connect() as conn:
-                conn.execute(_RUNS_SQL["insert"], tuple(run.get(name) for name in _RUN_COLUMNS))
+                row = {**run, "chat_erased": int(bool(run.get("chat_erased")))}
+                conn.execute(_RUNS_SQL["insert"], tuple(row.get(name) for name in _RUN_COLUMNS))
                 conn.execute(_RUNS_SQL["trim"], (run["job_id"], run["job_id"], keep))
         except (OSError, sqlite3.Error) as error:
             logger.warning("Automation store could not record a run (%s)", error)
@@ -253,7 +266,12 @@ class AutomationStore:
         except (OSError, sqlite3.Error) as error:
             logger.warning("Automation store could not read a job's runs (%s)", error)
             return []
-        return [dict(row) for row in rows]
+        return [{**dict(row), "chat_erased": bool(row["chat_erased"])} for row in rows]
+
+    def erase_chat(self, owner_id: str, chat_id: str) -> bool:
+        """The owner's runs kept in ``chat_id``, which they erased: they point nowhere
+        now and say the chat was erased."""
+        return self._write(_RUNS_SQL["erase_chat"], (owner_id, chat_id))
 
     # ── triggers ──────────────────────────────────────────────────────────
 

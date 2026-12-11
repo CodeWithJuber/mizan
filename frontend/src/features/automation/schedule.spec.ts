@@ -4,6 +4,8 @@ import {
   describe as words,
   describeJob,
   fromCron,
+  intervalWords,
+  kindsOffered,
   nextRun,
   toCron,
   type Schedule,
@@ -146,5 +148,36 @@ describe("run history", () => {
 
   it("says an unknown outcome in words instead of hiding it", () => {
     expect(jobRuns({ runs: [{ at: "2026-12-08T09:00:00Z", outcome: "stopped" }] })[0]).toMatchObject({ label: "stopped", tone: "muted" });
+  });
+});
+
+describe("the least time between runs (review F1)", () => {
+  it("offers every hour only while the server allows it", () => {
+    expect(kindsOffered(null)).toEqual(["daily", "weekly", "hourly"]);
+    expect(kindsOffered(60)).toEqual(["daily", "weekly", "hourly"]);
+    expect(kindsOffered(15)).toEqual(["daily", "weekly", "hourly"]);
+    expect(kindsOffered(61)).toEqual(["daily", "weekly"]);
+    expect(kindsOffered(1440)).toEqual(["daily", "weekly"]);
+  });
+
+  it("says the minimum in the server's words", () => {
+    expect(intervalWords(60)).toBe("once an hour");
+    expect(intervalWords(1440)).toBe("once a day");
+    expect(intervalWords(120)).toBe("once every 2 hours");
+    expect(intervalWords(15)).toBe("once every 15 minutes");
+    expect(intervalWords(1)).toBe("once a minute");
+  });
+});
+
+describe("run history after the review", () => {
+  it("says a skipped run in words", () => {
+    const [row] = jobRuns({ runs: [{ at: "2026-12-08T09:00:00Z", outcome: "skipped", detail: "Not run: its run before had not finished." }] });
+    expect(row).toMatchObject({ label: "Skipped", tone: "muted", detail: "Not run: its run before had not finished." });
+  });
+
+  it("links no chat that was erased, and says it was", () => {
+    const [row] = jobRuns({ runs: [{ at: "2026-12-08T09:00:00Z", outcome: "done", chat_id: null, chat_erased: true }] });
+    expect(row.chatId).toBeNull();
+    expect(row.detail).toBe("Its chat was erased.");
   });
 });

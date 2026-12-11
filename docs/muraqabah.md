@@ -25,7 +25,9 @@ A watcher pairs a trigger with a task.
 
 Notices go to the user's own **Muraqabah** chat, and also to their devices (Web Push), linked Telegram and linked WhatsApp ([Bab](bab.md)).
 
-A watcher's task can never create another watcher, so a watcher cannot multiply. A user has at most 30 watchers.
+A watcher's task can never create another watcher, so a watcher cannot multiply; nor can a scheduled job's ([automation](automation.md#a-jobs-run-never-makes-watchers)). A user has at most 30 watchers.
+
+A watcher whose owner's account is deleted or switched off does not run: each pass checks the owner as scheduled jobs do (`_unattended_principal`, `owner_active` in `muraqabah.tick`), and the watcher stays due, so it runs at the next pass once the account is switched back on. Its task and page are never run or read for an owner who cannot sign in (`_watcher_task`, `_watcher_page`).
 
 A `once` reminder is removed as it fires, in the same transaction that writes its notice: it no longer keeps its title (a to-do's title, an email's subject) or a place among the 30. Its notice carries the reminder's own priority, so a notice held during salah is still delivered as `always`. Spent reminders an earlier version kept are removed when the store opens. A reminder that fails to fire still leaves a notice, its own words with a line saying it could not be run as usual, so a missed reminder is never silent. Each posted chat message names its watcher (`watcher_id` in its metadata, beside `notice_id`).
 
@@ -40,7 +42,7 @@ A built-in task (`morning_brief`, `muraqabah.morning_brief`) put together by MIZ
 - **Prayer times** for their place, or how to set one;
 - **While you were away**: up to 20 notices waiting for the evening digest, which the brief delivers and so takes out of the digest.
 
-A part that cannot be read says so in its place ("Your calendar could not be read just now.", "Your to-dos could not be read just now.") and the rest still comes. The brief is a notice like any other: due during salah, it waits until the window ends. Made from the chat ("every morning at 7 send me today's to-dos and prayer times") or on the Watchers page ("Morning brief: today's calendar, to-dos and prayer times" under What to do, with "Every day at a time").
+A part that cannot be read says so in its place ("Your calendar could not be read just now.", "Your to-dos could not be read just now.") and the rest still comes. The brief is a notice like any other: due during salah, it waits until the window ends. It is turned on from the Watchers page (the **Morning brief** card, or "Morning brief: today's calendar, to-dos and prayer times" under What to do, with "Every day at a time"). A request in the chat that names the agenda, to-dos or the calendar stays the person's own task, run through their agent ("every day at 8 am post my agenda to the team slack channel" posts the agenda; it is never swapped for the brief).
 
 ## On the Watchers page
 
@@ -68,10 +70,11 @@ Fahm recognises standing requests without a model:
 | "15 minutes before Maghrib remind me to break my fast with dates" | 15 min before Maghrib · reminder |
 | "every day at 8:30 pm remind me to read Surah Al-Mulk" | 20:30 daily · reminder |
 | "har shaam 7 baje mujhe Hijri date bhejo" | 19:00 daily · "Hijri date" (MIZAN's calendar recipe) |
-| "every morning at 7 send me today's to-dos and prayer times" | 07:00 daily · morning brief |
+| "every morning at 7 send me today's to-dos and prayer times" | 07:00 daily · "today's to-dos and prayer times" through the user's agent |
 | "every evening at 7 send me the news" | 19:00 daily · "the news" through the user's agent |
+| "every night at 12 remind me to sleep" | 00:00 daily · reminder "sleep" |
 
-With no number of minutes, "after" a prayer means 20 minutes after and "before" means 30 minutes before. A clock time with no am or pm ("at 7") is read by the part of the day the message names: evening or night (shaam, raat) adds 12 hours, morning (subah) or nothing keeps it. A task naming to-dos, the agenda, the calendar or a brief becomes the morning brief, as "ayat" becomes the ayah of the day.
+With no number of minutes, "after" a prayer means 20 minutes after and "before" means 30 minutes before. A clock time with no am or pm ("at 7") is read by the part of the day the message names, one part only: morning (subah) 4–11 as written; evening (shaam) 4–11 plus 12 hours; night (raat) 7–11 plus 12 hours, 12 as midnight, 1–4 as written. A 24-hour time says itself (0, 13–23, or written with a leading zero, "07:30"). An hour with no part of the day ("every day at 7") is not guessed: the message gets no schedule from Fahm's time grammar, which only reads a time; whether a message asks for a watcher at all is Qasd's to judge, so "the meeting is every day at 7 in room 5" makes none. "baje" uses the same table when a part of the day is named ("har raat 12 baje" is midnight) and otherwise its earlier rule. "ayat" becomes the ayah of the day; any other task is the person's own words.
 
 When the chat makes a watcher, the answer carries a card of it (`usage.watcher`: `id`, `title`, `does`, `when`, `next`, `agent_id`, `enabled`, and `by_agent`, false when MIZAN does the task itself: the brief, the ayah, a reminder, a page check, `muraqabah.by_agent`) with **Open** (the Watchers page at `?watcher=<id>`, that watcher scrolled to and marked) and **Pause** (`PATCH … {enabled: false}`; the card then says "Paused. Resume it on the Watchers page."). The card names the agent that runs it, "Your default agent" when none is chosen, and "None: MIZAN does it itself, with no model" when no agent runs it (`features/chat/WatcherCard.tsx`). Other wording is mapped by Lisan to a `watch` step. MIZAN validates the trigger and refuses a task that is itself a schedule.
 
