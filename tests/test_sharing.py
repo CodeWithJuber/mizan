@@ -186,6 +186,67 @@ def test_a_message_share_holds_that_answer_and_its_question_only(api):
         assert refused.status_code == 404
 
 
+def test_an_answer_is_shared_by_the_id_the_app_gives_it(api):
+    # The app knows an answer by its stream's id (saved in the row's metadata, as the web
+    # chat saves it), never the row's own id: preview, create and refresh take that id.
+    stream = "m-" + secrets.token_hex(6)
+    row = seed(api, "chat-1", QUESTION, "The fund opens in May.", {"message_id": stream})
+    assert row != stream
+    preview = api.client.post(
+        "/api/shares/preview",
+        json={"chat_id": "chat-1", "message_id": stream},
+        headers=api.mine,
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["kind"] == "message"
+    assert [m["text"] for m in preview.json()["messages"]] == [QUESTION, "The fund opens in May."]
+    made = share(api, "chat-1", message_id=stream)
+    assert made["share"]["kind"] == "message" and made["share"]["message_id"] == stream
+    assert [m["text"] for m in opened(api, made["code"]).json()["messages"]] == [
+        QUESTION,
+        "The fund opens in May.",
+    ]
+    refreshed = api.client.patch(
+        f"/api/shares/{made['share']['id']}", json={"refresh": True}, headers=api.mine
+    )
+    assert refreshed.status_code == 200, refreshed.text
+    # The row's own id still names the same answer.
+    assert share(api, "chat-1", message_id=row)["share"]["kind"] == "message"
+
+
+def test_a_rows_own_id_names_its_answer_before_another_rows_stream_id():
+    from sharing import snapshot
+
+    messages = [
+        {"id": "q1", "role": "user", "content": "First"},
+        {"id": "a1", "role": "assistant", "content": "One.", "metadata": {"message_id": "a2"}},
+        {"id": "q2", "role": "user", "content": "Second"},
+        {"id": "a2", "role": "assistant", "content": "Two.", "metadata": {"message_id": "m-2"}},
+    ]
+    picked = snapshot.build_message(messages, "a2", lambda run: [])
+    assert picked is not None and [m["text"] for m in picked["messages"]] == ["Second", "Two."]
+    found = snapshot.build_message(messages, "m-2", lambda run: [])
+    assert found is not None and found["messages"][-1]["text"] == "Two."
+    # A question's id, or a stream id on a question, is never an answer.
+    asked = [{"id": "q", "role": "user", "content": "Hi", "metadata": {"message_id": "m-q"}}]
+    assert snapshot.build_message(asked, "q", lambda run: []) is None
+    assert snapshot.build_message(asked, "m-q", lambda run: []) is None
+
+
+def test_a_stream_id_from_another_chat_is_not_an_answer_of_this_one(api):
+    stream = "m-" + secrets.token_hex(6)
+    seed(api, "chat-1", QUESTION, "Mine, in this chat.")
+    seed(api, "chat-2", "Another of hers", "Hers, elsewhere.", {"message_id": stream})
+    seed(api, "chat-x", "Theirs", "Theirs.", {"message_id": stream}, owner=api.other)
+    for chat_id in ("chat-1", "chat-x"):
+        for route in ("/api/shares/preview", "/api/shares"):
+            refused = api.client.post(
+                route, json={"chat_id": chat_id, "message_id": stream}, headers=api.mine
+            )
+            assert refused.status_code == 404, (chat_id, route, refused.text)
+    assert api.client.get("/api/shares", headers=api.mine).json()["shares"] == []
+
+
 def test_a_chat_with_nothing_in_it_is_not_shared(api):
     asyncio.run(api.chat.authorize_session("chat-empty", api.amina.id, create=True))
     refused = api.client.post("/api/shares", json={"chat_id": "chat-empty"}, headers=api.mine)
