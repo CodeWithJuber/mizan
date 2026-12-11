@@ -554,7 +554,7 @@ async def request_decision(
         return "deny", ""
     timeout = APPROVAL_TIMEOUT_SECONDS if timeout is None else timeout
     approval_id, future = broker.open(
-        context, tool_name, always=not (composed and composed.get("kind") == "data")
+        context, tool_name, always=not (composed and composed.get("kind") in ("data", "command"))
     )
     streak = broker.quick_allows(context.user_id)
     try:

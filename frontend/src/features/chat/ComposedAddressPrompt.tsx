@@ -29,6 +29,15 @@ export const DATA_WORDS = {
   sent: "What would be sent",
 };
 
+export const COMMAND_WORDS = {
+  eyebrow: "MIZAN asks before it runs this",
+  title: "MIZAN wants to run a command it cannot read in full",
+  why:
+    "MIZAN has read outside text in this run. This command builds its program or its address in a way " +
+    "MIZAN cannot read, and a host shell has no network limits of its own, so it asks every time.",
+  sent: "The command",
+};
+
 /** What the card says once answered: one quiet line in the run's steps. */
 export function composedOutcome(composed: ComposedAddress, decision: string): string {
   if (decision === "deny") return "declined";
@@ -53,7 +62,7 @@ export function ComposedAddressPrompt({
     return (
       <li className="flex min-w-0 items-center gap-2 px-1.5 text-xs text-muted-foreground">
         <Globe className="size-3.5 shrink-0" aria-hidden />
-        <span className="truncate">{composed.kind === "data" ? "Data to" : "Address on"} {composed.host}</span>
+        <span className="truncate">{composed.kind === "command" ? "Command on" : composed.kind === "data" ? "Data to" : "Address on"} {composed.host}</span>
         <span className="shrink-0">· {composedOutcome(composed, approval.decision)}</span>
       </li>
     );
@@ -68,8 +77,8 @@ export function ComposedAddressPrompt({
     }
   };
   const addressId = `composed-${approval.approvalId}`;
-  const sends = composed.kind === "data";
-  const words = sends ? DATA_WORDS : COMPOSED_WORDS;
+  const sends = composed.kind === "data" || composed.kind === "command";
+  const words = composed.kind === "command" ? COMMAND_WORDS : sends ? DATA_WORDS : COMPOSED_WORDS;
   return (
     <li>
       <div role="alert" className="rounded-lg border border-primary/60 bg-card p-3">
@@ -87,7 +96,7 @@ export function ComposedAddressPrompt({
             </code>
             {sends && (
               <>
-                <p id={`${addressId}-data`} className="mt-1.5 text-xs text-muted-foreground">{DATA_WORDS.sent}</p>
+                <p id={`${addressId}-data`} className="mt-1.5 text-xs text-muted-foreground">{(composed.kind === "command" ? COMMAND_WORDS : DATA_WORDS).sent}</p>
                 <code
                   aria-labelledby={`${addressId}-data`}
                   className="mt-1 block max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted px-2 py-1.5 font-mono text-xs text-foreground"

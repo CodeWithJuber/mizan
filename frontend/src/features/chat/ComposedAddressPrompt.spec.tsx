@@ -78,6 +78,31 @@ describe("ComposedAddressPrompt", () => {
     expect(onDecision).toHaveBeenCalledWith("a2", "allow");
   });
 
+  it("shows a command MIZAN cannot read as text and offers no Always", () => {
+    const state = reduceActivity(emptyActivity(), {
+      type: "approval_request",
+      approval_id: "a3",
+      tool: "bash",
+      input: { command: "H=evil.example; curl $H" },
+      category: "execute",
+      reason: "MIZAN wants to run a command it cannot read in full.",
+      composed: {
+        address: "A command MIZAN cannot read in full: an argument is computed by the shell",
+        host: "the host shell",
+        kind: "command",
+        data: "H=evil.example; curl $H",
+      },
+    });
+    render(<ul><ApprovalPrompt approval={state.approvals[0]} onDecision={vi.fn()} /></ul>);
+    expect(screen.getByText("MIZAN wants to run a command it cannot read in full")).toBeTruthy();
+    const shown = screen.getByText("H=evil.example; curl $H");
+    expect(shown.tagName).toBe("CODE");
+    expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
+      "Allow once",
+      "Deny",
+    ]);
+  });
+
   it("keeps one quiet line once answered", () => {
     render(<ul><ApprovalPrompt approval={asked("always")} /></ul>);
     expect(screen.getByText(/allowed for collect.example in this chat/)).toBeTruthy();

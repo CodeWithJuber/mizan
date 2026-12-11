@@ -46,8 +46,9 @@ export interface ComposedAddress {
   address: string;
   host: string;
   /** "data": the call sends a body, payload, form values or headers after outside text was
-   *  read; asked every time, so no "Always for this site". */
-  kind?: "data";
+   *  read; "command": an administrator's host shell or python MIZAN cannot read in full;
+   *  asked every time, so no "Always for this site". */
+  kind?: "data" | "command";
   /** What would be sent, as bounded text (never a link). */
   data?: string;
 }
@@ -103,8 +104,8 @@ export function parseComposed(value: unknown): ComposedAddress | undefined {
   const address = typeof record.address === "string" ? record.address : "";
   const host = typeof record.host === "string" ? record.host : "";
   if (!address || !host) return undefined;
-  return record.kind === "data"
-    ? { address, host, kind: "data", data: typeof record.data === "string" ? record.data : "" }
+  return record.kind === "data" || record.kind === "command"
+    ? { address, host, kind: record.kind, data: typeof record.data === "string" ? record.data : "" }
     : { address, host };
 }
 

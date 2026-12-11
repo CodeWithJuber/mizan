@@ -123,9 +123,10 @@ async def run(
     extra=(),
     chat=CHAT,
     unmarked=False,
+    roles=("user",),
 ):
     """One chat message through ``execute``: returns the approval requests shown."""
-    principal = bind_principal(TokenPayload(user, user, ["user"], 9999999999, 0, f"{user}-t"))
+    principal = bind_principal(TokenPayload(user, user, list(roles), 9999999999, 0, f"{user}-t"))
     seen = []
 
     async def sink(kind, payload):

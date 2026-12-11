@@ -3821,7 +3821,7 @@ class BaseAgent:
         if composed_ask is not None and approvals is None:
             self._composed_receipt(tool_name, address, "refused")
             return {
-                "error": composed.DATA_REFUSED if address.why == "data" else composed.REFUSED,
+                "error": composed.refusal_for(address),
                 "composed_address": True,
                 "approval_required": True,
             }
@@ -3900,7 +3900,7 @@ class BaseAgent:
                     if izn_asks
                     else _AMANAH_REASON
                     if held
-                    else (composed.DATA_REASON if address.why == "data" else composed.REASON)
+                    else composed.reason_for(address)
                     if composed_ask is not None
                     else doubt
                     if doubt
@@ -3989,9 +3989,9 @@ class BaseAgent:
     def _composed_card(address: Any) -> dict:
         """What the approval card shows: the full address as text, and its host."""
         card = {"address": str(address.ask), "host": address.host or ""}
-        if address.why == "data":
-            # What would be sent, as text and bounded; the card never makes it a link.
-            card["kind"] = "data"
+        if address.why in ("data", "command"):
+            # What would be sent (or run), as text and bounded; never a link.
+            card["kind"] = address.why
             card["data"] = str(address.data or "")
         return card
 
