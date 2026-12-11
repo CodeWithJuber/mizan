@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from packaging.requirements import Requirement
 
 ROOT = Path(__file__).parents[1]
 SPEC = importlib.util.spec_from_file_location("ci_plan", ROOT / "scripts/ci/plan.py")
@@ -279,6 +280,15 @@ def test_torch_and_the_training_tests_run_only_weekly_or_by_hand():
             for path in learning:
                 if path in run or re.search(r"\bpytest tests/(\s|$)", run):
                     assert path in run and "--ignore" in run, (workflow.name, path)
+
+
+def test_production_cpu_wheel_satisfies_backend_torch_requirement():
+    requirements = (ROOT / "backend/requirements.txt").read_text().splitlines()
+    torch = Requirement(next(line for line in requirements if line.startswith("torch>=")))
+    dockerfile = (ROOT / "docker/Dockerfile.backend.prod").read_text()
+    pin = re.search(r'"torch==([^"]+\+cpu)"', dockerfile)
+    assert pin, "The production build needs a pinned CPU wheel"
+    assert torch.specifier.contains(pin[1]), f"{pin[1]} does not satisfy {torch}"
 
 
 def test_deploy_production_builds_and_sends_what_ci_checks():

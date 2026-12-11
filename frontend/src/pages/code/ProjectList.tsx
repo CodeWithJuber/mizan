@@ -1,5 +1,5 @@
 /** The coding home's projects section: open one beside its chat, or rename, export or delete it. */
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Download, FolderCode, GitPullRequest, MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -16,7 +16,8 @@ import {
 import { addToast } from "../../components/Toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { exportProject, PROJECTS_KEY, type Project, useProjectActions, useProjects, WorkspaceError } from "../../features/code/projects";
-import { GitHubDialog } from "./GitHubDialog";
+
+const GitHubDialog = lazy(() => import("./GitHubDialog").then((module) => ({ default: module.GitHubDialog })));
 
 function when(value?: string): string {
   if (!value) return "";
@@ -138,11 +139,15 @@ export default function ProjectList() {
         )}
       </div>
 
-      <GitHubDialog
-        project={linking ? (projects.find((p) => p.id === linking.id) ?? linking) : null}
-        onClose={() => setLinking(null)}
-        onSaved={() => void queryClient.invalidateQueries({ queryKey: PROJECTS_KEY })}
-      />
+      {linking && (
+        <Suspense fallback={<p role="status">Loading GitHub settings…</p>}>
+          <GitHubDialog
+            project={projects.find((p) => p.id === linking.id) ?? linking}
+            onClose={() => setLinking(null)}
+            onSaved={() => void queryClient.invalidateQueries({ queryKey: PROJECTS_KEY })}
+          />
+        </Suspense>
+      )}
 
       <Dialog open={renaming !== null} onOpenChange={(open) => !open && setRenaming(null)}>
         <DialogContent className="sm:max-w-md">

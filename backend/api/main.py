@@ -881,8 +881,8 @@ async def security_headers_middleware(request: Request, call_next):
         f"style-src 'self' 'unsafe-inline'{cdn}; img-src 'self' data:{cdn and ' https://fastapi.tiangolo.com'}"
     )
 
-    # Referrer policy
-    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    # Referrer policy (a route may set a stricter one: share links send none)
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
 
     # Permissions policy
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
@@ -912,7 +912,16 @@ _ERROR_CODES = {
 
 
 def error_body(status: int, detail: Any) -> dict:
-    message = detail if isinstance(detail, str) else "The request is not valid"
+    # A detail that carries its own message ({"code", "message"}) gives the envelope that
+    # message, so the two never disagree.
+    said = detail.get("message") if isinstance(detail, dict) else None
+    message = (
+        detail
+        if isinstance(detail, str)
+        else said
+        if isinstance(said, str)
+        else "The request is not valid"
+    )
     return {
         "detail": detail,
         "error": {
@@ -10464,14 +10473,17 @@ async def public_panel_answer(code: str, req: PanelSelfAnswers, request: Request
     }
 
 
-def _open_rate_limit(request: Request) -> None:
+def _open_rate_limit(
+    request: Request, scope: str = "public", headers: dict[str, str] | None = None
+) -> None:
     client = request.client.host if request.client else "unknown"
-    found = wali.check_rate_limit(f"public:{client}")
+    found = wali.check_rate_limit(f"{scope}:{client}")
     if not found["allowed"]:
         raise HTTPException(
             429,
             "Too many requests; try again in a minute",
             headers={
+                **(headers or {}),
                 "Retry-After": str(found["retry_after"]),
                 "RateLimit-Limit": str(found["limit"]),
                 "RateLimit-Remaining": "0",
@@ -10572,6 +10584,349 @@ async def public_sakk(request: Request):
     _open_rate_limit(request)
     store = sakk.store()
     return {"public_key": store.public_key(), "roots": store.roots(30)}
+
+
+# === SHARE LINKS (docs/sharing.md) ===
+# A read-only snapshot of a chat, one answer or a file, opened by anyone with the
+# link and no account. The code is shown once and kept only as its SHA-256.
+
+_SHARE_HEADERS = {
+    "X-Robots-Tag": "noindex, nofollow",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
+
+
+def _share_code_filter() -> None:
+    from sharing import store as share_store
+
+    access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(found, share_store.CodeFilter) for found in access.filters):
+        access.addFilter(share_store.CodeFilter())
+
+
+_share_code_filter()
+
+
+class ShareCreate(BaseModel):
+    """A link to one of your chats, to one answer in it (``message_id``) or to one of
+    its files (``file_id``): at most one of the two."""
+
+    chat_id: str = Field(..., min_length=1, max_length=100)
+    message_id: str | None = Field(None, min_length=1, max_length=100)
+    file_id: str | None = Field(None, min_length=1, max_length=100)
+    expires_in_days: Literal[1, 7, 30] | None = Field(
+        7, description="The link stops opening after 1, 7 or 30 days; null: never."
+    )
+    title: str | None = Field(None, max_length=120, description="A name for the link.")
+
+    @model_validator(mode="after")
+    def _one_thing(self) -> "ShareCreate":
+        if self.message_id and self.file_id:
+            raise ValueError("Share one answer or one file, not both")
+        return self
+
+
+class ShareUpdate(BaseModel):
+    """Take a new snapshot for the same link (``refresh``), set a new expiry counted
+    from now (``expires_in_days``), or both."""
+
+    refresh: bool = False
+    expires_in_days: Literal[1, 7, 30] | None = None
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> "ShareUpdate":
+        if not self.refresh and "expires_in_days" not in self.model_fields_set:
+            raise ValueError("Send refresh: true, an expires_in_days, or both")
+        return self
+
+
+def _share_build(
+    owner: str, chat_id: str, messages: list[dict], message_id: str | None, title: str
+) -> dict | None:
+    """A chat or answer snapshot, each answer's tool steps read from its own run record
+    (Katib) as plain words. Runs in a thread: the records are read from disk."""
+    from security import katib
+    from sharing import snapshot as share_snapshot
+
+    def steps_for(run: str) -> list[dict]:
+        if not run:
+            return []
+        try:
+            record = katib.replay(owner, run)
+        except Exception:  # noqa: BLE001 - no record, no steps; the words are still shared
+            return []
+        steps: list[dict] = share_snapshot.steps_from_record(record, chat_id)
+        return steps
+
+    built: dict | None
+    if message_id:
+        built = share_snapshot.build_message(messages, message_id, steps_for, title)
+    else:
+        built = share_snapshot.build_chat(messages, steps_for, title)
+    return built
+
+
+async def _share_snapshot(
+    user: TokenPayload,
+    chat_id: str,
+    message_id: str | None,
+    file_id: str | None,
+    title: str,
+) -> tuple[str, str, dict]:
+    """(kind, ref, snapshot) of what a person asks to share. Anything that is not
+    theirs, or not in that chat, is 404."""
+    from sharing import snapshot as share_snapshot
+
+    await authorize_session(chat_id, user)
+    if file_id:
+        from api.artifacts import get_artifact
+
+        artifact = await asyncio.to_thread(get_artifact, user_id=user.user_id, artifact_id=file_id)
+        if artifact is None or artifact.get("session_id") != chat_id:
+            raise HTTPException(404, "No file with that id in this chat")
+        built = share_snapshot.build_file(artifact)
+        if title.strip():
+            built["title"] = share_snapshot.title_from([], title)
+        return "file", file_id, built
+    messages = await memory.get_messages(chat_id, limit=None)
+    found = await asyncio.to_thread(
+        _share_build, user.user_id, chat_id, messages, message_id, title
+    )
+    if found is None:
+        raise HTTPException(404, "No answer with that id in this chat")
+    if not found.get("messages"):
+        raise HTTPException(
+            422, {"code": "nothing_to_share", "message": "This chat has no messages yet"}
+        )
+    return ("message", str(message_id), found) if message_id else ("chat", "", found)
+
+
+class _NoReceipt(Exception):
+    """A share's Sakk receipt could not be written."""
+
+
+async def _share_receipt(owner: str, kind: str, row: dict, display: str) -> None:
+    """A Sakk receipt naming the share and its chat by keyed digests only. No receipt,
+    no live link: a failure raises, and the caller undoes or refuses the change."""
+    from security import sakk
+
+    def write() -> None:
+        mac = sakk.store().mac
+        fields = {
+            "share": mac(owner, row["id"]),
+            "chat": mac(owner, row["chat_id"]),
+            "shares": row["kind"],  # chat | message | file ("kind" is the receipt's own)
+            "expires": row.get("expires"),
+        }
+        sakk.record(owner, kind, fields, display)
+
+    try:
+        await asyncio.to_thread(write)
+    except Exception as exc:
+        logger.warning("[SHARE] %s receipt not written: %s", kind, type(exc).__name__)
+        raise _NoReceipt from exc
+
+
+def _receipt_failed(message: str) -> HTTPException:
+    return HTTPException(503, {"code": "receipt_failed", "message": message})
+
+
+@app.post("/api/shares/preview")
+async def preview_share(req: ShareCreate, user: TokenPayload = Depends(require_auth)):
+    """What a link made now would show, exactly as a reader sees it. Nothing is kept."""
+    from sharing import snapshot as share_snapshot
+
+    _, _, built = await _share_snapshot(
+        user, req.chat_id, req.message_id, req.file_id, req.title or ""
+    )
+    view = share_snapshot.public_view({**built, "taken": datetime.now(UTC).isoformat()})
+    # For the person only: how many values Satr and the capability-link mask hid.
+    return {**view, "hidden": int(built.get("hidden") or 0)}
+
+
+@app.post("/api/shares", status_code=201)
+async def create_share(req: ShareCreate, user: TokenPayload = Depends(require_auth)):
+    """A new read-only link. ``code`` is returned this once and kept only as its
+    SHA-256: a lost link is revoked and made again."""
+    from sharing import store as share_store
+
+    kind, ref, built = await _share_snapshot(
+        user, req.chat_id, req.message_id, req.file_id, req.title or ""
+    )
+    try:
+        row, code = await asyncio.to_thread(
+            share_store.create,
+            user.user_id,
+            kind=kind,
+            chat_id=req.chat_id,
+            ref=ref,
+            snapshot=built,
+            days=req.expires_in_days,
+        )
+    except share_store.Full:
+        raise HTTPException(
+            409,
+            {
+                "code": "too_many_shares",
+                "message": f"You keep {share_store.MAX_SHARES} links; revoke one first",
+            },
+        ) from None
+    try:
+        await _share_receipt(user.user_id, "share", row, f"{kind} shared by link")
+    except _NoReceipt:
+        await asyncio.to_thread(share_store.revoke, user.user_id, row["id"])
+        raise _receipt_failed(
+            "The link was not made: its receipt could not be written. Try again later."
+        ) from None
+    return {"share": row, "code": code, "path": f"/s/{code}"}
+
+
+@app.get("/api/shares")
+async def list_shares(
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Your links, newest first, with views and expiry; never their codes."""
+    from sharing import store as share_store
+
+    rows, total = await asyncio.to_thread(share_store.listing, user.user_id, limit, offset)
+    return {"shares": rows, "total": total, "limit": limit, "offset": offset}
+
+
+@app.patch("/api/shares/{share_id}")
+async def update_share(share_id: str, req: ShareUpdate, user: TokenPayload = Depends(require_auth)):
+    """A new snapshot of the same chat, answer or file for the same link, and/or a new
+    expiry counted from now. Another person's link is 404."""
+    from sharing import store as share_store
+
+    current = await asyncio.to_thread(share_store.get, user.user_id, share_id[:64])
+    if current is None:
+        raise HTTPException(404, "No link with that id")
+    built = None
+    if req.refresh:
+        _, _, built = await _share_snapshot(
+            user, current["chat_id"], current["message_id"], current["file_id"], current["title"]
+        )
+    expires = (
+        share_store.expiry(req.expires_in_days)
+        if "expires_in_days" in req.model_fields_set
+        else share_store.KEEP
+    )
+    # The receipt comes first: a change no receipt records is never made.
+    try:
+        await _share_receipt(
+            user.user_id,
+            "share_update",
+            {**current, "expires": current["expires"] if expires is share_store.KEEP else expires},
+            "shared link updated",
+        )
+    except _NoReceipt:
+        raise _receipt_failed(
+            "The link was not changed: its receipt could not be written. Try again later."
+        ) from None
+    row = await asyncio.to_thread(
+        share_store.update, user.user_id, current["id"], snapshot=built, expires=expires
+    )
+    if row is None:
+        raise HTTPException(404, "No link with that id")
+    return row
+
+
+@app.delete("/api/shares/{share_id}")
+async def revoke_share(share_id: str, user: TokenPayload = Depends(require_auth)):
+    """Turn a link off for good: its snapshot and code are deleted."""
+    from sharing import store as share_store
+
+    # Off first, then the receipt: a missing receipt must never keep a link open.
+    row = await asyncio.to_thread(share_store.revoke, user.user_id, share_id[:64])
+    if row is None:
+        raise HTTPException(404, "No link with that id")
+    try:
+        await _share_receipt(user.user_id, "share_revoke", row, "shared link revoked")
+    except _NoReceipt:
+        raise _receipt_failed(
+            "The link is turned off, but its receipt could not be written."
+        ) from None
+    return {"revoked": row["id"]}
+
+
+async def _shared(code: str, request: Request, *, count: bool = False) -> tuple[str, dict]:
+    """(owner, snapshot) a live code opens. Expired, revoked and unknown codes are the
+    same 404, so a reader cannot tell which."""
+    from sharing import store as share_store
+
+    _open_rate_limit(request, "public", _SHARE_HEADERS)
+    found: tuple[str, dict] | None = await asyncio.to_thread(share_store.opened, code, count=count)
+    if found is None:
+        raise HTTPException(404, "This link is not valid or was turned off", headers=_SHARE_HEADERS)
+    return found
+
+
+@app.get("/api/public/share/{code}")
+async def public_share(code: str, request: Request):
+    """A shared snapshot, read with no account. Each answered request counts one view."""
+    from sharing import snapshot as share_snapshot
+
+    _, snapshot = await _shared(code, request, count=True)
+    return JSONResponse(share_snapshot.public_view(snapshot), headers=_SHARE_HEADERS)
+
+
+@app.get("/api/public/share/{code}/images/{sha}")
+async def public_share_image(code: str, sha: str, request: Request):
+    """An image a shared snapshot shows, only through its code; no other image. A live
+    code's pictures have their own budget (``store.PictureBudget``), so a page of them
+    loads whole; a wrong code counts against the address's public bucket."""
+    from sharing import store as share_store
+
+    found = await asyncio.to_thread(share_store.pictures, code)
+    if found is None:
+        _open_rate_limit(request, "public", _SHARE_HEADERS)
+        raise HTTPException(404, "This link is not valid or was turned off", headers=_SHARE_HEADERS)
+    owner, shown = found
+    client = request.client.host if request.client else "unknown"
+    wait = share_store.picture_budget.take(share_store.digest(code), client, len(shown))
+    if wait:
+        raise HTTPException(
+            429,
+            "Too many requests; try again in a minute",
+            headers={**_SHARE_HEADERS, "Retry-After": str(wait)},
+        )
+    image = await asyncio.to_thread(basar.load, owner, sha) if sha in shown else None
+    if image is None:
+        raise HTTPException(404, "Image not found", headers=_SHARE_HEADERS)
+    return Response(
+        content=image.data,
+        media_type=image.media_type,
+        headers={**_SHARE_HEADERS, "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@app.get("/api/public/share/{code}/file")
+async def public_share_file(code: str, request: Request):
+    """A shared file as a download with its name. Text is sent as plain text, so a
+    shared page or script never runs on MIZAN's own address."""
+    from urllib.parse import quote
+
+    from sharing import snapshot as share_snapshot
+
+    _, snapshot = await _shared(code, request)
+    if snapshot.get("kind") != "file":
+        raise HTTPException(404, "This link has no file", headers=_SHARE_HEADERS)
+    data, media, name = share_snapshot.download(snapshot)
+    plain = "".join(ch if 32 <= ord(ch) < 127 and ch not in '"\\' else "_" for ch in name)
+    return Response(
+        content=data,
+        media_type=media,
+        headers={
+            **_SHARE_HEADERS,
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": (
+                f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name, safe='')}"
+            ),
+        },
+    )
 
 
 # === SAKK (صك) — tamper-evident action receipts ===

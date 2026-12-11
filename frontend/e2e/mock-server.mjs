@@ -3,7 +3,7 @@
 // chunk by chunk, so streaming, stop and approvals can be exercised.
 // Standard library only. Port: MOCK_PORT (default 8765).
 import http from "node:http";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 
 const PORT = Number(process.env.MOCK_PORT || 8765);
 const TOKEN = "e2e-token";
@@ -158,6 +158,13 @@ let nextId = 1;
 sessions.set("chat-cut", {
   title: "Invoices", started: new Date().toISOString(),
   messages: [{ id: nextId++, role: "user", content: "Check the three invoices", created_at: new Date().toISOString(), metadata: {} }],
+});
+// The chat share.spec.ts shares. Only that spec reads it and nothing writes to it, so it
+// reads the same in the phone run as in the desktop run (standup.spec.ts continues the
+// run in chat-cut, which adds its request again).
+sessions.set("chat-share", {
+  title: "Orchard lease", started: new Date().toISOString(),
+  messages: [{ id: nextId++, role: "user", content: "Summarise the orchard lease terms", created_at: new Date().toISOString(), metadata: {} }],
 });
 // A chat bound to Katib, and one answered by an agent that has since been deleted.
 for (const [id, title, bound, question, answer, by] of [
@@ -1453,6 +1460,93 @@ async function writingRoutes(req, res, url) {
   return json(res, 405, { detail: "Not here" });
 }
 
+// Share links (docs/sharing.md): read-only snapshots of a chat or of one answer with its
+// question, opened by their code with no account. The owner's routes need the token;
+// /api/public/share/<code> does not. An expired, turned-off or unknown code is the same
+// 404. Reset: POST /api/e2e/shares/reset.
+let shareLinks = [];
+let shareCount = 0;
+const shareNow = () => new Date().toISOString();
+const shareExpiry = (days) => (days === null ? null : new Date(Date.now() + Number(days) * 86_400_000).toISOString());
+const shareExpired = (link) => link.expires !== null && link.expires <= shareNow();
+const shareRow = ({ code: _code, snapshot, ...link }) => ({ ...link, expired: shareExpired(link), messages: snapshot.messages.length });
+function shareSnapshot(chatId, messageId) {
+  const chat = sessions.get(chatId);
+  if (!chat || !chat.messages.length) return null;
+  let chosen = chat.messages.filter((m) => m.role === "user" || m.role === "assistant");
+  if (messageId) {
+    // One answer and the question just before it, found as the backend finds it
+    // (sharing/snapshot.py build_message): in this chat only, by the row's own id, else by
+    // the id it streamed under (metadata.message_id, what the app knows it by).
+    const answer = (match) => chosen.findIndex((m) => m.role === "assistant" && match(m));
+    let at = answer((m) => String(m.id) === messageId);
+    if (at < 0) at = answer((m) => m.metadata?.message_id === messageId);
+    if (at < 0) return null;
+    const question = chosen[at - 1]?.role === "user" ? chosen[at - 1] : null;
+    chosen = question ? [question, chosen[at]] : [chosen[at]];
+  }
+  const messages = chosen.map((m) => ({ role: m.role, text: m.content, at: m.created_at }));
+  const kind = messageId ? "message" : "chat";
+  return { kind, title: chat.title || messages[0]?.text.slice(0, 80) || "Chat", messages, omitted: 0 };
+}
+const shareGone = (res) => json(res, 404, { detail: "This link is not valid or was turned off", error: { code: "not_found", status: 404, message: "This link is not valid or was turned off" } });
+
+async function shareRoutes(req, res, path, method, signedIn) {
+  const open = /^\/api\/public\/share\/([^/]+)$/.exec(path);
+  if (open && method === "GET") {
+    const link = shareLinks.find((l) => l.code === decodeURIComponent(open[1]));
+    if (!link || shareExpired(link)) return shareGone(res);
+    link.views += 1;
+    return json(res, 200, { ...link.snapshot, taken: link.updated });
+  }
+  if (path.startsWith("/api/public/share/")) return shareGone(res);
+  if (!signedIn) return json(res, 401, { detail: "Not authenticated" });
+  if (path === "/api/e2e/shares/reset" && method === "POST") {
+    shareLinks = [];
+    shareCount = 0;
+    return json(res, 200, { ok: true });
+  }
+  const body = method === "POST" || method === "PATCH" ? await readBody(req) : {};
+  if (path === "/api/shares/preview" && method === "POST") {
+    const snapshot = shareSnapshot(body.chat_id, body.message_id);
+    if (!snapshot) return json(res, 404, { detail: "No such chat" });
+    return json(res, 200, { ...snapshot, taken: shareNow(), hidden: 0 });
+  }
+  if (path === "/api/shares" && method === "POST") {
+    const snapshot = shareSnapshot(body.chat_id, body.message_id);
+    if (!snapshot) return json(res, 404, { detail: "No such chat" });
+    shareCount += 1;
+    const now = shareNow();
+    const days = body.expires_in_days === undefined ? 7 : body.expires_in_days;
+    const link = {
+      id: `share-${shareCount}`, kind: snapshot.kind, chat_id: body.chat_id, message_id: body.message_id ?? null, file_id: null,
+      title: snapshot.title, created: now, updated: now, expires: shareExpiry(days), views: 0, snapshot,
+      code: randomBytes(16).toString("base64url"),
+    };
+    shareLinks.unshift(link);
+    return json(res, 201, { share: shareRow(link), code: link.code, path: `/s/${link.code}` });
+  }
+  if (path === "/api/shares" && method === "GET") {
+    const limit = Number(new URL(req.url, "http://x").searchParams.get("limit") || 20);
+    const offset = Number(new URL(req.url, "http://x").searchParams.get("offset") || 0);
+    return json(res, 200, { shares: shareLinks.slice(offset, offset + limit).map(shareRow), total: shareLinks.length, limit, offset });
+  }
+  const one = /^\/api\/shares\/([^/]+)$/.exec(path);
+  const link = one && shareLinks.find((l) => l.id === decodeURIComponent(one[1]));
+  if (!link) return json(res, 404, { detail: "No such link" });
+  if (method === "DELETE") {
+    shareLinks = shareLinks.filter((l) => l !== link);
+    return json(res, 200, { revoked: link.id });
+  }
+  if (method === "PATCH") {
+    if (body.refresh) link.snapshot = shareSnapshot(link.chat_id, link.message_id) || link.snapshot;
+    if ("expires_in_days" in body) link.expires = shareExpiry(body.expires_in_days);
+    link.updated = shareNow();
+    return json(res, 200, shareRow(link));
+  }
+  return json(res, 405, { detail: "Not here" });
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
   const path = url.pathname;
@@ -1465,6 +1559,9 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { token: TOKEN, user_id: "u1", username: body.username, roles: ["admin"] });
   }
   const auth = req.headers.authorization || "";
+  if (path.startsWith("/api/public/share/") || path === "/api/shares" || path.startsWith("/api/shares/") || path === "/api/e2e/shares/reset") {
+    return shareRoutes(req, res, path, method, auth === `Bearer ${TOKEN}`);
+  }
   if (path.startsWith("/api/") && auth !== `Bearer ${TOKEN}`) return json(res, 401, { detail: "Not authenticated" });
 
   if (path === "/api/auth/me") return json(res, 200, { user_id: "u1", username: "tester", roles: ["admin"], credential: "token", issued_at: null, expires_at: null });
