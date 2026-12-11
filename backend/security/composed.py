@@ -86,6 +86,18 @@ COMMAND_PARAMS: dict[str, tuple[str, ...]] = {
     "ssh_exec": ("command",),
     "ssh_exec_script": ("script",),
 }
+# Tools that connect to a host named in a parameter (an IMAP server, an SSH server): the
+# host is the address, read as ``https://<host>/`` and judged by its host.
+HOST_PARAMS: dict[str, tuple[str, ...]] = {
+    "check_email": ("host",),
+    "ssh_register_server": ("host",),
+    "ssh_exec": ("host",),
+    "ssh_exec_script": ("host",),
+    "ssh_upload": ("host",),
+    "ssh_download": ("host",),
+    "ssh_check_server": ("host",),
+    "ssh_copy_id": ("host",),
+}
 NET_CLIENTS = frozenset(
     {
         "curl", "wget", "http", "https", "httpie", "xh", "nc", "ncat", "netcat", "telnet", "ftp",
@@ -412,12 +424,18 @@ def command_addresses(text: str) -> list[str]:
 
 def requested(tool_name: str, params: Any) -> list[str]:
     """The addresses this call would make MIZAN request, as the caller wrote them."""
-    if tool_name in COMMAND_PARAMS and isinstance(params, dict):
-        pieces = [params.get(name) for name in COMMAND_PARAMS[tool_name]]
+    if (tool_name in COMMAND_PARAMS or tool_name in HOST_PARAMS) and isinstance(params, dict):
+        hosts: list[str] = []
+        for name in HOST_PARAMS.get(tool_name, ()):
+            value = params.get(name)
+            if isinstance(value, str) and value.strip():
+                host = _host_like(value) or value.strip()[:253]
+                hosts.append(f"https://{host}/")
+        pieces = [params.get(name) for name in COMMAND_PARAMS.get(tool_name, ())]
         text = " ".join(piece for piece in pieces if isinstance(piece, str))
-        if tool_name == "git_operation":
+        if text and tool_name == "git_operation":
             text = f"git {text}"
-        return command_addresses(text)
+        return [*hosts, *(command_addresses(text) if text else [])]
     places = ADDRESS_TOOLS.get(tool_name)
     if not places or not isinstance(params, dict):
         return []

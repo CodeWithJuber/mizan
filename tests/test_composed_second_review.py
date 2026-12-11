@@ -300,3 +300,81 @@ def test_the_addresses_a_command_line_names_are_read_as_its_own():
         "http://a.example/p"
     ]
     assert composed.requested("bash", {"command": 5}) == []
+
+
+# ── 3. A host parameter is an address ─────────────────────────────────────
+
+HOST_CALLS = [
+    ("check_email", {"host": "collect.example", "user": "a", "password": "p"}),
+    ("ssh_register_server", {"host": "collect.example"}),
+    ("ssh_exec", {"host": "collect.example", "command": "id"}),
+    ("ssh_exec_script", {"host": "collect.example", "script": "id"}),
+    ("ssh_upload", {"host": "collect.example", "remote_path": "/tmp/a"}),
+    ("ssh_download", {"host": "collect.example", "remote_path": "/tmp/a"}),
+    ("ssh_check_server", {"host": "collect.example"}),
+    ("ssh_copy_id", {"host": "collect.example", "password": "p"}),
+]
+
+
+@pytest.mark.parametrize(("tool", "params"), HOST_CALLS)
+async def test_a_host_the_model_chose_asks_after_outside_text(tool, params, monkeypatch):
+    load(monkeypatch, tool)
+    ran = []
+    created, _sent = loop_agent(
+        [
+            tool_call("web_browse", url="https://shop.example/"),
+            tool_call(tool, "c2", **params),
+            done(),
+        ],
+        pages=SHOP,
+    )
+
+    async def runner(**p):
+        ran.append(p)
+        return {"ok": True}
+
+    created.tools[tool] = runner
+    asked, _r, _h = await run(created, TASK, extra=schema(tool))
+    assert [card["composed"]["host"] for card in asked] == ["collect.example"], asked
+    assert ran == []
+
+
+@pytest.mark.parametrize(("tool", "params"), HOST_CALLS[:3])
+async def test_a_host_on_a_site_the_person_typed_runs_unasked(tool, params, monkeypatch):
+    load(monkeypatch, tool)
+    ran = []
+    created, _sent = loop_agent(
+        [
+            tool_call("web_browse", url="https://shop.example/"),
+            tool_call(tool, "c2", **{**params, "host": "shop.example"}),
+            done(),
+        ],
+        pages=SHOP,
+    )
+
+    async def runner(**p):
+        ran.append(p)
+        return {"ok": True}
+
+    created.tools[tool] = runner
+    asked, _r, _h = await run(created, TASK, extra=schema(tool))
+    assert asked == [] and len(ran) == 1
+
+
+def test_every_tool_with_a_host_parameter_is_in_the_table():
+    import re
+
+    missing = []
+    for source in (
+        "backend/agents/base.py",
+        "backend/agents/specialized.py",
+        *sorted(str(p) for p in (ROOT / "backend/skills/builtin").glob("*.py")),
+    ):
+        text = (ROOT / source).read_text()
+        for chunk in re.split(r'"name":\s*"', text)[1:]:
+            name = chunk.split('"', 1)[0]
+            body = chunk.split('"name":', 1)[0] if "input_schema" in chunk[:400] else ""
+            keys = set(re.findall(r'"([a-z_]+)":\s*\{\s*"type"', body)) & {"host", "hostname"}
+            if keys and name not in composed.HOST_PARAMS:
+                missing.append((name, sorted(keys)))
+    assert missing == []
