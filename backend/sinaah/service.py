@@ -111,7 +111,10 @@ async def make_image(
     try:
         await scripture.refuse_in_image(spec)
     except SpecError as refused:
-        if refused.code != "scripture_in_image":
+        if refused.code == "deen_in_image":
+            # The deen reason stands, unless a sacred figure is what is asked for.
+            depiction.refuse(spec, sacred_only=True)
+        elif refused.code != "scripture_in_image":
             depiction.refuse(spec)
         raise
     # Unreadable scripture sources: nothing is made either way (and ``images.draw``

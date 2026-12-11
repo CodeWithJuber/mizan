@@ -117,6 +117,76 @@ class Found:
     kind: str  # allah | prophet | angel | honorific | companion
 
 
+# ── text that is not a depiction ──────────────────────────────────────────
+
+_QUOTED = re.compile(r'["\u201c\u00ab\u201e]([^"\u201d\u00bb\u201c]{1,200})["\u201d\u00bb]')
+# Grammar, not subjects: a quotation next to one of these words is lettering (a title, a
+# caption, a sign), not what the picture shows.
+_LETTERING = {
+    "title",
+    "titled",
+    "entitled",
+    "reading",
+    "reads",
+    "read",
+    "says",
+    "saying",
+    "text",
+    "words",
+    "word",
+    "caption",
+    "captioned",
+    "label",
+    "labelled",
+    "labeled",
+    "lettering",
+    "written",
+    "writing",
+    "inscription",
+    "banner",
+    "sign",
+    "likha",
+    "likhi",
+    "likhe",
+    "shabd",
+    "lafz",
+    "sirf",
+    "kewal",
+    "\u0932\u093f\u0916\u093e",
+    "\u0932\u093f\u0916\u0940",
+    "\u0936\u092c\u094d\u0926",
+    "\u0936\u0940\u0930\u094d\u0937\u0915",
+    "\u0915\u0947\u0935\u0932",
+    "\u0938\u093f\u0930\u094d\u095e",
+    "\u0644\u06a9\u06be\u0627",
+    "\u0644\u06a9\u06be\u06cc",
+    "\u0644\u0641\u0638",
+    "\u0639\u0646\u0648\u0627\u0646",
+    "\u0635\u0631\u0641",
+    "\u06a9\u0644\u0645\u06c1",
+    "\u0643\u0644\u0645\u0629",
+    "\u0645\u0643\u062a\u0648\u0628",
+    "\u0628\u0639\u0646\u0648\u0627\u0646",
+    "\u0646\u0635",
+}
+
+
+def visible(text: str) -> str:
+    """``text`` without the quoted words of a title, caption or sign: lettering is not a
+    picture of what it names. A quotation with no such word beside it stays."""
+    pieces: list[str] = []
+    last = 0
+    for match in _QUOTED.finditer(text):
+        before = _tokens(text[max(0, match.start() - 60) : match.start()])
+        after = _tokens(text[match.end() : match.end() + 40])
+        near = set(before[-5:]) | set(after[:4])
+        if near & set(_tokens(" ".join(_LETTERING))):
+            pieces.append(text[last : match.start()])
+            last = match.end()
+    pieces.append(text[last:])
+    return " ".join(pieces)
+
+
 # ── reading words ────────────────────────────────────────────────────────
 
 
@@ -276,6 +346,7 @@ def check(text: str) -> Found | None:
     """What ``text`` asks a picture of, or None. Raises
     :class:`DepictionUnavailable` when the words or the reader are not loaded."""
     table = _ready()
+    text = visible(text)
     lowered = unicodedata.normalize("NFKC", text).lower()
     for tag in _PAREN.findall(lowered):
         if tag.replace(".", "") in table.paren:
@@ -342,15 +413,31 @@ def message(text: str) -> str:
     return _NOT_DRAWN.get(language, _NOT_DRAWN["en"])
 
 
-def refuse(spec) -> None:
-    """Raise ``SpecError("depiction_in_image")`` when any text of the image spec asks
-    for a picture of Allah, a prophet, an angel or a companion."""
+def verdict(text: str) -> tuple[str, str] | None:
+    """(code, message) when ``text`` asks a picture of Allah, a prophet, an angel or a
+    companion (``depiction_in_image``) or of any person, animal or god
+    (``figure_in_image``); None otherwise. Raises :class:`DepictionUnavailable`."""
+    from . import figures
+
+    found = check(text)
+    if found is not None:
+        logger.info("image refused: depiction (%s)", found.kind)
+        return "depiction_in_image", message(text)
+    found = figures.check(text)
+    if found is not None:
+        logger.info("image refused: figure (%s)", found.kind)
+        return "figure_in_image", figures.message(text)
+    return None
+
+
+def refuse(spec, *, sacred_only: bool = False) -> None:
+    """Raise ``SpecError`` (``depiction_in_image`` or ``figure_in_image``) when any text of
+    the image spec asks for a picture the guard does not make."""
     for _where, lines in spec.texts():
         text = "\n".join(lines)
-        found = check(text)
-        if found is not None:
-            logger.info("image refused: depiction (%s)", found.kind)
-            raise SpecError("depiction_in_image", message(text))
+        refused = verdict(text)
+        if refused is not None and not (sacred_only and refused[0] != "depiction_in_image"):
+            raise SpecError(*refused)
 
 
 # ── reading the sources back ─────────────────────────────────────────────

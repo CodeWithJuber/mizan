@@ -123,6 +123,13 @@ backend/tadbir/data/qasd/facets.tsv
   Lines written for MIZAN (CC0 1.0) and requests from MASSIVE 1.1 train
   (Copyright Amazon.com Inc. or its affiliates, CC BY 4.0).
 
+backend/sinaah/data/figures.json.gz
+  The words of a picture the guard does not make (a person, an animal, a god),
+  derived by scripts/build_figures.py from Open English WordNet 2025
+  (https://github.com/globalwordnet/english-wordnet, CC BY 4.0, built on the
+  Princeton WordNet 3.0 licence, Copyright 2006 Princeton University). The file
+  keeps the lemmas and no definitions; see backend/sinaah/data/LICENSES.md.
+
 backend/tadbir/data/iqtibas/calibration.tsv
   Short quotations of the Quran's text from the Tanzil Project (Tanzil's
   terms), its transliteration, and the Saheeh International translation, to

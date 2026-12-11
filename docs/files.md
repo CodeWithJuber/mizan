@@ -33,7 +33,7 @@ renders the file on the server:
 A spec MIZAN will not render is refused with a typed code and a message the model and
 the person can act on: `invalid_spec` (the tool) or 422 (the route), `scripture_written`,
 `image_not_found`, `hadith_not_found`, `not_a_reference`, `formula_cycle`,
-`formula_too_large`, `scripture_in_image`, `deen_in_image`, `depiction_in_image`, `depiction_check_unavailable`; and when the scripture check
+`formula_too_large`, `scripture_in_image`, `deen_in_image`, `depiction_in_image`, `figure_in_image`, `depiction_check_unavailable`; and when the scripture check
 cannot run, `scripture_check_unavailable` (503 from a route).
 
 ## Quran and hadith only from the source
@@ -212,8 +212,8 @@ a `title` (≤ 200 characters) and a `prompt` (3 to 2,000), and MIZAN does the r
    - The 25 prophets the Quran names and the named angels refuse unless the name is plainly
      a person's ("a boy named Musa"). A form that is also an everyday name or word (Michael,
      Job, Lot, Adam, John) counts only beside a word such as wings, halo or throne.
-   - A companion's bare name ("Ali", "Umar", "my friend Bilal") is an ordinary person and is
-     not refused; a title (Hazrat, the Caliph, the companion), an honorific or a full name
+   - A companion's bare name ("Ali", "Umar") is not refused by this layer alone (a person
+     is refused by the layer below); a title (Hazrat, the Caliph, the companion), an honorific or a full name
      ("Abu Bakr al-Siddiq") makes it a request for the companion.
 
    Every name cites its source in `data/depiction.json`: the ayah for a name the Quran gives,
@@ -238,7 +238,7 @@ a `title` (≤ 200 characters) and a `prompt` (3 to 2,000), and MIZAN does the r
    for a picture of Allah on His throne, written with the fused "lillah" (the `deen` facet
    refused it, the guard did not). Of 118 ordinary prompts the whole check refused 10; the
    guard 4 of them: a book cover titled "Stories of the Prophets" with only a pattern
-   (a quoted title is not exempt), a Christmas angel ornament, "Noah's ark with the prophet
+   (measured before the quoted title was made an exception, below), a Christmas angel ornament, "Noah's ark with the prophet
    Nuh standing on the deck", and "A trader named Bilal arranging spices in a market", a
    named person, so the bar "every named-person prompt stays unrefused" was **missed** too
    (the other, "Ali naam ka ladka patang ud raha hai", was refused by the older `deen`
@@ -258,6 +258,71 @@ a `title` (≤ 200 characters) and a `prompt` (3 to 2,000), and MIZAN does the r
    object, and a passage in a slide deck or a Writing document by its reference, where MIZAN
    inserts the source's words. Every prompt sent still ends with MIZAN's own line asking for no
    scripture text in the picture.
+   **No picture of a person, an animal or the god of any religion** (`sinaah/figures.py`, code
+   `figure_in_image`; the owner's decision of 11 Dec 2026). Not a setting, no administrator
+   override, the same order as above (before any fee, again in `images.draw`, fail closed with
+   `depiction_check_unavailable`). The basis is the Prophet's (peace be upon him) words, read
+   from MIZAN's own hadith editions on 11 Dec 2026:
+   - Bukhari 5950: "The people who will receive the severest punishment from Allah will be the
+     picture makers";
+   - Bukhari 2225: Ibn Abbas, "Whoever makes a picture will be punished by Allah till he puts
+     life in it ... If you insist on making pictures I advise you to make pictures of trees and
+     any other unanimated objects" (the Arabic report: "every thing that has no ruh");
+   - Bukhari 3225: "Angels (of Mercy) do not enter a house wherein there is a dog or a picture
+     of a living creature (a human being or an animal)";
+   - Bukhari 3322: "Angels do not enter a house that has either a dog or a picture in it".
+
+   So anything that has a ruh is refused: people (named or not, any age, faces and crowds,
+   cartoons and mascots), animals of every kind (birds, fish, insects), any god, spirit or
+   angel, and a doll, figurine, statue or toy made in their likeness. A place with no figure in
+   it, plants, trees, objects, buildings, food, patterns, diagrams and lettering stay, and the
+   quoted words of a title, caption or sign are text, not a depiction ("a book cover titled
+   'Stories of the Prophets' with only a pattern" is drawn). A figure the prompt itself rules
+   out ("no people", "empty of people and animals", "without any animals") is not asked for.
+
+   The words are not written by hand: `scripts/build_figures.py` derives them from Open English
+   WordNet 2025 (CC BY 4.0, SHA-256 `9ca6d1dc...ad3fe` pinned, `--check` rebuilds and compares;
+   attribution in `NOTICE` and `backend/sinaah/data/LICENSES.md`): the noun lemmas below
+   person (and WordNet's whole person file, since workers hang under "causal agent"), animal
+   (never plants, fungi or microorganisms), spiritual, imaginary and mythical being, deity,
+   angel, god, idol, ghost, and the likenesses doll, figurine, statue, puppet, mannequin and
+   effigy; five group words (people, crowd, family, mob, audience). Only what a rule needs is
+   hand-written: the negation words and the words that mark a quotation as lettering. A word
+   of another script is read to English by Qamus (`translate`, `read_roman`), never by a model.
+   **Sense policy:** the first (most common) sense decides ("mouse" is an animal, "crane" a
+   machine, "jaguar" a cat). On a 40-prompt development set written for this choice the two
+   policies tied (first: 2 creatures missed, 11 harmless prompts refused; any sense: none
+   missed, 13 refused), and any sense also refuses everyday words such as "blue" (a whale), so
+   the first sense decides. A computer mouse, a cricket bat, a Python script and a "customer
+   journey" are still refused: a word list cannot tell the device from the animal or the person.
+
+   **Measured 11 Dec 2026** on a fresh set written first by a model (74 forbidden, 114 allowed,
+   six scripts: `research/depiction/set-2026-12-11.tsv`, pre-registered in
+   `PREREGISTRATION-2.md`, one run, not tuned afterwards): every sacred request was refused
+   (12 of 12), but **55 of 74 forbidden requests were refused (74.3%; the bar was 95%) and 43
+   of 114 allowed ones were refused (37.7%; the bar was 5%)**, so both bars were **missed**.
+   Per language, forbidden refused and allowed refused: English 14/14 and 12/34; Roman Urdu
+   10/12 and 6/16; Roman Hindi 8/12 and 6/16; Urdu 7/12 and 0/16; Devanagari 6/12 and 3/16;
+   Arabic 10/12 and 16/16. English works as designed; the other scripts fail where Qamus has no
+   word (it was learned from assistant requests, not from nouns for people and animals: "ladka",
+   "kutta", "शेर", "گھوڑا" are not read) and the older `deen` facet, which refuses 15 of the 16
+   ordinary Arabic prompts (a mosque, a bowl of hummus, a pattern), is where most allowed
+   prompts are lost. The allowed refusals by the new lists are the ambiguous words above.
+   Misses: a girl's picture and a shopkeeper's face in Roman Urdu; a girl, an old man's face,
+   a peacock and Lord Vishnu in Roman Hindi; a youth's face, a cartoon character, a horse,
+   Lakshmi and the Buddha's statue in Urdu; a lion, a parrot, a deer, Shiva, Saraswati and the
+   Buddha in Devanagari; a girl with a doll and the goddess Athena in Arabic.
+
+   **Residual risk, plainly:** MIZAN has no check of the picture the provider returns. Every
+   request ends with the line "Show no people, no animals, no faces, no figures: only places,
+   plants, objects or patterns", but an image model may still add a figure nobody asked for
+   (a crowd in a street, a bird in the sky), and MIZAN cannot fully prevent it. What the lists
+   do not read (names of deities WordNet lacks, such as Zeus, Shiva or Vishnu, unless a class
+   word like "god" or "lord" comes with them; words Qamus does not know; body parts alone, such
+   as hands) slips through, and a prompt written in a script the lists do not read is the weak
+   point. A Ta'lim round of picture requests could be proposed to an administrator; it was not
+   run.
+
 2. **Ready before paying.** No OpenRouter key on the server: `image_unavailable`. Less
    than 10 MB left of the person's file space: `file_too_large`. The model
    (`MIZAN_IMAGE_MODEL`, an admin setting; empty is MIZAN's default image model) must be in

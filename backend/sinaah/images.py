@@ -46,6 +46,11 @@ WALL_SECONDS = 150.0
 MEDIA_TYPES = {"image/png", "image/jpeg", "image/webp"}
 # MIZAN's own line after every prompt: the provider is asked to draw no scripture.
 GUARD = "Do not write any Quran verse, hadith or other scripture text in the image."
+# And no creature in it: MIZAN makes no picture of a person, an animal or a god, and
+# cannot check what the provider draws, so every request asks for none.
+FIGURES = (
+    "Show no people, no animals, no faces, no figures: only places, plants, objects or patterns."
+)
 
 logger = logging.getLogger(__name__)
 
@@ -232,7 +237,7 @@ def _picture(body: bytes) -> Drawn:
 async def _ask(prompt: str, credential: str, drawing: str) -> bytes:
     body = {
         "model": drawing,
-        "prompt": f"{prompt}\n\n{GUARD}",
+        "prompt": f"{prompt}\n\n{GUARD}\n{FIGURES}",
         "n": 1,
         "response_format": "b64_json",
     }
@@ -263,11 +268,11 @@ async def draw(prompt: str, credential: str, drawing: str | None = None) -> Draw
     from . import depiction
 
     try:
-        found = depiction.check(prompt)
+        refused = depiction.verdict(prompt)
     except depiction.DepictionUnavailable as unready:
         raise ImageFailed(unready.code, unready.message, charged=False) from None
-    if found is not None:
-        raise ImageFailed("depiction_in_image", depiction.message(prompt), charged=False)
+    if refused is not None:
+        raise ImageFailed(refused[0], refused[1], charged=False)
     try:
         body = await asyncio.wait_for(_ask(prompt, credential, drawing or model()), WALL_SECONDS)
     except ImageFailed:
