@@ -320,7 +320,7 @@ LAYERS = [
     ("L2", "Fahm", "intent and language by evidence, no word lists", False),
     ("L3", "Tool gate", "Izn, approvals, Hudud; a Sakk receipt either way", True),
     ("L4", "Tathabbut, Furqan", "a second program agrees; wording held to facts", False),
-    ("L5", "Sidq, Isnad", "arithmetic, quotes, links fixed; each claim graded", False),
+    ("L5", "Sidq, Isnad", "arithmetic, quotes fixed; links not opened; claims graded", False),
     ("L6", "Ahl al-Dhikr", "sources asked (16:43); reported under the answer", False),
 ]
 
