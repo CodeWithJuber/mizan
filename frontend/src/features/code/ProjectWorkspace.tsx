@@ -13,8 +13,8 @@ import type { WorkspaceEntry } from "../../utils/workspaceTree";
 import { previewSrc } from "../../utils/sandboxCommands";
 import type { SandboxStatus } from "../../components/workspace/SandboxPanel";
 import { type Capabilities, jsonBody, onProjectChanged, workspaceApi } from "./projects";
-import { ChangesTab } from "./ChangesTab";
 
+const ChangesTab = lazy(() => import("./ChangesTab").then((module) => ({ default: module.ChangesTab })));
 const CodeEditor = lazy(() => import("../../components/workspace/CodeEditor"));
 const PreviewPane = lazy(() => import("../../components/workspace/PreviewPane"));
 const SandboxPanel = lazy(() => import("../../components/workspace/SandboxPanel"));
@@ -482,7 +482,9 @@ export function ProjectWorkspace({
 
       {tab === "changes" && (
         <div className="min-h-0 flex-1 overflow-auto" role="tabpanel" aria-label="Changes">
-          <ChangesTab projectId={projectId} turnCheckpoint={turnCheckpoint} revision={revision + filesRevision} onChanged={filesChanged} />
+          <Suspense fallback={<p role="status" className="p-4 text-sm text-muted-foreground">Loading changes…</p>}>
+            <ChangesTab projectId={projectId} turnCheckpoint={turnCheckpoint} revision={revision + filesRevision} onChanged={filesChanged} />
+          </Suspense>
         </div>
       )}
 
