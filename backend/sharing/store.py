@@ -50,7 +50,7 @@ class Full(Exception):
 def hide_codes(text: str) -> str:
     """A path with its code replaced, for anything written to a log: a share link's,
     and every other capability link's (``security/capability_links.py``)."""
-    return str(capability_links.mask(text, capability_links.LOG_MARK)[0])
+    return str(capability_links.logged(text))
 
 
 class CodeFilter(logging.Filter):

@@ -9,6 +9,7 @@ import hashlib
 import json
 import secrets
 import sqlite3
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -604,6 +605,123 @@ def test_access_logs_mask_every_capability_link():
     assert store.hide_codes("/s/about") == "/s/about"  # a short page name is not a code
 
 
+# Other sites' links that hold /s/ or /panel/: not MIZAN's routes, so they are shared as written.
+THIRD_PARTY_LINKS = (
+    "https://example.com/s/introduction-to-islam",
+    "https://www.reddit.com/r/islam/s/AbCdEf1234567890xy",
+    "https://docs.example.org/panel/administration_guide",
+    "https://example.com/en/s/some-long-article-slug",
+    "https://example.com/en/s/a-twenty-two-char-slug",  # a code's length, but not where a route is
+)
+
+
+def test_another_site_s_link_is_shared_as_written(api):
+    usage = {
+        "research": {"sources": [{"title": "A source", "url": link} for link in THIRD_PARTY_LINKS]}
+    }
+    text = " ".join(f"See [this]({link}) or {link}." for link in THIRD_PARTY_LINKS)
+    seed(api, "chat-1", QUESTION, text, {"usage": usage})
+    preview = api.client.post("/api/shares/preview", json={"chat_id": "chat-1"}, headers=api.mine)
+    assert preview.json()["hidden"] == 0
+    answer = opened(api, share(api, "chat-1")["code"]).json()["messages"][-1]
+    assert answer["text"] == text
+    assert [source["url"] for source in answer["sources"]] == list(THIRD_PARTY_LINKS)
+
+
+def _written(form: str) -> tuple[str, str]:
+    """(secret, a capability link written so that a browser or the server still reaches
+    the route), built at run time."""
+    cap = secrets.token_hex(48)
+    code = secrets.token_urlsafe(16)
+    return {
+        "percent-encoded letter": (
+            cap,
+            f"https://mizan.example/api/workspaces/previe%77/{cap}/5173/",
+        ),
+        "percent-encoded slash": (
+            cap,
+            f"https://mizan.example/api/workspaces%2Fpreview/{cap}/5173/",
+        ),
+        "percent-encoded code": (code, f"/api/public/share/%{ord(code[0]):02X}{code[1:]}"),
+        "dot segment": (cap, f"/api/./workspaces/preview/{cap}/5173/"),
+        "dot-dot segment": (code, f"https://mizan.example/docs/../s/{code}"),
+        "doubled slashes": (code, f"https://mizan.example//s//{code}"),
+        "backslashes": (code, "https:\\\\mizan.example\\panel\\" + code),
+        "HTML entities": (code, f"https://mizan.example&#x2F;s&#47;{code}"),
+        "dot-relative": (code, f"../../s/{code}"),
+        "inside another link": (
+            code,
+            f"https://web.archive.example/web/2026/https://mizan.example/s/{code}",
+        ),
+    }[form]
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "percent-encoded letter",
+        "percent-encoded slash",
+        "percent-encoded code",
+        "dot segment",
+        "dot-dot segment",
+        "doubled slashes",
+        "backslashes",
+        "HTML entities",
+        "dot-relative",
+        "inside another link",
+    ],
+)
+def test_a_capability_link_is_masked_however_it_is_written(form):
+    from security import capability_links
+
+    secret, link = _written(form)
+    masked, found = capability_links.mask(f"Open {link} now, or [here]({link}).")
+    assert found == 2 and masked.count("[redacted:link_code]") == 2
+    assert secret[2:] not in masked and link not in masked
+
+
+def test_masking_stays_linear_on_long_runs_of_links():
+    from security import capability_links
+
+    code = secrets.token_urlsafe(16)
+    for text in ("/s/" + code) * 40_000, "//a" * 300_000, "=/a" * 300_000, "a.b/" * 250_000:
+        started = time.monotonic()
+        masked, found = capability_links.mask(text)
+        assert time.monotonic() - started < 10
+        assert code not in masked and (found == 40_000 or found == 0)
+
+
+def _paragraphs() -> list[str]:
+    """Twelve paragraphs of plain words, about 43 KB."""
+    return [f"Paragraph {number}: " + "plain words " * 300 for number in range(12)]
+
+
+def test_a_cut_answer_ends_at_a_paragraph_and_never_inside_an_ayah(monkeypatch):
+    import re
+
+    from sharing import snapshot
+
+    monkeypatch.setattr(snapshot, "MAX_BYTES", 60_000)
+    arabic = re.compile(r"[؀-ۿݐ-ݿࢠ-ࣿﭐ-﷿ﹰ-﻿]")
+    words = _paragraphs()
+    passage = " ".join([AYAH] * 400)  # ~27 KB: the bound falls inside it
+    messages = [
+        {"id": "q", "role": "user", "content": "Explain 24:35"},
+        {"id": "a", "role": "assistant", "content": "\n\n".join([*words, passage])},
+    ]
+    chat = snapshot.build_chat(messages, lambda run: [])
+    answer = snapshot.build_message(messages, "a", lambda run: [])
+    assert answer is not None
+    for cut in (chat["messages"][-1], answer["messages"][-1]):
+        assert cut["cut"] is True
+        assert cut["text"] == "\n\n".join(words)  # whole paragraphs, the ayah left out whole
+        assert not arabic.search(cut["text"])
+    # One paragraph larger than the bound is never cut inside when it holds Arabic text.
+    single = [messages[0], {**messages[1], "content": "plain words " * 3000 + passage}]
+    alone = snapshot.build_chat(single, lambda run: [])["messages"][-1]
+    assert alone["cut"] is True and alone["text"] == ""
+
+
 def test_no_receipt_no_live_link(api, monkeypatch):
     from security import sakk
 
@@ -636,6 +754,8 @@ def test_no_receipt_no_live_link(api, monkeypatch):
     off = api.client.delete(f"/api/shares/{kept['share']['id']}", headers=api.mine)
     assert off.status_code == 503 and off.json()["detail"]["code"] == "receipt_failed"
     assert "turned off" in off.json()["detail"]["message"]
+    for answered in (refused, changed, off):  # one true message, not a generic one beside it
+        assert answered.json()["error"]["message"] == answered.json()["detail"]["message"]
     assert opened(api, kept["code"]).status_code == 404
     assert api.client.get("/api/shares", headers=api.mine).json()["shares"] == []
 

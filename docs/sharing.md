@@ -34,9 +34,19 @@ Rules that hold for every snapshot:
   server `/api/workspaces/preview/<code>/<port>/`, another share link `/s/<code>`, a panel
   invite `/panel/<code>`, and their API forms) is shown as `[redacted:link_code]` wherever it
   appears: message text, a Markdown link's target, titles, source titles and source
-  addresses. Satr never reads a link's path, so these routes are listed once in
+  addresses. Only MIZAN's own routes: the route must start the link's path (a relative link,
+  `./` or `../`, or right after a host, also a host inside another link such as an archive's)
+  and the code must have the exact shape MIZAN makes (22 characters for a share or panel code,
+  96 lowercase hex for a preview), so another site's `https://example.com/en/s/<article>` or a
+  Reddit `/r/…/s/…` link is shared as written and a cited source still opens. The link is read
+  as the page, a browser and the server read it: HTML entities and percent escapes decoded,
+  backslashes as slashes, `.` and `..` segments and doubled slashes resolved, so
+  `previe%77`, `workspaces%2Fpreview`, `/api/./workspaces/…` or `https:\\host\s\<code>` is
+  masked too (and shown resolved). Route names are matched as written: the server's routes are
+  lower case. Satr never reads a link's path, so these routes are listed once in
   `security/capability_links.py`; a new route that carries a code in its path is added there in
-  the same change, and the access-log filter reads the same list.
+  the same change, and the access-log filter reads the same list (there any code after a route
+  is masked, since a request line is always MIZAN's own path).
 - **Told before sharing.** The preview counts what Satr and the link mask hid in the
   snapshot (`hidden`), and the dialog says so before **Create link** ("2 values that look like
   keys, codes or private links are hidden in this copy"). The public page never sees the
@@ -51,10 +61,13 @@ Rules that hold for every snapshot:
 - **Bounded.** The whole public answer, the checks under each answer included, is at most
   1,000,000 bytes of JSON (`snapshot.MAX_BYTES`). A chat snapshot keeps its latest 500 messages
   that fit; earlier ones are counted ("12 earlier message(s) are not in this snapshot."). When
-  the newest message alone is too large, its text is cut, its steps and checks are left out,
+  the newest message alone is too large, its steps and checks are left out, its text is cut,
   and it is marked `cut` ("its end and its checks are not in this copy"); a one-answer link
-  keeps the question first (up to a quarter of the room) and cuts the answer. Each answer keeps
-  at most 30 steps and 50 claims, sources or corrections.
+  keeps the question first (up to a quarter of the room) and cuts the answer. A cut keeps whole
+  paragraphs and drops the first one that does not fit with everything after it, so a quoted
+  ayah or hadith is shown whole or not at all; only when not even the first paragraph fits is it
+  cut at a space, and then only if it holds no Arabic script (else none of it is shown). Each
+  answer keeps at most 30 steps and 50 claims, sources or corrections.
 - **Written with AI, said plainly.** Beside "Answer from MIZAN" the public page reads "Written
   with AI; it may contain mistakes."
 
@@ -139,8 +152,16 @@ link's id and chat as keyed digests, the kind and the expiry, never the code or 
   is `503 receipt_failed` ("The link was not made"); nothing opens.
 - **Update:** the receipt is written first; when it cannot be, nothing changes (`503`).
 - **Turn off:** the link is turned off first, then the receipt is written; when it cannot be,
-  the answer is `503 receipt_failed` saying the link is off, and Library → Shared links shows
-  "Link turned off" with that message. Off without a receipt is the safe side.
+  the link stays off and the answer is `503 receipt_failed` ("The link is turned off, but its
+  receipt could not be written."), and Library → Shared links shows "Link turned off" with that
+  message. This fails closed on purpose: a turn-off that waited for its receipt would leave a
+  link live that its owner asked to end, and an outage of the receipt chain would keep every
+  link open. The chain then lacks that one `share_revoke`; the link's earlier `share` receipt
+  stays, and its code opens nothing.
+
+Every one of these answers carries one message: the error envelope's `error.message` is the
+`detail.message` itself, never a generic line beside it (`error_body` in `api/main.py`, for any
+error whose detail has a message).
 
 ## What changes a link after it is made
 

@@ -914,7 +914,16 @@ _ERROR_CODES = {
 
 
 def error_body(status: int, detail: Any) -> dict:
-    message = detail if isinstance(detail, str) else "The request is not valid"
+    # A detail that carries its own message ({"code", "message"}) gives the envelope that
+    # message, so the two never disagree.
+    said = detail.get("message") if isinstance(detail, dict) else None
+    message = (
+        detail
+        if isinstance(detail, str)
+        else said
+        if isinstance(said, str)
+        else "The request is not valid"
+    )
     return {
         "detail": detail,
         "error": {

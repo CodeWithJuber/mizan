@@ -314,24 +314,52 @@ def title_from(messages: list[dict], given: str = "") -> str:
 _FOLDED = ("steps", "sources", "isnad", "sidq", "ahl")
 
 
-def _fit(view: dict, budget: int) -> dict | None:
-    """One message cut to ``budget`` bytes: its steps, sources and checks go first, then
-    the end of its words; ``cut`` says so. None when not even its start fits."""
-    bare = {key: value for key, value in view.items() if key not in _FOLDED}
-    bare["cut"] = True
-    text = bare["text"]
-    bare["text"] = ""
-    if _size(bare) > budget:
-        return None
-    low, high = 0, len(text)
-    while low < high:  # the longest start of the words that fits
+_PARAGRAPH_BREAK = re.compile(r"(\n[ \t]*\n)")
+# Arabic script (as tadbir/muqabala.py reads it): a paragraph holding it may be an ayah
+# or a hadith, which is never shown in part.
+_ARABIC = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]")
+
+
+def _longest(bare: dict, budget: int, count: int, start) -> int:
+    """The largest n ≤ count whose ``start(n)``, as the message's words, fits ``budget``."""
+    low, high = 0, count
+    while low < high:
         middle = (low + high + 1) // 2
-        bare["text"] = text[:middle]
+        bare["text"] = start(middle)
         if _size(bare) <= budget:
             low = middle
         else:
             high = middle - 1
-    bare["text"] = text[:low]
+    return low
+
+
+def _fit(view: dict, budget: int) -> dict | None:
+    """One message cut to ``budget`` bytes: its steps, sources and checks go first, then
+    whole paragraphs from the end of its words, so a quoted ayah or hadith is shown
+    whole or not at all; ``cut`` says so. When not even the first paragraph fits, it is
+    cut at a space, unless it holds Arabic script, when nothing of it is shown. None
+    when not even the message without words fits."""
+    bare = {key: value for key, value in view.items() if key not in _FOLDED}
+    bare["cut"] = True
+    text = str(bare.get("text") or "")
+    bare["text"] = ""
+    if _size(bare) > budget:
+        return None
+    pieces = _PARAGRAPH_BREAK.split(text)  # paragraph, break, paragraph, ...
+    paragraphs = pieces[::2]
+
+    def joined(count: int) -> str:
+        return "".join(pieces[: 2 * count - 1]) if count else ""
+
+    kept = _longest(bare, budget, len(paragraphs), joined)
+    first = paragraphs[0] if paragraphs else ""
+    if kept:
+        bare["text"] = joined(kept)
+    elif first and not _ARABIC.search(first):
+        length = _longest(bare, budget, len(first), lambda n: first[:n])
+        bare["text"] = first[: max(first.rfind(" ", 0, length + 1), 0)].rstrip()
+    else:
+        bare["text"] = ""
     return bare
 
 
