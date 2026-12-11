@@ -10,7 +10,7 @@ No claim MIZAN can prove false reaches the user. Muhasaba reviews answers once a
 | Arabic in the mushaf's script that is not the Quran's text | Its words looked up in MIZAN's own Quran text | Marked under the answer (never rewritten) |
 | An action claimed with no receipt ("I ran the code") | The Isnad ledger grades it mawdu' (fabricated) | The sentence is removed |
 | A citation to a source that does not exist (`[7]` with 3 sources) | The Isnad ledger | The marker is removed |
-| A link MIZAN never found | Opened (public addresses only; up to five links, each redirect hop checked, at most five hops) | Removed when the page is gone (404/410) or the host does not exist; never judged when MIZAN is offline |
+| A link MIZAN never found | Opened (public addresses only; up to five links, each redirect hop checked, at most five hops); never in a turn started by a text, whose links a forged sender could have chosen ([phone.md](phone.md#texts-that-come-in)) | Removed when the page is gone (404/410) or the host does not exist; never judged when MIZAN is offline |
 
 Answers MIZAN itself verified (computed, quoted from source, run and checked) skip the gate: they are already established.
 

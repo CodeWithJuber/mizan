@@ -57,11 +57,14 @@ Settings → Phone (`frontend/src/pages/PhonePage.tsx`, `features/phone/`).
   messages and answers with outside text taken out: Amanah's fences around a text
   that came in or a webhook's values, ```` ``` ```` and `---` blocks and `>` lines at any
   length, a labelled block ("Page:", "E-mail:", "Message:", "Document:", "Text:" and
-  the other labels Amanah reads) to the end of its line at any length, and a quote
-  of 30 characters or more. What cannot be told from the person's own words counts
-  as theirs: a plain paste with no quote marks, a quote shorter than 30 characters,
-  and a line such as "Phone: +92 …" (an email signature). For those the card is the
-  guard: it shows the number before anything is sent.
+  the other labels Amanah reads) at any length, to the end of its line or, for a
+  label alone on its line ("Message:" with the text below it), up to the next blank
+  line, and a quote of 30 characters or more. What the person writes on the line
+  after a labelled line, or after the blank line that ends a block, is theirs. What
+  cannot be told from the person's own words counts as theirs: a plain paste with no
+  quote marks, a quote shorter than 30 characters, and a line such as "Phone: +92 …"
+  (an email signature). For those the card is the guard: it shows the number before
+  anything is sent.
 - **Never emergency, premium-rate or shared-cost numbers**, MIZAN's own number, or a
   phone that replied STOP (`numbers.allowed`, `phonenumbers` metadata).
 - **Calls only from 08:00 to 21:00 where the phone is**, in every time zone the
@@ -113,8 +116,15 @@ included), MIZAN asks Twilio how it went (`GET …/Calls/{sid}.json`, its `statu
 `duration`) and settles it the same way; a call Twilio cannot tell about yet is
 asked again every 30 minutes. A call whose chat Mahw erased while it rang hangs up
 at Twilio's next fetch of its words and is settled from its report all the same, so
-no call stays charged at its most. Only a call whose placing Twilio never answered
-(no SID) stays charged at its most until its report comes. Calls need
+no call stays charged at its most. This also runs after new calls are turned off
+(no `MIZAN_PHONE_NUMBER` or `MIZAN_PUBLIC_URL`), when Twilio's reports no longer
+reach MIZAN (`Config.settles`); with `MIZAN_PHONE` off or no
+`MIZAN_PHONE_CALL_MINUTE_USD`, the calls not yet settled wait, charged at their most,
+until both are back, and are then settled. One known limit: when Twilio never
+answered the request to place a call (a timeout, so no call SID), MIZAN cannot ask
+about it. If Twilio did place it, its report still settles it by reference; only a
+request that never became a call stays charged, at most the longest call's price
+(`MIZAN_PHONE_CALL_MAX_MINUTES` × `MIZAN_PHONE_CALL_MINUTE_USD`). Calls need
 `MIZAN_PUBLIC_URL` on https: Twilio fetches the call's words from it.
 
 ## Texts that come in
@@ -140,7 +150,12 @@ sorted form fields with the auth token) and its `AccountSid` is the configured o
   read or search, `http_get`/`http_post`, the browser, every connector tool, files
   and projects, memory, decisions (`record_decision` keeps nothing), skills,
   watchers, schedules, sub-agents and every send. An "Always" given in the app, a
-  read-only hint or a project's allow rule does not cover a text.
+  read-only hint or a project's allow rule does not cover a text. What MIZAN checks
+  about the answer reaches nothing outside either (D-0095): Sidq opens no link the
+  answer holds (checking a link requests it, query string and all, so a forged text
+  could have a link carry the person's notes out), and Ahl al-Dhikr asks only the
+  person's own `ilm`, never Wikipedia or a web search, as for a question about the
+  deen.
 - **Past the daily limit, no turn.** Each text that starts a turn counts toward the
   daily limit at once (its reply), and the longest reply (4 parts) must fit the
   person's spending limits first (Iqtisad, administrators too). Past either, the text

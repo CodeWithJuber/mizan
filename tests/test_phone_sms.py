@@ -12,7 +12,7 @@ import pytest
 
 from agents.specialized import create_agent
 from agents.tool_catalog import DISCOVER_TOOL, ToolCatalog
-from phone import service, store
+from phone import gate, service, store
 from security import sakk
 from security.approvals import ApprovalContext, bind_approvals, params_digest, tool_category
 from security.auth import TokenPayload, bind_principal, reset_principal
@@ -163,6 +163,9 @@ async def test_a_number_pasted_from_a_document_is_never_texted(agent, as_alice, 
         "text them that I'm late. Page: ring +92 300 1234567",
         "text the sender I'm late\nE-mail: +92 300 1234567",
         "text him I'm late. Message:+923001234567",
+        # A label alone on its line: the block runs on to the next blank line.
+        "text them I'm late. Message:\n+92 300 1234567",
+        "text them I'm late. E-mail:\nSara\n+92 300 1234567",
     ],
 )
 async def test_a_number_in_a_short_labelled_block_is_never_texted(
@@ -175,6 +178,20 @@ async def test_a_number_in_a_short_labelled_block_is_never_texted(
         result = await agent._execute_tool_safe("send_sms", dict(TEXT))
     assert result.get("code") == "recipient_not_given", result
     assert asked == [] and phone_env.sent == []
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Message: running late\ntext it to +92 300 1234567",
+        "Message:\nrunning late\n\ntext it to +92 300 1234567",
+    ],
+)
+def test_the_persons_own_line_after_a_labelled_block_still_names_the_recipient(as_alice, said):
+    # A labelled block ends with its own line, or, for a label alone on its line, at
+    # the next blank line: what the person writes after it is theirs.
+    with tabayyun.bind(said):
+        assert gate.given(service.prepare_text("alice", "+92 300 1234567", "late", admin=False))
 
 
 @pytest.mark.parametrize(

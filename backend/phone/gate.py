@@ -36,12 +36,14 @@ _DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹०१२३४
 # Phone-like runs in the person's words: digits with spaces, dots, dashes, brackets.
 _SPANS = re.compile(r"\+?\d[\d ().-]{1,}\d")
 # Labelled outside text ("Page: …", "E-mail: …"): taken out whatever its length,
-# where Amanah takes out only 30 characters or more. Fences and ``>`` blocks are
-# taken out at any length already; a plain paste, a short quote or a "Phone: …"
-# line cannot be told from the person's own words, and the card is the guard.
+# where Amanah takes out only 30 characters or more: to the end of the label's line,
+# or, for a label alone on its line ("Message:" then the text below it), up to the
+# next blank line. Fences and ``>`` blocks are taken out at any length already; a
+# plain paste, a short quote or a "Phone: …" line cannot be told from the person's
+# own words, and the card is the guard.
 _LABELLED = re.compile(
-    r"(?i)\b(?:tool\s+)?(?:output|result|page|e-?mail|message|review|text|document|"
-    r"content|article|transcript|comment|post)\s*:[^\n]*"
+    r"(?im)\b(?:tool\s+)?(?:output|result|page|e-?mail|message|review|text|document|"
+    r"content|article|transcript|comment|post)\s*:(?:[ \t\r]*$(?:\n[ \t\r]*\S[^\n]*)*|[^\n]*)"
 )
 
 

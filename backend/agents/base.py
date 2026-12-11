@@ -199,6 +199,14 @@ _BUDGET_REPORT_TOKENS = 1024
 _DEFAULT_TOOL_RESULT_CHARS = 20_000
 
 
+def _unproven() -> bool:
+    """A request no one proved came from the owner (an inbound text): the approval
+    context its turn binds says so (``unproven``, D-0090). Its words are data, and
+    nothing MIZAN does about its answer reaches outside (D-0095)."""
+    bound = current_approvals()
+    return bool(bound is not None and bound.unproven)
+
+
 def _outcome(result: Any) -> str:
     """How a tool call ended, for a span: ok, held, paused, declined or error."""
     if not isinstance(result, dict):
@@ -2807,6 +2815,9 @@ class BaseAgent:
                 ledger,
                 language=fahm.detect_language(text),
                 max_citation=text.count("](http"),
+                # Checking a link requests it, query string and all: in a turn started
+                # by a text, a link the text asked for would carry data out (D-0095).
+                check_links=not _unproven(),
             )
         except Exception:  # noqa: BLE001 - the gate never loses the answer
             logger.debug("Truth Gate skipped", exc_info=True)
@@ -2870,6 +2881,10 @@ class BaseAgent:
                     result["ahl"]["referral"] = phrase("ahl_ruling", language)
                 return
             ledger = (result.get("isnad") or {}).get("ledger") or []
+            # A turn started by a text asks only the person's own ilm, as a question
+            # about the deen does: its claims may hold what a forged text got recalled,
+            # and Wikipedia and a web search are outside (D-0095).
+            own_only = _unproven()
 
             async def web(query: str) -> Any:
                 if not self._chat_tool_allowed("web_search"):
@@ -2887,8 +2902,9 @@ class BaseAgent:
                 store=self.adaptive,
                 user_id=current_user_id() or "",
                 language=language,
-                web=web,
+                web=None if own_only else web,
                 answer=text,
+                own_only=own_only,
             )
         except Exception:  # noqa: BLE001 - asking never loses the answer
             logger.debug("Ahl al-Dhikr skipped", exc_info=True)
@@ -5529,8 +5545,7 @@ Match the requested depth and self-correct errors."""
         # A request no one proved came from the owner (an inbound text): its words are
         # data, so no recipe or replay acts on them; the model answers, and every change
         # it chooses waits for the owner (approvals: ``unproven``, D-0090).
-        approvals_now = current_approvals()
-        unproven = bool(approvals_now is not None and approvals_now.unproven)
+        unproven = _unproven()
         # Athar: a repeated request whose verified steps all have a known source
         # and enough evidence is answered by running them again, with no model call.
         if (

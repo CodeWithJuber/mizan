@@ -91,6 +91,12 @@ class Config:
             and self.public_url.startswith("https://")
         )
 
+    def settles(self) -> bool:
+        """Calls already placed can be settled: the account to ask Twilio how they
+        went and the price to bill them at, even when no new call can be placed
+        (no number to call from, no public address)."""
+        return bool(self._account() and self.call_minute_usd is not None)
+
     def missing(self) -> list[str]:
         """Which settings an administrator still has to fill (names only)."""
         if not self.enabled:

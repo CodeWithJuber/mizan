@@ -441,9 +441,11 @@ def _settle_erased(cfg: Config, ref: str, status: str, duration: int) -> None:
 
 async def sweep(cfg: Config | None = None) -> int:
     """Calls past their longest length with no report: ask Twilio how each went and
-    settle it, so no call stays charged at its most. Returns how many were settled."""
+    settle it, so no call stays charged at its most. Returns how many were settled.
+    It runs after new calls are turned off too (their reports no longer reach MIZAN);
+    with the phone off or no call price, the calls wait until it is back."""
     cfg = cfg or service.config()
-    if not cfg.calls():
+    if not cfg.settles():
         return 0
     settled = 0
     client = service.client(cfg)

@@ -554,6 +554,41 @@ async def test_a_call_whose_report_never_came_is_settled_after_its_longest_lengt
     assert await calls.sweep() == 0 and phone_env.asked == [debt["sid"]]  # settled once
 
 
+@pytest.mark.parametrize("turned_off", ["MIZAN_PUBLIC_URL", "MIZAN_PHONE_NUMBER"])
+async def test_a_call_is_still_settled_after_new_calls_are_turned_off(
+    as_alice, phone_env, monkeypatch, turned_off
+):
+    # No new call can be placed (no public address, or no number to call from), and
+    # Twilio's report cannot reach MIZAN; the account can still be asked how it went.
+    await _placed()
+    debt = store.owed(_ref(phone_env))
+    assert debt is not None
+    phone_env.calls[debt["sid"]] = {"status": "completed", "duration": "61"}
+    monkeypatch.delenv(turned_off)
+    assert not calls.service.config().calls()
+    monkeypatch.setattr(calls, "now", lambda: DAY + timedelta(hours=1))
+    assert await calls.sweep() == 1 and phone_env.asked == [debt["sid"]]
+    assert spend("alice") == [pytest.approx(0.04)]
+
+
+@pytest.mark.parametrize("unset", ["MIZAN_PHONE", "MIZAN_PHONE_CALL_MINUTE_USD"])
+async def test_with_the_phone_off_a_call_waits_at_its_most_until_it_is_on_again(
+    as_alice, phone_env, monkeypatch, unset
+):
+    # The phone turned off, or no call price to bill at: Twilio is not asked, the call
+    # stays charged at its most (docs/phone.md), and is settled once it is back.
+    await _placed()
+    debt = store.owed(_ref(phone_env))
+    assert debt is not None
+    phone_env.calls[debt["sid"]] = {"status": "completed", "duration": "61"}
+    monkeypatch.setattr(calls, "now", lambda: DAY + timedelta(hours=1))
+    with monkeypatch.context() as off:
+        off.delenv(unset)
+        assert await calls.sweep() == 0 and phone_env.asked == []
+        assert spend("alice") == [pytest.approx(0.10)]
+    assert await calls.sweep() == 1 and spend("alice") == [pytest.approx(0.04)]
+
+
 async def test_a_call_twilio_cannot_report_on_yet_is_asked_again_later(
     as_alice, phone_env, monkeypatch
 ):
