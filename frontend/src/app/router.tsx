@@ -9,7 +9,7 @@ import { useSocketStatus } from "../realtime/socket";
 import { addTerminalLine } from "../realtime/terminal";
 import { AppShell } from "./AppShell";
 import { RequireAdmin, RequireAuth } from "./RequireAuth";
-import { useIsAdmin } from "./auth";
+import { useIsAdmin, useMe } from "./auth";
 import { RouteError } from "./ErrorBoundary";
 import { SectionLayout } from "./SectionLayout";
 import { TasksSection } from "./TasksSection";
@@ -31,6 +31,9 @@ const MajlisPage = lazy(() => import("../pages/MajlisPage"));
 const StandupPage = lazy(() => import("../pages/StandupPage"));
 const MemoryPage = lazy(() => import("../pages/MemoryPage"));
 const KnowledgePage = lazy(() => import("../pages/KnowledgePage"));
+const MyKnowledgePage = lazy(() => import("../pages/MyKnowledgePage"));
+const PersonalPage = lazy(() => import("../pages/PersonalPage"));
+const SavedPromptsPage = lazy(() => import("../pages/SavedPromptsPage"));
 const DocumentsPage = lazy(() => import("../pages/DocumentsPage"));
 const FilesPage = lazy(() => import("../pages/FilesPage"));
 const WritingPage = lazy(() => import("../pages/WritingPage"));
@@ -170,6 +173,7 @@ export const router = createBrowserRouter([
             title="Library"
             tabs={[
               { to: "/library/memory", label: "Memory" },
+              { to: "/library/my-knowledge", label: "My knowledge" },
               { to: "/library/knowledge", label: "Knowledge" },
               { to: "/library/documents", label: "Documents" },
               { to: "/library/writing", label: "Writing" },
@@ -183,7 +187,9 @@ export const router = createBrowserRouter([
         children: [
           { index: true, element: <Navigate to="memory" replace /> },
           { path: "memory", element: <MemoryPage /> },
-          { path: "knowledge", element: <KnowledgePage /> },
+          { path: "my-knowledge", element: <MyKnowledgePage /> },
+          // The server-wide pages and PDFs are the administrator's; everyone else has My knowledge.
+          { path: "knowledge", element: <ServerKnowledge /> },
           { path: "documents", element: <DocumentsPage /> },
           { path: "writing", element: <WritingPage /> },
           { path: "writing/:docId", element: <WritingEditorPage /> },
@@ -219,6 +225,8 @@ export const router = createBrowserRouter([
           { index: true, element: <Navigate to="account" replace /> },
           { path: "account", ...page(<WithApi page={SecurityPage} />) },
           { path: "appearance", element: <AppearancePage /> },
+          { path: "personal", element: <PersonalPage /> },
+          { path: "prompts", element: <SavedPromptsPage /> },
           { path: "channels", ...page(<WithApi page={ChannelsPage} />) },
           { path: "apps", ...page(<WithApi page={ConnectedAppsPage} />) },
           { path: "connectors", ...page(<WithApi page={ConnectorsPage} />) },
@@ -262,6 +270,13 @@ export const router = createBrowserRouter([
   },
 ]);
 
+
+/** The administrator's Knowledge page; anyone else is sent to their own (My knowledge). */
+function ServerKnowledge() {
+  const me = useMe();
+  if (me.isPending) return <PageFallback />;
+  return me.data?.roles?.includes("admin") ? <KnowledgePage /> : <Navigate to="/library/my-knowledge" replace />;
+}
 
 function SettingsOutlet() {
   return <Outlet />;
