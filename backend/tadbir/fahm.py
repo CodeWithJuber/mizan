@@ -129,7 +129,8 @@ def _own_words(message: str) -> str:
     """The message without pasted material (a region that is only a link stays)."""
     own = _IMAGE.sub(" ", message)
     for region in amanah.pasted(message):
-        if not _URL.fullmatch(region.strip().rstrip(".,;)")):
+        # An empty region would replace the gap between every two characters.
+        if region and not _URL.fullmatch(region.strip().rstrip(".,;)")):
             own = own.replace(region, " ")
     return own
 

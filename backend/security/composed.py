@@ -146,9 +146,21 @@ ENTRANCES = (
     "other context",
 )
 
-_URL = re.compile(r"https?://[^\s<>\"'`]+", re.IGNORECASE)
-# An address broken by a line end inside a tool result: the two lines, joined.
-_SPLIT = re.compile(r"(https?://[^\s<>\"'`]+)[ \t]*\r?\n[ \t]*([^\s<>\"'`]+)", re.IGNORECASE)
+# Reading is linear and bounded twice (docs/amanah.md, "Reading is bounded"). Every pattern
+# below has one way to match a character, and the scan moves left to right once, so a
+# megabyte of any shape takes milliseconds. The bounds are the second layer: what lies past
+# one is never read, so an address there is never "given" (the safe direction: it asks).
+MAX_READ = 100_000  # characters of one text read for addresses
+MAX_ADDRESS = 8_192  # a longer run of characters is not an address MIZAN reads
+MAX_ADDRESSES = 500  # addresses one text gives
+MAX_NOTED = 3_000  # addresses one run's record keeps as given
+OWN_READ = 20_000  # characters of the person's typed words read for their own hosts
+TOTAL_READ = 400_000  # characters read across the strings of one tool result
+HISTORY_READ = 1_000_000  # characters read across a chat's earlier messages
+_TRIM = 16  # trailing marks taken off one address, one at a time
+
+_START = re.compile(r"https?://", re.IGNORECASE)
+_STOP = re.compile(r"[\s<>\"'`]")
 _TRAILING = ").,;:!?]}'\""
 _MAX_STRINGS = 2000
 
@@ -216,29 +228,75 @@ def _twins(host: str) -> set[str]:
     return {bare, f"www.{bare}"}
 
 
-def addresses_in(text: str) -> list[str]:
-    """Every address written in ``text``, as written and with trailing punctuation
-    taken off, plus an address a line end broke, joined (taking characters off or
-    joining two lines of the same text adds nothing the writer did not write)."""
-    found: list[str] = []
-    for source in (text, _SPLIT.sub(r"\1\2", text)):
-        for match in _URL.findall(source):
-            candidate = match
-            while candidate:
-                if candidate not in found:
-                    found.append(candidate)
-                if candidate[-1] not in _TRAILING:
-                    break
-                candidate = candidate[:-1]
-    return found
+def _add(found: dict[str, None], run: str) -> None:
+    """``run`` and, taking trailing marks off one at a time (at most ``_TRIM``), what is
+    left: taking characters off adds nothing the writer did not write."""
+    candidate = run
+    for _ in range(_TRIM + 1):
+        if not candidate:
+            return
+        found.setdefault(candidate, None)
+        if candidate[-1] not in _TRAILING:
+            return
+        candidate = candidate[:-1]
 
 
-def _strings(value: Any, limit: int = _MAX_STRINGS) -> Iterator[str]:
-    stack, seen = [value], 0
-    while stack and seen < limit:
+def _joined(text: str, end: int, first: str) -> str | None:
+    """An address a line end broke: ``first`` and the run on the next line, joined."""
+    size, k = len(text), end
+    while k < size and text[k] in " \t":
+        k += 1
+    if k < size and text[k] == "\r":
+        k += 1
+    if k >= size or text[k] != "\n":
+        return None
+    k += 1
+    while k < size and text[k] in " \t":
+        k += 1
+    stop = _STOP.search(text, k)
+    last = stop.start() if stop else size
+    if last == k or last - k > MAX_ADDRESS - len(first):
+        return None
+    return first + text[k:last]
+
+
+def addresses_in(text: str, limit: int = MAX_READ) -> list[str]:
+    """Every address written in ``text`` (its first ``limit`` characters), as written and
+    with trailing punctuation taken off, plus an address a line end broke, joined. One
+    left-to-right scan: each address is the run of characters after ``http(s)://`` up to
+    the next space or quote, so no start is retried inside a run already read."""
+    if not isinstance(text, str):
+        return []
+    text = text[:limit]
+    found: dict[str, None] = {}
+    position = 0
+    while len(found) < MAX_ADDRESSES:
+        start = _START.search(text, position)
+        if start is None:
+            break
+        stop = _STOP.search(text, start.end())
+        end = stop.start() if stop else len(text)
+        position = end
+        run = text[start.start() : end]
+        if end == start.end() or len(run) > MAX_ADDRESS:
+            continue  # nothing after the scheme, or not an address anyone writes
+        _add(found, run)
+        joined = _joined(text, end, run)
+        if joined is not None:
+            _add(found, joined)
+    return list(found)[:MAX_ADDRESSES]
+
+
+def _strings(value: Any, limit: int = _MAX_STRINGS, budget: int = TOTAL_READ) -> Iterator[str]:
+    """The strings in a value (keys too), at most ``limit`` of them and ``budget``
+    characters in all: what is past either is not read."""
+    stack, seen, read = [value], 0, 0
+    while stack and seen < limit and read < budget:
         item = stack.pop()
         if isinstance(item, str):
             seen += 1
+            item = item[: budget - read]
+            read += len(item)
             yield item
         elif isinstance(item, dict):
             stack.extend(item.values())
@@ -350,6 +408,8 @@ class Record:
     # Earlier answers in this chat came from runs MIZAN showed were free of outside text.
     chat_clean: bool = False
     history_answers: bool = False
+    # Addresses kept as given so far (capped at MAX_NOTED: past it nothing more is given).
+    noted: int = 0
 
 
 _record: ContextVar[Record | None] = ContextVar("mizan_composed_record", default=None)
@@ -360,9 +420,12 @@ def current() -> Record | None:
 
 
 def _note_given(record: Record, address: str) -> None:
+    if record.noted >= MAX_NOTED:
+        return
     normal = normalise(address)
     if normal is None:
         return
+    record.noted += 1
     record.given.add(digest(normal))
     record.given_bare.add(digest(_bare(normal)))
     host = host_of(normal)
@@ -380,7 +443,8 @@ def note_typed(record: Record, text: str, typed: str | None = None) -> None:
         _note_given(record, address)
     from tadbir import fahm
 
-    for address in addresses_in(fahm._own_words(text if typed is None else typed)):
+    own = text if typed is None else typed
+    for address in addresses_in(fahm._own_words(own[:OWN_READ])):
         host = host_of(address)
         if host:
             record.own.update(digest(name) for name in _twins(host))
@@ -412,6 +476,7 @@ def bind(
             else "a long message MIZAN cannot show the person typed"
         )
     long_unmarked = False
+    budget = HISTORY_READ
     for message in history or ():
         if not isinstance(message, dict):
             continue
@@ -420,7 +485,9 @@ def bind(
             # The running summary: model-written, so neither given nor the person's own.
             record.entrances.add("a running summary of the chat")
         elif message.get("role") == "user" and isinstance(content, str):
-            note_typed(record, content, content if len(content) <= TYPED_BOUND else "")
+            if budget > 0:
+                note_typed(record, content[:budget], content if len(content) <= TYPED_BOUND else "")
+            budget -= len(content)
             long_unmarked = long_unmarked or len(content) > TYPED_BOUND
         elif message.get("role") == "assistant":
             record.history_answers = True
