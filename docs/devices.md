@@ -107,7 +107,7 @@ from devices import channel
 
 for device in channel.online(owner, "browser"):     # DeviceInfo(id, name, kind, platform, last_seen)
     ...
-result = await channel.call(owner, device.id, {"do": "read"}, timeout=30)
+result = await channel.call(owner, device.id, {"action": "read"}, timeout=30)
 # raises channel.DeviceOffline, channel.DeviceRefused(reason), channel.StepTimeout
 ```
 

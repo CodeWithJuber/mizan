@@ -132,7 +132,13 @@ SANDBOXED_TOOLS = frozenset({"workspace_run", "workspace_verify"})
 READ_ACTIONS: dict[str, frozenset[str]] = {
     "workspace_git": frozenset({"status", "diff", "log"}),
     "workspace_sandbox": frozenset({"status", "logs"}),
+    # The person's own browser: opening and reading a page of a site they allowed is a
+    # read, every click and keystroke is not (devices/browser.py).
+    "my_browser": frozenset({"goto", "read", "screenshot", "wait"}),
 }
+# Each act in the person's browser asks in every mode until "Always" allows its site in
+# this chat; the key names the site (devices.browser.always_key).
+BROWSER_TOOL = "my_browser"
 
 
 def _action(params: dict | None) -> str:
@@ -155,6 +161,11 @@ def always_key(tool_name: str, params: dict | None = None) -> str:
     """What "Always in this chat" allows for a tool without a command line: the tool,
     or one action of an action tool (allowing git commits does not allow every git
     action)."""
+    if tool_name == BROWSER_TOOL:
+        from devices.browser import always_key as browser_key
+
+        site_key: str = browser_key(params)
+        return site_key
     if tool_name in READ_ACTIONS:
         return f"{tool_name}:{_action(params)}"
     return tool_name
@@ -286,6 +297,8 @@ class ApprovalContext:
             return True
         if category == "read" or allowed_always(tool_name, params, self.always):
             return False
+        if tool_name == BROWSER_TOOL:
+            return True  # the first act on each site asks, whatever the mode
         if self.unattended:
             # Unattended: private project edits and sandboxed runs go ahead;
             # anything else that acts on the world waits for the owner.

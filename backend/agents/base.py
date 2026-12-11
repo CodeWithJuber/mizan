@@ -1354,6 +1354,10 @@ class BaseAgent:
 
         if allows_user_calendar_tool(tool_name, self.skill_registry, native_tools=self.tools):
             return True
+        from skills.builtin.my_browser import allows_user_browser_tool
+
+        if allows_user_browser_tool(tool_name, self.skill_registry, native_tools=self.tools):
+            return True
         if tool_name.startswith("mcp__"):
             # Only the signed-in user's own connector tools, never another source.
             from connectors.tools import is_user_tool
@@ -2485,8 +2489,14 @@ class BaseAgent:
                     ledger.append(
                         siyaq.ledger_line(len(ledger) + 1, block.name, block.input, failed, rid)
                     )
+                    body: str | list[dict] = content
+                    if block.name == "my_browser":
+                        # A screenshot reaches the model as an image after its text.
+                        from devices import browser
+
+                        body = browser.result_blocks(current_user_id() or "", tool_result, content)
                     tool_results.append(
-                        {"type": "tool_result", "tool_use_id": block.id, "content": content}
+                        {"type": "tool_result", "tool_use_id": block.id, "content": body}
                     )
 
                 # Feed tool results back for the next iteration
@@ -3625,6 +3635,17 @@ class BaseAgent:
         if validation_error:
             logger.warning("[VALIDATION] Tool input rejected: %s — %s", tool_name, validation_error)
             return {"error": f"Input validation failed: {validation_error}"}
+        if tool_name == "my_browser":
+            # The person's own browser: the extension says what the element is and which
+            # site the tab is on before the gates below ask; an act with no one watching
+            # is refused here.
+            from devices import browser
+
+            params, refused = await browser.before_gate(
+                current_user_id() or "", params, current_approvals()
+            )
+            if refused is not None:
+                return refused
 
         # Fitrah — an advisory reading of the action against its axioms. It matches
         # words, so ordinary code trips it; it is logged and reported with the run
@@ -3791,7 +3812,7 @@ class BaseAgent:
                     else "The shell computes or redirects part of this command, so the "
                     "project's allow rule cannot vouch for it"
                     if rule == "allow"
-                    else ""
+                    else self._first_in_browser(tool_name, params)
                 )
                 if approvals.deferred:
                     # No one is watching this run: keep the exact action for
@@ -3834,6 +3855,16 @@ class BaseAgent:
             result = {**result, "wara": wara_note}
         return result
 
+    @staticmethod
+    def _first_in_browser(tool_name: str, params: dict) -> str:
+        """Why an act in the person's browser asks: the first one on its site here."""
+        if tool_name != "my_browser":
+            return ""
+        from devices import browser
+
+        reason: str = browser.first_reason(params)
+        return reason
+
     async def _doubt(self, tool_name: str, params: dict) -> tuple[dict | None, str, dict | None]:
         """What gives doubt about this call: (a refusal, a reason to ask a person,
         Wara's note for the result). Missing evidence never refuses or asks."""
@@ -3841,6 +3872,10 @@ class BaseAgent:
         if refusal is not None:
             return refusal, "", None
         reasons = [self._protected_reason(tool_name, params)]
+        # A step in the person's browser that submits, pays, sends, deletes or downloads.
+        from devices import browser
+
+        reasons.append(browser.doubt(tool_name, params))
         note = None
         from security import wara
 
