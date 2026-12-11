@@ -439,6 +439,13 @@ async def lifespan(app: FastAPI):
                 await _remind_held()
             except Exception as exc:  # noqa: BLE001 - the held actions stay listed in MIZAN
                 logger.warning("Held-action reminders not sent: %s", exc)
+            try:
+                from phone import calls as phone_calls
+
+                # Calls past their longest length with no report: asked of Twilio, settled.
+                await phone_calls.sweep()
+            except Exception as exc:  # noqa: BLE001 - asked again in a minute
+                logger.warning("Phone calls not settled: %s", type(exc).__name__)
             await asyncio.sleep(60)
 
     watch_task = asyncio.create_task(watch_for_users())
@@ -6468,8 +6475,13 @@ async def _bab_turn(
             if live is not None
             else nullcontext(),
             collecting_held() as found,
-            # Meta's terms s.4.7: WhatsApp data never trains or improves a model.
-            stateless.no_training(channel) if channel == "whatsapp" else nullcontext(),
+            # Meta's terms s.4.7: WhatsApp data never trains or improves a model; a
+            # text's words are outside text (its sender is unproven), never training data.
+            stateless.no_training(channel) if channel in {"whatsapp", "sms"} else nullcontext(),
+            # A text's sender can be forged: nothing is learned or kept from its turn.
+            stateless.no_learning(channel)
+            if channel in approvals.UNPROVEN_CHANNELS
+            else nullcontext(),
             consent_bindings(context.get("user_preferences") or []),
         ):
             result = await agent.execute(text, context)
@@ -7129,6 +7141,188 @@ async def whatsapp_unlink(user: TokenPayload = Depends(require_auth)):
     from gateway import store as bab_store
 
     return {"unlinked": bab_store.store().unlink("whatsapp", user.user_id)}
+
+
+# ── Phone: texts and scripted calls through Twilio (docs/phone.md) ──────────
+
+
+class PhoneLinkIn(BaseModel):
+    number: str = Field(min_length=3, max_length=40)
+    region: str = Field(default="", max_length=2, pattern=r"^[A-Za-z]{0,2}$")
+
+
+class PhoneCodeIn(BaseModel):
+    code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+
+async def _phone(call: Callable[[], Any]) -> Any:
+    """One phone call into the service: a typed refusal as its status, storage
+    trouble as a 503 (never a number or a code in the log)."""
+    from phone import store as phone_store
+    from phone.service import PhoneError
+
+    try:
+        found = call()
+        return await found if asyncio.iscoroutine(found) else found
+    except PhoneError as exc:
+        raise HTTPException(exc.status, {"code": exc.code, "message": str(exc)}) from None
+    except phone_store.Unavailable:
+        logger.warning("[PHONE] storage unavailable")
+        raise HTTPException(
+            503, {"code": "unavailable", "message": "Phone storage is unavailable; try later"}
+        ) from None
+
+
+class PhoneNameIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+
+
+class PhoneContactIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    number: str = Field(min_length=3, max_length=40)
+    region: str = Field(default="", max_length=2, pattern=r"^[A-Za-z]{0,2}$")
+
+
+def _phone_page(items: list[dict], total: int, limit: int, offset: int) -> dict[str, Any]:
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+@app.get("/api/phone")
+async def phone_status(user: TokenPayload = Depends(require_auth)):
+    """Whether texts and calls are set up, your linked phone, the name your texts
+    carry, today's count and prices."""
+    from phone import service as phone
+    from phone import store as phone_store
+
+    def shown() -> dict[str, Any]:
+        found = phone.status(user.user_id)
+        return {
+            **found,
+            "name": phone_store.name_get(user.user_id),
+            "name_suggested": user.username,
+        }
+
+    return await _phone(lambda: asyncio.to_thread(shown))
+
+
+@app.patch("/api/phone")
+async def phone_name(body: PhoneNameIn, user: TokenPayload = Depends(require_auth)):
+    """Set the name your texts are signed with and your calls say they are for."""
+    from phone import store as phone_store
+
+    name = await _phone(lambda: asyncio.to_thread(phone_store.name_set, user.user_id, body.name))
+    if not name:
+        raise HTTPException(422, {"code": "invalid_name", "message": "Give a name to sign with"})
+    return {"name": name}
+
+
+@app.get("/api/phone/contacts")
+async def phone_contacts(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Your contacts: names you may say in a chat to text or call them."""
+    from phone import store as phone_store
+
+    items, total = await _phone(
+        lambda: asyncio.to_thread(phone_store.contacts, user.user_id, limit, offset)
+    )
+    return _phone_page(items, total, limit, offset)
+
+
+@app.post("/api/phone/contacts", status_code=201)
+async def phone_contact_add(body: PhoneContactIn, user: TokenPayload = Depends(require_auth)):
+    """Add a contact you typed (premium-rate and emergency numbers are refused)."""
+    from phone import service as phone
+
+    return await _phone(
+        lambda: asyncio.to_thread(
+            phone.add_contact, user.user_id, body.name, body.number, body.region or None
+        )
+    )
+
+
+@app.delete("/api/phone/contacts/{contact_id}")
+async def phone_contact_remove(contact_id: str, user: TokenPayload = Depends(require_auth)):
+    """Remove one of your contacts."""
+    from phone import store as phone_store
+
+    removed = await _phone(
+        lambda: asyncio.to_thread(phone_store.contact_remove, user.user_id, contact_id[:64])
+    )
+    if not removed:
+        raise HTTPException(404, {"code": "not_found", "message": "No such contact"})
+    return {"removed": True}
+
+
+@app.get("/api/phone/texts")
+async def phone_texts(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Texts MIZAN sent for you (codes show no code), newest first, each with its cost."""
+    from phone import store as phone_store
+
+    items, total = await _phone(
+        lambda: asyncio.to_thread(phone_store.texts, user.user_id, limit, offset)
+    )
+    return _phone_page(items, total, limit, offset)
+
+
+@app.get("/api/phone/calls")
+async def phone_calls(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Calls MIZAN placed for you, newest first: the words, the most admitted and the cost."""
+    from phone import store as phone_store
+
+    items, total = await _phone(
+        lambda: asyncio.to_thread(phone_store.calls, user.user_id, limit, offset)
+    )
+    return _phone_page(items, total, limit, offset)
+
+
+@app.get("/api/phone/calls/{call_id}")
+async def phone_call(call_id: str, user: TokenPayload = Depends(require_auth)):
+    """One of your calls with the callee's spoken answers as text (another's: 404)."""
+    from phone import store as phone_store
+
+    found = await _phone(lambda: asyncio.to_thread(phone_store.call, user.user_id, call_id[:64]))
+    if found is None:
+        raise HTTPException(404, {"code": "not_found", "message": "No such call"})
+    return found
+
+
+@app.post("/api/phone/link")
+async def phone_link(body: PhoneLinkIn, user: TokenPayload = Depends(require_auth)):
+    """Text a 6-digit code to your phone (charged as one text); it works for 10 minutes."""
+    from phone import service as phone
+
+    return await _phone(
+        lambda: phone.start_link(
+            user.user_id, body.number, body.region or None, admin="admin" in user.roles
+        )
+    )
+
+
+@app.post("/api/phone/link/confirm")
+async def phone_link_confirm(body: PhoneCodeIn, user: TokenPayload = Depends(require_auth)):
+    """Link your phone with the code it received (five wrong codes end that code)."""
+    from phone import service as phone
+
+    return await _phone(lambda: asyncio.to_thread(phone.confirm_link, user.user_id, body.code))
+
+
+@app.delete("/api/phone/link")
+async def phone_unlink(user: TokenPayload = Depends(require_auth)):
+    """Unlink your phone: texts from it are no longer read as yours."""
+    from phone import service as phone
+
+    return {"unlinked": await _phone(lambda: asyncio.to_thread(phone.unlink, user.user_id))}
 
 
 class PlaceRequest(BaseModel):
@@ -10826,6 +11020,140 @@ async def whatsapp_webhook(request: Request):
     except ValueError:
         raise HTTPException(400, "Not JSON") from None
     return {"accepted": bot.accept(payload) if isinstance(payload, dict) else 0}
+
+
+_phone_locks: dict[str, asyncio.Lock] = {}
+
+
+async def _phone_text_turn(found: Any) -> None:
+    """One text from a linked phone: a turn of the owner's chat (its words as data),
+    answered by a text the owner pays for. Never logs the number or the words."""
+    from phone import inbound
+
+    try:
+        if not _chat_messages.check(f"user:{found.owner}"):
+            return  # a flood of texts (or forged ones) costs the owner nothing more
+        user = _owner_token(found.owner)
+        admin = bool(user is not None and "admin" in user.roles)
+        lock = _phone_locks.setdefault(found.owner, asyncio.Lock())
+        async with lock:
+            # Counted toward the daily limit before any turn: past it, no turn, no reply.
+            refused = await asyncio.to_thread(inbound.admit, found.owner, admin=admin)
+            if refused:
+                note = await asyncio.to_thread(inbound.notice, found.owner, refused)
+                if note:
+                    await memory.authorize_session(found.session_id, found.owner, create=True)
+                    await memory.save_message(
+                        found.session_id,
+                        "assistant",
+                        note,
+                        metadata={"channel": "sms", "status": "notice", "code": refused},
+                    )
+                return
+            answer, held = await _bab_turn(found.owner, found.session_id, found.text, "sms")
+        await inbound.reply(
+            found.owner, found.sender, answer, held, chat_id=found.session_id, admin=admin
+        )
+    except Exception:  # noqa: BLE001 - one text must not stop the channel
+        logger.exception("[PHONE] text not answered")
+
+
+@app.post("/api/public/twilio/sms")
+async def twilio_sms(request: Request, background_tasks: BackgroundTasks):
+    """Twilio's webhook for a text to MIZAN's number: read only when Twilio signed it
+    for MIZAN's public address with the account's token (docs/phone.md)."""
+    from phone import inbound
+    from phone import service as phone
+
+    cfg = phone.config()
+    if not cfg.texts():
+        raise HTTPException(404, "Texts are not set up on this MIZAN")
+    body = await _webhook_body(request)  # streamed, capped at 1 MB, before the signature
+    fields = inbound.form(body)
+    if not inbound.signed(fields, request.headers.get("x-twilio-signature"), cfg) or not (
+        inbound.ours(fields, cfg)
+    ):
+        _open_rate_limit(request)  # unsigned callers are limited; Twilio is not
+        raise HTTPException(403, "Not signed by Twilio for this MIZAN")
+    try:
+        found = await asyncio.to_thread(inbound.read, fields)
+    except Exception:  # noqa: BLE001 - the phone store; Twilio retries a 5xx
+        logger.warning("[PHONE] inbound text not read")
+        raise HTTPException(503, "Try again later") from None
+    if found.kind == "turn":
+        # Twilio waits 15 s for this answer; the turn and its reply run after it.
+        background_tasks.add_task(_phone_text_turn, found)
+    return Response(content=inbound.EMPTY_TWIML, media_type="text/xml")
+
+
+def _call_ref(ref: str) -> bool:
+    """A call's webhook reference as MIZAN makes them (``secrets.token_urlsafe``)."""
+    return 16 <= len(ref) <= 64 and ref.isascii() and all(c.isalnum() or c in "-_" for c in ref)
+
+
+async def _twilio_voice(request: Request, path: str, ref: str) -> tuple[Any, dict[str, list[str]]]:
+    """A voice webhook's fields, only when Twilio signed them for MIZAN's address of
+    this call with the account's token; 404 while calls are off."""
+    from phone import inbound
+    from phone import service as phone
+
+    cfg = phone.config()
+    if not cfg.calls() or not _call_ref(ref):
+        raise HTTPException(404, "Calls are not set up on this MIZAN")
+    fields = inbound.form(await _webhook_body(request))
+    if not inbound.signed(
+        fields, request.headers.get("x-twilio-signature"), cfg, path=path
+    ) or not inbound.ours(fields, cfg):
+        _open_rate_limit(request)
+        raise HTTPException(403, "Not signed by Twilio for this MIZAN")
+    return cfg, fields
+
+
+async def _twiml(make: Callable[[], str]) -> Response:
+    try:
+        document = await asyncio.to_thread(make)
+    except Exception:  # noqa: BLE001 - the phone store; never a number or words in the log
+        logger.warning("[PHONE] call words not read")
+        from phone import calls
+
+        document = calls.HANGUP
+    return Response(content=document, media_type="text/xml")
+
+
+@app.post("/api/public/twilio/voice/{ref}")
+async def twilio_voice(request: Request, ref: str):
+    """Twilio asks what a call MIZAN placed says: first that an AI assistant is calling
+    for the person and nothing is recorded, then the script and the first question."""
+    from phone import calls
+
+    cfg, _ = await _twilio_voice(request, f"{calls.VOICE_PATH}/{ref}", ref)
+    return await _twiml(lambda: calls.start(cfg, ref))
+
+
+@app.post("/api/public/twilio/voice/{ref}/answer/{step}")
+async def twilio_voice_answer(request: Request, ref: str, step: int):
+    """The callee's spoken answer to one question, as Twilio's words: kept, then the
+    next question (or thanks and goodbye)."""
+    from phone import calls
+
+    if not 0 <= step < calls.MAX_QUESTIONS:
+        raise HTTPException(404, "No such question")
+    cfg, fields = await _twilio_voice(request, f"{calls.VOICE_PATH}/{ref}/answer/{step}", ref)
+    return await _twiml(lambda: calls.answered(cfg, ref, step, fields))
+
+
+@app.post("/api/public/twilio/voice/{ref}/status", status_code=204)
+async def twilio_voice_status(request: Request, ref: str):
+    """Twilio's report of a call's state; when it ends, its cost is settled once."""
+    from phone import calls
+
+    cfg, fields = await _twilio_voice(request, f"{calls.VOICE_PATH}/{ref}/status", ref)
+    try:
+        await asyncio.to_thread(calls.ended, cfg, ref, fields)
+    except Exception:  # noqa: BLE001 - Twilio retries a 5xx; the charge is claimed once
+        logger.warning("[PHONE] call status not kept")
+        raise HTTPException(503, "Try again later") from None
+    return Response(status_code=204)
 
 
 @app.post("/api/public/webhooks/{webhook_id}", status_code=202)

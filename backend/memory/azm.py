@@ -286,6 +286,12 @@ def record_from_run(
         return {"error": "Decisions are kept for a signed-in person"}
     if not stateless.learns():
         return {"error": "This chat keeps nothing (stateless, or learning is off)"}
+    from security.approvals import current_approvals
+
+    approvals = current_approvals()
+    if approvals is not None and approvals.unproven:
+        # A text message's sender can be forged: its words are never the person's.
+        return {"error": "Not recorded: a text message cannot record a decision"}
     inquiry = tabayyun.current()
     said = (
         [inquiry.task, *inquiry.answers]

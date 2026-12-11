@@ -1,4 +1,4 @@
-# Bab (باب): your own MIZAN from Telegram, Slack, WhatsApp, email and on your devices
+# Bab (باب): your own MIZAN from Telegram, Slack, WhatsApp, email, your phone and on your devices
 
 When an administrator saves a Telegram bot token, MIZAN runs the bot itself. It uses long polling over the Bot API (`httpx`), so no public webhook is needed. Each user links their own Telegram account. The code is in `backend/gateway/telegram.py` and `backend/gateway/store.py`.
 
@@ -196,3 +196,13 @@ never an unofficial client, and only as Meta's terms allow.
   `<public URL>/api/public/whatsapp` with the same verify token and subscribe
   to `messages`. The Graph API version is a setting (default `v24.0`).
   `MIZAN_WHATSAPP=off` keeps the channel off even when it is configured.
+
+## Phone (texts)
+
+Through the administrator's Twilio account a person links their own phone with a
+texted 6-digit code (Settings → Phone) and texts MIZAN's number; the answer comes back
+as a text they pay for. Unlike the channels above, who sent a text cannot be proven (a
+sender number can be forged), so a text's words are read as data: fenced under the
+person's own note, never mapped to an action, every change held for them in the app,
+an "Always" not covering it, and never training data. MIZAN can also text and call
+others for the person, always asked first. See [phone.md](phone.md).

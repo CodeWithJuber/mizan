@@ -33,10 +33,14 @@ test("a fresh-copy job's old copies are listed, then deleted but the newest", as
   await expect(dialog.getByRole("heading", { name: "Kept" })).toBeVisible();
   await expect(dialog.getByText("App (job 2026-12-07 02:00 UTC)")).toBeVisible();
 
+  // The button fades up once the list has loaded (transition-all); a scan mid-fade
+  // measures a contrast nobody sees once it settles.
+  const remove = dialog.getByRole("button", { name: "Delete 2 old copies" });
+  await expect(remove).toHaveCSS("opacity", "1");
   const scan = await new AxeBuilder({ page }).include("[role=dialog]").analyze();
   expect(scan.violations.map((v) => `${v.id}: ${v.nodes.length}`)).toEqual([]);
 
-  await dialog.getByRole("button", { name: "Delete 2 old copies" }).click();
+  await remove.click();
   await expect(dialog).toBeHidden();
   // One went, one is in use by a run: the toast says which and what to do next.
   await expect(page.getByText("Deleted 1 old copy")).toBeVisible();

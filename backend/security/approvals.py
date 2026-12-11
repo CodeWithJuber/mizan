@@ -94,8 +94,12 @@ EDIT_TOOLS = frozenset(
 # Outward-facing actions a person decides every time, in every mode, never "always":
 # a pull request speaks for the person on GitHub (workspace/github.py); an event or a
 # to-do goes into the person's own calendar or list, perhaps a CalDAV server's
-# (taqwim/service.py, D-0074).
-ALWAYS_ASK = frozenset({"workspace_pull_request", "calendar_add_event", "todo_add"})
+# (taqwim/service.py, D-0074); a text speaks for the person to someone else, from
+# MIZAN's phone number, and costs money (phone/service.py); a call speaks for the
+# person in a synthesised voice and costs money by the minute (phone/calls.py).
+ALWAYS_ASK = frozenset(
+    {"workspace_pull_request", "calendar_add_event", "todo_add", "send_sms", "place_call"}
+)
 # Approval fatigue: this many allows in a row, each within FAST_ALLOW seconds of the
 # question, and the next question says so (a hint only; nothing is blocked).
 FAST_ALLOW = 3.0
@@ -126,6 +130,27 @@ def default_mode() -> str:
 # Runs inside MIZAN's isolated sandbox (no host access, egress allowlist):
 # unattended runs may use it without a person present.
 SANDBOXED_TOOLS = frozenset({"workspace_run", "workspace_verify"})
+
+# Reads that can still send data away (in the URL): held after an injection finding.
+EXFILTRATING_READS = frozenset({"http_get", "web_fetch", "fetch_url"})
+
+# Channels whose sender cannot be proven (a text's sender number can be forged): a
+# run they start answers in words, and every tool but a few local reads waits for the
+# owner (D-0205, D-0208).
+UNPROVEN_CHANNELS = frozenset({"sms"})
+# The only tools such a run uses on its words alone: local reads that neither carry
+# data out nor change anything (the tool catalogue, the person's own memory, notes and
+# calendar, a result of this run). Everything else waits for the owner (D-0208).
+UNPROVEN_READS = frozenset(
+    {
+        "mizan_discover_tools",
+        "recall_memory",
+        "query_knowledge",
+        "read_result",
+        "calendar_read",
+        "disambiguate_sense",
+    }
+)
 
 # Tools with an ``action`` parameter whose some actions only observe. The
 # action, not the tool, decides; a missing action is the tool's default, status.
@@ -257,6 +282,11 @@ def always_keys(tool_name: str, params: dict | None = None) -> list[str]:
     return [always_key(tool_name, params)]
 
 
+def granted_tool(key: str) -> str:
+    """The tool an "Always" key is for (``bash:^git commit`` → ``bash``)."""
+    return key.split(":", 1)[0]
+
+
 def allowed_always(tool_name: str, params: dict | None, granted: set[str]) -> bool:
     """An earlier "Always" covers this call. For a free command line the tool's bare
     name never does (a grant made before commands were read one by one asks again)."""
@@ -351,6 +381,9 @@ class ApprovalContext:
     # Deferred, but a person reads the run through a client that answers its held
     # actions after it (AG-UI interrupts): the mode decides what needs them.
     attended: bool = False
+    # No one proved the request came from the owner (an inbound text): every tool but
+    # the local reads of :data:`UNPROVEN_READS` waits for the owner.
+    unproven: bool = False
 
     @property
     def unattended(self) -> bool:
@@ -360,14 +393,28 @@ class ApprovalContext:
     def was_granted(self, tool_name: str, params: dict) -> bool:
         return self.granted == (tool_name, params_digest(params))
 
+    def _drop_always(self, tool_name: str) -> None:
+        """A grant this chat holds for a tool that is asked every time is never used,
+        and is removed when met, here and in the store: else the tool would run on it
+        once an administrator takes it off ``MIZAN_ALWAYS_ASK_TOOLS``."""
+        stale = {key for key in self.always if granted_tool(key) == tool_name}
+        if stale:
+            self.always -= stale
+            _forget_grants(self.user_id, self.session_id, stale)
+
     def needs_approval(
         self, tool_name: str, read_only_hint: bool = False, params: dict | None = None
     ) -> bool:
         category = tool_category(tool_name, read_only_hint, params)
         if tool_name in always_ask_tools():
+            self._drop_always(tool_name)
             return True
         if _ask_first.get() and (category != "read" or _ask_every.get()):
             return True  # a recorded skill's replay: every change asks, an Always too
+        if self.unproven:
+            # Deny by default: an "Always" given in the app, a read-only hint or a
+            # project's allow rule does not cover a sender no one proved.
+            return tool_name not in UNPROVEN_READS
         if category == "read" or allowed_always(tool_name, params, self.always):
             return False
         if self.unattended:
@@ -543,6 +590,8 @@ async def request_decision(
                 "expires_in": int(timeout),
                 **({"preview": preview} if preview else {}),
                 **({"scope": scope} if scope else {}),
+                # Asked every time, in every mode: the card offers no "Always in this chat".
+                **({"always_asks": True} if tool_name in always_ask_tools() else {}),
                 # Approval fatigue: the prompt suggests "Always" or a project rule.
                 **({"fatigue": {"quick_allows": streak}} if streak >= FATIGUE_STREAK else {}),
             },
@@ -553,6 +602,10 @@ async def request_decision(
             decision = str(await asyncio.wait_for(future, timeout=timeout))
         except TimeoutError:
             decision = "deny"
+        if decision == "always" and tool_name in always_ask_tools():
+            # Asked every time: an "always" from a client that offered it anyway is this
+            # one call, and nothing is kept for a later one.
+            decision = "allow"
         if decision == "always":
             for key in always_keys(tool_name, params):
                 context.always.add(key)
@@ -646,12 +699,34 @@ def chat_always_store() -> ChatAlways:
     return _ALWAYS_STORES[path]
 
 
+def _forget_grants(owner_id: str, session_id: str, keys: set[str]) -> None:
+    """Remove grants that may never be used (a tool now asked every time)."""
+    try:
+        store = chat_always_store()
+        for key in keys:
+            store.remove(owner_id, session_id, key)
+    except (OSError, sqlite3.Error) as error:
+        # Still never used: needs_approval asks for an always-asked tool first.
+        logger.warning("A grant for a tool asked every time could not be removed: %s", error)
+
+
+def kept_grants(owner_id: str, session_id: str) -> set[str]:
+    """What the person allowed "always" in this chat before, less any grant for a tool
+    that is now asked every time, which is removed as it is read."""
+    keys = chat_always_store().keys(owner_id, session_id)
+    asked = always_ask_tools()
+    stale = {key for key in keys if granted_tool(key) in asked}
+    if stale:
+        _forget_grants(owner_id, session_id, stale)
+    return keys - stale
+
+
 def chat_context(owner_id: str, session_id: str, mode: str) -> ApprovalContext:
     """The approval context of a message in a web chat: a person is reading it, and
     what they allowed "always" in this chat before still holds."""
     context = ApprovalContext(owner_id, session_id, mode, interactive=True, persist_always=True)
     try:
-        context.always |= chat_always_store().keys(owner_id, session_id)
+        context.always |= kept_grants(owner_id, session_id)
     except (OSError, sqlite3.Error) as error:
         # The store lives in MIZAN_DATA_DIR; when it cannot be opened the chat goes on with
         # no remembered grants, so the person is asked again: never fewer questions, and
@@ -955,7 +1030,14 @@ def hold_action(
 @contextmanager
 def unattended(owner_id: str, session_id: str, origin: str) -> Iterator[ApprovalContext]:
     """Bind a deferred approval context for a run no one is watching."""
-    context = ApprovalContext(owner_id, session_id, "ask", deferred=True, origin=origin)
+    context = ApprovalContext(
+        owner_id,
+        session_id,
+        "ask",
+        deferred=True,
+        origin=origin,
+        unproven=origin in UNPROVEN_CHANNELS,
+    )
     with bind_approvals(context):
         yield context
 
@@ -968,7 +1050,7 @@ def client_context(owner_id: str, session_id: str, mode: str, origin: str) -> Ap
         owner_id, session_id, mode, deferred=True, attended=True, origin=origin
     )
     try:
-        context.always |= chat_always_store().keys(owner_id, session_id)
+        context.always |= kept_grants(owner_id, session_id)
     except (OSError, sqlite3.Error) as error:
         # As in chat_context: unreadable grants mean more held actions, never fewer.
         logger.warning("Earlier 'always' grants could not be read for this chat: %s", error)
