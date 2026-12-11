@@ -1538,6 +1538,14 @@ class BaseAgent:
         tool_schemas = self.get_tool_schemas()
         if getattr(self.ai_client, "supports_tools", True) is False:
             tool_schemas = []
+        from security import composed
+
+        composed.note_offered(
+            [schema.get("name") for schema in tool_schemas],
+            self._installed_skills()
+            if any(schema.get("name") == "activate_skill" for schema in tool_schemas)
+            else False,
+        )
 
         # The Nafs level is a metric of the agent's record; it never hides a tool.
         offered = tool_schemas
@@ -3474,6 +3482,14 @@ class BaseAgent:
             or tool_name in always_ask_tools()
         ):
             return False
+        from security import composed
+
+        approvals = current_approvals()
+        address = composed.judge(
+            tool_name, params, approvals.always if approvals is not None else None
+        )
+        if address is not None and address.ask is not None:
+            return False  # it asks the person: one card at a time, in order
         params = params if isinstance(params, dict) else {}
         read_only = self._read_only_hint(tool_name) or self._shell_reads_only(tool_name, params)
         return bool(tool_category(tool_name, read_only, params) == "read")
@@ -3627,6 +3643,11 @@ class BaseAgent:
             research.note_opened(tool_name, params, result)
             # A sub-agent's files: what its own calls read or changed, never its words.
             subagents.note(tool_name, params, result)
+            from security import composed
+
+            # Composed addresses: a tool result is outside text, and every address in it
+            # is one the run was given word for word.
+            composed.note_result(tool_name, result)
             if not _evaluation_only.get() and not _language_only.get():
                 from security import sakk
                 from tadbir import athar, tabayyun
@@ -3765,12 +3786,35 @@ class BaseAgent:
                 tool_name in EXFILTRATING_READS
                 or tool_category(tool_name, self._read_only_hint(tool_name), params) != "read"
             )
+        # Composed addresses (security/composed.py, D-0264): once outside text was read,
+        # an address the run was not given word for word, on no host of the person's,
+        # asks the person in every mode, whoever chose the call.
+        from security import composed
+
+        address = composed.judge(
+            tool_name, params, approvals.always if approvals is not None else None
+        )
+        composed_ask = address.ask if address is not None else None
+        if (
+            composed_ask is not None
+            and approvals is not None
+            and approvals.was_granted(tool_name, params)
+        ):
+            composed_ask = None
         if held and approvals is None:
             return {
                 "error": "Amanah: content read in this run (a page or a file) tried to "
                 "instruct the AI, so MIZAN will not take this action without a person "
                 "confirming it",
                 "amanah_blocked": True,
+            }
+        # After Amanah's own hold, which stays as it was.
+        if composed_ask is not None and approvals is None:
+            self._composed_receipt(tool_name, address, "refused")
+            return {
+                "error": composed.REFUSED,
+                "composed_address": True,
+                "approval_required": True,
             }
         # Izn in an interactive chat: plan mode refuses changes; other modes
         # ask the user (through the live chat) before acting.
@@ -3839,6 +3883,7 @@ class BaseAgent:
                 or doubt
                 or asks
                 or rule == "ask"
+                or composed_ask is not None
                 or self._mode_asks(approvals, rule, tool_name, read_only, params)
             ):
                 reason = (
@@ -3846,6 +3891,8 @@ class BaseAgent:
                     if izn_asks
                     else _AMANAH_REASON
                     if held
+                    else composed.REASON
+                    if composed_ask is not None
                     else doubt
                     if doubt
                     else "You set this connector tool to ask before each call"
@@ -3862,7 +3909,15 @@ class BaseAgent:
                     # its owner to allow or deny later; never run it now.
                     from security.approvals import hold_action
 
-                    held_id = hold_action(approvals, tool_name, params, reason)
+                    held_id = hold_action(
+                        approvals,
+                        tool_name,
+                        params,
+                        reason,
+                        composed=self._composed_card(address) if composed_ask else None,
+                    )
+                    if composed_ask is not None:
+                        self._composed_receipt(tool_name, address, "held")
                     return {
                         "error": "Held for the user's approval: they allow or deny it after "
                         "this answer"
@@ -3877,7 +3932,13 @@ class BaseAgent:
                     reason=reason,
                     preview=self._approval_preview(tool_name, params),
                     scope=self._approval_scope(tool_name, params),
+                    composed=self._composed_card(address) if composed_ask else None,
+                    grant=[f"{composed.SITE_PREFIX}{address.host}"]
+                    if composed_ask is not None and address is not None and address.host
+                    else None,
                 )
+                if composed_ask is not None:
+                    self._composed_receipt(tool_name, address, decision)
                 if decision == "deny":
                     # The person's reason is their own words: the agent changes course by it.
                     return {
@@ -3891,13 +3952,59 @@ class BaseAgent:
             stale = self._unread_change(tool_name, params)
             if stale:
                 return {"error": stale, "read_first": True}
-        result = await self._dispatch_tool(tool_name, params)
+        # A request opened by its host, a site grant or the person's Allow: each redirect
+        # keeps to the rule (an open redirect on that host must not carry its query on).
+        strict = list(address.strict) if address is not None else []
+        if address is not None and address.ask is not None:
+            strict.extend(composed.requested(tool_name, params))
+        with (
+            composed.strict_hops(
+                [n for n in (composed.normalise(item) for item in strict) if n],
+                approvals.always if approvals is not None else None,
+            )
+            if strict
+            else nullcontext()
+        ):
+            result = await self._dispatch_tool(tool_name, params)
         result = self._note_file_seen(tool_name, params, result)
         result = await self._hook_after(tool_name, params, result)
         if wara_note and isinstance(result, dict):
             # Allowed with what could not be checked (or a mild doubt) said on the receipt.
             result = {**result, "wara": wara_note}
         return result
+
+    @staticmethod
+    def _composed_card(address: Any) -> dict:
+        """What the approval card shows: the full address as text, and its host."""
+        return {"address": str(address.ask), "host": address.host or ""}
+
+    @staticmethod
+    def _composed_receipt(tool_name: str, address: Any, outcome: str) -> None:
+        """A Sakk receipt of the ask and its answer: keyed digests, never the address."""
+        from security import sakk
+
+        owner = current_user_id() or ""
+        if not owner or address is None:
+            return
+        try:
+            chain = sakk.store()
+            fields = {
+                "tool": tool_name,
+                "address": chain.mac(owner, str(address.ask)),
+                "host": chain.mac(owner, str(address.host or "")),
+                "outcome": outcome,
+            }
+        except Exception:  # noqa: BLE001 - an unwritable store never stops the decision
+            logger.warning("[SAKK] composed-address receipt not written")
+            return
+        sakk.record(owner, "composed_address", fields, f"composed address · {outcome}")
+        if outcome == "always" and address.host:
+            sakk.record(
+                owner,
+                "site_grant",
+                {"host": fields["host"]},
+                "always for this site in this chat",
+            )
 
     async def _doubt(self, tool_name: str, params: dict) -> tuple[dict | None, str, dict | None]:
         """What gives doubt about this call: (a refusal, a reason to ask a person,
@@ -4400,7 +4507,24 @@ Match the requested depth and self-correct errors."""
                 f"\n\n[YOUR PERSONA AND INSTRUCTIONS — set for {self.name} by its owner; follow "
                 "them]\n" + str(custom_prompt)
             )
-        base_prompt += self._project_conventions()
+        conventions = self._project_conventions()
+        base_prompt += conventions
+        from security import composed
+
+        # Composed addresses: parts of this prompt that are not MIZAN's own fixed words.
+        if knowledge_context:
+            composed.entered("knowledge or a file's text")
+        if kg_context:
+            composed.entered("recalled memory")
+        if self._faculty_guidance or any(
+            not str(item.get("pattern", "")).startswith("Response delivered for '")
+            for item in combined_hikmah
+        ):
+            composed.entered("lessons and learned patterns")
+        if custom_prompt:
+            composed.entered("the agent's persona")
+        if conventions:
+            composed.entered("the project's instructions")
         if getattr(self.ai_client, "provider_name", "") == "mizan-owned":
             from mizan_owned.prompt import owned_system_prompt
 
@@ -4427,6 +4551,11 @@ Match the requested depth and self-correct errors."""
     def _build_messages(self, task: str, context: dict | None = None) -> list[dict]:
         messages = []
 
+        # Composed addresses (security/composed.py): what reaches the model here, read as
+        # outside text unless it is MIZAN's own words or the person's typed ones.
+        from security import composed
+
+        self._composed_entrances(task, context)
         if context and context.get("history"):
             # Chat routes send a model-sized history (running summary + recent
             # turns). Other callers are bounded here by the same token budget.
@@ -4532,20 +4661,90 @@ Match the requested depth and self-correct errors."""
                 + json.dumps(preferences, ensure_ascii=False)
                 + "\n[END REPLY DEFAULTS]"
             )
+        if mem0_block:
+            composed.entered("recalled memory")
+        if todos:
+            composed.entered("the chat's saved plan")
+        if skills:
+            composed.entered("an activated skill")
+        if preferences:
+            composed.entered("saved preferences")
         if context_blocks:
             messages.append({"role": "user", "content": "\n\n".join(context_blocks)})
         # Keep the task opaque and last; context must not masquerade as a later request.
         # Images the user attached to this turn go with it (Basar).
         from perception import basar
 
-        messages.append(
-            {
-                "role": "user",
-                "content": basar.content(f"{CURRENT_REQUEST_START}\n{task}\n{CURRENT_REQUEST_END}"),
-            }
-        )
+        request = basar.content(f"{CURRENT_REQUEST_START}\n{task}\n{CURRENT_REQUEST_END}")
+        if not isinstance(request, str):
+            composed.entered("an image")
+        messages.append({"role": "user", "content": request})
+        # Only now, with every part above read, may the context count as MIZAN's own.
+        composed.prove()
 
         return messages
+
+    # Context keys that hold only MIZAN's own identifiers, never text from outside.
+    _OWN_CONTEXT_KEYS = frozenset({"session_id", "workspace_id", "message_id", "user_id"})
+
+    @staticmethod
+    def _composed_entrances(task: Any, context: dict | None) -> None:
+        """Name each way outside text reaches the model in this context (fails closed:
+        a part MIZAN cannot vouch for counts as outside text)."""
+        from security import composed
+        from tadbir import amanah
+
+        context = context or {}
+        if len(_execution_stack.get()) > 1:
+            composed.entered("a hand-off from another agent or an earlier chat")
+        if not isinstance(task, str) or amanah.pasted(task):
+            composed.entered("pasted or fenced text in the person's message")
+        for message in context.get("history") or []:
+            text = message.get("content") if isinstance(message, dict) else None
+            if not isinstance(text, str):
+                composed.entered("an image")
+            elif message.get("role") == "user" and amanah.pasted(text):
+                composed.entered("pasted or fenced text in the person's message")
+        if context.get("conversation_memory"):
+            composed.entered("recalled memory")
+        if context.get("verified_evidence"):
+            composed.entered("stored sentences from sources")
+        if context.get("handoff") or context.get("resume"):
+            composed.entered("a hand-off from another agent or an earlier chat")
+        if context.get("research_reports") or context.get("research"):
+            composed.entered("a tool result")
+        if any(
+            value not in (None, "", [], {})
+            for key, value in context.items()
+            if key
+            not in BaseAgent._OWN_CONTEXT_KEYS
+            | {
+                "history",
+                "conversation_memory",
+                "user_preferences",
+                "verified_evidence",
+                "handoff",
+                "resume",
+                "research",
+                "research_cap",
+                "research_reports",
+            }
+        ):
+            composed.entered("other context")
+
+    @staticmethod
+    def _installed_skills() -> bool:
+        """Whether a skill the person or the project installed is listed for this run;
+        an unreadable list counts as one (the composed-address rule fails closed)."""
+        try:
+            from agent_skills.loader import available_skills
+            from workspace.context import bound_workspace_id
+
+            skills = available_skills(current_user_id() or "", bound_workspace_id())
+            return any(skill.scope != "bundled" for skill in skills.values())
+        except Exception:  # noqa: BLE001
+            logger.warning("Skill list unreadable", exc_info=True)
+            return True
 
     @staticmethod
     def _active_skills_block(session_id: str | None) -> str:
@@ -4685,6 +4884,23 @@ Match the requested depth and self-correct errors."""
                     agent_key,
                     str(task),
                     record=str((recorded or {}).get("id") or ""),
+                )
+            )
+        if not stack:
+            # Composed addresses: this request's record of what the person typed, what
+            # tools returned and whether outside text reached the model. A nested run
+            # shares its caller's. An evaluation keeps nothing for anyone.
+            from security import composed
+
+            chat = current_approvals()
+            keeping.enter_context(
+                composed.bind(
+                    "" if stateless.evaluating() else current_user_id() or "",
+                    chat.session_id
+                    if chat is not None
+                    else str((context or {}).get("session_id") or ""),
+                    str(task),
+                    (context or {}).get("history") or [],
                 )
             )
         try:
@@ -6404,7 +6620,11 @@ Match the requested depth and self-correct errors."""
             return {"error": "URL blocked by Wali guardian"}
 
         try:
-            async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
+            from security import composed
+
+            async with httpx.AsyncClient(
+                timeout=30, follow_redirects=True, event_hooks={"request": [composed.hop_hook]}
+            ) as client:
                 response = await client.get(url, headers=headers or {})
                 return {
                     "status": response.status_code,
@@ -6428,7 +6648,11 @@ Match the requested depth and self-correct errors."""
             return {"error": "URL blocked by Wali guardian"}
 
         try:
-            async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
+            from security import composed
+
+            async with httpx.AsyncClient(
+                timeout=30, follow_redirects=True, event_hooks={"request": [composed.hop_hook]}
+            ) as client:
                 response = await client.post(url, json=data or {}, headers=headers or {})
                 return {
                     "status": response.status_code,

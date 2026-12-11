@@ -103,6 +103,12 @@ are held for the owner when no one is watching the run:
   read from its filled arguments, never only from the saved draft; with no approval
   context no changing step runs and the agent answers instead:
   [skill-recorder.md](skill-recorder.md#running-a-saved-recorded-skill)).
+- a web request (`http_get`, `web_browse`, `web_read`, Shahid, …) to an address the
+  model put together itself once the run has read outside text: not in your messages,
+  not in any tool result of the chat, not on a site you typed. An "Always" for the tool
+  does not cover it; the card offers **Allow once**, **Always for `<host>` in this
+  chat** (listed and taken back with the chat's other Always chips) and **Deny**
+  (`MIZAN_COMPOSED_ADDRESS`, [Amanah](amanah.md#addresses-the-model-put-together)).
 
 With no approval context (an internal caller that binds none), each is refused
 instead of asked. The prompt's `reason` says which of them asked.

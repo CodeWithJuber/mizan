@@ -26,7 +26,10 @@ groups (`backend/runtime_settings.py`) are:
   (`MIZAN_ALWAYS_ASK_TOOLS`, empty), the package check before installs
   (`MIZAN_WARA`, `on`: [wara.md](wara.md)), whether MIZAN asks one question before a
   change resting on a reference the person never gave (`MIZAN_TABAYYUN`, `ask` or
-  `off`, [tabayyun.md](tabayyun.md)), tool calls per minute
+  `off`, [tabayyun.md](tabayyun.md)), whether an address the model put together asks
+  the person once the run has read outside text (`MIZAN_COMPOSED_ADDRESS`, `ask` or
+  `off`; `off` lets such requests go out as each permission mode allows, as before:
+  [amanah.md](amanah.md#addresses-the-model-put-together)), tool calls per minute
   (`MIZAN_TOOL_CALLS_PER_MINUTE`, 120) and chat messages per minute
   (`MIZAN_CHAT_PER_MINUTE`, 60). Each agent's own settings win for its runs
   ([personal-agents.md](personal-agents.md)). The agent loop's harness nudges,

@@ -584,6 +584,17 @@ def _erase_chat_rows(
             "DELETE FROM chat_always WHERE owner_id = ? AND session_id = ?",
             (owner, session_id),
         )
+        # What the composed-address rule kept of the chat (security/composed.py): digests
+        # of the addresses given in it and the hosts typed, and whether it was clean.
+        removed["addresses given"] = _run(
+            held_db,
+            "DELETE FROM composed_seen WHERE owner_id = ? AND session_id = ?",
+            (owner, session_id),
+        ) + _run(
+            held_db,
+            "DELETE FROM composed_clean WHERE owner_id = ? AND session_id = ?",
+            (owner, session_id),
+        )
     removed["chat"] = _run(
         chat_db,
         "DELETE FROM chat_sessions WHERE session_id = ? AND owner_id = ?",

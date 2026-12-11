@@ -125,7 +125,14 @@ async def check_url(url: str, *, require_https: bool = False) -> None:
 
 
 async def request_hook(request) -> None:
-    """httpx request hook: re-check every request, redirects and OAuth calls included."""
+    """httpx request hook: re-check every request, redirects and OAuth calls included.
+    Inside a request opened by its host or a person's Allow, a redirect must also keep
+    to the composed-address rule (security/composed.py)."""
+    from security import composed
+
+    why = composed.hop_refusal(str(request.url))
+    if why:
+        raise BlockedDestination(why)
     await check_url(str(request.url))
 
 

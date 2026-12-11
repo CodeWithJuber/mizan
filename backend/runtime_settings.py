@@ -232,6 +232,13 @@ SETTINGS: tuple[Setting, ...] = (
             "instructions aimed at the AI. evidence adds a model trained on licensed "
             "prompt-injection datasets to the patterns; rules uses the patterns alone.",
             "evidence", ("evidence", "rules")),
+    Setting("MIZAN_COMPOSED_ADDRESS", "Agents", "Addresses the model put together", "choice",
+            "Once a run has read outside text, MIZAN opens without asking only an address "
+            "it was given word for word (by the person or in a tool result) or one on a "
+            "site the person named. ask: any other address asks the person first, in every "
+            "permission mode, and is held when no one is watching. off: such requests go "
+            "out as each permission mode allows.",
+            "ask", ("ask", "off")),
     Setting("MIZAN_AUTOMATION_MAX_JOBS", "Model", "Scheduled jobs per person", "int",
             "How many scheduled jobs (Automations → Schedules) each person may keep. Each "
             "runs as its owner, under their spending limit.",

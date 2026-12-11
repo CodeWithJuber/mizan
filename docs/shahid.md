@@ -85,6 +85,13 @@ The older in-process browser tools of the web agent (Mubashir) now:
 - refuse private and local addresses (`net_guard`), redirects included;
 - no longer take screenshots through a shell.
 
+Once a run has read outside text, each step's address and each origin of
+`shahid_read` and `shahid_submit` must have been given word for word (by the person
+or in a tool result of the chat), or be on a site the person typed, or the person is
+asked first ([Amanah](amanah.md#addresses-the-model-put-together)). An origin counts
+as given when its host was. Inside the container the browser keeps to those origins
+as before; its own navigation is not checked again hop by hop.
+
 ## Code
 
 - `backend/workspace/browse_agent.py`: the job inside the container: the

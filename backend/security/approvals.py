@@ -520,10 +520,14 @@ async def request_decision(
     timeout: float | None = None,
     preview: dict | None = None,
     scope: dict | None = None,
+    composed: dict | None = None,
+    grant: list[str] | None = None,
 ) -> tuple[str, str]:
     """Ask the user through the run's event sink: (allow | deny | always, the reason
     they gave with a Deny). ``preview`` (a file change's diff) is shown on the prompt,
-    and ``scope`` (approval_scope: where it acts, whether it can be undone)."""
+    and ``scope`` (approval_scope: where it acts, whether it can be undone).
+    ``composed`` (an address the model put together, security/composed.py) is shown
+    as text, and ``grant`` replaces what "Always" allows (``site:<host>``)."""
     from agents.events import emit, has_event_sink
 
     if not has_event_sink():
@@ -543,6 +547,7 @@ async def request_decision(
                 "expires_in": int(timeout),
                 **({"preview": preview} if preview else {}),
                 **({"scope": scope} if scope else {}),
+                **({"composed": composed} if composed else {}),
                 # Approval fatigue: the prompt suggests "Always" or a project rule.
                 **({"fatigue": {"quick_allows": streak}} if streak >= FATIGUE_STREAK else {}),
             },
@@ -554,7 +559,7 @@ async def request_decision(
         except TimeoutError:
             decision = "deny"
         if decision == "always":
-            for key in always_keys(tool_name, params):
+            for key in grant if grant is not None else always_keys(tool_name, params):
                 context.always.add(key)
                 if context.persist_always:
                     chat_always_store().add(context.user_id, context.session_id, key)
@@ -932,8 +937,16 @@ def shown(params: dict, limit: int = SHOWN_CHARS) -> dict:
 
 
 def hold_action(
-    context: ApprovalContext, tool: str, params: dict, reason: str = "", *, needs: int = 1
+    context: ApprovalContext,
+    tool: str,
+    params: dict,
+    reason: str = "",
+    *,
+    needs: int = 1,
+    composed: dict | None = None,
 ) -> str:
+    """Hold an action for its owner. ``composed``: the address the model put together
+    (security/composed.py), carried on the held card with its own fingerprint."""
     held_id = held_store().hold(context, tool, params, reason, needs=needs)
     found = _collected.get()
     if found is not None:
@@ -947,6 +960,18 @@ def hold_action(
                 "complete": view["complete"],
                 "params_sha256": view["params_sha256"],
                 "needs": needs,
+                **(
+                    {
+                        "composed": {
+                            **composed,
+                            "address_sha256": hashlib.sha256(
+                                str(composed.get("address", "")).encode()
+                            ).hexdigest(),
+                        }
+                    }
+                    if composed
+                    else {}
+                ),
             }
         )
     return held_id

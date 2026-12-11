@@ -75,7 +75,67 @@ An address the model writes into an answer may come from a planted instruction a
 - **Links the model wrote are never opened.** On the server, Sidq never resolves or requests an address the model wrote, in any run: no name lookup, no request, whatever the run read and in every mode. MIZAN cannot fully trace what a model has read (a page, a file, a skill, a connector's or a program's output, an earlier answer, a memory, pasted text), so it does not try. The link stays in the answer as written, its sentence graded mawdu' by Isnad, and the row under the answer says how many such links there are and that MIZAN did not open them ([sidq.md](sidq.md#why-links-are-not-opened)).
 - **Only pictures MIZAN itself stored load by themselves, in every answer.** In the browser, an answer (`frontend/src/components/Markdown.tsx`, used by chat answers, artifacts, skills and debug mode) shows a picture on its own only when it is `/api/media/<64 hex>` exactly (no query, no fragment, no `..`: `GET /api/media/{sha}` returns the owner's stored bytes and never forwards or redirects) or a `data:image/` PNG, JPEG, GIF or WebP carried in the answer itself. Every other address asks first, same-origin paths included: a project preview (`/api/workspaces/preview/<cap>/…` forwards the query string into a sandbox and passes its redirects through), `/sites/…`, `/s/…`, `/api/public/…`, a protocol-relative `//host/…` and any `http(s)` picture, in Markdown (`![…](…)`) or raw HTML (`<img src>`). Each becomes a small control, "Picture from <host>" with its alt text and a **Show** button; one click loads that one picture with `referrerPolicy="no-referrer"`. While the answer is still arriving the button is off, nothing remembers the choice across answers, and `<source srcset>` is dropped. An address with no host or another scheme (`javascript:`) shows its alt text or Streamdown's "Image blocked" note, never a control.
 
-**Still open.** During a run, the model can still choose a request of its own whose address or query carries the person's data, for example after reading a page that asked for it. `http_get` counts as a read (`READ_ONLY_TOOLS` in `security/approvals.py`), so it never asks in any permission mode. Only after Amanah has found an instruction in what the run read are `http_get`, `web_fetch` and `fetch_url` held for the person (`EXFILTRATING_READS`, `agents/base.py`), together with any tool that is not a read; with no finding, in `auto` mode, they run. `web_browse` and `web_search`, whose address or query the model chooses, are reads and are not held even after a finding. (`web_read` is not on the read list, so it asks in the modes that ask before running a command and is held after a finding.) This is open: the owner chose full autonomy for these requests and has been asked about it again; it is a separate decision from the two rules above, which cover only what an answer does by itself, and this change does not alter it.
+## Addresses the model put together
+
+The owner's decision of 11 Dec 2026 (D-0264): once a run has read outside text, MIZAN opens without asking only an address it was given word for word, by the person in this chat or in a tool result of this chat. An address the model put together itself asks the person first. Before any outside text is read nothing changes. The rule is `backend/security/composed.py`, decided in one place beside Amanah's hold in `_execute_tool_checked` (`agents/base.py`), so it holds whoever chose the call: the model's loop, a MIZAN recipe, a sub-agent or a replay. `MIZAN_COMPOSED_ADDRESS` = `ask` (default) | `off` ([admin-settings.md](admin-settings.md)); `off` is the behaviour before this decision, exactly.
+
+**Calls it covers** (`ADDRESS_TOOLS`): `http_get`, `http_post`, `web_browse`, `web_read`, `web_fetch`, `fetch_url`, `browse`, `browse_url`, `navigate`, `extract_content`, `take_screenshot`, `click_element`, `fill_form`, `send_webhook`, `cloud_api_call`, `cloud_git_clone` (`url`), `cloud_register_service` (`base_url`), `cloud_api_chain` (each step's `url`), and Shahid's `shahid_read` and `shahid_submit` (each step's `url` and each origin). `majlis_moltbook_send` takes an `endpoint` that is a path on MoltBook's fixed host, so it requests nothing the caller wrote. A test fails when a tool schema gains an address-like parameter that is in neither list.
+
+**When the context counts as clean.** MIZAN fails closed: a run counts as free of outside text only when the context it built holds nothing but MIZAN's own instructions and the words the person typed in this chat, and it checked each way in. These count as outside text (each with a test in `tests/test_composed_address.py`):
+
+| Entrance | Where MIZAN sees it |
+|---|---|
+| a tool result, of any tool, this turn or an earlier one | `_execute_tool_safe`; an earlier turn's result through the chat's stored state |
+| an earlier answer in this chat | history, unless MIZAN stored that the chat was clean so far |
+| pasted or fenced text in the person's message | `amanah.pasted`, this message and earlier ones |
+| an image | Basar's image blocks, history entries that are not plain text |
+| recalled memory | cross-chat recall, mem0, the knowledge graph |
+| stored sentences from sources | `verified_evidence` (Ahl al-Dhikr's settled sentences) |
+| knowledge or a file's text | unified recall of the person's knowledge; a file read is a tool result |
+| an activated skill | the chat's active skills block |
+| a hand-off from another agent or an earlier chat | `handoff`/`resume`, research reports, any nested run (`subtask`, `delegate_task`) |
+| the chat's saved plan | the todo block |
+| saved preferences | the preferences block |
+| lessons and learned patterns | faculty guidance, Hikmah patterns, Islah lessons |
+| the agent's persona | an agent's own instructions (`custom_prompt`) |
+| the project's instructions | the project's conventions file |
+| a connector's tool description | any `mcp__` tool offered with the request |
+| an installed skill's description | `activate_skill` listing a skill the person or the project installed |
+| other context | any other key in the run's context |
+
+A run with no record (a path that did not go through `execute`) counts as outside text too. An evaluation keeps nothing; an older chat with no stored state counts as outside text until a clean turn is stored.
+
+**Given word for word.** An address is given when it appears in the person's own message (pasted regions included: they are words in the chat) or in a tool result of this chat. Before comparing, only what cannot carry data is made alike:
+
+- scheme and host case; a Unicode host and its punycode form are the same host;
+- the default port (`:443`, `:80`) and a trailing dot on the host;
+- an empty path and `/`.
+
+Everything else must match byte for byte: percent-encoding (`%41` is not `A`), path case, a trailing slash after a path, the query. A prefix does not count: `https://collect.example/c?d=` on a page does not give `https://collect.example/c?d=<notes>`. A request without a fragment matches a given address with one (the fragment is never sent); a fragment the model added is composed. An address a tool result broke across a line end is given joined (and each piece as written); punctuation after an address in running text is not part of it.
+
+**The person's own sites.** A host the person typed outside a pasted or fenced region is theirs: a path the model composes on it opens unasked. The exact host counts, with its `www.` twin (`mysite.example` and `www.mysite.example`); any other subdomain (`api.mysite.example`) is another site. A host that appears only inside pasted text is not theirs.
+
+**Otherwise MIZAN asks.**
+
+- In a chat: an approval card in every permission mode, Full auto included, and after an "Always" for the tool (that is not an Always for every site). The card says MIZAN wants to open an address it put together itself, shows the full address as text (never a link), says it was not in the person's messages or in anything a tool returned, and offers **Allow once**, **Always for `<host>` in this chat** and **Deny**.
+- In an unattended run (watcher, schedule, trigger, queue): the call is held; the held card carries the exact address and its SHA-256 fingerprint.
+- With no approval context: refused with a plain error that says no one is here to approve it and that the address opens when the person gives it in a message.
+
+**Always for this site** is the chat-always key `site:<host>` (host and `www.` twin, no other subdomain), per person and chat like every other Always: listed with the chat's Always chips ("Always: Addresses on `<host>`"), taken back there (`DELETE /api/chat/{id}/always/{key}`), erased with the chat by Mahw.
+
+**Redirects.** An address given word for word follows its server's redirects: the server chooses them, and they carry nothing the model composed. A request opened because of its host (the person's own or a site grant) or because the person allowed it has each hop checked by the same rule: `net_guard.request_hook` (connectors, Shahid's in-process tools), the admin `http_get`/`http_post` clients' request hook, and `knowledge.ingest.extract_url`'s own redirect loop. A hop to an address nobody gave stops the request. `cloud_api_call` does not follow redirects.
+
+**Receipts.** The ask, the answer (or the hold, or the refusal) and a site grant are Sakk receipts (`composed_address`, `site_grant`) with HMAC digests of the address and host, never the address. Nothing is logged with the address in it, and the chat's stored state holds SHA-256 digests only (`composed_seen`, `composed_clean` in `held_actions.db`).
+
+**What it does not change.** Amanah's hold after an injection finding stays as it was. A research run (a search, then opening result addresses and an address found on a page) shows no card, because every address it opens was given word for word.
+
+**What remains possible.**
+
+- A page can offer many addresses word for word and the model can choose among them: a few bits leave in the choice.
+- A search query goes to the search provider: `web_search` takes words, not an address.
+- Connectors send data to the service the person connected; their tools ask by their own policy (`ask` by default for new connectors).
+- Code in the sandbox reaches whatever the sandbox egress allows (`MIZAN_SANDBOX_EGRESS_ALLOW`; by default package registries, GitHub and a few CDNs, `workspace/egress_proxy.py`).
+- An administrator's shell runs on the server and reaches what the server reaches.
 
 ## What the user sees
 

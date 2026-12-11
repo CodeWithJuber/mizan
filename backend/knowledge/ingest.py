@@ -64,7 +64,13 @@ async def extract_url(url: str) -> dict:
     """Fetch a bounded public document, checking and pinning every redirect."""
     original = url
     async with httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False) as client:
+        from security import composed
+
         for redirect in range(MAX_REDIRECTS + 1):
+            # A redirect keeps to the composed-address rule (security/composed.py).
+            refused = composed.hop_refusal(url) if redirect else None
+            if refused:
+                raise ValueError(refused)
             destination, host_header, tls_hostname = await _public_destination(url)
             async with client.stream(
                 "GET",

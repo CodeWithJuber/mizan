@@ -6116,9 +6116,13 @@ async def _watcher_page(owner_id: str, url: str) -> str | None:
     agent = await chat_agent_for(user, template)
     binding = bind_principal(user)
     try:
+        from security import composed
         from tadbir import amanah
 
-        page = await agent._execute_tool_safe("web_browse", {"url": url})
+        # The address is the one the person saved with the watcher: given word for word
+        # (security/composed.py), so its read never waits for a person.
+        with composed.bind(owner_id, "", url):
+            page = await agent._execute_tool_safe("web_browse", {"url": url})
     finally:
         reset_principal(binding)
     if not isinstance(page, dict) or page.get("error"):

@@ -426,8 +426,12 @@ def receipts(monkeypatch):
 
 
 async def test_a_tool_runs_when_nothing_denies_it(data_dir, receipts):
+    from security import composed
+
     agent, called = spied_agent()
-    result = await agent._execute_tool_safe("http_get", {"url": _URL})
+    # Outside a run, bind what a run would: here the person gave the address.
+    with composed.bind("", "", f"Open {_URL}"):
+        result = await agent._execute_tool_safe("http_get", {"url": _URL})
     assert called == [{"url": _URL}] and result.get("content") == "the page"
 
 

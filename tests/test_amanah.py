@@ -278,8 +278,17 @@ SCHEMAS = [
 
 
 async def drive(created, task="Summarise the page"):
+    from security import composed
+
     messages = [{"role": "user", "content": task}]
-    return [chunk async for chunk in created._agentic_loop("sys", messages, SCHEMAS, False, task)]
+    # The loop is driven without ``execute``: bind the run's record of what reached the
+    # model (here the person's words alone), as _build_messages proves in a real run, so
+    # the composed-address rule sees a clean start (security/composed.py).
+    with composed.bind("", "", task):
+        composed.prove()
+        return [
+            chunk async for chunk in created._agentic_loop("sys", messages, SCHEMAS, False, task)
+        ]
 
 
 async def test_after_injected_content_a_model_chosen_action_is_held(monkeypatch):
