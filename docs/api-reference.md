@@ -4,7 +4,7 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-449 routes in 77 areas.
+454 routes in 77 areas.
 
 Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [calendar](#calendar) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [inbox](#inbox) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [phone](#phone) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [todos](#todos) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [writing](#writing) · [yaqin](#yaqin)
 
@@ -513,6 +513,8 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 |---|---|---|---|
 | GET | `/api/phone` | user | Whether texts and calls are set up, your linked phone, the name your texts carry, today's count and prices. |
 | PATCH | `/api/phone` | user | Set the name your texts are signed with and your calls say they are for. |
+| GET | `/api/phone/calls` | user | Calls MIZAN placed for you, newest first: the words, the most admitted and the cost. |
+| GET | `/api/phone/calls/{call_id}` | user | One of your calls with the callee's spoken answers as text (another's: 404). |
 | GET | `/api/phone/contacts` | user | Your contacts: names you may say in a chat to text or call them. |
 | POST | `/api/phone/contacts` | user | Add a contact you typed (premium-rate and emergency numbers are refused). |
 | DELETE | `/api/phone/contacts/{contact_id}` | user | Remove one of your contacts. |
@@ -565,6 +567,9 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | GET | `/api/public/reliability/{run_id}` | public | Public reliability run |
 | GET | `/api/public/sakk` | public | MIZAN's receipt-signing public key and its recent signed daily roots. |
 | POST | `/api/public/twilio/sms` | public | Twilio's webhook for a text to MIZAN's number: read only when Twilio signed it for MIZAN's public address with the account's token (docs/phone.md). |
+| POST | `/api/public/twilio/voice/{ref}` | public | Twilio asks what a call MIZAN placed says: first that an AI assistant is calling for the person and nothing is recorded, then the script and the first question. |
+| POST | `/api/public/twilio/voice/{ref}/answer/{step}` | public | The callee's spoken answer to one question, as Twilio's words: kept, then the next question (or thanks and goodbye). |
+| POST | `/api/public/twilio/voice/{ref}/status` | public | Twilio's report of a call's state; when it ends, its cost is settled once. |
 | POST | `/api/public/webhooks/{webhook_id}` | public | A webhook call from outside (GitHub, a CI, a form): accepted only when the raw body is signed with the webhook's secret (`X-Mizan-Signature` or GitHub's `X-Hub-Signature-256`, `sha256=<hex HMAC-SHA256>`); runs as its owner, after the answer. |
 | GET | `/api/public/whatsapp` | public | Meta's webhook subscription check (hub.mode, hub.verify_token, hub.challenge). |
 | POST | `/api/public/whatsapp` | public | Meta's webhook: accepted only when signed with the app secret. |

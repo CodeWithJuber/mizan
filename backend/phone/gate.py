@@ -15,7 +15,7 @@ from typing import Any, cast
 
 from phone import numbers, service, store
 
-TOOLS = frozenset({"send_sms"})
+TOOLS = frozenset({"send_sms", "place_call"})
 
 NOT_GIVEN = (
     "MIZAN texts and calls only a number you typed in this chat or a contact you named "
@@ -84,10 +84,32 @@ def given(prepared: dict[str, Any]) -> bool:
 
 
 def _prepare(owner: str, tool_name: str, params: dict, *, admin: bool) -> dict[str, Any]:
+    if tool_name == "place_call":
+        from phone import calls
+
+        return cast(
+            dict[str, Any],
+            calls.prepare(
+                owner,
+                params.get("to"),
+                params.get("script"),
+                params.get("questions"),
+                params.get("language"),
+                admin=admin,
+            ),
+        )
     return cast(
         dict[str, Any],
         service.prepare_text(owner, params.get("to"), params.get("text"), admin=admin),
     )
+
+
+def _card(tool_name: str, prepared: dict[str, Any]) -> str:
+    if tool_name == "place_call":
+        from phone import calls
+
+        return str(calls.card(prepared))
+    return str(service.text_card(prepared))
 
 
 def check(
@@ -104,7 +126,7 @@ def check(
         return {"error": "Phone storage is unavailable; try again later", "code": "unavailable"}, ""
     if not granted and not given(prepared):
         return {"error": NOT_GIVEN, "code": "recipient_not_given"}, ""
-    return None, service.text_card(prepared)
+    return None, _card(tool_name, prepared)
 
 
 def preview(owner: str, tool_name: str, params: dict, *, admin: bool) -> dict | None:
@@ -113,4 +135,8 @@ def preview(owner: str, tool_name: str, params: dict, *, admin: bool) -> dict | 
         prepared = _prepare(owner, tool_name, params, admin=admin)
     except (service.PhoneError, store.Unavailable):
         return None
+    if tool_name == "place_call":
+        from phone import calls
+
+        return cast(dict, calls.preview(prepared))
     return cast(dict, service.text_preview(prepared))

@@ -91,7 +91,7 @@ def _refused(error: numbers.NumberRefused) -> PhoneError:
 _TWILIO_STATUS = {"invalid_number": 400, "opted_out": 409}
 
 
-def _twilio_refused(error: twilio.TwilioError, e164: str) -> PhoneError:
+def twilio_refused(error: twilio.TwilioError, e164: str) -> PhoneError:
     if error.code == "opted_out":
         # The carrier keeps this phone's STOP; keep it here too, so no one is charged again.
         store.opt_out(e164)
@@ -184,7 +184,7 @@ async def start_link(owner: str, raw: str, region: str | None = None, *, admin: 
             store.drop_pending(owner)
         else:
             store.text_update(owner, row, status="unknown")
-        raise _twilio_refused(error, e164) from None
+        raise twilio_refused(error, e164) from None
     store.text_update(owner, row, sid=sent["sid"], status=sent["status"] or "sent")
     receipt(owner, "link_code", e164, "", cost)
     return {"sent": True, "to": numbers.mask(e164), "expires_in": int(store.CODE_TTL.seconds)}
@@ -264,7 +264,7 @@ def recipient(owner: str, to: Any) -> tuple[str, str]:
     country, when they linked one."""
     raw = " ".join(str(to or "").split())[:80]
     if not raw:
-        raise PhoneError("recipient_missing", "Say who to text: a number or a contact", 400)
+        raise PhoneError("recipient_missing", "Say who to text or call: a number or a contact", 400)
     if _number_like(raw):
         mine = store.linked(owner)
         try:
@@ -281,7 +281,7 @@ def recipient(owner: str, to: Any) -> tuple[str, str]:
         raise _refused(error) from None
 
 
-def _may_reach(owner: str, e164: str, cfg: Config) -> None:
+def may_reach(owner: str, e164: str, cfg: Config) -> None:
     if e164 == cfg.number:
         raise PhoneError("own_number", "That is MIZAN's own number", 400)
     if store.opted_out(e164):
@@ -293,7 +293,7 @@ def _may_reach(owner: str, e164: str, cfg: Config) -> None:
     within_daily(owner, cfg)
 
 
-def _fits(owner: str, usd: float, what: str, *, admin: bool) -> None:
+def fits(owner: str, usd: float, what: str, *, admin: bool) -> None:
     from api import iqtisad
 
     refusal = iqtisad.fee_fits(owner, usd, what, admin=admin)
@@ -312,10 +312,10 @@ def prepare_text(owner: str, to: Any, text: Any, *, admin: bool) -> dict[str, An
     _ready_for_texts(cfg)
     body = compose(owner, text)
     e164, name = recipient(owner, to)
-    _may_reach(owner, e164, cfg)
+    may_reach(owner, e164, cfg)
     parts, encoding = numbers.segments(body)
     cost = round(parts * float(cfg.sms_usd or 0), 6)
-    _fits(owner, cost, "phone:text", admin=admin)
+    fits(owner, cost, "phone:text", admin=admin)
     return {
         "number": e164,
         "display": numbers.display(e164),
@@ -376,7 +376,7 @@ async def send_text(owner: str, *, chat_id: str, to: Any, text: Any, admin: bool
         else:
             store.text_update(owner, row, status="unknown")
         receipt(owner, "text", e164, body, cost if error.sent is None else 0.0, outcome=error.code)
-        raise _twilio_refused(error, e164) from None
+        raise twilio_refused(error, e164) from None
     store.text_update(owner, row, sid=sent["sid"], status=sent["status"] or "sent")
     receipt(owner, "text", e164, body, cost, segments=prepared["segments"])
     return {

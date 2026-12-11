@@ -6620,6 +6620,32 @@ async def phone_texts(
     return _phone_page(items, total, limit, offset)
 
 
+@app.get("/api/phone/calls")
+async def phone_calls(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Calls MIZAN placed for you, newest first: the words, the most admitted and the cost."""
+    from phone import store as phone_store
+
+    items, total = await _phone(
+        lambda: asyncio.to_thread(phone_store.calls, user.user_id, limit, offset)
+    )
+    return _phone_page(items, total, limit, offset)
+
+
+@app.get("/api/phone/calls/{call_id}")
+async def phone_call(call_id: str, user: TokenPayload = Depends(require_auth)):
+    """One of your calls with the callee's spoken answers as text (another's: 404)."""
+    from phone import store as phone_store
+
+    found = await _phone(lambda: asyncio.to_thread(phone_store.call, user.user_id, call_id[:64]))
+    if found is None:
+        raise HTTPException(404, {"code": "not_found", "message": "No such call"})
+    return found
+
+
 @app.post("/api/phone/link")
 async def phone_link(body: PhoneLinkIn, user: TokenPayload = Depends(require_auth)):
     """Text a 6-digit code to your phone (charged as one text); it works for 10 minutes."""
@@ -10288,6 +10314,76 @@ async def twilio_sms(request: Request, background_tasks: BackgroundTasks):
         # Twilio waits 15 s for this answer; the turn and its reply run after it.
         background_tasks.add_task(_phone_text_turn, found)
     return Response(content=inbound.EMPTY_TWIML, media_type="text/xml")
+
+
+def _call_ref(ref: str) -> bool:
+    """A call's webhook reference as MIZAN makes them (``secrets.token_urlsafe``)."""
+    return 16 <= len(ref) <= 64 and ref.isascii() and all(c.isalnum() or c in "-_" for c in ref)
+
+
+async def _twilio_voice(request: Request, path: str, ref: str) -> tuple[Any, dict[str, list[str]]]:
+    """A voice webhook's fields, only when Twilio signed them for MIZAN's address of
+    this call with the account's token; 404 while calls are off."""
+    from phone import inbound
+    from phone import service as phone
+
+    cfg = phone.config()
+    if not cfg.calls() or not _call_ref(ref):
+        raise HTTPException(404, "Calls are not set up on this MIZAN")
+    fields = inbound.form(await _webhook_body(request))
+    if not inbound.signed(
+        fields, request.headers.get("x-twilio-signature"), cfg, path=path
+    ) or not inbound.ours(fields, cfg):
+        _open_rate_limit(request)
+        raise HTTPException(403, "Not signed by Twilio for this MIZAN")
+    return cfg, fields
+
+
+async def _twiml(make: Callable[[], str]) -> Response:
+    try:
+        document = await asyncio.to_thread(make)
+    except Exception:  # noqa: BLE001 - the phone store; never a number or words in the log
+        logger.warning("[PHONE] call words not read")
+        from phone import calls
+
+        document = calls.HANGUP
+    return Response(content=document, media_type="text/xml")
+
+
+@app.post("/api/public/twilio/voice/{ref}")
+async def twilio_voice(request: Request, ref: str):
+    """Twilio asks what a call MIZAN placed says: first that an AI assistant is calling
+    for the person and nothing is recorded, then the script and the first question."""
+    from phone import calls
+
+    cfg, _ = await _twilio_voice(request, f"{calls.VOICE_PATH}/{ref}", ref)
+    return await _twiml(lambda: calls.start(cfg, ref))
+
+
+@app.post("/api/public/twilio/voice/{ref}/answer/{step}")
+async def twilio_voice_answer(request: Request, ref: str, step: int):
+    """The callee's spoken answer to one question, as Twilio's words: kept, then the
+    next question (or thanks and goodbye)."""
+    from phone import calls
+
+    if not 0 <= step < calls.MAX_QUESTIONS:
+        raise HTTPException(404, "No such question")
+    cfg, fields = await _twilio_voice(request, f"{calls.VOICE_PATH}/{ref}/answer/{step}", ref)
+    return await _twiml(lambda: calls.answered(cfg, ref, step, fields))
+
+
+@app.post("/api/public/twilio/voice/{ref}/status", status_code=204)
+async def twilio_voice_status(request: Request, ref: str):
+    """Twilio's report of a call's state; when it ends, its cost is settled once."""
+    from phone import calls
+
+    cfg, fields = await _twilio_voice(request, f"{calls.VOICE_PATH}/{ref}/status", ref)
+    try:
+        await asyncio.to_thread(calls.ended, cfg, ref, fields)
+    except Exception:  # noqa: BLE001 - Twilio retries a 5xx; the charge is claimed once
+        logger.warning("[PHONE] call status not kept")
+        raise HTTPException(503, "Try again later") from None
+    return Response(status_code=204)
 
 
 @app.post("/api/public/webhooks/{webhook_id}", status_code=202)

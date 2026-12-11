@@ -61,11 +61,11 @@ def _one(fields: Mapping[str, list[str]], name: str) -> str:
     return str(values[0])
 
 
-def signed(fields: Mapping[str, list[str]], given: str | None, cfg: Any) -> bool:
+def signed(fields: Mapping[str, list[str]], given: str | None, cfg: Any, path: str = PATH) -> bool:
     """Twilio signed these fields for MIZAN's own public address with the account's token."""
     if not cfg.public_url.startswith("https://"):
         return False
-    return bool(twilio.valid(cfg.auth_token, [cfg.public_url + PATH], fields, given))
+    return bool(twilio.valid(cfg.auth_token, [cfg.public_url + path], fields, given))
 
 
 def ours(fields: Mapping[str, list[str]], cfg: Any) -> bool:
