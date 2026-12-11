@@ -21,7 +21,7 @@ import { EmptyState } from "./EmptyState";
 import { RegressionDialog } from "./RegressionDialog";
 import { LazyShareDialog } from "../share/LazyShareDialog";
 import { addToast } from "../../components/Toast";
-import { hasResearch, writingApi } from "../writing/api";
+import { writingApi } from "../writing/api";
 
 /** The reply that is arriving right now. Only this re-renders on each chunk. */
 function LiveReply({ onNear }: { onNear: () => void }) {
@@ -203,7 +203,7 @@ export function ChatThread() {
                 chatId={state.sessionId}
                 onRetry={index === lastAssistant && !streaming && retryText ? () => void actions.sendMessage(retryText) : undefined}
                 onRegression={admin && message.role === "assistant" && message.messageId && !streaming ? onRegression : undefined}
-                onSaveDocument={message.role === "assistant" && message.messageId && !streaming && hasResearch(message.meta) ? onSaveDocument : undefined}
+                onSaveDocument={message.role === "assistant" && message.messageId && !streaming ? onSaveDocument : undefined}
                 onShare={message.role === "assistant" && message.messageId && !streaming ? onShare : undefined}
               />
             ))}

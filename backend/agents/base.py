@@ -4623,13 +4623,17 @@ Match the requested depth and self-correct errors."""
         if context_blocks:
             messages.append({"role": "user", "content": "\n\n".join(context_blocks)})
         # Keep the task opaque and last; context must not masquerade as a later request.
-        # Images the user attached to this turn go with it (Basar).
-        from perception import basar
+        # Images the user attached to this turn go with it (Basar), and the documents,
+        # fenced as outside data after the person's words (Qira'ah).
+        from perception import basar, qiraah
 
+        request = qiraah.attach(task)
         messages.append(
             {
                 "role": "user",
-                "content": basar.content(f"{CURRENT_REQUEST_START}\n{task}\n{CURRENT_REQUEST_END}"),
+                "content": basar.content(
+                    f"{CURRENT_REQUEST_START}\n{request}\n{CURRENT_REQUEST_END}"
+                ),
             }
         )
 
@@ -4980,6 +4984,7 @@ Match the requested depth and self-correct errors."""
         # MIZAN_SUBAGENTS_MAX as it is now: never shared with another run or chat.
         self._subtask_slots = subagents.pool()
         from api import iqtisad
+        from perception import qiraah
         from tadbir import amanah
 
         # Pasted text that tries to instruct the AI is known before the model
@@ -4988,7 +4993,8 @@ Match the requested depth and self-correct errors."""
         held_back = (
             stream_callback is not None
             and isinstance(task, str)
-            and bool(amanah.scan_message(task))
+            # The turn's documents are pasted material too (Qira'ah).
+            and bool(amanah.scan_message(qiraah.attach(task)))
         )
         # Nazm: a request that asks for a form MIZAN can count ("exactly three
         # sentences", "as JSON") is answered whole once the form is checked, for
@@ -5587,10 +5593,12 @@ Match the requested depth and self-correct errors."""
             logger.debug("[HAWA] scan skipped: %s", hawa_err)
 
         # Amanah: text the user pasted (an email, a page, a review) may carry an
-        # instruction aimed at the AI. It is material to work on, not a request.
+        # instruction aimed at the AI. It is material to work on, not a request, and so
+        # is a document attached to the turn (Qira'ah).
+        from perception import qiraah
         from tadbir import amanah
 
-        pasted_findings = amanah.scan_message(str(task))
+        pasted_findings = amanah.scan_message(qiraah.attach(str(task)))
         if pasted_findings:
             amanah.taint(pasted_findings)
             self._faculty_guidance = (

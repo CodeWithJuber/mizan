@@ -12703,6 +12703,100 @@
     ]
    }
   },
+  "/api/files": {
+   "get": {
+    "summary": "List Files",
+    "description": "Your files, newest first: what your agents made in your chats (artifacts, with\ntheir versions) and the documents you saved (Writing). Each names the chat it came\nfrom and whether that chat can still be opened; read one through\n``GET /api/artifacts/{id}`` or ``GET /api/writing/{id}``.",
+    "operationId": "list_files_api_files_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 100,
+       "minimum": 1,
+       "default": 30,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 5000,
+       "minimum": 0,
+       "default": 0,
+       "title": "Offset"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/writing": {
    "get": {
     "summary": "List Writing",
@@ -12877,7 +12971,7 @@
   "/api/writing/from-chat": {
    "post": {
     "summary": "Writing From Chat",
-    "description": "Save one of MIZAN's answers in your own chat as a new document: its words, the\nsources its research read and each claim's Isnad grade.",
+    "description": "Save one of MIZAN's answers in your own chat as a new document: its words, the\nsources its research read, the sources asked about its claims, Sidq's checks and\neach claim's Isnad grade.",
     "operationId": "writing_from_chat_api_writing_from_chat_post",
     "parameters": [
      {
@@ -37211,6 +37305,29 @@
     "type": "object",
     "title": "DiscoverRequest"
    },
+   "DocumentIn": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "maxLength": 255,
+      "minLength": 1,
+      "title": "Name"
+     },
+     "data": {
+      "type": "string",
+      "maxLength": 14000000,
+      "minLength": 4,
+      "title": "Data"
+     }
+    },
+    "type": "object",
+    "required": [
+     "name",
+     "data"
+    ],
+    "title": "DocumentIn",
+    "description": "A document attached to a chat message (Qira'ah): its name as shown and its bytes.\nWhat kind of file it is comes from the bytes, never from the name."
+   },
    "DocumentPart": {
     "properties": {
      "type": {
@@ -42388,6 +42505,14 @@
       "type": "array",
       "maxItems": 4,
       "title": "Images"
+     },
+     "documents": {
+      "items": {
+       "$ref": "#/components/schemas/DocumentIn"
+      },
+      "type": "array",
+      "maxItems": 4,
+      "title": "Documents"
      },
      "thinking": {
       "type": "boolean",
