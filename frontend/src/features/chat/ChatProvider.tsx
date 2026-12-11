@@ -53,7 +53,7 @@ import { confirmDialog } from "../../components/ui/confirm";
 import { useAuth, useMe } from "../../app/auth";
 import { setSocketHandlers, sendSocket, useSocketStatus } from "../../realtime/socket";
 import { addTerminalLine, useTerminal } from "../../realtime/terminal";
-import { useRefreshAgents, useSelectedAgent } from "../agents/agents";
+import { boundAgentId, useChatAgents, useRefreshAgents, useSelectedAgent } from "../agents/agents";
 import { setLiveText, useChatSummary } from "./liveStore";
 
 function fileToBase64(file: File): Promise<string> {
@@ -208,7 +208,8 @@ export interface ChatActions {
   decideApproval: (approvalId: string, decision: ApprovalDecision, reason?: string) => Promise<void>;
   /** Answer a connector's question (MCP elicitation) shown in the run timeline. */
   answerElicitation: (id: string, action: ElicitationAction, content?: Record<string, unknown>) => Promise<void>;
-  startNewSession: () => void;
+  /** A new chat; `agentId` makes that agent answer it ("Chat with this agent"). */
+  startNewSession: (agentId?: string) => void;
   switchSession: (sessionId: string) => Promise<void>;
   deleteSession: (sessionId: string) => Promise<boolean>;
   reloadHistory: () => void;
@@ -616,7 +617,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           body: JSON.stringify({
             session_id: sid,
             content: CONTINUE_PROMPT,
-            agent_id: selectedAgent?.id,
+            // Only a choice made in this chat: one with none follows the server's default.
+            agent_id: boundAgentId(sid),
             request_id: requestId,
             permission_mode: permissionMode,
             thinking: true,
@@ -697,6 +699,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
               role: "assistant" as const,
               content: data.content as string,
               agent: data.agent as string,
+              agentId: typeof data.agent_id === "string" ? data.agent_id : undefined,
               ts: new Date().toLocaleTimeString(),
             },
           ]);
@@ -751,6 +754,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             role: "assistant" as const,
             content: completeContent,
             agent: data.agent as string,
+            agentId: typeof data.agent_id === "string" ? data.agent_id : undefined,
             model: usageMeta?.model as string | undefined,
             ts: new Date().toLocaleTimeString(),
             cognitive: data.cognitive as CognitiveMetadata | undefined,
@@ -929,6 +933,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             role: "assistant",
             ...failure,
             agent: typeof data.agent === "string" ? data.agent : selectedAgent?.name,
+            agentId: typeof data.agent_id === "string" ? data.agent_id : undefined,
             thinkingMessageId: typeof data.message_id === "string" ? data.message_id : undefined,
             activity: hasActivity(activityRef.current) ? activityRef.current : undefined,
             ts: new Date().toLocaleTimeString(),
@@ -1089,6 +1094,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     role: m.role as "user" | "assistant" | "system",
     ...restoredMessageFields(m.content, m.metadata),
     agent: m.agent_id,
+    agentId: m.agent_id,
     ts: m.created_at ? new Date(m.created_at).toLocaleTimeString() : "",
   });
 
@@ -1133,6 +1139,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         const history = (result.messages as Parameters<typeof mapServerMessage>[0][]).map(mapServerMessage);
         setMessages((prev) => mergeHistoryMessages(history, prev));
         if (result.workspaceId !== undefined) bindChatWorkspace(sid, result.workspaceId ?? "");
+        // The server's binding wins: null = no agent of its own (it follows the default).
+        if (result.agentId !== undefined) useChatAgents.getState().bind(sid, result.agentId);
         setHasOlderHistory(result.hasMore === true);
         opts?.onLoaded?.(history.length);
         return true;
@@ -1239,7 +1247,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     [loadChatHistory, persistActiveDraft, recovery.begin, recovery.reset, historyLoads, resetActivity],
   );
 
-  const startNewSession = useCallback(() => {
+  const startNewSession = useCallback((agentId?: string) => {
     historyLoads.reset();
     persistActiveDraft(true);
     activeDraftRef.current = null;
@@ -1258,6 +1266,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     setShowArtifacts(false);
     const newId = newSessionId();
     sessionIdRef.current = newId;
+    if (agentId) useChatAgents.getState().bind(newId, agentId);
     setDraftStorageFailed(false);
     setSessionId(newId);
     setWorkspaceId("");
@@ -1500,7 +1509,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     if (hasMedia) {
       try {
         const payload: Record<string, unknown> = {
-          type: "multimodal", text: content, content, agent_id: selectedAgent?.id, session_id: sessionId,
+          type: "multimodal", text: content, content, agent_id: boundAgentId(sessionId), session_id: sessionId,
         };
         for (const file of files) {
           const b64 = await fileToBase64(file);
@@ -1545,7 +1554,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           body: JSON.stringify({
             session_id: sessionId,
             content,
-            agent_id: selectedAgent?.id,
+            // Only a choice made in this chat: one with none follows the server's default.
+            agent_id: boundAgentId(sessionId),
             request_id: requestId,
             permission_mode: options.permissionMode ?? permissionMode,
             thinking: true,
@@ -1673,7 +1683,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     dismissContinue: () => setTruncatedContinue(null),
     decideApproval: (id, decision, reason) => latest.current.decideApproval(id, decision, reason),
     answerElicitation: (id, action, content) => latest.current.answerElicitation(id, action, content),
-    startNewSession: () => latest.current.startNewSession(),
+    startNewSession: (agentId) => latest.current.startNewSession(agentId),
     switchSession: (sid) => latest.current.switchSession(sid),
     deleteSession: (sid) => latest.current.deleteSession(sid),
     reloadHistory: () => void latest.current.loadChatHistory(sessionIdRef.current),

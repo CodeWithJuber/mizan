@@ -11,7 +11,7 @@ own stream (`POST /api/chat/stream`).
 | Route | Agent |
 |-------|-------|
 | `POST /api/agui` | the person's default agent, or `forwardedProps.agent_id` |
-| `POST /api/agui/{agent_id}` | that agent (one the person may use; someone else's own agent answers as the shared one, as on the web) |
+| `POST /api/agui/{agent_id}` | that agent (one the person may use; someone else's own agent answers as the shared one, as on the web); a name no running agent has, here or in `forwardedProps.agent_id`, is a 503 |
 
 Sign in as for every other route: `Authorization: Bearer <token>` or `X-API-Key: <key>`.
 With the TypeScript client:

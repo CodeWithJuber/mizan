@@ -269,5 +269,17 @@ check("known-not-started user rows never dedupe against legacy repeated text", m
   check("retry malformed body", r.ok && r.messages.length === 0);
 }
 
+// ---- the chat's agent, as the server keeps it ----------------------------------
+{
+  const bound = await fetchChatHistoryWithRetry(async () => resp(200, { messages: [], agent_id: "agent-7" }), 1, 1);
+  check("agent: the chat's bound agent is read", bound.agentId === "agent-7");
+  const unbound = await fetchChatHistoryWithRetry(async () => resp(200, { messages: [], agent_id: null }), 1, 1);
+  check("agent: null means no agent is bound (or it is gone)", unbound.agentId === null);
+  const older = await fetchChatHistoryWithRetry(async () => resp(200, { messages: [] }), 1, 1);
+  check("agent: an older server that says nothing leaves it unknown", older.agentId === undefined);
+  const odd = await fetchChatHistoryWithRetry(async () => resp(200, { messages: [], agent_id: 7 }), 1, 1);
+  check("agent: anything else is not an agent id", odd.agentId === undefined);
+}
+
 console.log(`historySync: ${passed} passed, ${failed} failed`);
 process.exit(failed > 0 ? 1 : 0);

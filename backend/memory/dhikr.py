@@ -1230,15 +1230,28 @@ class DhikrMemorySystem:
             )
         return agents
 
+    # What a chat may be bound to, each with its fixed read and write statements.
+    _BINDING_SQL = {
+        "workspace_id": (
+            "SELECT workspace_id FROM chat_sessions WHERE session_id = ? AND owner_id = ?",
+            "UPDATE chat_sessions SET workspace_id = ? WHERE session_id = ? AND owner_id = ?",
+        ),
+        "agent_id": (
+            "SELECT agent_id FROM chat_sessions WHERE session_id = ? AND owner_id = ?",
+            "UPDATE chat_sessions SET agent_id = ? WHERE session_id = ? AND owner_id = ?",
+        ),
+    }
+    _BOUND_COLUMNS = tuple(_BINDING_SQL)
+
     def _session_table(self, conn):
         conn.execute(
             "CREATE TABLE IF NOT EXISTS chat_sessions "
             "(session_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, title TEXT)"
         )
-        # The chat's own name (the sidebar's title) and the project it works on,
-        # added in place to older databases.
+        # The chat's own name (the sidebar's title), the project it works on and the
+        # agent that answers it, added in place to older databases.
         existing = {row[1] for row in conn.execute("PRAGMA table_info(chat_sessions)").fetchall()}
-        for column in ("title", "workspace_id"):
+        for column in ("title", *self._BOUND_COLUMNS):
             if column in existing:
                 continue
             try:
@@ -1329,19 +1342,42 @@ class DhikrMemorySystem:
         finally:
             self._release_conn(conn)
 
-    async def session_workspace(self, owner_id: str, session_id: str) -> str | None:
-        """The project one of the owner's chats is bound to, if any."""
+    async def _session_binding(self, owner_id: str, session_id: str, column: str) -> str | None:
+        select, _update = self._BINDING_SQL[column]
         conn = self._get_conn()
         try:
             self._session_table(conn)
-            row = conn.execute(
-                "SELECT workspace_id FROM chat_sessions WHERE session_id = ? AND owner_id = ?",
-                (session_id, owner_id),
-            ).fetchone()
+            row = conn.execute(select, (session_id, owner_id)).fetchone()
             conn.commit()
             return row[0] if row and row[0] else None
         finally:
             self._release_conn(conn)
+
+    async def _bind_session(
+        self, owner_id: str, session_id: str, column: str, value: str | None, *, adopt_legacy: bool
+    ) -> bool:
+        _select, update = self._BINDING_SQL[column]
+        conn = self._get_conn()
+        try:
+            self._session_table(conn)
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                allowed = self._claim_session(
+                    conn, session_id, owner_id, create=False, adopt_legacy=adopt_legacy
+                )
+                if allowed:
+                    conn.execute(update, (value or None, session_id, owner_id))
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+            return allowed
+        finally:
+            self._release_conn(conn)
+
+    async def session_workspace(self, owner_id: str, session_id: str) -> str | None:
+        """The project one of the owner's chats is bound to, if any."""
+        return await self._session_binding(owner_id, session_id, "workspace_id")
 
     async def bind_session_workspace(
         self,
@@ -1353,27 +1389,28 @@ class DhikrMemorySystem:
     ) -> bool:
         """Bind one of the owner's chats to a project (``None`` unbinds). The caller has
         already checked the project is the owner's. False when the chat is not theirs."""
-        conn = self._get_conn()
-        try:
-            self._session_table(conn)
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                allowed = self._claim_session(
-                    conn, session_id, owner_id, create=False, adopt_legacy=adopt_legacy
-                )
-                if allowed:
-                    conn.execute(
-                        "UPDATE chat_sessions SET workspace_id = ? "
-                        "WHERE session_id = ? AND owner_id = ?",
-                        (workspace_id or None, session_id, owner_id),
-                    )
-                conn.commit()
-            except BaseException:
-                conn.rollback()
-                raise
-            return allowed
-        finally:
-            self._release_conn(conn)
+        return await self._bind_session(
+            owner_id, session_id, "workspace_id", workspace_id, adopt_legacy=adopt_legacy
+        )
+
+    async def session_agent(self, owner_id: str, session_id: str) -> str | None:
+        """The agent that answers one of the owner's chats, if one was chosen."""
+        return await self._session_binding(owner_id, session_id, "agent_id")
+
+    async def bind_session_agent(
+        self,
+        owner_id: str,
+        session_id: str,
+        agent_id: str | None,
+        *,
+        adopt_legacy: bool = False,
+    ) -> bool:
+        """Bind one of the owner's chats to an agent (``None``: no agent chosen). The
+        caller has already checked the owner may use it. False when the chat is not
+        theirs."""
+        return await self._bind_session(
+            owner_id, session_id, "agent_id", agent_id, adopt_legacy=adopt_legacy
+        )
 
     async def save_message(
         self,

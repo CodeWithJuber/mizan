@@ -108,6 +108,8 @@ export interface HistoryFetchResult {
   hasMore?: boolean;
   /** The chat's project (null: none); undefined when the server did not say. */
   workspaceId?: string | null;
+  /** The agent the chat is bound to (null: none, or it is gone); undefined when the server did not say. */
+  agentId?: string | null;
   /** The last error, when ok === false. */
   error?: Error;
 }
@@ -142,7 +144,10 @@ export async function fetchChatHistoryWithRetry(
       const workspaceId = typeof data?.workspace_id === "string" || data?.workspace_id === null
         ? (data.workspace_id as string | null)
         : undefined;
-      return { ok: true, messages, missing: false, hasMore: data?.has_more === true, workspaceId };
+      const agentId = typeof data?.agent_id === "string" || data?.agent_id === null
+        ? (data.agent_id as string | null)
+        : undefined;
+      return { ok: true, messages, missing: false, hasMore: data?.has_more === true, workspaceId, agentId };
     } catch (err) {
       if (!isCurrent()) return { ok: false, messages: [], missing: false };
       lastError = err instanceof Error ? err : new Error(String(err));

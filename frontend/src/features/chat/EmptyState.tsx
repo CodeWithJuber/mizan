@@ -1,6 +1,13 @@
-/** A new chat: a greeting and a few things MIZAN does well, one tap away. */
+/**
+ * A new chat: a greeting, who answers it, and a few things MIZAN does well one tap away.
+ * An agent with starter prompts of its own starts from those instead (shown over the
+ * message box).
+ */
 import { BookOpen, Code2, ScrollText, Sunrise } from "lucide-react";
 import { Link } from "react-router-dom";
+import { AgentAvatar } from "../../components/AgentCard";
+import { agentStarterPrompts } from "../../utils/agentSettings.ts";
+import { useSelectedAgent } from "../agents/agents";
 import { useChatActions } from "./ChatProvider";
 
 const SUGGESTIONS = [
@@ -28,6 +35,9 @@ const SUGGESTIONS = [
 
 export function EmptyState() {
   const { setInput, focusComposer } = useChatActions();
+  const agent = useSelectedAgent();
+  const own = !agent || agent.mizan_own === true;
+  const starters = agentStarterPrompts(agent);
   return (
     <div className="flex min-h-full flex-col items-center justify-center px-4 py-10">
       <div className="mb-8 text-center">
@@ -36,8 +46,19 @@ export function EmptyState() {
         <p className="mt-1.5 text-sm text-muted-foreground">
           Ask anything. MIZAN checks Quran and hadith text against the sources and shows how sure each answer is.
         </p>
+        {agent && !own && (
+          <p className="mt-3 inline-flex max-w-full items-center gap-2 rounded-xl border bg-card px-3 py-1.5 text-left text-sm">
+            <AgentAvatar agent={agent} className="size-6 text-xs" />
+            <span>
+              <span className="font-medium">{agent.name} answers this chat.</span>
+              <span className="text-muted-foreground">
+                {starters.length ? " Start from one of its prompts below." : " Change it at the top."}
+              </span>
+            </span>
+          </p>
+        )}
       </div>
-      <div className="grid w-full max-w-2xl grid-cols-1 gap-2.5 sm:grid-cols-2">
+      {(own || starters.length === 0) && <div className="grid w-full max-w-2xl grid-cols-1 gap-2.5 sm:grid-cols-2">
         {SUGGESTIONS.map(({ icon: Icon, title, prompt }) => (
           <button
             key={title}
@@ -55,10 +76,11 @@ export function EmptyState() {
             </span>
           </button>
         ))}
-      </div>
+      </div>}
       <p className="mt-6 max-w-2xl text-center text-xs text-balance text-muted-foreground">
-        MIZAN learns from your chats to help you, and lists all it keeps in your Daftar. Your words train no model
-        unless you allow it.{" "}
+        MIZAN learns from your chats to help you, and lists all it keeps in{" "}
+        <span title="Daftar" className="underline decoration-dotted underline-offset-4">your record</span>. Your words
+        train no model unless you allow it.{" "}
         <Link to="/library/memory" className="font-medium text-brand underline-offset-4 hover:underline">
           Choose in Memory
         </Link>
