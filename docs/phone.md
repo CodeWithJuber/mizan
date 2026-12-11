@@ -213,7 +213,8 @@ sorted form fields with the auth token) and its `AccountSid` is the configured o
     `example.co.uk是` the link goes up to the end of the name and the rest stays
     (D-0252). The name is the ASCII letters before that letter (2 to 18, the shape
     of a name; the 1,284 ASCII names are not kept), or else the longest name on the
-    list. A wide full stop gets the ASCII case only, since `。中国是…` is a sentence.
+    list. A combining mark, a variation selector or a zero-width joiner or non-joiner
+    right after the name counts like a letter. A wide full stop gets the ASCII case only, since `。中国是…` is a sentence.
 
   So `evil。example/pay`, `EVIL。COM`, `例子。中国`, `例子。中国。` and
   `例子。テスト:8080/x` go. A sentence's end is left: `今天下雨。明天晴。`,

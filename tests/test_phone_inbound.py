@@ -511,7 +511,7 @@ def _reference_link() -> re.Pattern[str]:
     listed = "|".join(
         re.escape(name) for name in sorted((u for _, u in tlds.IDN), key=len, reverse=True)
     )
-    later = r"[^\x00-\x7f\W\d_]"
+    later = rf"(?:[^\x00-\x7f\W\d_]|[{marks}\u200c\u200d])"
     top = (
         r"(?:xn--[a-z0-9-]+\b"
         rf"|[^\W\d_](?:[^\W\d_]|[{marks}]){{1,23}}(?![\w{marks}])(?=:\d|[/?#])"
@@ -621,6 +621,17 @@ def test_a_word_joined_by_a_dot_to_a_name_that_is_no_top_level_name_stays(answer
 )
 def test_a_host_directly_followed_by_letters_of_another_script_loses_its_link(answer, left):
     assert inbound.without_links(answer, "\ufffd") == left
+
+
+@pytest.mark.parametrize("after", ["\u0301", "\u0308", "\ufe0f", "\u200d", "\u200c"])
+@pytest.mark.parametrize(
+    "host", ["evil.com", "evil.io", "evil.\u4e2d\u56fd", "evil.\u0915\u0949\u092e"]
+)
+def test_a_host_directly_followed_by_a_mark_or_a_joiner_loses_its_link(host, after):
+    # A combining mark, a variation selector, a zero-width joiner or non-joiner after the
+    # last name is no more part of it than a letter of another script is (D-0252).
+    assert inbound.without_links(f"see {host}{after} now", "\ufffd") == f"see \ufffd{after} now"
+    assert inbound.without_links(f"{host}{after}", "\ufffd") == f"\ufffd{after}"
 
 
 @pytest.mark.parametrize(

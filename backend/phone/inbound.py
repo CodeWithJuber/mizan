@@ -212,10 +212,13 @@ _AFTER_LAST_DOT = re.compile(
 )
 # D-0252: letters of another script right after a top-level name (Chinese and Japanese
 # have no spaces: "evil.com" + "\u67e5\u770b"): the name is the longest ASCII name of the shape
-# of one, or the longest one on IANA's list, that a letter outside ASCII follows.
-_LATER_LETTER = re.compile(r"[^\x00-\x7f\W\d_]")
+# of one, or the longest one on IANA's list, that a letter outside ASCII follows. A
+# combining mark, a variation selector or a zero-width (non-)joiner counts as one, so
+# "evil.com" + U+0301 is no longer a word of its own.
+_LATER = rf"(?:[^\x00-\x7f\W\d_]|[{_MARKS}\u200c\u200d])"
+_LATER_LETTER = re.compile(_LATER)
 _ASCII_NAME_BEFORE_LETTER = re.compile(
-    rf"[a-zA-Z]{{{tlds.LATIN_LETTERS[0]},{tlds.LATIN_LETTERS[1]}}}(?=[^\x00-\x7f\W\d_])"
+    rf"[a-zA-Z]{{{tlds.LATIN_LETTERS[0]},{tlds.LATIN_LETTERS[1]}}}(?={_LATER})"
 )
 _NAME_REACH = max(map(len, tlds.NAMES))
 _SCHEME_HERE = re.compile(r"[0-9+.-]*+([a-z][a-z0-9+.-]*+)://", re.IGNORECASE)
@@ -264,9 +267,9 @@ _LATIN_NAME = re.compile(rf"[a-z]{{{tlds.LATIN_LETTERS[0]},{tlds.LATIN_LETTERS[1
 
 def _name_before_letters(text: str, at: int) -> int:
     """Where a top-level name ends that begins at ``at`` and is followed at once by a
-    letter of another script (``evil.com`` + ``\u67e5\u770b``), or -1: an ASCII name of the
-    shape of one (2 to 18 letters), else the longest name on IANA's list; a combining
-    mark after the cut keeps the character whole, so it does not count. D-0252."""
+    letter of another script (``evil.com`` + ``\u67e5\u770b``) or a mark or joiner, or -1: an
+    ASCII name of the shape of one (2 to 18 letters), else the longest name on IANA's
+    list. D-0252."""
     found = _ASCII_NAME_BEFORE_LETTER.match(text, at)
     if found:
         return found.end()
