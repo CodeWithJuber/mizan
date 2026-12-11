@@ -4,7 +4,7 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-446 routes in 76 areas.
+447 routes in 76 areas.
 
 Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [calendar](#calendar) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [inbox](#inbox) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [todos](#todos) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [writing](#writing) · [yaqin](#yaqin)
 
@@ -55,6 +55,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | PUT | `/api/agents/{agent_id}` | user | Change an agent's name, model, persona or settings (each setting merged on its own; null resets it). Its record (tasks, success, Nafs) is kept. |
 | POST | `/api/agents/{agent_id}/clone` | user | A copy of an agent you may use, as your own ("<name> (copy)"). The persona is copied only when you may see it. |
 | GET | `/api/agents/{agent_id}/export` | user | The agent as ``mizan-agent/1`` JSON, for POST /api/agents/import here or on another server (no keys, no memory, no record). The persona is included only when you may see it. |
+| DELETE | `/api/agents/{agent_id}/model` | user | An agent you own (administrators: any) gives up its own model and uses MIZAN's default model again, moving when the default changes. 400 when no default is ready. |
 | POST | `/api/agents/{agent_id}/model` | user | Set the model of an agent you own (administrators: any); others keep theirs. |
 
 ## agui
@@ -167,8 +168,8 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | GET | `/api/chat/sessions/list` | user | The user's chats, newest first; ``limit``/``offset`` page through them and ``next_offset`` is where the next page starts (null at the end). ``q`` keeps the chats whose title or first message holds it (any case; ``%`` and ``_`` are plain characters); a blank ``q`` lists every chat. |
 | POST | `/api/chat/stream` | user | One authenticated POST produces one SSE stream; it is never replayed. |
 | DELETE | `/api/chat/{session_id}` | user | Delete a chat and everything MIZAN derived from it (Mahw). The answer is a receipt: what was removed from each store, how many checks ran over what is left, and how many traces were found (none, when it worked). |
-| GET | `/api/chat/{session_id}` | user | Newest ``limit`` messages; pass ``before=<message id>`` to page further back. ``workspace_id`` is the project the chat is bound to (null when none). |
-| PATCH | `/api/chat/{session_id}` | user | Name one of the user's chats (the chat list shows the title and searches it), or bind it to one of their projects so its messages work on that project. |
+| GET | `/api/chat/{session_id}` | user | Newest ``limit`` messages; pass ``before=<message id>`` to page further back. ``workspace_id`` is the project the chat is bound to and ``agent_id`` the agent that answers it (null when none, or when that agent is gone or no longer yours). |
+| PATCH | `/api/chat/{session_id}` | user | Name one of the user's chats (the chat list shows the title and searches it), bind it to one of their projects so its messages work on that project, or choose the agent that answers its messages that name none. |
 | GET | `/api/chat/{session_id}/always` | user | What the user allowed "always" in this chat; each can be revoked. |
 | DELETE | `/api/chat/{session_id}/always/{key:path}` | user | Ask again before this tool (or tool action, or kind of command) in this chat, from now on. A command's key may hold a slash. |
 | GET | `/api/chat/{session_id}/run-state` | user | Chat run state |

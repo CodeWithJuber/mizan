@@ -28,8 +28,10 @@ from fastapi import HTTPException
 
 from .context import (
     authorize_owned_workspace,
+    bind_turn_checkpoint,
     bind_workspace,
     claimed,
+    reset_turn_checkpoint,
     reset_workspace,
     running_in,
 )
@@ -136,7 +138,7 @@ async def bound(
         stack.callback(reset_workspace, token)
         stack.enter_context(iqtisad.project_cap(settings["run_usd"]))
         try:
-            await asyncio.to_thread(
+            saved = await asyncio.to_thread(
                 store.checkpoint,
                 target,
                 f"Before a background job ({origin})",
@@ -145,6 +147,10 @@ async def bound(
             )
         except Exception:  # noqa: BLE001 - as a chat turn: reported, and the run goes on
             logger.warning("Checkpoint before a %s job failed for %s", origin, target)
+        else:
+            # What an approval of this run may promise Rewind goes back to.
+            kept = bind_turn_checkpoint(target, saved["id"])
+            stack.callback(reset_turn_checkpoint, kept)
         started = True
         yield project
 

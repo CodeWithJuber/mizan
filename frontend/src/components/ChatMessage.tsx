@@ -13,7 +13,7 @@ import type {
 } from "../types";
 import { Markdown, type Components } from "./Markdown";
 import {
-  Check, Copy, FilePlus2, FlaskConical, GitCompareArrows, History, Pencil, RotateCcw, Scale, Volume2, VolumeX,
+  Check, Copy, FilePlus2, FlaskConical, GitCompareArrows, History, Pencil, RotateCcw, Volume2, VolumeX,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -23,13 +23,15 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { addToast } from "./Toast";
 import { convertCopyFormat, type CopyFormatId } from "../utils/copyFormat";
 import { speakable } from "../utils/voice.ts";
-import { resolveAgentName, type NamedAgent } from "../utils/agentDisplay";
+import { AnswererMark, AnswererName, useAnswerer } from "../features/agents/AnsweredBy";
 import { HeldActions } from "./HeldActions";
 import { ChatImages } from "./ChatImages";
 import { PreviewableCode } from "../features/chat/CodePreview";
 import { MessageArtifacts } from "../features/chat/MessageArtifacts";
 import { SourcesAndChecks } from "../features/chat/SourcesAndChecks";
 import { RunTimeline } from "../features/chat/RunTimeline";
+import { runOutcome } from "../features/chat/runOutcome";
+import { StopNote } from "../features/chat/StopNote";
 import type { ThinkingTrace } from "../types/ruh";
 // MORPH-FEAT: Arabic word tap-to-explore
 import { useMorphology } from "../hooks/useMorphology";
@@ -438,7 +440,7 @@ function PerceptionCard({ perception }: { perception: PerceptionResult }) {
         {/* Vision pill */}
         {basirah && (
           <span
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium ${PERCEPTION_CATEGORY_COLORS[basirah.category] || PERCEPTION_CATEGORY_COLORS.text}`}
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${PERCEPTION_CATEGORY_COLORS[basirah.category] || PERCEPTION_CATEGORY_COLORS.text}`}
             title={`Basirah: ${basirah.category} (${(basirah.confidence * 100).toFixed(0)}%)`}
           >
             <svg
@@ -461,7 +463,7 @@ function PerceptionCard({ perception }: { perception: PerceptionResult }) {
         {/* Audio pill */}
         {nutq && (
           <span
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-100 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-400"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-indigo-100 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-400"
             title={`Nutq: ${nutq.intent} (${nutq.language})`}
           >
             <svg
@@ -481,7 +483,7 @@ function PerceptionCard({ perception }: { perception: PerceptionResult }) {
         {perception.key_terms?.slice(0, 3).map((term, i) => (
           <span
             key={i}
-            className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-200/40 dark:border-amber-500/15"
+            className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-200/40 dark:border-amber-500/15"
           >
             {term}
           </span>
@@ -539,7 +541,7 @@ function PerceptionCard({ perception }: { perception: PerceptionResult }) {
                   {basirah.key_elements.map((el, i) => (
                     <span
                       key={i}
-                      className="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-zinc-700 text-muted-foreground text-[10px]"
+                      className="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-zinc-700 text-muted-foreground text-xs"
                     >
                       {el}
                     </span>
@@ -700,23 +702,11 @@ function ReadAloud({ content }: { content: string }) {
   );
 }
 
-export function MizanMark({ className = "" }: { className?: string }) {
-  return (
-    <span
-      aria-hidden="true"
-      className={`inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-primary/15 text-brand ${className}`}
-    >
-      <Scale className="size-4" />
-    </span>
-  );
-}
+// The scales moved beside the rest of what an answer shows of its agent.
+export { MizanMark } from "../features/agents/AnsweredBy";
 
 interface ChatMessageBubbleProps {
   msg: ChatMessageType;
-  /** The chatting agent's name, used when a message does not name its own. */
-  agentName?: string;
-  // Loaded agents list — used to resolve a raw agent_id into a display name.
-  agents?: NamedAgent[];
   // Forwarded to ChatMessageContent; opens the root explorer.
   onExploreWord?: (word: string) => void;
   // Optional in-message CTA button (e.g. "Open providers").
@@ -731,6 +721,11 @@ interface ChatMessageBubbleProps {
   onCompare?: (text: string) => void;
   /** Put the chat's project back to how it was before this message. */
   onRewind?: (checkpoint: NonNullable<ChatMessageType["checkpoint"]>) => void;
+  /** A stopped or interrupted answer: the project as it was before its request
+   *  (Rewind undoes what the run had already changed). */
+  rewindPoint?: NonNullable<ChatMessageType["checkpoint"]>;
+  /** The chat this message is in: a project its run made opens beside it. */
+  chatId?: string;
   /** The thinking steps of this answer, shown with its tools in the run summary. */
   trace?: ThinkingTrace;
   /** Admins: turn this answer into a regression task of the AGI test (by its message id). */
@@ -741,8 +736,6 @@ interface ChatMessageBubbleProps {
 
 export const ChatMessageBubble = memo(function ChatMessageBubble({
   msg,
-  agentName,
-  agents,
   onExploreWord,
   onNavigateTab,
   debug = false,
@@ -750,11 +743,15 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
   onEdit,
   onCompare,
   onRewind,
+  rewindPoint,
+  chatId,
   trace,
   onRegression,
   onSaveDocument,
 }: ChatMessageBubbleProps) {
   const cta = (msg as ChatMessageType & { cta?: { label: string; tab: string } }).cta;
+  // The agent that wrote an answer: the id it was saved with, else the name it streamed with.
+  const answerer = useAnswerer(msg.agentId, msg.agent);
 
   if (msg.role === "system") {
     return (
@@ -790,7 +787,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
             </p>
           )}
           <div className="mt-1 flex items-center gap-0.5 opacity-100 transition-opacity md:opacity-0 md:group-hover/msg:opacity-100 md:focus-within:opacity-100">
-            <span className="mr-1 font-mono text-[11px] text-muted-foreground">{msg.ts}</span>
+            <span className="mr-1 font-mono text-xs text-muted-foreground">{msg.ts}</span>
             <CopyMenu content={msg.content} />
             {onEdit && (
               <IconAction label="Edit and send again" onClick={() => onEdit(msg.content)}>
@@ -818,14 +815,12 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
     <div className="chat-message-row group/msg">
       <div className="chat-message-container">
         <div className="flex gap-3">
-          <MizanMark className="mt-0.5" />
+          <AnswererMark answerer={answerer} className="mt-0.5" />
           <div className="min-w-0 flex-1">
             <div className="mb-1 flex h-7 items-center gap-2">
-              <span className="text-sm font-medium text-foreground">
-                {resolveAgentName(msg.agent, agents, agentName)}
-              </span>
+              <AnswererName answerer={answerer} />
             </div>
-            <RunTimeline activity={msg.activity} trace={trace} />
+            <RunTimeline activity={msg.activity} trace={trace} outcome={runOutcome(msg)} chatId={chatId} />
             {msg.content.trim() && (
               <ChatMessageContent content={msg.content} onExploreWord={onExploreWord} />
             )}
@@ -838,15 +833,8 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
             {/* Pictures MIZAN made for this answer (Shahid's screenshot) */}
             <ChatImages images={msg.images} align="start" />
             <MessageArtifacts ids={msg.artifacts} />
-            {msg.stopped && (
-              <p role="status" className="mt-2 text-xs text-muted-foreground">
-                Stopped · {msg.content.length ? "received text kept" : "no answer received"}
-              </p>
-            )}
-            {msg.interrupted && (
-              <p role="status" className="mt-2 text-xs text-muted-foreground">
-                Interrupted · {msg.content.trim() ? "partial response saved" : "no answer received"}
-              </p>
+            {(msg.stopped || msg.interrupted) && (
+              <StopNote msg={msg} rewindPoint={rewindPoint} onRewind={onRewind} />
             )}
             {msg.held && <HeldActions items={msg.held} />}
             <SourcesAndChecks meta={msg.meta} cognitive={msg.cognitive} debug={debug} />
@@ -873,7 +861,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
                   <FlaskConical />
                 </IconAction>
               )}
-              <span className="ml-1 font-mono text-[11px] text-muted-foreground">{msg.ts}</span>
+              <span className="ml-1 font-mono text-xs text-muted-foreground">{msg.ts}</span>
             </div>
           </div>
         </div>

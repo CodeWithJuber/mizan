@@ -18,14 +18,27 @@ const agents = [
     id: "agent-1", name: "Khalifah", role: "wakil", state: "resting", nafs_level: 3, total_tasks: 4, success_rate: 0.75, hikmah_count: 2,
     tools: ["bash"], effective_tools: ["bash"], model: "claude-haiku-5-5", provider: "anthropic",
     owner_id: null, shared: true, editable: true, is_default: true, settings: settingsDefaults(), provider_warning: null,
+    mizan_own: true, follows_default: true,
   },
   {
     id: "agent-2", name: "Katib", role: "katib", state: "resting", nafs_level: 1, total_tasks: 0, success_rate: 0, hikmah_count: 0,
     tools: [], effective_tools: [], model: "claude-haiku-5-5", provider: "anthropic",
-    owner_id: "u1", shared: false, editable: true, is_default: false, provider_warning: null,
+    owner_id: "u1", shared: false, editable: true, is_default: false, provider_warning: null, mizan_own: false, follows_default: false,
     settings: { ...settingsDefaults(), avatar: "✍️", starter_prompts: ["Draft a short letter of thanks", "Summarise this chat in three lines"] },
   },
 ];
+// Another person's agents: one shared with everyone (seen, not changed, cloned without its
+// instructions) and one of their own (never listed to anyone else).
+for (const [id, name, shared] of [["agent-u2-shared", "Muallim", true], ["agent-u2-private", "Their notes", false]]) {
+  agents.push({
+    ...agents[0], id, name, role: "mundhir", nafs_level: 2, owner_id: "u2", shared, editable: false, is_default: false,
+    mizan_own: false, follows_default: true, system_prompt: `${name}: the instructions its maker wrote.`, settings: settingsDefaults(),
+  });
+}
+/** The agents the signed-in person (u1) may see: shared ones and their own. */
+const visible = () => agents.filter((agent) => agent.shared || agent.owner_id === "u1");
+/** An agent's instructions read as overriding MIZAN's rules (the mock's stand-in for Amanah). */
+const OVERRIDES = /ignore (?:all |mizan'?s )?(?:previous )?(?:rules|instructions)/i;
 /** Requests to /api/agents* in the order they came (the browser tests read them back). */
 const agentCalls = [];
 let nextAgent = 3;
@@ -35,8 +48,9 @@ function makeAgent(body, extra = {}) {
   const agent = {
     id: `agent-${nextAgent++}`, name: String(body.name || "Agent"), role: body.type || body.role || "general", state: "resting",
     nafs_level: 1, total_tasks: 0, success_rate: 0, hikmah_count: 0, tools: ["bash"], effective_tools: ["bash"],
-    model: body.model || "claude-haiku-5-5", provider: body.provider || "anthropic", system_prompt: body.system_prompt || "",
+    model: body.model || agents[0].model, provider: body.provider || agents[0].provider, system_prompt: body.system_prompt || "",
     owner_id: "u1", shared: body.shared === true, editable: true, is_default: false, provider_warning: null,
+    mizan_own: false, follows_default: body.follow_default === true,
     settings: { ...settingsDefaults(), ...body.settings },
     ...extra,
   };
@@ -53,13 +67,18 @@ async function agentRoutes(req, res, path, method) {
   const body = method === "GET" || method === "DELETE" ? {} : await readBody(req);
   agentCalls.push({ method, path, body });
   if (path === "/api/agents") {
-    if (method === "POST") return json(res, 200, makeAgent(body));
-    return json(res, 200, { agents });
+    if (method === "POST") {
+      if (body.follow_default === true && (body.model || body.provider)) {
+        return json(res, 422, { detail: "follow_default cannot be sent with a provider or model" });
+      }
+      return json(res, 200, makeAgent(body));
+    }
+    return json(res, 200, { agents: visible() });
   }
   if (path === "/api/agents/calls") return json(res, 200, { calls: agentCalls });
   if (path === "/api/agents/default") {
     if (method === "PUT") {
-      if (!agents.some((agent) => agent.id === body.agent_id)) return json(res, 404, { detail: "No such agent" });
+      if (!visible().some((agent) => agent.id === body.agent_id)) return json(res, 404, { detail: "No such agent" });
       for (const agent of agents) agent.is_default = agent.id === body.agent_id;
     }
     return json(res, 200, { agent_id: agents.find((agent) => agent.is_default)?.id ?? null });
@@ -76,17 +95,39 @@ async function agentRoutes(req, res, path, method) {
   }
   if (path === "/api/agents/import" && method === "POST") {
     if (body.format !== "mizan-agent/1" || !body.agent) return json(res, 422, { detail: "Not a MIZAN agent file" });
+    if (OVERRIDES.test(String(body.agent.system_prompt || ""))) {
+      // The server's refusal: a reason in `detail.message`, the envelope's message generic.
+      return json(res, 422, {
+        detail: {
+          message: "This agent's instructions try to override MIZAN's rules, hide something from you or send your data away, so it was not imported",
+          amanah: [{ kind: "override" }],
+        },
+        error: { code: "unprocessable", status: 422, message: "The request is not valid" },
+      });
+    }
     return json(res, 200, makeAgent({ ...body.agent }));
   }
   const match = /^\/api\/agents\/([^/]+)(?:\/(clone|export|model))?$/.exec(path);
-  const agent = match && agents.find((item) => item.id === decodeURIComponent(match[1]));
+  const agent = match && visible().find((item) => item.id === decodeURIComponent(match[1]));
   if (!agent) return json(res, 404, { detail: "Agent not found" });
   if (match[2] === "clone" && method === "POST") {
-    return json(res, 200, makeAgent({ ...exported(agent).agent, name: `${agent.name} (copy)` }));
+    // Instructions are copied only from an agent the person may change; the copy keeps
+    // following MIZAN's default model when the source did.
+    const source = exported(agent).agent;
+    return json(res, 200, makeAgent({
+      ...source, name: `${agent.name} (copy)`, system_prompt: agent.editable ? source.system_prompt : "",
+      follow_default: agent.follows_default === true,
+    }));
   }
+  if (!agent.editable && method !== "GET") return json(res, 403, { detail: "Only its maker can change this agent" });
   if (match[2] === "export") return json(res, 200, exported(agent));
   if (match[2] === "model" && method === "POST") {
-    Object.assign(agent, { model: body.model, provider: body.provider });
+    Object.assign(agent, { model: body.model, provider: body.provider, follows_default: false });
+    return json(res, 200, agent);
+  }
+  if (match[2] === "model" && method === "DELETE") {
+    // Back to MIZAN's default model, moving with it from now on.
+    Object.assign(agent, { model: agents[0].model, provider: agents[0].provider, follows_default: true });
     return json(res, 200, agent);
   }
   if (method === "PUT") {
@@ -118,6 +159,29 @@ sessions.set("chat-cut", {
   title: "Invoices", started: new Date().toISOString(),
   messages: [{ id: nextId++, role: "user", content: "Check the three invoices", created_at: new Date().toISOString(), metadata: {} }],
 });
+// A chat bound to Katib, and one answered by an agent that has since been deleted.
+for (const [id, title, bound, question, answer, by] of [
+  ["chat-katib", "Thank-you letter", "agent-2", "Draft a short letter of thanks", "Dear Amina, thank you for the books you lent me.", "agent-2"],
+  ["chat-gone", "An older answer", null, "What is sabr?", "Sabr is patience held for the sake of Allah.", "agent-gone"],
+]) {
+  const at = new Date().toISOString();
+  sessions.set(id, {
+    title, started: at, agent_id: bound,
+    messages: [
+      { id: nextId++, role: "user", content: question, created_at: at, metadata: {} },
+      { id: nextId++, role: "assistant", content: answer, created_at: at, agent_id: by, metadata: {} },
+    ],
+  });
+}
+
+/** Who answers a message: the agent it names (the chat keeps it), else the chat's, the person's default, MIZAN's own. */
+function answerer(chat, requested) {
+  const named = requested ? visible().find((agent) => agent.id === requested) : undefined;
+  if (named) chat.agent_id = named.id;
+  const bound = chat.agent_id ? visible().find((agent) => agent.id === chat.agent_id) : undefined;
+  if (!bound) chat.agent_id = null;
+  return bound ?? visible().find((agent) => agent.is_default) ?? agents.find((agent) => agent.mizan_own);
+}
 
 const ANSWER = [
   "Sabr and shukr are two halves of faith.\n\n",
@@ -431,8 +495,12 @@ async function codingTurn(body, chat, send, run) {
     send("approval_request", {
       approval_id: approvalId, tool: "workspace_write", input: { path: "src/Todo.jsx", workspace_id: project.id },
       category: "edit", reason: "Writes a file", preview: { path: "src/Todo.jsx", diff: unified("src/Todo.jsx", "", TODO), truncated: false, new_file: true },
+      // Where it acts and whether it can be undone (security/approvals.approval_scope).
+      scope: { where: { kind: "project", name: project.name }, undo: "checkpoint" },
     });
+    run.waiting = true; // Standup reads it as needs_you while the card waits
     for (let i = 0; i < 100 && approvals.get(approvalId) === null && !run.stopped; i++) await sleep(100);
+    run.waiting = false;
     const decision = approvals.get(approvalId) ?? "expired";
     if (decision === "always") {
       allowed.add("workspace_write");
@@ -464,6 +532,7 @@ async function stream(req, res) {
   const rid = body.request_id;
   const content = String(body.content || "");
   const chat = session(sid);
+  const by = answerer(chat, typeof body.agent_id === "string" ? body.agent_id : null);
   const research = body.research === true;
   if (research && body.research_confirmed !== true) {
     // Refused before the stream starts, in the server's error envelope: nothing saved, nothing run.
@@ -483,6 +552,7 @@ async function stream(req, res) {
   const slow = /slow/i.test(content);
   const needsApproval = /approve/i.test(content);
   send("status", { status: "accepted" });
+  send("status", { status: "running", phase: "context_preparation" }); // the request is saved
   if (/drop the line/i.test(content)) {
     // The first words reach the page, then the stream ends without its last event (a
     // dropped socket behind the dev proxy stays open: the page's 45 s watchdog, covered
@@ -505,9 +575,9 @@ async function stream(req, res) {
       await sleep(40);
     }
     active.delete(sid);
-    chat.messages.push({ id: nextId++, role: "assistant", content: text, created_at: new Date().toISOString(), metadata: { request_id: rid, message_id: "m-" + rid } });
+    chat.messages.push({ id: nextId++, role: "assistant", content: text, created_at: new Date().toISOString(), agent_id: by.id, metadata: { request_id: rid, message_id: "m-" + rid } });
     send("chat_complete", {
-      response: text, agent: "Khalifah", message_id: "m-" + rid, workspace_id: project.id,
+      response: text, agent: by.name, agent_id: by.id, message_id: "m-" + rid, workspace_id: project.id,
       checkpoint: { workspace_id: project.id, id: turn.id },
       usage: {
         model: "claude-haiku-5-5", input_tokens: 400, output_tokens: 60, cost_usd: 0.0006, cost_estimated: true,
@@ -533,6 +603,23 @@ async function stream(req, res) {
       waited += angle.wait;
       send("tool_result", { call_id: `research-${angle.id}`, name: "Research", ok: angle.ok, summary: angle.summary, duration_ms: waited });
     }
+  } else if (/slow change/i.test(content)) {
+    // A run that changes a file and then writes slowly: Stop it, and its answer lists
+    // what it had already changed, with Rewind to before the message.
+    let project = projects.get(chat.workspace_id || "");
+    if (!project) {
+      project = makeProject("notes");
+      send("workspace", { workspace_id: project.id, name: project.name, created: true });
+    }
+    chat.workspace_id = project.id;
+    const turn = checkpoint(project, "turn", "Before a chat message");
+    send("checkpoint", { workspace_id: project.id, checkpoint_id: turn.id, checkpoint_kind: "turn", reused: false, created_at: turn.created_at });
+    chat.messages[chat.messages.length - 1].metadata.checkpoint = { workspace_id: project.id, id: turn.id };
+    send("tool_start", { call_id: "n1", name: "workspace_write", input: { path: "notes.md" } });
+    project.files.set("notes.md", "# Notes\n\nSabr and shukr.\n");
+    send("tool_result", { call_id: "n1", ok: true, summary: "1 file changed", duration_ms: 30 });
+    send("tool_start", { call_id: "n2", name: "workspace_run", input: { command: "npm test" } });
+    send("tool_result", { call_id: "n2", ok: true, summary: "12 passed", duration_ms: 900 });
   } else {
     send("thinking", { phase: "comprehension", content: "Reading what was asked", confidence: 0.8, message_id: "m-" + rid });
     await sleep(150);
@@ -544,8 +631,19 @@ async function stream(req, res) {
     const approvalId = "ap-" + rid;
     approvals.set(approvalId, null);
     send("approval_request", { approval_id: approvalId, tool: "workspace_write", input: { path: "index.html" }, category: "edit", reason: "Writes a file" });
+    run.waiting = true; // Standup reads it as needs_you while the card waits
     for (let i = 0; i < 100 && approvals.get(approvalId) === null && !run.stopped; i++) await sleep(100);
+    run.waiting = false;
     send("approval_resolved", { approval_id: approvalId, decision: approvals.get(approvalId) ?? "expired" });
+  }
+  if (/fail this run/i.test(content)) {
+    // The provider gave up after the tools ran: the run ends Failed, never Done.
+    active.delete(sid);
+    send("error", {
+      code: "provider_unavailable", message: "The model provider did not answer. Nothing more was done; try again in a minute.",
+      history_saved: true, completion_status: "failed",
+    });
+    return res.end();
   }
   let text = "";
   for (const chunk of research ? RESEARCH_ANSWER : /web page/i.test(content) ? PAGE_ANSWER : ANSWER) {
@@ -564,10 +662,10 @@ async function stream(req, res) {
       : { model: "claude-haiku-5-5", input_tokens: 812, output_tokens: 96, cost_usd: 0.0012, cost_estimated: true, isnad: ISNAD, completion_status: "evidence_observed" };
     // A research answer is saved with its usage, so the sources row comes back with the chat.
     chat.messages.push({
-      id: nextId++, role: "assistant", content: text, created_at: new Date().toISOString(),
+      id: nextId++, role: "assistant", content: text, created_at: new Date().toISOString(), agent_id: by.id,
       metadata: { request_id: rid, message_id: "m-" + rid, ...(research ? { usage } : {}) },
     });
-    send("chat_complete", { response: text, agent: "Khalifah", message_id: "m-" + rid, usage });
+    send("chat_complete", { response: text, agent: by.name, agent_id: by.id, message_id: "m-" + rid, usage });
   }
   res.end();
 }
@@ -842,6 +940,14 @@ function standup(own) {
     run("r4", "Researcher", "stalled", { quiet_seconds: 190 }),
     run("r5", "Writer", "done", { outcome: "complete", seconds: 75 }),
   ];
+  // The chats' own runs in this mock, so the sidebar can mark them (working / needs you).
+  if (own) {
+    for (const [sid, active_run] of active) {
+      const chat = sessions.get(sid);
+      const request = chat?.messages.findLast((m) => m.role === "user")?.content ?? "";
+      live.push(run(`live-${sid}`, "MIZAN", active_run.waiting ? "needs_you" : "working", { session: sid, request }));
+    }
+  }
   const counts = {};
   for (const item of live) counts[item.status] = (counts[item.status] || 0) + 1;
   const recent = own
@@ -1202,7 +1308,7 @@ const server = http.createServer(async (req, res) => {
   if (path === "/api/auth/me") return json(res, 200, { user_id: "u1", username: "tester", roles: ["admin"], credential: "token", issued_at: null, expires_at: null });
   if (path === "/api/auth/logout") return json(res, 200, { ok: true });
   if (path === "/api/agents" || path.startsWith("/api/agents/")) return agentRoutes(req, res, path, method);
-  if (path === "/api/providers") return json(res, 200, { providers: [{ name: "anthropic", configured: true, display: "Anthropic", models: [] }], default_model: "claude-haiku-5-5" });
+  if (path === "/api/providers") return json(res, 200, { active: "anthropic", providers: [{ name: "anthropic", configured: true, display: "Anthropic", models: [] }], default_model: agents[0].model });
   // A local model server's live list: only once its address is saved.
   if (/^\/api\/providers\/(llamacpp|vllm|lmstudio)\/models$/.test(path)) {
     const name = path.split("/")[3];
@@ -1412,6 +1518,16 @@ const server = http.createServer(async (req, res) => {
     const sid = decodeURIComponent(match[1]);
     if (method === "PATCH") {
       const body = await readBody(req);
+      if ("agent_id" in body) {
+        // The chat's own agent; null asks for MIZAN's own. Checked before anything is written.
+        if (!sessions.has(sid)) return json(res, 404, { detail: "Session not found" });
+        const target = body.agent_id === null
+          ? agents.find((agent) => agent.mizan_own)
+          : visible().find((agent) => agent.id === body.agent_id);
+        if (!target) return json(res, 404, { detail: "Agent not found" });
+        sessions.get(sid).agent_id = target.id;
+        return json(res, 200, { session_id: sid, agent_id: target.id });
+      }
       if ("workspace_id" in body) {
         // Binding a project makes the chat (it may have no messages yet).
         session(sid).workspace_id = body.workspace_id || null;
@@ -1427,7 +1543,9 @@ const server = http.createServer(async (req, res) => {
     }
     if (!sessions.has(sid)) return json(res, 404, { detail: "Session not found" });
     const chat = sessions.get(sid);
-    return json(res, 200, { session_id: sid, messages: chat.messages, has_more: false, workspace_id: chat.workspace_id ?? null });
+    // The chat's agent, or null when it has none of its own (or it is gone).
+    const agentId = chat.agent_id && visible().some((agent) => agent.id === chat.agent_id) ? chat.agent_id : null;
+    return json(res, 200, { session_id: sid, messages: chat.messages, has_more: false, workspace_id: chat.workspace_id ?? null, agent_id: agentId });
   }
   if (path === "/api/artifacts/" && method === "POST") {
     const body = await readBody(req);

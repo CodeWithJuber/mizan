@@ -159,7 +159,8 @@ class CodingWorkspaceSkill(SkillBase):
             return {"error": exc.detail, "status": exc.status_code}
 
     async def create(self, name: str = "Agent project") -> dict:
-        return cast(dict, self.store(edit=True).create(name))
+        # An agent names its project from the request: a name already used gets a number.
+        return cast(dict, self.store(edit=True).create(name, unique=True))
 
     async def list(self) -> dict:
         return {"workspaces": self.store().list()}
