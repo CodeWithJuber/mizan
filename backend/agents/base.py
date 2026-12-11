@@ -124,7 +124,12 @@ from response_policy import (
     RESPONSE_POLICY,
     reply_defaults,
 )
-from security.approvals import current_approvals, request_decision, tool_category
+from security.approvals import (
+    EXFILTRATING_READS,
+    current_approvals,
+    request_decision,
+    tool_category,
+)
 from security.auth import current_user_id, request_has_role
 from security.izn import PermissionLevel
 from security.validation import (
@@ -550,8 +555,6 @@ _LANGUAGE_ONLY_NOTE = (
 )
 # Hermes-style learned skills: an agent saves a task that worked as a skill of its user's.
 SKILL_WRITE_MAX_BYTES = 32 * 1024
-# Reads that can still send data away (in the URL): held after an injection finding.
-EXFILTRATING_READS = frozenset({"http_get", "web_fetch", "fetch_url"})
 # 'Azm (3:159): a decision the person stated, kept so later chats start from it.
 RECORD_DECISION_SCHEMA = {
     "name": "record_decision",
@@ -5492,9 +5495,19 @@ Match the requested depth and self-correct errors."""
         researched = bool((context or {}).get("research_reports"))
         if researched:
             _language_only.set(True)  # execute() restores the flag when this run ends
+        # A request no one proved came from the owner (an inbound text): its words are
+        # data, so no recipe or replay acts on them; the model answers, and every change
+        # it chooses waits for the owner (approvals: ``unproven``, D-0090).
+        approvals_now = current_approvals()
+        unproven = bool(approvals_now is not None and approvals_now.unproven)
         # Athar: a repeated request whose verified steps all have a known source
         # and enough evidence is answered by running them again, with no model call.
-        if not researched and not _evaluation_only.get() and len(_execution_stack.get()) <= 1:
+        if (
+            not researched
+            and not unproven
+            and not _evaluation_only.get()
+            and len(_execution_stack.get()) <= 1
+        ):
             from tadbir import athar
 
             try:
@@ -5509,7 +5522,7 @@ Match the requested depth and self-correct errors."""
 
         # Tadbir: MIZAN's own architecture handles what it understands (plan,
         # tools, verification); the language model is only its language faculty.
-        if not researched and not _evaluation_only.get():
+        if not researched and not unproven and not _evaluation_only.get():
             from tadbir import Tadbir
 
             try:

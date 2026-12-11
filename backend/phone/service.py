@@ -44,7 +44,7 @@ def client(cfg: Config) -> twilio.Client:
     return twilio.Client(cfg, transport=TRANSPORT)
 
 
-def _receipt(owner: str, action: str, e164: str, words: str, cost: float, **extra: Any) -> None:
+def receipt(owner: str, action: str, e164: str, words: str, cost: float, **extra: Any) -> None:
     """A Sakk receipt: digests of the number and the words, the price, never content."""
     try:
         from security import sakk
@@ -186,7 +186,7 @@ async def start_link(owner: str, raw: str, region: str | None = None, *, admin: 
             store.text_update(owner, row, status="unknown")
         raise _twilio_refused(error, e164) from None
     store.text_update(owner, row, sid=sent["sid"], status=sent["status"] or "sent")
-    _receipt(owner, "link_code", e164, "", cost)
+    receipt(owner, "link_code", e164, "", cost)
     return {"sent": True, "to": numbers.mask(e164), "expires_in": int(store.CODE_TTL.seconds)}
 
 
@@ -205,7 +205,7 @@ def confirm_link(owner: str, code: str) -> dict:
     links = bab()
     # Bab's own link: inbound texts from this phone are turns of one MIZAN chat.
     links.redeem(links.new_code(owner, CHANNEL), CHANNEL, store.digest(e164), store.digest(e164))
-    _receipt(owner, "linked", e164, "", 0.0)
+    receipt(owner, "linked", e164, "", 0.0)
     return status(owner)
 
 
@@ -375,10 +375,10 @@ async def send_text(owner: str, *, chat_id: str, to: Any, text: Any, admin: bool
             store.text_update(owner, row, status="failed", cost_usd=0.0)
         else:
             store.text_update(owner, row, status="unknown")
-        _receipt(owner, "text", e164, body, cost if error.sent is None else 0.0, outcome=error.code)
+        receipt(owner, "text", e164, body, cost if error.sent is None else 0.0, outcome=error.code)
         raise _twilio_refused(error, e164) from None
     store.text_update(owner, row, sid=sent["sid"], status=sent["status"] or "sent")
-    _receipt(owner, "text", e164, body, cost, segments=prepared["segments"])
+    receipt(owner, "text", e164, body, cost, segments=prepared["segments"])
     return {
         "sent": True,
         "to": prepared["display"],
@@ -396,5 +396,5 @@ def unlink(owner: str) -> bool:
     removed = store.unlink(owner)
     bab().unlink(CHANNEL, owner)
     if mine:
-        _receipt(owner, "unlinked", mine["number"], "", 0.0)
+        receipt(owner, "unlinked", mine["number"], "", 0.0)
     return bool(removed)

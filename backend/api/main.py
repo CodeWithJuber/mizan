@@ -5905,8 +5905,9 @@ async def _bab_turn(
             if live is not None
             else nullcontext(),
             collecting_held() as found,
-            # Meta's terms s.4.7: WhatsApp data never trains or improves a model.
-            stateless.no_training(channel) if channel == "whatsapp" else nullcontext(),
+            # Meta's terms s.4.7: WhatsApp data never trains or improves a model; a
+            # text's words are outside text (its sender is unproven), never training data.
+            stateless.no_training(channel) if channel in {"whatsapp", "sms"} else nullcontext(),
             consent_bindings(context.get("user_preferences") or []),
         ):
             result = await agent.execute(text, context)
@@ -10232,6 +10233,61 @@ async def whatsapp_webhook(request: Request):
     except ValueError:
         raise HTTPException(400, "Not JSON") from None
     return {"accepted": bot.accept(payload) if isinstance(payload, dict) else 0}
+
+
+_phone_locks: dict[str, asyncio.Lock] = {}
+
+
+async def _phone_text_turn(found: Any) -> None:
+    """One text from a linked phone: a turn of the owner's chat (its words as data),
+    answered by a text the owner pays for. Never logs the number or the words."""
+    from phone import inbound
+
+    try:
+        if not _chat_messages.check(f"user:{found.owner}"):
+            return  # a flood of texts (or forged ones) costs the owner nothing more
+        lock = _phone_locks.setdefault(found.owner, asyncio.Lock())
+        async with lock:
+            answer, held = await _bab_turn(found.owner, found.session_id, found.text, "sms")
+        user = _owner_token(found.owner)
+        await inbound.reply(
+            found.owner,
+            found.sender,
+            answer,
+            held,
+            chat_id=found.session_id,
+            admin=bool(user is not None and "admin" in user.roles),
+        )
+    except Exception:  # noqa: BLE001 - one text must not stop the channel
+        logger.exception("[PHONE] text not answered")
+
+
+@app.post("/api/public/twilio/sms")
+async def twilio_sms(request: Request, background_tasks: BackgroundTasks):
+    """Twilio's webhook for a text to MIZAN's number: read only when Twilio signed it
+    for MIZAN's public address with the account's token (docs/phone.md)."""
+    from phone import inbound
+    from phone import service as phone
+
+    cfg = phone.config()
+    if not cfg.texts():
+        raise HTTPException(404, "Texts are not set up on this MIZAN")
+    body = await _webhook_body(request)  # streamed, capped at 1 MB, before the signature
+    fields = inbound.form(body)
+    if not inbound.signed(fields, request.headers.get("x-twilio-signature"), cfg) or not (
+        inbound.ours(fields, cfg)
+    ):
+        _open_rate_limit(request)  # unsigned callers are limited; Twilio is not
+        raise HTTPException(403, "Not signed by Twilio for this MIZAN")
+    try:
+        found = await asyncio.to_thread(inbound.read, fields)
+    except Exception:  # noqa: BLE001 - the phone store; Twilio retries a 5xx
+        logger.warning("[PHONE] inbound text not read")
+        raise HTTPException(503, "Try again later") from None
+    if found.kind == "turn":
+        # Twilio waits 15 s for this answer; the turn and its reply run after it.
+        background_tasks.add_task(_phone_text_turn, found)
+    return Response(content=inbound.EMPTY_TWIML, media_type="text/xml")
 
 
 @app.post("/api/public/webhooks/{webhook_id}", status_code=202)

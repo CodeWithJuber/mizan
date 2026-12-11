@@ -128,6 +128,14 @@ def default_mode() -> str:
 # unattended runs may use it without a person present.
 SANDBOXED_TOOLS = frozenset({"workspace_run", "workspace_verify"})
 
+# Reads that can still send data away (in the URL): held after an injection finding,
+# and in a run whose request no one proved came from its owner.
+EXFILTRATING_READS = frozenset({"http_get", "web_fetch", "fetch_url"})
+
+# Channels whose sender cannot be proven (a text's sender number can be forged): a
+# run they start answers in words, and every change waits for the owner (D-0090).
+UNPROVEN_CHANNELS = frozenset({"sms"})
+
 # Tools with an ``action`` parameter whose some actions only observe. The
 # action, not the tool, decides; a missing action is the tool's default, status.
 READ_ACTIONS: dict[str, frozenset[str]] = {
@@ -270,6 +278,9 @@ class ApprovalContext:
     # Deferred, but a person reads the run through a client that answers its held
     # actions after it (AG-UI interrupts): the mode decides what needs them.
     attended: bool = False
+    # No one proved the request came from the owner (an inbound text): every change,
+    # and every read that carries data out, waits for the owner.
+    unproven: bool = False
 
     @property
     def unattended(self) -> bool:
@@ -285,6 +296,8 @@ class ApprovalContext:
         category = tool_category(tool_name, read_only_hint, params)
         if tool_name in always_ask_tools():
             return True
+        if self.unproven and (category != "read" or tool_name in EXFILTRATING_READS):
+            return True  # an "Always" given in the app does not cover an unproven sender
         if category == "read" or allowed_always(tool_name, params, self.always):
             return False
         if self.unattended:
@@ -842,7 +855,14 @@ def hold_action(
 @contextmanager
 def unattended(owner_id: str, session_id: str, origin: str) -> Iterator[ApprovalContext]:
     """Bind a deferred approval context for a run no one is watching."""
-    context = ApprovalContext(owner_id, session_id, "ask", deferred=True, origin=origin)
+    context = ApprovalContext(
+        owner_id,
+        session_id,
+        "ask",
+        deferred=True,
+        origin=origin,
+        unproven=origin in UNPROVEN_CHANNELS,
+    )
     with bind_approvals(context):
         yield context
 

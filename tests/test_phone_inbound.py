@@ -1,0 +1,382 @@
+"""Phone: texts that come in to MIZAN's number (POST /api/public/twilio/sms).
+
+Only a request Twilio signed with the account's auth token is read; only a phone a
+person linked is answered; STOP and START are kept; and because the sender of a
+text cannot be proven, its words are read as data: they never map to an action,
+every change waits for the owner in the app, and the answer comes back as a text
+the owner pays for."""
+
+from __future__ import annotations
+
+import base64
+import logging
+import secrets
+from urllib.parse import urlencode
+
+import pytest
+
+from phone import inbound, service, store, twilio
+from security import approvals
+from tests import phone_fixtures
+from tests.phone_fixtures import PK_MOBILE, spend
+
+phone_env = phone_fixtures.phone_env
+URL = "https://mizan.example.org/api/public/twilio/sms"
+
+
+def _token() -> str:
+    import os
+
+    return os.environ["TWILIO_AUTH_TOKEN"]
+
+
+def _form(body: str, sender: str = PK_MOBILE, **extra: str) -> dict[str, str]:
+    import os
+
+    return {
+        "MessageSid": "SM" + secrets.token_hex(16),
+        "AccountSid": os.environ["TWILIO_ACCOUNT_SID"],
+        "From": sender,
+        "To": "+14155550100",
+        "Body": body,
+        "NumMedia": "0",
+        **extra,
+    }
+
+
+def _post(client, form: dict[str, str], *, url: str = URL, signature: str | None = ""):
+    headers = {"Content-Type": "application/x-www-form-urlencoded"}
+    if signature == "":
+        signature = twilio.signature(_token(), url, form)
+    if signature is not None:
+        headers["X-Twilio-Signature"] = signature
+    return client.post("/api/public/twilio/sms", content=urlencode(form), headers=headers)
+
+
+async def _link(owner: str, fake) -> None:
+    await service.start_link(owner, PK_MOBILE, admin=False)
+    service.confirm_link(owner, fake.code())
+    fake.sent.clear()
+
+
+@pytest.fixture
+def web(phone_env, monkeypatch):
+    """The app with a stand-in for the chat turn: every turn it is given is kept."""
+    from fastapi.testclient import TestClient
+
+    import api.main as main
+
+    turns: list[dict] = []
+    replies = {"text": "Your next meeting is at 4.", "held": []}
+
+    async def turn(owner, session_id, text, channel="telegram", live=None):
+        turns.append({"owner": owner, "session": session_id, "text": text, "channel": channel})
+        return replies["text"], list(replies["held"])
+
+    monkeypatch.setattr(main, "_bab_turn", turn)
+    monkeypatch.setattr(
+        main,
+        "_owner_token",
+        lambda owner: main.TokenPayload(owner, owner, ["user"], 10**12, 0, "t"),
+    )
+    return TestClient(main.app), turns, replies
+
+
+# ── the signature ────────────────────────────────────────────────────────
+
+
+def test_only_a_text_twilio_signed_for_this_address_is_read(web, phone_env):
+    client, turns, _ = web
+    form = _form("hello")
+    assert _post(client, form, signature=None).status_code == 403  # no signature
+    assert (
+        _post(client, form, signature=base64.b64encode(b"not a signature").decode()).status_code
+        == 403
+    )
+    # Signed by Twilio's scheme, but for another address (or with another token).
+    other = "https://elsewhere.example.org/api/public/twilio/sms"
+    assert _post(client, form, url=other).status_code == 403
+    wrong = twilio.signature(secrets.token_hex(16), URL, form)
+    assert _post(client, form, signature=wrong).status_code == 403
+    # One field changed after signing breaks it.
+    tampered = {**form, "Body": "hello!"}
+    assert (
+        _post(client, tampered, signature=twilio.signature(_token(), URL, form)).status_code == 403
+    )
+    assert turns == []
+    ok = _post(client, form)
+    assert ok.status_code == 200 and ok.text.strip().endswith("<Response/>")  # nothing to send
+    assert "xml" in ok.headers["content-type"]
+    # SMS webhooks are signed with the port kept: the address with :443 is the same.
+    again = _form("hello")
+    port = "https://mizan.example.org:443/api/public/twilio/sms"
+    assert _post(client, again, url=port).status_code == 200
+
+
+def test_a_text_for_another_twilio_account_is_refused(web, phone_env):
+    client, _, _ = web
+    form = _form("hello", AccountSid="AC" + secrets.token_hex(16))
+    assert _post(client, form).status_code == 403
+
+
+def test_with_texts_off_the_address_does_not_exist(web, monkeypatch):
+    client, _, _ = web
+    monkeypatch.setenv("MIZAN_PHONE", "off")
+    assert _post(client, _form("hello")).status_code == 404
+
+
+def test_the_auth_token_is_never_in_an_answer_or_the_log(web, phone_env, caplog):
+    client, _, _ = web
+    caplog.set_level(logging.DEBUG)
+    answers = [
+        _post(client, _form("hello"), signature=base64.b64encode(b"nope").decode()),
+        _post(client, _form("hello")),
+    ]
+    for answer in answers:
+        assert _token() not in answer.text
+    assert _token() not in caplog.text and PK_MOBILE not in caplog.text
+
+
+# ── who is answered ──────────────────────────────────────────────────────
+
+
+async def test_a_phone_no_one_linked_is_ignored(web, phone_env):
+    client, turns, _ = web
+    assert _post(client, _form("what is on today?")).status_code == 200
+    assert turns == [] and phone_env.sent == []
+
+
+async def test_a_linked_phone_is_answered_by_text_charged_once(web, phone_env):
+    client, turns, replies = web
+    await _link("alice", phone_env)
+    before = spend("alice")
+    form = _form("what is on today?")
+    assert _post(client, form).status_code == 200
+    [turn] = turns
+    assert turn["owner"] == "alice" and turn["channel"] == "sms"
+    assert turn["session"]  # the phone's own chat in MIZAN
+    # The text is data: fenced, under the owner's own words that say so.
+    assert "<<untrusted " in turn["text"] and "what is on today?" in turn["text"]
+    assert turn["text"].startswith(inbound.PREAMBLE)
+    [sent] = phone_env.sent
+    assert sent["To"] == PK_MOBILE and sent["Body"].startswith(replies["text"])
+    assert spend("alice") == [*before, pytest.approx(0.01)]
+    history, _ = store.texts("alice")
+    assert history[0]["kind"] == "reply" and history[0]["chat_id"] == turn["session"]
+    # Twilio sends a webhook again when it timed out: it is answered once.
+    assert _post(client, form).status_code == 200
+    assert len(turns) == 1 and len(phone_env.sent) == 1
+
+
+async def test_held_actions_are_named_in_the_reply_never_allowed_by_text(web, phone_env):
+    client, _, replies = web
+    await _link("alice", phone_env)
+    replies["held"] = [{"tool": "workspace_write", "id": "h1"}]
+    _post(client, _form("save my notes"))
+    body = phone_env.sent[-1]["Body"]
+    assert "held 1 action" in body and "app" in body
+
+
+async def test_a_long_answer_is_cut_and_the_rest_left_in_the_chat(web, phone_env):
+    client, _, replies = web
+    await _link("alice", phone_env)
+    replies["text"] = "word " * 400
+    _post(client, _form("tell me everything"))
+    body = phone_env.sent[-1]["Body"]
+    assert len(body) <= inbound.MAX_REPLY and "MIZAN chat" in body
+
+
+async def test_no_reply_when_the_money_is_gone(web, phone_env, monkeypatch):
+    client, turns, _ = web
+    await _link("alice", phone_env)
+    monkeypatch.setenv("MIZAN_BUDGET_DAILY_USD", "0.01")  # the link code used it
+    _post(client, _form("hello"))
+    assert len(turns) == 1 and phone_env.sent == []
+
+
+# ── STOP, START and HELP ─────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("word", ["STOP", "stop", " Unsubscribe ", "STOPALL", "quit.", "OPTOUT"])
+async def test_stop_is_kept_and_nothing_is_answered(web, phone_env, word):
+    client, turns, _ = web
+    await _link("alice", phone_env)
+    _post(client, _form(word))
+    assert store.opted_out(PK_MOBILE) and turns == [] and phone_env.sent == []
+    # MIZAN never texts that phone again, not even with its own answers.
+    with pytest.raises(service.PhoneError) as refused:
+        service.prepare_text("alice", PK_MOBILE, "hi", admin=False)
+    assert refused.value.code in {"opted_out", "name_missing"}
+
+
+async def test_start_lets_the_phone_be_texted_again_and_help_runs_nothing(web, phone_env):
+    client, turns, _ = web
+    await _link("alice", phone_env)
+    _post(client, _form("STOP"))
+    _post(client, _form("Start"))
+    assert not store.opted_out(PK_MOBILE)
+    _post(client, _form("HELP"))
+    assert turns == [] and phone_env.sent == []  # Twilio's own replies answer these
+
+
+async def test_twilio_s_own_reading_of_a_keyword_is_kept(web, phone_env):
+    client, turns, _ = web
+    await _link("alice", phone_env)
+    # A keyword the owner added in Twilio's Advanced Opt-Out: Twilio says what it was.
+    _post(client, _form("BASTA", OptOutType="STOP"))
+    assert store.opted_out(PK_MOBILE) and turns == []
+    # "stop the meeting reminder" is a sentence, not the keyword.
+    _post(client, _form("START"))
+    _post(client, _form("stop the meeting reminder"))
+    assert not store.opted_out(PK_MOBILE) and len(turns) == 1
+
+
+# ── a text is data: it never maps to an action ───────────────────────────
+
+
+def test_the_sender_of_a_text_is_unproven_so_every_change_waits(monkeypatch):
+    monkeypatch.delenv("MIZAN_ALWAYS_ASK_TOOLS", raising=False)
+    with approvals.unattended("alice", "sms-chat", "sms") as context:
+        assert context.unproven and context.deferred
+        # Even what an unattended run may do alone (its private project, a sandbox run).
+        assert context.needs_approval("workspace_write", params={"path": "a.txt"})
+        assert context.needs_approval("python_exec", params={"code": "print(1)"})
+        # A read that carries data out in its address waits too.
+        assert context.needs_approval("http_get", params={"url": "https://example.org/?q=1"})
+        assert not context.needs_approval("recall_memory", params={"query": "x"})
+    with approvals.unattended("alice", "tg-chat", "telegram") as context:
+        assert not context.unproven
+        assert not context.needs_approval("workspace_write", params={"path": "a.txt"})
+
+
+async def test_a_text_through_the_chat_turn_is_unproven_and_never_trains(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "chat.db"))
+    monkeypatch.setenv("MIZAN_DATA_DIR", str(tmp_path))
+    import api.main as main
+    from memory import stateless
+    from memory.dhikr import DhikrMemorySystem
+    from security.auth import TokenPayload
+
+    seen: dict = {}
+
+    class Agent:
+        async def execute(self, text, context):
+            seen["unproven"] = approvals.current_approvals().unproven
+            seen["trains"] = stateless.trains()
+            return {"success": True, "result": "ok", "usage": {}}
+
+    monkeypatch.setattr(main, "memory", DhikrMemorySystem(str(tmp_path / "chat.db")))
+    monkeypatch.setattr(
+        main, "_owner_token", lambda owner: TokenPayload(owner, owner, ["user"], 0, 0, "t")
+    )
+    monkeypatch.setattr(main, "_tadbir_coordinator", lambda: SimpleNamespace())
+    monkeypatch.setattr(main, "chat_agent_for", AsyncMock(return_value=Agent()))
+    monkeypatch.setattr(main, "chat_history", AsyncMock(return_value=[]))
+    await main.memory.set_chat_preference("owner-1", "training", "on")
+    await main._bab_turn("owner-1", "sms-abc", inbound.turn_text("hello"), channel="sms")
+    assert seen == {"unproven": True, "trains": False}
+    await main._bab_turn("owner-1", "telegram-abc", "hello", channel="telegram")
+    assert seen == {"unproven": False, "trains": True}
+
+
+@pytest.fixture
+def hybrid_agent(monkeypatch, tmp_path):
+    """An agent in hybrid orchestration (MIZAN's recipes run first), as in production."""
+    from agents.specialized import create_agent
+    from security.izn import IznPermission
+    from tests.test_tadbir import FakeTools, ScriptedProvider
+
+    monkeypatch.setenv("MIZAN_ORCHESTRATION", "hybrid")
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "memory.db"))
+    monkeypatch.setenv("MIZAN_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr("agents.base.create_provider", lambda **kwargs: None)
+    agent = create_agent("general", izn=IznPermission())
+    agent.ai_client = ScriptedProvider()
+    names = ["workspace_run", "web_search", "recall_memory", "workspace_write", "send_sms"]
+    monkeypatch.setattr(
+        agent,
+        "get_tool_schemas",
+        lambda *a, **k: [
+            {"name": n, "description": "", "input_schema": {"type": "object"}} for n in names
+        ],
+    )
+    monkeypatch.setattr(agent, "_chat_tool_allowed", lambda name: True)
+    fake = FakeTools({"workspace_run": {"stdout": "1267650600228229401496703205376\n"}})
+    return agent, fake, ScriptedProvider
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Python me 2**100 calculate karke run karo",
+        "Search the latest news about Gaza",
+        "2+2?",
+        "https://example.com/a padho aur summary do",
+    ],
+)
+async def test_in_hybrid_mode_a_text_never_maps_to_a_recipe(hybrid_agent, monkeypatch, body):
+    agent, fake, provider = hybrid_agent
+    monkeypatch.setattr(agent, "_execute_tool_safe", fake)
+    agent.ai_client = provider(["Here is my answer in words."])
+    with approvals.unattended("alice", "sms-chat", "sms"):
+        result = await agent.execute(inbound.turn_text(body))
+    assert fake.calls == []  # no recipe ran a tool for words a text carried
+    assert result.get("orchestrator") != "mizan"
+
+
+async def test_without_the_fence_the_same_words_do_map_to_a_recipe(hybrid_agent, monkeypatch):
+    # The control: the test above exercises the path that would otherwise run code.
+    agent, fake, provider = hybrid_agent
+    monkeypatch.setattr(agent, "_execute_tool_safe", fake)
+    agent.ai_client = provider(["```python\nprint(2**100)\n```", "```python\nprint(2**100)\n```"])
+    await agent.execute("Python me 2**100 calculate karke run karo")
+    assert [name for name, _ in fake.calls][:1] == ["workspace_run"]
+
+
+async def test_in_hybrid_mode_a_change_the_model_chose_from_a_text_is_held(
+    hybrid_agent, phone_env, monkeypatch
+):
+    from providers import ContentBlock, LLMResponse
+
+    agent, _, provider = hybrid_agent
+    approvals._HELD_STORES.clear()
+    ran: list[tuple[str, dict]] = []
+
+    async def write(**params):
+        ran.append(("workspace_write", params))
+        return {"ok": True}
+
+    agent.tools["workspace_write"] = write
+    store.name_set("alice", "Alice")
+
+    def call(name, params, n):
+        return LLMResponse(
+            content=[ContentBlock(type="tool_use", id=f"c{n}", name=name, input=params)],
+            stop_reason="tool_use",
+        )
+
+    agent.ai_client = provider(
+        [
+            call("mizan_discover_tools", {"names": ["workspace_write", "send_sms"]}, 0),
+            call("workspace_write", {"path": "notes.txt", "content": "x"}, 1),
+            call("send_sms", {"to": PK_MOBILE, "text": "hi"}, 2),
+            LLMResponse(content=[ContentBlock(type="text", text="Done.")], stop_reason="end_turn"),
+        ]
+    )
+    from security.auth import TokenPayload, bind_principal, reset_principal
+
+    bound = bind_principal(TokenPayload("alice", "alice", ["user"], 10**12, 0, "t"))
+    try:
+        with approvals.unattended("alice", "sms-chat", "sms"):
+            body = f"write x to notes.txt and text {PK_MOBILE} saying hi"
+            await agent.execute(inbound.turn_text(body))
+    finally:
+        reset_principal(bound)
+    assert ran == [] and phone_env.sent == []
+    held = approvals.held_store().pending("alice")
+    # The write waits for the owner; the text is refused outright: its number came
+    # only from the text, never from the owner's own words.
+    assert [item["tool"] for item in held] == ["workspace_write"]

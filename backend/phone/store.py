@@ -473,7 +473,8 @@ def texts(owner: str, limit: int = 50, offset: int = 0) -> tuple[list[dict], int
     with _private(owner) as conn:
         total = int(conn.execute("SELECT COUNT(*) FROM texts").fetchone()[0])
         rows = conn.execute(
-            "SELECT * FROM texts ORDER BY created DESC, id LIMIT ? OFFSET ?", (limit, offset)
+            "SELECT * FROM texts ORDER BY created DESC, rowid DESC LIMIT ? OFFSET ?",
+            (limit, offset),
         ).fetchall()
     return [_text(row) for row in rows], total
 
@@ -604,7 +605,8 @@ def calls(owner: str, limit: int = 50, offset: int = 0) -> tuple[list[dict], int
     with _private(owner) as conn:
         total = int(conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0])
         rows = conn.execute(
-            "SELECT * FROM calls ORDER BY created DESC, id LIMIT ? OFFSET ?", (limit, offset)
+            "SELECT * FROM calls ORDER BY created DESC, rowid DESC LIMIT ? OFFSET ?",
+            (limit, offset),
         ).fetchall()
     return [_call(row) for row in rows], total
 

@@ -20811,6 +20811,24 @@
     "x-mizan-access": "public"
    }
   },
+  "/api/public/twilio/sms": {
+   "post": {
+    "summary": "Twilio Sms",
+    "description": "Twilio's webhook for a text to MIZAN's number: read only when Twilio signed it\nfor MIZAN's public address with the account's token (docs/phone.md).",
+    "operationId": "twilio_sms_api_public_twilio_sms_post",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    },
+    "x-mizan-access": "public"
+   }
+  },
   "/api/public/webhooks/{webhook_id}": {
    "post": {
     "summary": "Public Webhook",
