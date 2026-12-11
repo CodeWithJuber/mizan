@@ -96,6 +96,8 @@ export interface AgentActivity {
   /** Short notes the model wrote between tool calls (what it found, what it does next);
    *  never part of the answer. Absent on activity saved before notes existed. */
   notes?: string[];
+  /** The project this run made (the server's `workspace` event with `created`). */
+  project?: { id: string; name: string };
 }
 
 export const PERMISSION_MODES = ["auto_edits", "ask", "plan", "auto"] as const;
@@ -105,7 +107,7 @@ export const emptyActivity = (): AgentActivity => ({ tools: [], todos: [], appro
 
 export const ACTIVITY_EVENTS = new Set([
   "tool_start", "tool_result", "todo", "approval_request", "approval_resolved", "elicitation", "elicitation_resolved", "skill",
-  "note",
+  "note", "project_created",
 ]);
 
 /** The newest note the model wrote, for the live status line. */
@@ -207,6 +209,10 @@ export function reduceActivity(state: AgentActivity, event: Record<string, unkno
       const note = text(event.text).trim();
       return note ? { ...state, notes: [...(state.notes ?? []), note].slice(-20) } : state;
     }
+    case "project_created": {
+      const id = text(event.workspace_id);
+      return id ? { ...state, project: { id, name: text(event.name).trim() || "a new project" } } : state;
+    }
     default:
       return state;
   }
@@ -214,7 +220,7 @@ export function reduceActivity(state: AgentActivity, event: Record<string, unkno
 
 export const hasActivity = (state: AgentActivity | undefined): boolean =>
   !!state && (state.tools.length > 0 || state.todos.length > 0 || state.approvals.length > 0
-    || (state.elicitations?.length ?? 0) > 0 || state.skills.length > 0);
+    || (state.elicitations?.length ?? 0) > 0 || state.skills.length > 0 || Boolean(state.project));
 
 export const pendingApprovals = (state: AgentActivity): ApprovalRequest[] =>
   state.approvals.filter((a) => !a.decision);

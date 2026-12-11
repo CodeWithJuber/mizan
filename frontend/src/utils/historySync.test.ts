@@ -123,6 +123,12 @@ check("repeated user text with a new request identity survives resync", mergeHis
 const stoppedDraft: HistoryMessage = { ...localNotice, content: "  exact partial\n\n", stopped: true, interrupted: false, error: undefined };
 const restoredStop = mergeHistoryMessages([{ ...savedCancellation, content: "  exact" }], [stoppedDraft]);
 check("explicit local Stop retains exact bytes and identity through server resync", restoredStop.length === 1 && restoredStop[0].content === stoppedDraft.content && restoredStop[0].stopped === true && restoredStop[0].interrupted === false);
+const steps = { tools: [{ callId: "c1", name: "workspace_write", status: "done" }] };
+const stoppedWithSteps = mergeHistoryMessages([{ ...savedCancellation, content: "" }], [{ ...stoppedDraft, content: "", activity: steps }]);
+check("a stopped run keeps its steps through server resync (the server stores none)", stoppedWithSteps.length === 1 && stoppedWithSteps[0].activity === steps);
+const answeredWithSteps = mergeHistoryMessages([{ id: 30, role: "assistant", content: "Done.", requestId: "r-30" }], [{ id: 31, role: "assistant", content: "Done.", requestId: "r-30", activity: steps }]);
+check("a finished answer keeps its steps through server resync", answeredWithSteps.length === 1 && answeredWithSteps[0].id === 30 && answeredWithSteps[0].activity === steps);
+check("a saved row's own activity is never replaced", mergeHistoryMessages([{ id: 32, role: "assistant", content: "x", requestId: "r-32", activity: "saved" }], [{ id: 33, role: "assistant", content: "x", requestId: "r-32", activity: steps }])[0].activity === "saved");
 check("known-not-started user rows never dedupe against legacy repeated text", mergeHistoryMessages([{ role: "user", content: "same" }], [{ role: "user", content: "same", notStarted: true, requestId: "rejected" }]).length === 2);
 
 // Loading lifecycle: real missing-history/reset/finally order and ownership.

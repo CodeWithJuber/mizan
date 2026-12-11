@@ -35,6 +35,8 @@ export interface HistoryMessage {
   interrupted?: boolean;
   stopped?: boolean;
   notStarted?: boolean;
+  /** A run's live steps: kept by this page only, never by the server. */
+  activity?: unknown;
 }
 
 /** Cache hydration may seed an empty view, never replace newer local activity. */
@@ -178,6 +180,10 @@ export function mergeHistoryMessages<T extends HistoryMessage>(
           interrupted: message.stopped ? false : saved.interrupted,
         };
       }
+      // The server keeps no live steps: what this page saw of the run stays with its row,
+      // so a stopped run still says what it had changed after a resync.
+      if (message.activity !== undefined && merged[matched].activity === undefined)
+        merged[matched] = { ...merged[matched], activity: message.activity };
       continue;
     }
     const legacyDuplicate = !needsIdentity(message) && server.some((row) =>

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { ApprovalPrompt, RunTimeline } from "./RunTimeline";
 import { emptyActivity, type AgentActivity, type ApprovalRequest, type ToolCall } from "../../utils/agentActivity";
 
@@ -142,7 +143,7 @@ describe("the approval card", () => {
       </ul>,
     );
     expect(screen.getByText(/On api\.example\.com/)).toBeTruthy();
-    expect(screen.getByText("This cannot be taken back.")).toBeTruthy();
+    expect(screen.getByText("MIZAN cannot take this back.")).toBeTruthy();
   });
 
   it("allows and denies with one click each, and can stop the run", () => {
@@ -163,5 +164,29 @@ describe("the approval card", () => {
     render(<ul><ApprovalPrompt approval={ask()} onDecision={() => undefined} /></ul>);
     expect(screen.getByText("Exact parameters")).toBeTruthy();
     expect(screen.queryByText("Details")).toBeNull();
+  });
+});
+
+describe("RunTimeline's project line", () => {
+  afterEach(cleanup);
+
+  it("says which project the run made and opens it beside this chat", () => {
+    render(
+      <MemoryRouter>
+        <RunTimeline chatId="session_1" activity={activity({ project: { id: "ws-1", name: "todo-app 2" } })} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText("Created project todo-app 2")).toBeTruthy();
+    const open = screen.getByRole("link", { name: "Open todo-app 2" });
+    expect(open.getAttribute("href")).toBe("/code/ws-1?chat=session_1");
+  });
+
+  it("shows the line while the run still works", () => {
+    render(
+      <MemoryRouter>
+        <RunTimeline progress={live} activity={activity({ project: { id: "ws-1", name: "shop" } })} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("link", { name: "Open shop" }).getAttribute("href")).toBe("/code/ws-1");
   });
 });

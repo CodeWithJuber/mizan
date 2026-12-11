@@ -171,3 +171,16 @@ describe("approval scope", () => {
     expect(state.approvals[0].scope).toEqual({});
   });
 });
+
+describe("a project the run made", () => {
+  it("keeps its id and name for the chat's 'Created project' line", () => {
+    const state = reduceActivity(emptyActivity(), { type: "project_created", workspace_id: "ws-1", name: "todo-app 2" });
+    expect(state.project).toEqual({ id: "ws-1", name: "todo-app 2" });
+  });
+
+  it("ignores an event without a project id, and names an unnamed one", () => {
+    expect(reduceActivity(emptyActivity(), { type: "project_created", name: "x" }).project).toBeUndefined();
+    expect(reduceActivity(emptyActivity(), { type: "project_created", workspace_id: "ws-2" }).project)
+      .toEqual({ id: "ws-2", name: "a new project" });
+  });
+});

@@ -439,7 +439,7 @@ function PerceptionCard({ perception }: { perception: PerceptionResult }) {
         {/* Vision pill */}
         {basirah && (
           <span
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium ${PERCEPTION_CATEGORY_COLORS[basirah.category] || PERCEPTION_CATEGORY_COLORS.text}`}
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${PERCEPTION_CATEGORY_COLORS[basirah.category] || PERCEPTION_CATEGORY_COLORS.text}`}
             title={`Basirah: ${basirah.category} (${(basirah.confidence * 100).toFixed(0)}%)`}
           >
             <svg
@@ -462,7 +462,7 @@ function PerceptionCard({ perception }: { perception: PerceptionResult }) {
         {/* Audio pill */}
         {nutq && (
           <span
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-100 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-400"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-indigo-100 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-400"
             title={`Nutq: ${nutq.intent} (${nutq.language})`}
           >
             <svg
@@ -482,7 +482,7 @@ function PerceptionCard({ perception }: { perception: PerceptionResult }) {
         {perception.key_terms?.slice(0, 3).map((term, i) => (
           <span
             key={i}
-            className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-200/40 dark:border-amber-500/15"
+            className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-400 border border-amber-200/40 dark:border-amber-500/15"
           >
             {term}
           </span>
@@ -540,7 +540,7 @@ function PerceptionCard({ perception }: { perception: PerceptionResult }) {
                   {basirah.key_elements.map((el, i) => (
                     <span
                       key={i}
-                      className="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-zinc-700 text-muted-foreground text-[10px]"
+                      className="px-1.5 py-0.5 rounded bg-gray-100 dark:bg-zinc-700 text-muted-foreground text-xs"
                     >
                       {el}
                     </span>
@@ -735,6 +735,8 @@ interface ChatMessageBubbleProps {
   /** A stopped or interrupted answer: the project as it was before its request
    *  (Rewind undoes what the run had already changed). */
   rewindPoint?: NonNullable<ChatMessageType["checkpoint"]>;
+  /** The chat this message is in: a project its run made opens beside it. */
+  chatId?: string;
   /** The thinking steps of this answer, shown with its tools in the run summary. */
   trace?: ThinkingTrace;
   /** Admins: turn this answer into a regression task of the AGI test (by its message id). */
@@ -750,7 +752,7 @@ function StopNote({ msg, rewindPoint, onRewind }: {
   onRewind?: (checkpoint: NonNullable<ChatMessageType["checkpoint"]>) => void;
 }) {
   const { files, commands } = changesMade(msg.activity);
-  const ran = commands ? `ran ${commands} command${commands === 1 ? "" : "s"}` : "";
+  const ran = commands ? `run ${commands} command${commands === 1 ? "" : "s"}` : "";
   return (
     <div role="status" className="mt-2 space-y-1 text-sm text-muted-foreground">
       <p>
@@ -789,6 +791,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
   onCompare,
   onRewind,
   rewindPoint,
+  chatId,
   trace,
   onRegression,
   onSaveDocument,
@@ -864,7 +867,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
                 {resolveAgentName(msg.agent, agents, agentName)}
               </span>
             </div>
-            <RunTimeline activity={msg.activity} trace={trace} outcome={runOutcome(msg)} />
+            <RunTimeline activity={msg.activity} trace={trace} outcome={runOutcome(msg)} chatId={chatId} />
             {msg.content.trim() && (
               <ChatMessageContent content={msg.content} onExploreWord={onExploreWord} />
             )}

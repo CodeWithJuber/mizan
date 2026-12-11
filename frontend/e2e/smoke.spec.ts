@@ -146,9 +146,10 @@ test("every main page opens without an error", async ({ page }) => {
 
 test("the chat page has no serious accessibility problems", async ({ page }) => {
   await signIn(page);
-  const results = await new AxeBuilder({ page }).disableRules(["color-contrast"]).analyze();
+  // Colour contrast included.
+  const results = await new AxeBuilder({ page }).analyze();
   const serious = results.violations.filter((v) => v.impact === "critical" || v.impact === "serious");
-  expect(serious.map((v) => `${v.id}: ${v.nodes.length}`)).toEqual([]);
+  expect(serious.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`)).toEqual([]);
 });
 
 test("on a phone the sidebar opens as a drawer", async ({ page }) => {

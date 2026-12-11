@@ -25,7 +25,7 @@ import { hasResearch, writingApi } from "../writing/api";
 /** The reply that is arriving right now. Only this re-renders on each chunk. */
 function LiveReply({ agentName, onNear }: { agentName: string; onNear: () => void }) {
   const text = useLiveText((state) => state.text);
-  const { activity, thinkingTraces, activeThinkingId, runProgress, awaitingText } = useChatState();
+  const { activity, thinkingTraces, activeThinkingId, runProgress, awaitingText, sessionId } = useChatState();
   const { decideApproval, answerElicitation, stopGeneration } = useChatActions();
   const startedAt = useRef(Date.now());
   useEffect(onNear, [text, activity, onNear]);
@@ -46,6 +46,7 @@ function LiveReply({ agentName, onNear }: { agentName: string; onNear: () => voi
               onDecision={decideApproval}
               onElicitation={answerElicitation}
               onStop={stopGeneration}
+              chatId={sessionId}
             />
             {text && <StreamingMarkdown content={text} />}
           </div>
@@ -198,6 +199,7 @@ export function ChatThread() {
                 onCompare={message.role === "user" && state.debugAllowed && state.debugOn ? onCompare : undefined}
                 onRewind={!streaming && (message.role === "user" ? message.checkpoint : rewindPointOf(index)) ? onRewind : undefined}
                 rewindPoint={rewindPointOf(index)}
+                chatId={state.sessionId}
                 onRetry={index === lastAssistant && !streaming && retryText ? () => void actions.sendMessage(retryText) : undefined}
                 onRegression={admin && message.role === "assistant" && message.messageId && !streaming ? onRegression : undefined}
                 onSaveDocument={message.role === "assistant" && message.messageId && !streaming && hasResearch(message.meta) ? onSaveDocument : undefined}

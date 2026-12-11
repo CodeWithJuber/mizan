@@ -271,6 +271,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   // Steering: what was sent while a run worked, in the order it goes out.
   const steerQueueRef = useRef<{ content: string; localId: number; session: string; steerId?: string }[]>([]);
   const [steerQueue, setSteerQueue] = useState<ChatState["steerQueue"]>([]);
+  // "single" = the default path; "deep_research" = the chat turn with research: true (see AgentMode).
+  const [agentMode, setAgentMode] = useState<AgentMode>("single");
+  const [deepResearchConfirmed, setDeepResearchConfirmed] = useState(false);
+  const [awaitingText, setAwaitingText] = useState(false);
+  const [sessionId, setSessionId] = useState<string>(initialSessionId);
+  const sessionIdRef = useRef<string>(sessionId);
   // The view of the queue follows the ref; this chat's items only.
   const setSteerWaiting = useCallback(() => {
     setSteerQueue(steerQueueRef.current
@@ -278,12 +284,6 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       .map((item) => ({ id: item.localId, content: item.content, inRun: Boolean(item.steerId) })));
   }, []);
   const steerWaiting = steerQueue.length;
-  // "single" = the default path; "deep_research" = the chat turn with research: true (see AgentMode).
-  const [agentMode, setAgentMode] = useState<AgentMode>("single");
-  const [deepResearchConfirmed, setDeepResearchConfirmed] = useState(false);
-  const [awaitingText, setAwaitingText] = useState(false);
-  const [sessionId, setSessionId] = useState<string>(initialSessionId);
-  const sessionIdRef = useRef<string>(sessionId);
   // Live tool calls, plan and approval prompts of the current reply.
   const [activity, setActivity] = useState<AgentActivity>(emptyActivity);
   const activityRef = useRef<AgentActivity>(emptyActivity());
@@ -827,6 +827,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             setRunProgress((current) => current ? { ...current, phase: "accepted" } : null);
           if (data.streaming_mode === "buffered")
             setRunProgress((current) => current ? { ...current, note: "Waiting for the model's complete response…" } : null);
+          // The request is saved now: a new chat is listed (and marked working) while it runs.
+          if (data.status === "running" && data.phase === "context_preparation") refreshSessions();
           break;
         case "typing":
           setAwaitingText(true);
@@ -877,7 +879,11 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           // MIZAN made a project for this message: the chat works on it from now on.
           if (typeof data.workspace_id === "string" && data.workspace_id) {
             bindChatWorkspace(eventSession(data), data.workspace_id);
-            if (data.created) addTerminalLine(`Project created: ${String(data.name ?? "")}`, "gold");
+            if (data.created) {
+              addTerminalLine(`Project created: ${String(data.name ?? "")}`, "gold");
+              // The answer says which project the run made, with a link to open it.
+              applyActivity({ type: "project_created", workspace_id: data.workspace_id, name: data.name });
+            }
           }
           break;
         case "checkpoint": {

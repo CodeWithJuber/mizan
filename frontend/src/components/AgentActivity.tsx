@@ -3,7 +3,7 @@
  * tool calls (with diffs), its todo plan, skill activations and approval
  * prompts the user answers inline (Izn: ask before acting).
  */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Check, ChevronDown, ChevronRight, ListTodo, LoaderCircle, ShieldAlert, Sparkles, X,
 } from "lucide-react";
@@ -23,8 +23,28 @@ interface Props {
 export function DiffView({ diff, maxLines = 400 }: { diff: string; maxLines?: number }) {
   const lines = diff.split("\n");
   const shown = lines.slice(0, maxLines);
+  const box = useRef<HTMLPreElement>(null);
+  useEffect(() => {
+    const element = box.current;
+    if (!element) return;
+    const measure = () => {
+      const scrolls = element.scrollHeight > element.clientHeight || element.scrollWidth > element.clientWidth;
+      // Set on the element, as Base UI's ScrollArea does for its viewport (not used here: it
+      // hides the native scrollbars and ours draws only a vertical one, while a diff scrolls
+      // sideways too).
+      if (scrolls) element.tabIndex = 0;
+      else element.removeAttribute("tabindex");
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [diff, maxLines]);
   return (
-    <pre className="text-xs font-mono overflow-x-auto rounded-md border border-border bg-gray-50 dark:bg-zinc-950 p-2 max-h-80">
+    // A change longer or wider than its box is a tab stop, so a keyboard can scroll it
+    // (axe scrollable-region-focusable); one that fits adds no stop.
+    <pre ref={box} role="group" aria-label="The change, line by line" className="text-xs font-mono overflow-x-auto rounded-md border border-border bg-gray-50 dark:bg-zinc-950 p-2 max-h-80 focus-ring">
       {shown.map((line, index) => {
         const color = line.startsWith("+++") || line.startsWith("---")
           ? "text-gray-500"

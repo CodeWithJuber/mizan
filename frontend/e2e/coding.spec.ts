@@ -127,11 +127,12 @@ test("a plan for the project runs only from its button", async ({ page }) => {
   await send(page, "Add a dark mode");
   await expect(page.getByText("Nothing has changed yet.")).toBeVisible();
 
-  await page.getByRole("button", { name: "Approve plan and run" }).click();
+  await page.getByRole("button", { name: /^Approve and auto-accept edits · Auto edits/ }).click();
   await expect(page.getByText("Carried out the approved plan")).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByRole("button", { name: "Approve plan and run" })).toHaveCount(0);
-  // The run left plan mode: no mode chip under the composer.
+  await expect(page.getByRole("region", { name: "Approve the plan" })).toHaveCount(0);
+  // The run left plan mode for the mode its choice named.
   await expect(page.getByRole("button", { name: "Remove Plan" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Auto edits", exact: true })).toBeVisible();
 });
 
 test("the project view has no serious accessibility problems", async ({ page }) => {
@@ -141,7 +142,8 @@ test("the project view has no serious accessibility problems", async ({ page }) 
   await page.getByRole("button", { name: "Create" }).click();
   await expect(page.getByRole("heading", { name: "a11y" })).toBeVisible();
   await page.waitForLoadState("networkidle");
-  const results = await new AxeBuilder({ page }).disableRules(["color-contrast"]).analyze();
+  // Colour contrast included.
+  const results = await new AxeBuilder({ page }).analyze();
   const serious = results.violations.filter((v) => v.impact === "critical" || v.impact === "serious");
   expect(serious.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`)).toEqual([]);
 });

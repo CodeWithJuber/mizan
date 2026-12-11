@@ -6,8 +6,9 @@
  * outside the fold.
  */
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import {
-  Check, ChevronRight, CircleDashed, CircleSlash, Eye, Hand, ListTodo, LoaderCircle, ShieldAlert, Sparkles, Square, X,
+  Check, ChevronRight, CircleDashed, CircleSlash, Eye, FolderPlus, Hand, ListTodo, LoaderCircle, ShieldAlert, Sparkles, Square, X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -107,7 +108,7 @@ const WHERE: Record<NonNullable<ApprovalScope["where"]>["kind"], string> = {
 const UNDO: Record<NonNullable<ApprovalScope["undo"]>, string> = {
   checkpoint: "You can undo this: Rewind puts the project's files back.",
   files_only: "Rewind puts the project's files back, but not what the command did outside them.",
-  none: "This cannot be taken back.",
+  none: "MIZAN cannot take this back.",
 };
 
 export function ApprovalPrompt({
@@ -146,77 +147,80 @@ export function ApprovalPrompt({
   const where = approval.scope?.where;
   const undo = approval.scope?.undo;
   return (
-    <li role="alert" className="rounded-lg border border-primary/60 bg-card p-3">
-      <div className="flex items-start gap-2">
-        <ShieldAlert className="mt-0.5 size-4 shrink-0 text-brand" aria-hidden />
-        <div className="min-w-0 flex-1">
-          <p className="text-xs text-muted-foreground">MIZAN asks before it does this</p>
-          <p className="mt-0.5 break-words text-sm font-medium" title={approval.tool}>
-            {approvalHeadline(approval.tool, approval.input)}
-          </p>
-          {(where || undo) && (
-            <p className="mt-1 text-xs text-muted-foreground">
-              {where && <span className="font-medium text-foreground">{`${WHERE[where.kind]} ${where.name}`}</span>}
-              {where && undo && " · "}
-              {undo && <span className={cn(undo === "none" && "font-medium text-foreground")}>{UNDO[undo]}</span>}
+    // The alert is inside the list item: a list may only hold list items (axe "list").
+    <li>
+      <div role="alert" className="rounded-lg border border-primary/60 bg-card p-3">
+        <div className="flex items-start gap-2">
+          <ShieldAlert className="mt-0.5 size-4 shrink-0 text-brand" aria-hidden />
+          <div className="min-w-0 flex-1">
+            <p className="text-xs text-muted-foreground">MIZAN asks before it does this</p>
+            <p className="mt-0.5 break-words text-sm font-medium" title={approval.tool}>
+              {approvalHeadline(approval.tool, approval.input)}
             </p>
-          )}
-          {approval.reason && <p className="mt-1 text-xs text-muted-foreground">{approval.reason}</p>}
-          {(approval.preview?.newFile || approval.preview?.truncated) && (
-            <p className="mt-1.5 flex flex-wrap gap-1.5 text-xs">
-              {approval.preview.newFile && (
-                <span className="rounded-full border border-info/40 bg-info/10 px-2 py-0.5 text-foreground">New file</span>
-              )}
-              {approval.preview.truncated && (
-                <span className="text-muted-foreground">The change is long; only its start is shown here.</span>
-              )}
-            </p>
-          )}
-          {diff && <div className="mt-2"><DiffView diff={diff} maxLines={120} /></div>}
-          <details className="mt-1.5">
-            <summary className="inline-flex min-h-6 cursor-pointer items-center text-xs text-muted-foreground hover:text-foreground">
-              Exact parameters
-            </summary>
-            <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-xs">
-              {inputPreview(approval.input)}
-            </pre>
-          </details>
-          {approval.quickAllows && (
-            <p className="mt-2 text-xs text-muted-foreground">
-              You allowed the last {approval.quickAllows} within seconds. If this is routine, use Always in this
-              chat or a project rule, and keep these questions for what needs a look.
-            </p>
-          )}
-          {onDecision && (
-            <>
-              <div className="mt-2.5 flex flex-wrap gap-2">
-                <Button size="sm" disabled={busy} onClick={() => decide("allow")}>Allow</Button>
-                <Button size="sm" variant="outline" disabled={busy} onClick={() => decide("always")}>
-                  Always in this chat
-                </Button>
-                <Button size="sm" variant="destructive" disabled={busy} onClick={() => decide("deny", why.trim())}>Deny</Button>
-                {onStop && (
-                  <Button size="sm" variant="ghost" onClick={onStop}>
-                    <Square className="size-3 fill-current" aria-hidden /> Stop the run
-                  </Button>
+            {(where || undo) && (
+              <p className="mt-1 text-xs text-muted-foreground">
+                {where && <span className="font-medium text-foreground">{`${WHERE[where.kind]} ${where.name}`}</span>}
+                {where && undo && " · "}
+                {undo && <span className={cn(undo === "none" && "font-medium text-foreground")}>{UNDO[undo]}</span>}
+              </p>
+            )}
+            {approval.reason && <p className="mt-1 text-xs text-muted-foreground">{approval.reason}</p>}
+            {(approval.preview?.newFile || approval.preview?.truncated) && (
+              <p className="mt-1.5 flex flex-wrap gap-1.5 text-xs">
+                {approval.preview.newFile && (
+                  <span className="rounded-full border border-info/40 bg-info/10 px-2 py-0.5 text-foreground">New file</span>
                 )}
-              </div>
-              <details className="mt-1.5">
-                <summary className="inline-flex min-h-6 cursor-pointer items-center text-xs text-muted-foreground hover:text-foreground">
-                  Say why, with a Deny
-                </summary>
-                <label className="sr-only" htmlFor={`why-${approval.approvalId}`}>Why not (MIZAN reads this)</label>
-                <input
-                  id={`why-${approval.approvalId}`}
-                  className="input mt-1 w-full text-sm"
-                  maxLength={500}
-                  placeholder="Why not? MIZAN reads it and changes course"
-                  value={why}
-                  onChange={(event) => setWhy(event.target.value)}
-                />
-              </details>
-            </>
-          )}
+                {approval.preview.truncated && (
+                  <span className="text-muted-foreground">The change is long; only its start is shown here.</span>
+                )}
+              </p>
+            )}
+            {diff && <div className="mt-2"><DiffView diff={diff} maxLines={120} /></div>}
+            <details className="mt-1.5">
+              <summary className="inline-flex min-h-6 cursor-pointer items-center text-xs text-muted-foreground hover:text-foreground">
+                Exact parameters
+              </summary>
+              <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-xs">
+                {inputPreview(approval.input)}
+              </pre>
+            </details>
+            {approval.quickAllows && (
+              <p className="mt-2 text-xs text-muted-foreground">
+                You allowed the last {approval.quickAllows} within seconds. If this is routine, use Always in this
+                chat or a project rule, and keep these questions for what needs a look.
+              </p>
+            )}
+            {onDecision && (
+              <>
+                <div className="mt-2.5 flex flex-wrap gap-2">
+                  <Button size="sm" disabled={busy} onClick={() => decide("allow")}>Allow</Button>
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => decide("always")}>
+                    Always in this chat
+                  </Button>
+                  <Button size="sm" variant="destructive" disabled={busy} onClick={() => decide("deny", why.trim())}>Deny</Button>
+                  {onStop && (
+                    <Button size="sm" variant="ghost" onClick={onStop}>
+                      <Square className="size-3 fill-current" aria-hidden /> Stop the run
+                    </Button>
+                  )}
+                </div>
+                <details className="mt-1.5">
+                  <summary className="inline-flex min-h-6 cursor-pointer items-center text-xs text-muted-foreground hover:text-foreground">
+                    Say why, with a Deny
+                  </summary>
+                  <label className="sr-only" htmlFor={`why-${approval.approvalId}`}>Why not (MIZAN reads this)</label>
+                  <input
+                    id={`why-${approval.approvalId}`}
+                    className="input mt-1 w-full text-sm"
+                    maxLength={500}
+                    placeholder="Why not? MIZAN reads it and changes course"
+                    value={why}
+                    onChange={(event) => setWhy(event.target.value)}
+                  />
+                </details>
+              </>
+            )}
+          </div>
         </div>
       </div>
     </li>
@@ -257,9 +261,11 @@ interface Props {
   onElicitation?: (id: string, action: ElicitationAction, content?: Record<string, unknown>) => Promise<void> | void;
   /** Stops the run from an approval card. */
   onStop?: () => void;
+  /** The chat this run belongs to: a project the run made opens beside it. */
+  chatId?: string;
 }
 
-export function RunTimeline({ activity, trace, progress, awaitingText, outcome = "done", onDecision, onElicitation, onStop }: Props) {
+export function RunTimeline({ activity, trace, progress, awaitingText, outcome = "done", onDecision, onElicitation, onStop, chatId }: Props) {
   const live = Boolean(progress);
   // Open while the run works, folded once it ends; a click decides after that.
   const [chosen, setChosen] = useState<boolean | null>(null);
@@ -280,7 +286,8 @@ export function RunTimeline({ activity, trace, progress, awaitingText, outcome =
   const hasDetail = stepCount > 0 || skills.length > 0 || notes.length > 0;
   const waiting = live && (pending.length > 0 || asking.length > 0);
 
-  if (!live && !hasDetail && todos.length === 0 && approvals.length === 0 && elicitations.length === 0) return null;
+  const made = activity?.project;
+  if (!live && !hasDetail && !made && todos.length === 0 && approvals.length === 0 && elicitations.length === 0) return null;
 
   const label = live
     ? pending.length
@@ -327,6 +334,21 @@ export function RunTimeline({ activity, trace, progress, awaitingText, outcome =
       <span className="sr-only" role="status" aria-live="polite">
         {waiting ? label : live ? "" : OUTCOME_LABELS[outcome]}
       </span>
+
+      {made && (
+        <p className="ml-2 mt-1 flex flex-wrap items-center gap-x-2 border-l pl-4 text-sm">
+          <FolderPlus className="size-4 shrink-0 text-brand" aria-hidden />
+          <span>Created project {made.name}</span>
+          <span aria-hidden className="text-muted-foreground">·</span>
+          <Link
+            to={`/code/${encodeURIComponent(made.id)}${chatId ? `?chat=${encodeURIComponent(chatId)}` : ""}`}
+            aria-label={`Open ${made.name}`}
+            className="inline-flex min-h-6 items-center rounded font-medium text-brand underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            Open
+          </Link>
+        </p>
+      )}
 
       {todos.length > 0 && (
         <div className="ml-2 mt-1 border-l pl-4">
