@@ -387,7 +387,10 @@ allowed it.
 A project's built `dist/` folder can be published as a site with its own link, from
 **Published sites** (`/code/<id>/sites`: the globe in the project's header, or Settings →
 Sites on a phone). Only the person publishes it, only what they looked at goes out, and a
-site never runs as MIZAN (`backend/sinaah/sites.py`).
+site never runs as MIZAN (`backend/sinaah/sites.py`). Publishing also reads every text file
+for Quran and hadith quotations that differ from MIZAN's source and refuses the publish
+(`site_quote_altered`), failing closed when it cannot check: see
+`docs/files.md#sites-every-text-file-is-checked-before-publishing`.
 
 1. **Build.** A site is the project's `dist/` as the project store holds it. Run
    `npm run build` with the project's **Run** (a one-shot run writes `dist/` back). A build in

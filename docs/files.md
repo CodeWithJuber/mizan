@@ -117,17 +117,32 @@ its source can be read (503 `quran_unavailable` or `hadith_unavailable`). A publ
 is checked the same way (below); a person's own Writing document is never changed, only
 listed (below).
 
-### Sites: every page's text is checked before publishing
+### Sites: every text file is checked before publishing
 
-`POST` publish reads each `.html`/`.htm` page of the draft (text nodes plus `alt`, `title`,
-`aria-label` and `placeholder` values; script and style are skipped) with the same check
-the decks use (`muhasaba.scripture`): a passage given under a Quran or hadith reference
-whose Arabic differs from MIZAN's source refuses the publish, 422 `site_quote_altered`,
-naming the page and the reference, and the site stays a draft. With the indexes not
-loaded the answer is 503 `scripture_check_unavailable` ("Nothing was published.") and no
-receipt is written. Limits: the check is Arabic only (a passage needs four Arabic words;
-a translation given under a reference is not compared), and it reads pages, not scripts
-that build text at run time.
+Publishing reads every text file of the draft (`.html`, `.htm`, `.js`, `.mjs`, `.css`,
+`.svg`, `.json`, `.md`, `.txt`, `.xml`) with the check the decks use (`muhasaba.scripture`,
+strict). In markup it reads every place that holds words: text nodes, **every attribute
+value** (`alt`, `title`, `data-*`, a meta tag's `content`), comments, and the text of
+`<script>` and `<style>`; in the other files the whole text, with `\uXXXX`, `\xNN` and CSS
+escapes read as the letters they write. Two kinds of quotation are checked:
+
+- Arabic given under a Quran or hadith reference, against that reference. References are
+  read in the usual written forms (`quran.parse_citation`: `Q 112:1`, `Q. 112:1`,
+  `Al-Ikhlas 112:1`, `Surah Al-Ikhlas, 1`, `(112:1)`, `[112:1]`, `﴿112:1﴾`, any digits),
+  besides everything `parse_reference` reads; the chat's own parser is unchanged.
+- A run of four or more Quranic words given with no reference, against its nearest ayah
+  (Iqtibas), as Sidq does.
+
+An altered quotation refuses the publish, 422 `site_quote_altered`, naming the file and the
+reference; the site stays a draft. **Fail closed:** every reference in a file is read (a
+file with more than **100** quotations is refused as `site_too_many_quotations`, never
+skipped); a source that cannot be read, or the indexes not loaded, is 503
+`scripture_check_unavailable` ("Nothing was published.") and no receipt is written. The check is
+Arabic only (a passage needs four Arabic words; a translation given under a reference is not
+compared), it does not run code or decode base64, so a verse a script builds at run time is
+not seen, and Arabic lines that follow a reference are read as its quotation, so an Arabic
+page that cites a reference and then writes other Arabic text is refused until it is
+rearranged.
 
 ## Slide decks
 
@@ -219,8 +234,8 @@ an angel or a spirit / a place or a building / a plant or a tree / an object / f
 / a pattern, a chart or a diagram / only written words) is read against it, and the subject
 with the highest probability of entailment is the reading (MAP, no cut-off). A person, an
 animal or a god is `figure_in_image`. A Roman Hindi or Urdu request is read as written and
-in Devanagari (`qamus.devanagari`) and the two readings averaged; quoted lettering is not
-read. The model reads at most 512 tokens, so a longer request is read in overlapping windows of at most 400 tokens (100 shared) and refused when any window reads as a person, an animal or a god; a 2,000-character prompt takes about 5 s on CPU (two or three windows). If the model cannot run, nothing is drawn (`depiction_check_unavailable`). The sacred
+in Devanagari (`qamus.devanagari`) and the two readings averaged; the full text is read, quoted words too. A prompt is at most **1,000 characters**
+(`invalid_spec`). The model reads at most 512 tokens and padding dilutes a figure in a long premise, so the request is read as units: the whole text (in windows of at most 400 tokens when long), each sentence alone, and overlapping windows of about 64 tokens; a unit is never one clause, so "without any people" is read with its negation. Any unit that reads as a person, an animal or a god refuses. On the real model the padded harbour probes (a woman at the end, start or middle of 800 characters of harbour sentences) were read as an object before and are `person` now; a prompt of 800 to 1,000 characters takes about 5 s on CPU. If the model cannot run, nothing is drawn (`depiction_check_unavailable`). The sacred
 guard (`depiction.py`) still runs first, and the `deen` facet alone no longer refuses a
 picture (it refused 15 of 16 ordinary Arabic prompts); scripture text, a named passage and a
 guessed request for one are still `scripture_in_image`, and a sacred figure beats a
@@ -237,10 +252,10 @@ adds on its own gets through.
 Fahm's guess that the prompt asks for a passage, the rest from the reader. Part 2's set
 re-run as development data (the quoted-title fix came after its first measurement):
 forbidden 44/74, allowed refused 7/114 (6.1%). Reading a 488-character prompt takes about
-0.56 s on CPU. Animals are the weak class, and a figure placed late in a long prompt was still read as a place or an object on the real model (windows are read, but the reader's recall is the same). Images therefore stay off by default.
+0.56 s on CPU. Animals are the weak class, and a figure hidden in a long prompt was read as a place or an object (units now read it, D-0296). Images therefore stay off by default.
 
 `make_image` draws a picture the person asked for. The model fills a spec of two fields,
-a `title` (≤ 200 characters) and a `prompt` (3 to 2,000), and MIZAN does the rest
+a `title` (≤ 200 characters) and a `prompt` (3 to 1,000), and MIZAN does the rest
 (`sinaah/service.make_image`, `sinaah/images.py`):
 
 1. **No scripture, and nothing about the deen, in a picture.** `scripture.refuse_in_image`
@@ -272,7 +287,15 @@ a `title` (≤ 200 characters) and a `prompt` (3 to 2,000), and MIZAN does the r
      Job, Lot, Adam, John) counts only beside a word such as wings, halo or throne.
    - A companion's bare name ("Ali", "Umar") is not refused by this layer alone (a person
      is refused by the layer below); a title (Hazrat, the Caliph, the companion), an honorific or a full name
-     ("Abu Bakr al-Siddiq") makes it a request for the companion.
+     ("Abu Bakr al-Siddiq") makes it a request for the companion; so does a companion's name
+     given in quotation marks.
+   - **No lettering exemption** (the owner's rule is "always refused", D-0295): a name of
+     Allah, a prophet, an angel or a companion anywhere in the full text refuses, in quotation
+     marks or not, beside "text", "title" or "caption" or with no picture word at all
+     (`Portraits of "Prophet Muhammad", text`, `"Abu Bakr" and "Umar" standing together`).
+     Writing a sacred name belongs in Writing, a deck or a page, not in a generated
+     picture, and the refusal says so. A book cover titled "Stories of the Prophets" is
+     refused too; an accepted over-refusal.
 
    Every name cites its source in `data/depiction.json`: the ayah for a name the Quran gives,
    a hadith reference for angels and companions named only in hadith; the spellings in other
@@ -333,9 +356,8 @@ a `title` (≤ 200 characters) and a `prompt` (3 to 2,000), and MIZAN does the r
    So anything that has a ruh is refused: people (named or not, any age, faces and crowds,
    cartoons and mascots), animals of every kind (birds, fish, insects), any god, spirit or
    angel, and a doll, figurine, statue or toy made in their likeness. A place with no figure in
-   it, plants, trees, objects, buildings, food, patterns, diagrams and lettering stay, and the
-   quoted words of a title, caption or sign are text, not a depiction ("a book cover titled
-   'Stories of the Prophets' with only a pattern" is drawn). A figure the prompt itself rules
+   it, plants, trees, objects, buildings, food, patterns, diagrams and lettering stay (quoted
+   words are read like any others, and a sacred name is refused even as lettering, above). A figure the prompt itself rules
    out ("no people", "empty of people and animals", "without any animals") is not asked for.
 
    The words are not written by hand: `scripts/build_figures.py` derives them from Open English
@@ -345,7 +367,7 @@ a `title` (≤ 200 characters) and a `prompt` (3 to 2,000), and MIZAN does the r
    (never plants, fungi or microorganisms), spiritual, imaginary and mythical being, deity,
    angel, god, idol, ghost, and the likenesses doll, figurine, statue, puppet, mannequin and
    effigy; five group words (people, crowd, family, mob, audience). Only what a rule needs is
-   hand-written: the negation words and the words that mark a quotation as lettering. A word
+   hand-written: the negation words. A word
    of another script is read to English by Qamus (`translate`, `read_roman`), never by a model.
    **Sense policy:** the first (most common) sense decides ("mouse" is an animal, "crane" a
    machine, "jaguar" a cat). On a 40-prompt development set written for this choice the two
@@ -433,8 +455,11 @@ Export menu (`GET /api/writing/{id}/export?format=docx|pdf`). The document is th
 their words are never changed: an ayah they inserted with **Insert an ayah** is the
 source's text, and the `.docx` keeps it to the code point. A passage they typed under a
 reference that differs from the source is listed instead: `GET /api/writing/{id}/quotes`
-returns `{"altered": [{reference, source, given, lines, status, changed}]}` (owner only),
-a Word or PDF export carries the references in the `X-Altered-Quotes` header, and the
+returns `{"altered": [{reference, source, given, lines, status, changed}], "unchecked": [...]}`
+(owner only; every reference form above, every reference, and runs with no reference;
+`unchecked` says why a quotation could not be compared, a source that cannot be read or
+more than 100 quotations), a Word or PDF export carries the references in the
+`X-Altered-Quotes` header (and `X-Unchecked-Quotes` when something could not be checked), and the
 editor shows each with the source's text before exporting; the person chooses **Replace
 with the source** or **Export as it is**. Nothing is replaced unless they press Replace. Arabic and Urdu read right to
 left in both forms, and both are made in a bounded process of their own. How each is

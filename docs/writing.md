@@ -68,7 +68,10 @@ only, last changed first, with `total`.
 
 `GET /api/writing/{id}/export?format=md|html|docx|pdf` downloads the document as an
 attachment (`filename*=UTF-8''…` keeps a title in any script). The editor's **Export**
-menu offers all four.
+menu offers all four. Before a Word or PDF export the editor lists any passage given under a
+Quran or hadith reference that differs from MIZAN's source (`GET /api/writing/{id}/quotes`,
+`X-Altered-Quotes`), with the source's text, and you choose to replace it or export as it is;
+the words are never changed for you (`docs/files.md`).
 
 - **`md`**: the Markdown as stored.
 - **`html`** (D-0049): markdown-it-py (CommonMark, `html=False`, so raw HTML in the
