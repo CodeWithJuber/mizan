@@ -62,7 +62,7 @@
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.0",
-    "@playwright/test": "1.65.1",
+    "@playwright/test": "1.65.2",
     "@size-limit/file": "^14.3.0",
     "@tailwindcss/vite": "^4.3.5",
     "@testing-library/dom": "^10.4.2",
