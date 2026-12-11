@@ -430,8 +430,28 @@ def mail(api, monkeypatch):
 
 
 def link_token(message) -> str:
+    """The code in a mailed link: after the ``#``, which a browser never sends."""
     text = message.get_content()
-    return text.split("&k=")[1].split()[0]
+    return text.split("#k=")[1].split()[0]
+
+
+def test_the_code_in_a_mailed_link_is_after_the_hash_never_in_the_path_or_query(api, mail):
+    """A server's access log, a proxy and a referrer see everything before ``#``, so the
+    live code is only after it; the kind of link ("?confirm=1", "?reset=1") is not secret."""
+    signup(api, email="fragment@example.org")
+    confirmed = api.post("/api/auth/email/confirm", json={"token": link_token(mail[0])})
+    assert confirmed.status_code == 200
+    api.post("/api/auth/forgot", json={"address": "fragment@example.org"})
+    assert len(mail) == 2 and "?confirm=1" in mail[0].get_content()
+    assert "?reset=1" in mail[1].get_content()
+    for message in mail:
+        text = message.get_content()
+        link = next(word for word in text.split() if "/login?" in word)
+        before, _, after = link.partition("#")
+        token = link_token(message)
+        assert len(token) >= 20 and after == f"k={token}"
+        assert token not in before and "k=" not in before, before
+        assert token not in text.replace(f"#k={token}", "")
 
 
 def test_email_confirms_then_resets_a_password_and_hides_unknown_addresses(api, mail):
@@ -814,7 +834,7 @@ def test_with_no_accounts_store_sign_up_and_recovery_answer_503(api, tmp_path, m
 
 def test_email_is_offered_only_with_a_public_address(api, mail, monkeypatch):
     response, _ = signup(api, email="first@example.org")
-    assert "https://mizan.example.org/login?confirm=1&k=" in mail[0].get_content()
+    assert "https://mizan.example.org/login?confirm=1#k=" in mail[0].get_content()
     assert api.get("/api/auth/signup").json()["email"] is True
     monkeypatch.delenv("MIZAN_PUBLIC_URL")
     assert api.get("/api/auth/signup").json()["email"] is False
@@ -843,3 +863,31 @@ def test_reset_mail_to_one_address_is_limited_without_saying_so(api, mail):
     answers = [api.post("/api/auth/forgot", json={"address": "busy@example.org"}) for _ in range(4)]
     assert all(a.status_code == 200 and a.json() == {"sent": True} for a in answers)
     assert len(mail) == 3  # the confirmation and two resets, then nothing more this hour
+
+
+@pytest.mark.parametrize("config", ["nginx.conf", "nginx-nossl.conf"])
+def test_the_access_log_masks_the_code_of_an_old_style_mail_link(config):
+    """A link mailed before the code moved after the ``#`` (``/login?reset=1&k=<code>``) is
+    good for 30 minutes: each nginx config's log map masks ``k=``, and only that."""
+    import re
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parents[1] / "docker" / config).read_text()
+    patterns = re.findall(r'^\s*"~(.+)"\s+"(.+)";\s*$', text, flags=re.MULTILINE)
+    login = [(p, v) for p, v in patterns if "/login" in p]
+    assert login, "no mask for /login in the log map"
+    pattern, value = login[0]
+    found = re.compile(pattern.replace("(?<", "(?P<")).match
+
+    def logged(uri: str) -> str:
+        match = found(uri)
+        if match is None:
+            return uri
+        return re.sub(r"\$\{(\w+)\}", lambda name: match.group(name.group(1)), value)
+
+    code = "".join(["Zq", "9", "x" * 20])
+    assert logged(f"/login?reset=1&k={code}") == "/login?reset=1&k=[code]"
+    assert logged(f"/login?k={code}&next=%2Fchat") == "/login?k=[code]&next=%2Fchat"
+    assert code not in logged(f"/login?confirm=1&k={code}")
+    assert logged("/login?reset=1") == "/login?reset=1"  # nothing to mask
+    assert logged("/login?xk=abc") == "/login?xk=abc"

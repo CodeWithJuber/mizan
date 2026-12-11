@@ -1521,7 +1521,10 @@ def _send_email_link(address: str, kind: str, token: str) -> bool:
 
     if not _mail_ready():
         return False
-    link = f"{accounts.mail_config().public_url}/login?{kind}=1&k={token}"
+    # The code is after the "#": a browser never sends the fragment, so no access log, proxy
+    # or Referer header holds a code that is good for 30 minutes. The page reads it, takes it
+    # out of the address and posts it.
+    link = f"{accounts.mail_config().public_url}/login?{kind}=1#k={token}"
     if kind == "confirm":
         subject, text = (
             "Confirm your email for MIZAN",

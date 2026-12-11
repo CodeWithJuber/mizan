@@ -1,6 +1,6 @@
 /**
- * The two links MIZAN mails: `/login?confirm=1&k=…` confirms an address and
- * `/login?reset=1&k=…` chooses a new password. The page has already taken the code out
+ * The two links MIZAN mails: `/login?confirm=1#k=…` confirms an address and
+ * `/login?reset=1#k=…` chooses a new password. The page has already taken the code out
  * of the address bar; it is never logged. An expired or used link gets a plain sentence
  * and a way to ask again.
  */

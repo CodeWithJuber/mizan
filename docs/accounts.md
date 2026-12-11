@@ -146,11 +146,15 @@ desktop and phone, with axe).
   answers never say whether a name or an address exists: a refused code gets the server's one
   sentence, and a sent link reads the same for every address. Without mail: "Lost your codes
   too? Ask an administrator of this server."
-- **Links from mail**: `/login?confirm=1&k=<code>` confirms an address
-  (`POST /api/auth/email/confirm`, sent once); `/login?reset=1&k=<code>` asks for a new
-  password (`POST /api/auth/reset`). The page reads the code once and replaces the address
-  (history `replaceState` through the router) so the code is in neither the address bar nor
-  the history; it is never logged. An expired or used link gets a plain sentence and a way to
+- **Links from mail**: `/login?confirm=1#k=<code>` confirms an address
+  (`POST /api/auth/email/confirm`, sent once); `/login?reset=1#k=<code>` asks for a new
+  password (`POST /api/auth/reset`). The code is after the `#`, which a browser never sends,
+  so no access log, proxy or Referer header holds a code that works for 30 minutes (D-0266).
+  The page reads the code once and replaces the address (history `replaceState` through the
+  router) so the code is in neither the address bar nor the history; it is never logged. A
+  link mailed before this change, `?confirm=1&k=<code>`, still works until it expires (30
+  minutes for a reset): the page reads it the same way and removes it at once, and both nginx
+  configs mask `k=` in their access log, so its code is not written there either. An expired or used link gets a plain sentence and a way to
   ask again: for a confirmation, add the address again under Settings → Account; for a reset,
   **Ask for a new link**. A link works even when signed in; a reset signs this browser out
   too, because the server ended every session.

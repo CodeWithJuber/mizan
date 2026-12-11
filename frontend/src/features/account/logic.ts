@@ -65,12 +65,17 @@ export interface MailLink {
   token: string;
 }
 
-/** `/login?confirm=1&k=…` or `/login?reset=1&k=…`, the links the server mails. */
-export function readMailLink(search: string): MailLink | null {
+/**
+ * `/login?confirm=1#k=…` or `/login?reset=1#k=…`, the links the server mails: the code is in
+ * the fragment, which a browser never sends, so no access log or Referer holds it. A link
+ * mailed before that (`?confirm=1&k=…`, good for 30 minutes) is still read the old way.
+ */
+export function readMailLink(search: string, hash = ""): MailLink | null {
   const params = new URLSearchParams(search);
   const kind = params.get("confirm") === "1" ? "confirm" : params.get("reset") === "1" ? "reset" : null;
   if (!kind) return null;
-  const code = (params.get("k") ?? "").trim();
+  const fragment = new URLSearchParams(hash.startsWith("#") ? hash.slice(1) : hash).get("k");
+  const code = (fragment ?? params.get("k") ?? "").trim();
   return { kind, token: code.length > 0 && code.length <= MAX_LINK_CODE ? code : "" };
 }
 

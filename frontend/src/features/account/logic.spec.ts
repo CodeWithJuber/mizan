@@ -77,6 +77,16 @@ describe("mail links", () => {
     expect(readMailLink(`?reset=1&k=${code}`)).toEqual({ kind: "reset", token: code });
   });
 
+  it("reads the code from the fragment, where a mailed link carries it", () => {
+    const code = ["abcdef", "0123"].join("");
+    expect(readMailLink("?confirm=1", `#k=${code}`)).toEqual({ kind: "confirm", token: code });
+    expect(readMailLink("?reset=1", `#k=${code}`)).toEqual({ kind: "reset", token: code });
+    // The fragment wins over an old-style query code; no flag, no link.
+    expect(readMailLink(`?reset=1&k=old${code}`, `#k=${code}`)).toEqual({ kind: "reset", token: code });
+    expect(readMailLink("", `#k=${code}`)).toBeNull();
+    expect(readMailLink("?reset=1", `#k=${"a".repeat(101)}`)).toEqual({ kind: "reset", token: "" });
+  });
+
   it("is not a link without the flag, and an empty or overlong code reads as no code", () => {
     expect(readMailLink("?k=abcdef0123")).toBeNull();
     expect(readMailLink("?next=%2Fchat")).toBeNull();

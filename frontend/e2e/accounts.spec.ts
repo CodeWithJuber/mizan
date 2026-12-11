@@ -156,10 +156,11 @@ test("by email, the answer is the same for every address", async ({ page }) => {
 test("a confirm link confirms once, leaves no code in the address bar, and a used one says how to ask again", async ({ page }) => {
   const { confirm, used } = await reset(page);
   await mockSocket(page);
-  await page.goto(`/login?confirm=1&k=${confirm}`);
+  await page.goto(`/login?confirm=1#k=${confirm}`);
   await expect(page.getByText("Your address is confirmed.")).toBeVisible();
   expect(page.url()).not.toContain(confirm);
   expect(new URL(page.url()).searchParams.has("k")).toBe(false);
+  expect(new URL(page.url()).hash).toBe("");
   await noSeriousViolations(page);
 
   await page.goto(`/login?confirm=1&k=${used}`);
@@ -171,9 +172,10 @@ test("a confirm link confirms once, leaves no code in the address bar, and a use
 test("a reset link sets a new password; an expired one offers a new link", async ({ page }) => {
   const seeded = await reset(page);
   await mockSocket(page);
-  await page.goto(`/login?reset=1&k=${seeded.reset}`);
+  await page.goto(`/login?reset=1#k=${seeded.reset}`);
   await expect(page.getByRole("heading", { name: "Choose a new password" })).toBeVisible();
   expect(new URL(page.url()).searchParams.has("k")).toBe(false);
+  expect(new URL(page.url()).hash).toBe("");
   await page.getByLabel("New password", { exact: true }).fill("short");
   await page.getByLabel("Confirm new password").fill("short");
   await page.getByRole("button", { name: "Save new password" }).click();

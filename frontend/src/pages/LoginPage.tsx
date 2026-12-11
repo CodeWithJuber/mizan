@@ -1,8 +1,8 @@
 /**
  * Where a signed-out visit lands: sign in, create an account (the server's mode decides
  * whether that is open, needs an invite code, or is closed), get back in with a recovery
- * code or an emailed link, and the two links MIZAN mails (`?confirm=1&k=…`,
- * `?reset=1&k=…`). See docs/accounts.md.
+ * code or an emailed link, and the two links MIZAN mails (`?confirm=1#k=…`,
+ * `?reset=1#k=…`). See docs/accounts.md.
  */
 import { useEffect, useState } from "react";
 import { Navigate, useLocation, useNavigate, useSearchParams } from "react-router-dom";
@@ -112,7 +112,7 @@ export default function LoginPage() {
   const target = next && next.startsWith("/") && !next.startsWith("//") ? next : "/";
   // A link from mail is read once, before anything else renders.
   const [view, setView] = useState<View>(() => {
-    const link = readMailLink(location.search);
+    const link = readMailLink(location.search, location.hash);
     return link ? { name: "link", link } : { name: "signin" };
   });
   const [notice, setNotice] = useState<string | null>(null);
@@ -123,8 +123,10 @@ export default function LoginPage() {
   // The code in a mail link leaves the address bar (and so the history) as soon as it is
   // read; it is never logged.
   useEffect(() => {
-    if (readMailLink(location.search)) navigate({ pathname: location.pathname, search: withoutLinkToken(location.search) }, { replace: true });
-  }, [location.pathname, location.search, navigate]);
+    if (readMailLink(location.search, location.hash)) {
+      navigate({ pathname: location.pathname, search: withoutLinkToken(location.search), hash: "" }, { replace: true });
+    }
+  }, [location.pathname, location.search, location.hash, navigate]);
 
   // A mail link is honoured even when signed in; every other view gives way to the app.
   if (token && view.name !== "link") return <Navigate to={target} replace />;
