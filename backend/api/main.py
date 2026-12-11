@@ -1677,7 +1677,7 @@ class PasswordChange(BaseModel):
     new_password: str = Field(..., min_length=1, max_length=200)
 
 
-def _check_current(user: TokenPayload, password: str, request: Request) -> UserRecord:
+async def _check_current(user: TokenPayload, password: str, request: Request) -> UserRecord:
     record = auth.get_user(user.user_id)
     key = f"pw:{user.user_id}"
     if _login_failures.peek(key) < 1:
@@ -1686,7 +1686,11 @@ def _check_current(user: TokenPayload, password: str, request: Request) -> UserR
             "Too many wrong passwords; wait a minute",
             headers=_rate_headers(_login_failures, key),
         )
-    if record is None or not verify_password(password, record.password_hash):
+    # The hash takes a quarter of a second of CPU on purpose: in a worker thread, so the
+    # one server process keeps answering everyone else meanwhile.
+    if record is None or not await asyncio.to_thread(
+        verify_password, password, record.password_hash
+    ):
         _login_failures.check(key)
         wali.audit.log("password_check_failed", {"user_id": user.user_id}, severity="warning")
         raise HTTPException(403, "That is not your current password.")
@@ -1703,7 +1707,7 @@ async def change_password(
 
     if user.jti.startswith("apikey_"):
         raise HTTPException(400, "Sign in with your password to change it")
-    record = _check_current(user, req.current_password, request)
+    record = await _check_current(user, req.current_password, request)
     problem = accounts.check_password(req.new_password, record.username)
     if problem:
         raise HTTPException(422, problem)
@@ -1725,7 +1729,7 @@ async def new_recovery_codes(
     """Make a new set of eight codes; the old set stops working. Shown once."""
     from security import accounts
 
-    record = _check_current(user, req.password, request)
+    record = await _check_current(user, req.password, request)
     _need_codes()
     codes = accounts.store().new_recovery_codes(record.id)
     wali.audit.log("recovery_codes_renewed", {"user_id": record.id})
@@ -1923,7 +1927,7 @@ async def delete_account(
     account stays, the answer is 503 naming the steps, and asking again finishes."""
     if user.jti.startswith("apikey_"):
         raise HTTPException(400, "Sign in with your password to delete your account")
-    record = _check_current(user, req.password, request)
+    record = await _check_current(user, req.password, request)
     async with _deletion_lock():
         if auth.get_user(record.id) is None:
             raise HTTPException(409, "Your account was already deleted.")
@@ -1959,7 +1963,11 @@ async def _erase_account(record: UserRecord, user: TokenPayload) -> dict:
     wali.audit.log("account_deletion_started", {"user_id": record.id})
     try:
         # Opened before any step runs: when the person's own memory (read by the chats
-        # step) cannot be opened, nothing is erased and the answer names that step.
+        # step) cannot be opened, nothing is erased and the answer names that step. The
+        # first opening makes its tables, in a worker thread (no one else can open it
+        # now: the person's credentials are refused while this runs).
+        if not user.has_role("admin"):
+            await asyncio.to_thread(_private_memory, user)
         targets = erasure.Targets(
             user_id=record.id,
             memory=memory,

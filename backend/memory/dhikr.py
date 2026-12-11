@@ -45,6 +45,9 @@ from typing import Any, cast
 
 logger = logging.getLogger("mizan.dhikr")
 
+# Seconds a connection waits for another writer's lock before "database is locked".
+BUSY_TIMEOUT_SECONDS = 5.0
+
 # Memories an agent's run recalled, reviewed once its answer is known: only
 # those the answer used are strengthened (``settle_reviews``).
 _RECALLED: ContextVar[list | None] = ContextVar("dhikr_recalled", default=None)
@@ -510,7 +513,12 @@ class DhikrMemorySystem:
         """Get a database connection. Reuses persistent connection for :memory: DBs."""
         if self._persistent_conn is not None:
             return self._persistent_conn
-        return sqlite3.connect(self.db_path)
+        # Another writer of the shared chat database (an account's deletion, a second
+        # chat) makes this one wait up to the timeout instead of failing at once.
+        conn = sqlite3.connect(self.db_path, timeout=BUSY_TIMEOUT_SECONDS)
+        # A freed row is overwritten with zeros, so deleted words leave no copy in the file.
+        conn.execute("PRAGMA secure_delete = ON")
+        return conn
 
     def _release_conn(self, conn: sqlite3.Connection):
         """Close connection if it's not the persistent in-memory one."""

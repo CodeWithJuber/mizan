@@ -246,6 +246,8 @@ class Ledger:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=10)
         conn.row_factory = sqlite3.Row
+        # A freed row is overwritten with zeros, so deleted words leave no copy in the file.
+        conn.execute("PRAGMA secure_delete = ON")
         return conn
 
     _SPENT = {

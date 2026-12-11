@@ -248,19 +248,44 @@ checks the other's is untouched.
 26. **recovery codes and email**: recovery codes, the sealed address, confirmation and reset links.
 27. **erase receipts**: their Mahw receipts (the step before only wrote them for chats).
 28. **receipt chain**: see below.
-29. **freed pages** (D-0241): a deleted row stays in its database's freed pages and
-    write-ahead log until SQLite reuses them, so every shared database (each SQLite file at
-    the top of the data folder, the chat database, the queue, artifacts and owned reviews)
-    is checkpointed and rewritten (`VACUUM`). It needs free disk space the size of the
-    largest database and takes as long as copying it; when one cannot be rewritten (busy
-    for 30 seconds, disk full) this step fails like any other and the account stays.
+29. **write-ahead logs** (D-0264): a database in write-ahead-log mode (`sakk.db`, and any
+    shared one found with a log) can still hold a deleted row's old page in its log, so each
+    one with a log is checkpointed (`PRAGMA wal_checkpoint(TRUNCATE)`) in a worker thread,
+    waiting at most 2 seconds for another writer; when one stays busy this step fails like
+    any other and the account stays (asking again repeats only this step's work).
 
 Then the account record, its API keys and its tokens.
 
 A change that adds a store of a person's data adds its step in the marked "Later stores"
 place in `erasure.STEPS` (after the steps above up to saved skills, before the private
-folder and the freed pages), its case in `tests/test_account_deletion.py` and its line
-here.
+folder and the write-ahead logs), its case in `tests/test_account_deletion.py` and its line
+here; its connections set `PRAGMA secure_delete = ON` (below).
+
+### No copy left in a freed page, and no one waits
+
+A deleted row's bytes stay in its database file until SQLite reuses the space, unless the
+connection that freed them overwrites them. Every connection MIZAN opens to a shared database
+that holds people's data (the chat database and its knowledge graph and learned state, the
+queue, scheduled jobs, held actions, escalations, spending, compare votes, artifacts, owned
+reviews, Bab, Sakk, Mahw's own deletes; the calendar, Inbox, watcher, share and account
+stores already did) sets `PRAGMA secure_delete = ON`, so whatever a delete or an update frees
+is overwritten with zeros as it goes, while the person uses MIZAN and while they are erased. A
+database in rollback-journal mode deletes its journal when each change commits; one in
+write-ahead-log mode is checkpointed by the last step. No step rewrites a whole database
+(D-0264 replaced D-0241's `VACUUM`, which held each shared database, and with it the one server
+process, for as long as copying the file took): each step's deletes run in a worker thread, as
+do the password check and the first opening of the person's own memory, so the server goes on
+answering everyone while an account is erased, and another person's chat that writes meanwhile
+waits for the lock (`memory.dhikr.BUSY_TIMEOUT_SECONDS`, 5 seconds) instead of failing.
+`tests/test_account_deletion.py` checks that the request runs no `VACUUM`, that every connection
+that frees a row of a shared database overwrites it, that the event loop is never held for a
+quarter of a second while a 120 MB chat database is shared, and that the sweep below finds
+nothing straight after the request.
+
+Rows deleted or changed by a version before this one were not overwritten, so their bytes may
+stay in a database's free space until SQLite reuses it; the runbook's maintenance step
+([runbook.md](runbook.md), Data and backups) rewrites the shared databases once, with the server
+stopped.
 
 `tests/test_account_deletion.py` also sweeps: it puts something of a person in every store
 (their id, name and a word of their own), deletes the account, then reads every file under

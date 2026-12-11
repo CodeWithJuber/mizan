@@ -764,6 +764,9 @@ def seed_words(client, who, word):
 
     asyncio.run(chat_with_words())
     with sqlite3.connect(chat_db(client)) as conn:
+        # As MIZAN's own connections to the chat database write (Dhikr, Mahw): a changed
+        # row's old copy is overwritten, not left in a freed page.
+        conn.execute("PRAGMA secure_delete = ON")
         conn.execute(
             "UPDATE agent_profiles SET name=? WHERE owner_id=?", (f"{word} helper", who.id)
         )
@@ -896,6 +899,198 @@ def test_no_file_under_the_data_folder_holds_the_person_after_deletion(api, tmp_
     assert not unexplained, f"files still holding the person: {unexplained}"
     # The other person was never touched.
     assert api.get("/api/auth/me", headers=other.headers).status_code == 200
+
+
+# ---- the request itself: no rewrite of a shared database, no stall ---------------
+
+
+def traced(monkeypatch):
+    """Every statement each SQLite connection opened from now on runs, with its file:
+    [(file, [statements])], one entry per connection (aiosqlite opens through the same
+    ``sqlite3.connect``)."""
+    seen: list[tuple[str, list[str]]] = []
+    real = sqlite3.connect
+
+    def connect(database, *args, **kwargs):
+        conn = real(database, *args, **kwargs)
+        statements: list[str] = []
+        seen.append((str(database), statements))
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    return seen
+
+
+def _ran(seen, word):
+    return [
+        (path, sql) for path, sqls in seen for sql in sqls if sql.lstrip().upper().startswith(word)
+    ]
+
+
+def _frees(sql: str) -> bool:
+    """A statement that can free a row's old bytes: a delete, an update, a replace."""
+    text = " ".join(sql.split()).upper()
+    return text.startswith(("DELETE", "UPDATE", "REPLACE", "INSERT OR REPLACE")) or (
+        "ON CONFLICT" in text and "DO UPDATE" in text
+    )
+
+
+def test_the_deletion_request_rewrites_no_shared_database(api, monkeypatch, tmp_path):
+    """No VACUUM inside the request (it would hold a shared database's lock, and with it
+    the server, for as long as copying the whole file takes). Instead every connection
+    that deletes or changes a row of a shared database, while the person used MIZAN and
+    while they were erased, overwrites what it frees (secure_delete), so no old copy of
+    their words waits in a freed page for a rewrite."""
+    seen = traced(monkeypatch)
+    mine, other = Person(api), Person(api)
+    for person in (mine, other):
+        for seed, _ in STORES.values():
+            seed(api, person)
+    seed_words(api, mine, "quill" + secrets.token_hex(5))
+    used = len(seen)
+
+    assert mine.delete().status_code == 200
+
+    assert not _ran(seen[used:], "VACUUM"), "the request rewrote a database"
+    private = str(tmp_path / "private")
+    plain = set()
+    for path, statements in seen:
+        frees = [i for i, sql in enumerate(statements) if _frees(sql)]
+        if path.startswith(private) or path == ":memory:" or not frees:
+            continue  # the person's own folder goes whole; this connection freed nothing
+        if not any("secure_delete" in sql.lower() for sql in statements[: frees[0]]):
+            plain.add(Path(path).name)
+    assert not plain, f"freed rows without overwriting them: {sorted(plain)}"
+
+
+def test_a_deletion_never_holds_the_server_or_another_persons_writes(api, monkeypatch, tmp_path):
+    """A shared chat database of other people's chats (120 MB): while one account is
+    deleted, another person's messages are written on the event loop as a chat writes
+    them, and the loop is never held for more than a quarter of a second."""
+    from memory.dhikr import DhikrMemorySystem
+
+    main = api.main
+    shared = DhikrMemorySystem(db_path=str(tmp_path / "chats.sqlite3"))
+    monkeypatch.setattr(main, "memory", shared)
+    mine = Person(api)
+    seed_chat(api, mine)
+    with sqlite3.connect(shared.db_path) as conn:
+        filler = "x" * 1000
+        conn.executemany(
+            "INSERT INTO agent_messages (id, session_id, role, content, created_at) "
+            "VALUES (?, ?, 'user', ?, '2026-12-01')",
+            ((f"m{i}", f"someone-{i % 500}", filler) for i in range(120_000)),
+        )
+    assert os.path.getsize(shared.db_path) > 100_000_000
+
+    async def scenario():
+        import httpx
+
+        gaps: list[float] = []
+        failures: list[str] = []
+        written = 0
+        done = asyncio.Event()
+
+        async def heartbeat():
+            loop = asyncio.get_running_loop()
+            last = loop.time()
+            while not done.is_set():
+                await asyncio.sleep(0.02)
+                now = loop.time()
+                gaps.append(now - last - 0.02)
+                last = now
+
+        async def another_person_chats():
+            nonlocal written
+            while not done.is_set():
+                try:
+                    await shared.save_message("another-persons-chat", "user", "hello")
+                    written += 1
+                except sqlite3.Error as exc:
+                    failures.append(type(exc).__name__)
+                await asyncio.sleep(0.03)
+
+        transport = httpx.ASGITransport(app=main.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            beat, chat = (
+                asyncio.create_task(heartbeat()),
+                asyncio.create_task(another_person_chats()),
+            )
+            await asyncio.sleep(0.2)
+            response = await client.request(
+                "DELETE", "/api/auth/account", json=body(mine.phrase), headers=mine.headers
+            )
+            await asyncio.sleep(0.2)
+            done.set()
+            await beat
+            await chat
+        return response, gaps, failures, written
+
+    response, gaps, failures, written = asyncio.run(scenario())
+
+    assert response.status_code == 200, response.text
+    assert not failures, f"another person's writes failed: {failures}"
+    assert written > 5
+    assert max(gaps) < 0.25, f"the event loop was held for {max(gaps):.2f} s"
+
+
+def test_a_chat_write_waits_for_another_writer_instead_of_failing(tmp_path):
+    """Dhikr's connections wait for another writer's lock (a deletion's delete, another
+    chat) and overwrite what they free; a lock held briefly costs a wait, not an error."""
+    import threading
+
+    from memory.dhikr import BUSY_TIMEOUT_SECONDS, DhikrMemorySystem
+
+    shared = DhikrMemorySystem(db_path=str(tmp_path / "chats.sqlite3"))
+    conn = shared._get_conn()
+    try:
+        assert conn.execute("PRAGMA busy_timeout").fetchone()[0] == BUSY_TIMEOUT_SECONDS * 1000
+        assert conn.execute("PRAGMA secure_delete").fetchone()[0] == 1
+    finally:
+        shared._release_conn(conn)
+    holder = sqlite3.connect(shared.db_path, check_same_thread=False)
+    holder.execute("BEGIN IMMEDIATE")
+    release = threading.Timer(0.5, holder.commit)
+    release.start()
+    try:
+        asyncio.run(shared.save_message("another-persons-chat", "user", "hello"))
+    finally:
+        release.join()
+        holder.close()
+    with sqlite3.connect(shared.db_path) as check:
+        assert (
+            check.execute(
+                "SELECT COUNT(*) FROM agent_messages WHERE session_id = 'another-persons-chat'"
+            ).fetchone()[0]
+            == 1
+        )
+
+
+def test_a_retried_deletion_after_a_failed_step_repeats_no_heavy_work(api, monkeypatch):
+    from compare import votes
+
+    mine, other = Person(api), Person(api)
+    for person in (mine, other):
+        seed_chat(api, person)
+        seed_vote(api, person)
+    real = votes.erase
+
+    def broken(owner):
+        raise OSError("disk says no")
+
+    monkeypatch.setattr(votes, "erase", broken)
+    seen = traced(monkeypatch)
+    assert mine.delete().status_code == 503
+    split = len(seen)
+    monkeypatch.setattr(votes, "erase", real)
+    assert mine.delete().status_code == 200
+
+    for run in (seen[:split], seen[split:]):
+        assert not _ran(run, "VACUUM")
+        checkpoints = [path for path, _ in _ran(run, "PRAGMA WAL_CHECKPOINT")]
+        # One bounded checkpoint per write-ahead-logged database at most, never a rewrite.
+        assert len(checkpoints) == len(set(checkpoints))
 
 
 # ---- the account itself ------------------------------------------------------

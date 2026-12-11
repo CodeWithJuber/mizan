@@ -58,6 +58,12 @@ def _tables(path: str, pairs: tuple[tuple[str, str], ...], value: str) -> int:
     return sum(_sql(path, table, column, value) for table, column in pairs)
 
 
+async def _delete(path: str, pairs: tuple[tuple[str, str], ...], value: str) -> int:
+    """Delete in a worker thread: the event loop, which serves everyone, never waits on
+    a shared database's lock (each connection overwrites what it frees: ``mahw._connect``)."""
+    return await asyncio.to_thread(_tables, path, pairs, value)
+
+
 def _folder(path: Any) -> int:
     folder = path
     if not folder.exists():
@@ -77,7 +83,7 @@ async def _watchers(t: Targets) -> int:
     count = 0
     for watcher in await asyncio.to_thread(store.watchers, t.user_id):
         count += int(await asyncio.to_thread(store.erase, t.user_id, watcher["id"]))
-    count += _tables(
+    count += await _delete(
         store.path,
         (
             ("notices", "owner_id"),
@@ -96,7 +102,8 @@ async def _chats(t: Targets) -> int:
 
     ids = [
         str(row[0])
-        for row in mahw._select(
+        for row in await asyncio.to_thread(
+            mahw._select,
             t.memory.db_path,
             "SELECT session_id FROM chat_sessions WHERE owner_id = ?",
             (t.user_id,),
@@ -117,7 +124,7 @@ async def _chats(t: Targets) -> int:
 
 async def _chat_records(t: Targets) -> int:
     path = t.memory.db_path
-    return _tables(
+    return await _delete(
         path,
         (
             ("chat_preferences", "owner_id"),
@@ -132,7 +139,8 @@ async def _audit(t: Targets) -> int:
     """Security events kept in the chat database that name the person (sign-ins,
     tool checks); the in-process event list lives only until the server restarts."""
     return int(
-        mahw._run(
+        await asyncio.to_thread(
+            mahw._run,
             t.memory.db_path,
             "DELETE FROM audit_log WHERE user_id = ? OR instr(details, ?) > 0",
             (t.user_id, json.dumps(t.user_id)),
@@ -152,7 +160,9 @@ async def _artifacts(t: Targets) -> int:
     from api import artifacts
 
     path = artifacts._db_path()
-    return _tables(path, (("artifact_versions", "user_id"), ("artifacts", "user_id")), t.user_id)
+    return await _delete(
+        path, (("artifact_versions", "user_id"), ("artifacts", "user_id")), t.user_id
+    )
 
 
 async def _agents(t: Targets) -> int:
@@ -199,7 +209,7 @@ async def _connectors(t: Targets) -> int:
 async def _channels(t: Targets) -> int:
     from gateway.store import store
 
-    return _tables(
+    return await _delete(
         store().path,
         (
             ("links", "owner_id"),
@@ -220,7 +230,7 @@ async def _jobs(t: Targets) -> int:
         count += int(await t.scheduler.remove_job(job.id))
     for hook in [h for h in t.triggers.webhooks.values() if h.owner_id == t.user_id]:
         count += int(t.triggers.remove(hook.id))
-    return count + _tables(
+    return count + await _delete(
         default_store().path,
         # A job's runs go with it; a run of a job no longer loaded names only its owner.
         (("jobs", "owner_id"), ("triggers", "owner_id"), ("job_runs", "owner_id")),
@@ -235,7 +245,7 @@ async def _queue(t: Targets) -> int:
 async def _held(t: Targets) -> int:
     from security.approvals import held_store
 
-    return _tables(
+    return await _delete(
         held_store().path, (("held", "owner_id"), ("chat_always", "owner_id")), t.user_id
     )
 
@@ -243,7 +253,7 @@ async def _held(t: Targets) -> int:
 async def _escalations(t: Targets) -> int:
     from security import escalation
 
-    return _sql(str(escalation._path()), "escalations", "owner", t.user_id)
+    return await _delete(str(escalation._path()), (("escalations", "owner"),), t.user_id)
 
 
 async def _spending(t: Targets) -> int:
@@ -252,7 +262,7 @@ async def _spending(t: Targets) -> int:
     ledger = iqtisad.ledger()
     if ledger is None:
         return 0
-    return _tables(
+    return await _delete(
         ledger.path,
         (("spend", "owner_id"), ("limits", "owner_id"), ("zones", "owner_id")),
         t.user_id,
@@ -271,7 +281,8 @@ async def _voice_counter(t: Targets) -> int:
 
     prefix = f"stt:{t.user_id}:"
     return int(
-        mahw._run(
+        await asyncio.to_thread(
+            mahw._run,
             store().path,
             "DELETE FROM state WHERE substr(key, 1, ?) = ?",
             (len(prefix), prefix),
@@ -284,7 +295,7 @@ async def _owned_reviews(t: Targets) -> int:
     agent on the mizan-owned provider writes them under the person's id, although the
     review routes themselves are for administrators."""
     path = os.getenv("MIZAN_OWNED_DB", "data/mizan_owned.sqlite3")
-    return _tables(path, (("proposals", "owner"), ("events", "owner")), t.user_id)
+    return await _delete(path, (("proposals", "owner"), ("events", "owner")), t.user_id)
 
 
 async def _media(t: Targets) -> int:
@@ -327,7 +338,7 @@ async def _sign_in_helpers(t: Targets) -> int:
 
 
 async def _erase_receipts(t: Targets) -> int:
-    return _sql(str(mahw._receipts_path()), "receipts", "owner_id", t.user_id)
+    return await _delete(str(mahw._receipts_path()), (("receipts", "owner_id"),), t.user_id)
 
 
 async def _shares(t: Targets) -> int:
@@ -370,26 +381,45 @@ def _shared_databases(t: Targets) -> list[str]:
     return sorted(path for path in found if path and _is_sqlite(path))
 
 
-def _rewrite(path: str) -> None:
+# How long the closing checkpoint waits for another writer of a shared database: it
+# never holds the server, and a busy file fails the step (the account is kept and a
+# retry repeats only this cheap step's work).
+CHECKPOINT_WAIT_MS = 2000
+
+
+def _checkpoint(path: str) -> bool:
+    """Copy a write-ahead log back into its database and empty it, so a row deleted
+    above is not still readable in the log; False when another writer kept it busy."""
     import sqlite3
 
-    conn = sqlite3.connect(path, timeout=30)
+    conn = sqlite3.connect(path, timeout=CHECKPOINT_WAIT_MS / 1000)
     try:
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        conn.execute("VACUUM")
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        conn.execute(f"PRAGMA busy_timeout = {CHECKPOINT_WAIT_MS}")
+        conn.execute("PRAGMA secure_delete = ON")
+        row = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
     finally:
         conn.close()
+    return not row or int(row[0]) == 0
 
 
-async def _freed_pages(t: Targets) -> int:
-    """A deleted row stays in its database's freed pages (and write-ahead log) until
-    SQLite reuses them; each shared database is rewritten without them, so no copy of
-    the person's words or id is left on disk (D-0241)."""
-    paths = _shared_databases(t)
-    for path in paths:
-        await asyncio.to_thread(_rewrite, path)
-    return len(paths)
+async def _write_ahead_logs(t: Targets) -> int:
+    """Every erasing connection overwrites what it frees (``secure_delete``), and a
+    database in rollback-journal mode deletes its journal at commit; only a database in
+    WAL mode can still hold the deleted rows, in its log. Each shared one with a log is
+    checkpointed in a worker thread: no rewrite of a whole database runs in a request,
+    and none waits on the event loop (D-0264)."""
+    from security import sakk
+
+    paths = set(_shared_databases(t)) | {str(sakk.store().path)}
+    logged = [
+        path
+        for path in sorted(paths)
+        if os.path.exists(path + "-wal") and os.path.getsize(path + "-wal")
+    ]
+    busy = [path for path in logged if not await asyncio.to_thread(_checkpoint, path)]
+    if busy:
+        raise RuntimeError(f"{len(busy)} write-ahead log(s) still in use")
+    return len(logged)
 
 
 async def _receipt_chain(t: Targets) -> int:
@@ -398,13 +428,15 @@ async def _receipt_chain(t: Targets) -> int:
     nothing can link the digests to content again (D-0217)."""
     from security import sakk
 
-    sakk.record(t.user_id, "account_erased", {"by": "owner"}, "account erased")
-    return int(sakk.store().retire_key(t.user_id))
+    await asyncio.to_thread(
+        sakk.record, t.user_id, "account_erased", {"by": "owner"}, "account erased"
+    )
+    return int(await asyncio.to_thread(sakk.store().retire_key, t.user_id))
 
 
 # Order matters only here: watchers first (their notices live in a chat), chats before
-# the folder that holds the person's own memory, the chain's key, then the rewrite of
-# the freed pages, last.
+# the folder that holds the person's own memory, the chain's key, then the write-ahead
+# logs, last.
 STEPS: list[Step] = [
     ("watchers", _watchers),
     ("chats", _chats),
@@ -432,8 +464,9 @@ STEPS: list[Step] = [
     ("saved skills", _skills),
     # ── Later stores ─────────────────────────────────────────────────────────────
     # A change that adds a store of a person's data adds its step HERE: after the chats
-    # (whose Mahw erase it may also join), before the private folder and the rewrite of
-    # the freed pages, so a row it deletes from a shared database leaves no copy. Add,
+    # (whose Mahw erase it may also join), before the private folder and the closing
+    # checkpoint of the write-ahead logs. Its connection sets ``PRAGMA secure_delete =
+    # ON`` (``mahw._connect`` does), so a row it deletes leaves no copy. Add,
     # with it, a case in STORES and in seed_words in tests/test_account_deletion.py
     # (the sweep fails on any file still holding the person) and a line in
     # docs/accounts.md ("What deleting your account erases").
@@ -442,7 +475,7 @@ STEPS: list[Step] = [
     ("recovery codes and email", _sign_in_helpers),
     ("erase receipts", _erase_receipts),
     ("receipt chain", _receipt_chain),
-    ("freed pages", _freed_pages),
+    ("write-ahead logs", _write_ahead_logs),
 ]
 
 

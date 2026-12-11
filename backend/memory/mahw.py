@@ -65,7 +65,11 @@ def private_dir(owner: str) -> Path:
 def _connect(path: str | Path) -> sqlite3.Connection | None:
     if not path or not Path(path).exists():
         return None
-    return sqlite3.connect(str(path), timeout=10)
+    conn = sqlite3.connect(str(path), timeout=10)
+    # What a delete frees is overwritten with zeros as it goes, so an erased sentence
+    # does not stay readable in a freed page of a shared database (D-0264).
+    conn.execute("PRAGMA secure_delete = ON")
+    return conn
 
 
 def _run(path: str | Path, sql: str, params: Sequence[Any] = ()) -> int:

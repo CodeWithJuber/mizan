@@ -150,6 +150,7 @@ A break in a chain is evidence of tampering or data loss. Keep the export and th
 - Keep `connectors.key` with it (or the `MIZAN_CONNECTORS_KEY` value): without the key, saved connector secrets cannot be decrypted. A connector that shows "Saved secrets cannot be decrypted" means the key changed: restore the old key (it may stay as a later entry in `MIZAN_CONNECTORS_KEY`), or enter the secrets again.
 - Do not run `docker compose down -v` on production, because it deletes the volume.
 - To erase one user's chat everywhere, use Mahw (`DELETE /api/chat/{id}`), never a manual database edit: Mahw also removes what was learned from the chat and writes a receipt ([mahw.md](mahw.md)).
+- Once after upgrading to a version whose stores overwrite what they free (`secure_delete`, [accounts.md](accounts.md), No copy left in a freed page): rows deleted or changed before it may still be readable in a database's free space. With the server stopped (no request runs, so nothing waits on the lock), rewrite each shared database once: `for f in "$MIZAN_DATA_DIR"/*.db "$MIZAN_DATA_DIR"/*.sqlite3 /data/mizan_memory.db /data/mizan_queue.db; do [ -f "$f" ] && sqlite3 "$f" 'PRAGMA wal_checkpoint(TRUNCATE); VACUUM;'; done`. It needs free disk space the size of the largest file. MIZAN never does this in a request.
 
 ## Escalation
 
