@@ -1,10 +1,10 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, request, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
 // Hosted sites against the mock API (docs/coding-workspaces.md#publishing-a-site): a
-// project with no build says how to build it; a built one gives a draft shown in the
-// same sandbox the public link gets; publishing asks first and lists the link; revoking
-// asks first and the link is 404 from then on.
+// project with no build says how to build it; a built one gives a draft shown, only to
+// this signed-in browser, in the same sandbox the public link gets; publishing asks
+// first and lists a new link; revoking asks first and the link is 404 from then on.
 
 // The mock API's sign-in, built here so no credential-shaped line is written down.
 const mock = ["e2e", "token"].join("-");
@@ -64,6 +64,11 @@ test("a built project is looked at as a draft, published by the person and revok
   const frame = draft.locator('iframe[title="Draft of the site"]');
   await expect(frame).toHaveAttribute("sandbox", "allow-scripts allow-forms allow-popups");
   await expect(page.frameLocator('iframe[title="Draft of the site"]').getByRole("heading", { name: "Hello from the site" })).toBeVisible();
+  // The draft is this browser's alone: anyone else is answered 404 at its address.
+  const preview = (await frame.getAttribute("src"))!;
+  expect(preview).toMatch(/^\/sites\/preview\/[0-9a-f]{32}\/$/);
+  const outsider = await request.newContext({ baseURL: new URL(page.url()).origin });
+  expect((await outsider.get(preview)).status()).toBe(404);
   await expect(draft.getByText(/^1 file · \d+ B · hidden from search engines · Expires in 15 minutes$/)).toBeVisible();
   await expect(draft.getByRole("switch", { name: "Let search engines list it" })).toBeVisible();
   await checkAxe(page);
@@ -84,7 +89,10 @@ test("a built project is looked at as a draft, published by the person and revok
   await expect(published.getByText(/search engines may list it$/)).toBeVisible();
   await expect(draft.getByRole("button", { name: "Make a draft" })).toBeVisible();
   const url = (await link.getAttribute("href"))!;
-  const served = await page.request.get(url);
+  // Published at a new link, which anyone may open; the draft's address shows nothing now.
+  expect(url).not.toContain(preview);
+  expect((await page.request.get(preview)).status()).toBe(404);
+  const served = await outsider.get(url);
   expect(served.status()).toBe(200);
   expect(served.headers()["content-security-policy"]).toBe("sandbox allow-scripts allow-forms allow-popups");
   expect(served.headers()["x-robots-tag"]).toBeUndefined();
@@ -95,5 +103,6 @@ test("a built project is looked at as a draft, published by the person and revok
   await published.getByRole("button", { name: /^Revoke / }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Revoke" }).click();
   await expect(published.getByText("Nothing published yet.")).toBeVisible();
-  expect((await page.request.get(url)).status()).toBe(404);
+  expect((await outsider.get(url)).status()).toBe(404);
+  await outsider.dispose();
 });

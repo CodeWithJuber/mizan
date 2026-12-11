@@ -1,7 +1,8 @@
 /**
  * Hosted sites of a project (docs/coding-workspaces.md#publishing-a-site): its built
- * dist/ as a draft to look at, then published by the person's own click at a link
- * anyone may open, sandboxed so it never runs as MIZAN. Revoking makes the link 404.
+ * dist/ as a draft only its owner can look at (a cookie the signed-in page is given),
+ * then published by the person's own click at a new link anyone may open, sandboxed
+ * so it never runs as MIZAN. Revoking makes the link 404.
  */
 import { config } from "../../config";
 import { authFetch } from "../../utils/authFetch";
@@ -11,8 +12,12 @@ export interface Site {
   id: string;
   workspace_id: string;
   status: "draft" | "published";
-  /** The site's path on this server, `/sites/<capability>/`: the link is the key. */
-  url: string;
+  /** A published site's path on this server, `/sites/<capability>/`: the link is the
+   * key. A draft has none: it is never served publicly. */
+  url: string | null;
+  /** Where its owner looks at a draft (`/sites/preview/<id>/`) once `previewSite` has
+   * given this browser the draft's cookie; null once published. */
+  preview_url: string | null;
   /** SHA-256 over the snapshot's files: publishing names it, so only what was seen goes out. */
   digest: string;
   files: number;
@@ -48,6 +53,15 @@ export async function sitesApi<T>(projectId: string, path: string, init?: Reques
     throw new SiteError(siteError(code, message), response.status, code);
   }
   return body as T;
+}
+
+/** Give this browser the cookie that lets it, and only it, look at the draft (the
+ * cookie goes only to the draft's own preview paths and lasts as long as the draft). */
+export function previewSite(projectId: string, site: Site): Promise<{ site: Site }> {
+  return sitesApi<{ site: Site }>(projectId, `/${encodeURIComponent(site.id)}/preview`, {
+    method: "POST",
+    credentials: "same-origin",
+  });
 }
 
 /** What to tell the person for a refused request. */

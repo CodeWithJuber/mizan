@@ -705,14 +705,24 @@ function documentExportApi(res, url, path) {
 }
 
 // Hosted sites (docs/coding-workspaces.md#publishing-a-site): a draft is a snapshot of the
-// project's dist/, published by its digest, served at /sites/<capability>/ under the
-// sandbox policy with no login; a revoked site's link is 404.
+// project's dist/, seen only by the browser given its preview cookie, published by its
+// digest at a new /sites/<capability>/ under the sandbox policy with no login; a revoked
+// site's link is 404.
 const sites = new Map();
 const SITE_CSP = "sandbox allow-scripts allow-forms allow-popups";
+const SITE_COOKIE = "mizan_site_preview";
 const siteMissing = (res) => json(res, 404, { detail: { code: "site_not_found", message: "No such site of yours." } });
 
-function publicSite({ cap: _cap, project: _project, snapshot: _snapshot, ...site }) {
+function publicSite({ cap: _cap, project: _project, snapshot: _snapshot, preview: _preview, ...site }) {
   return site;
+}
+
+function cookieOf(req, name) {
+  for (const part of String(req.headers.cookie ?? "").split(";")) {
+    const [key, ...value] = part.trim().split("=");
+    if (key === name) return value.join("=");
+  }
+  return "";
 }
 
 async function sitesApi(req, res, url, method) {
@@ -734,26 +744,42 @@ async function sitesApi(req, res, url, method) {
     }
     const snapshot = new Map(built.map(([path, text]) => [path.slice("dist/".length), text]));
     const now = Date.now();
-    const cap = sha(randomUUID());
+    const id = randomUUID().replaceAll("-", "");
     const site = {
-      id: randomUUID().replaceAll("-", ""), workspace_id: project.id, status: "draft", url: `/sites/${cap}/`,
+      id, workspace_id: project.id, status: "draft", url: null, preview_url: `/sites/preview/${id}/`,
       digest: sha(JSON.stringify([...snapshot.entries()].sort())), files: snapshot.size,
       bytes: [...snapshot.values()].reduce((sum, text) => sum + Buffer.byteLength(text), 0),
       paths: [...snapshot.keys()].sort(), indexable: false, created_at: new Date(now).toISOString(), published_at: null,
-      expires_at: new Date(now + 15 * 60_000).toISOString(), cap, project: project.id, snapshot,
+      expires_at: new Date(now + 15 * 60_000).toISOString(), cap: "", preview: "", project: project.id, snapshot,
     };
     sites.set(site.id, site);
     return json(res, 201, { site: publicSite(site) });
   }
   const site = sites.get(siteId);
   if (!site || site.project !== project.id) return siteMissing(res);
+  if (action === "preview" && method === "POST") {
+    if (site.status !== "draft") return json(res, 409, { detail: { code: "site_not_draft", message: "This site is already published." } });
+    site.preview = sha(randomUUID());
+    const seconds = Math.max(1, Math.floor((Date.parse(site.expires_at) - Date.now()) / 1000));
+    res.writeHead(200, {
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
+      "Set-Cookie": `${SITE_COOKIE}=${site.preview}; Path=/sites/preview/${site.id}/; Max-Age=${seconds}; HttpOnly; Secure; SameSite=None`,
+    });
+    return res.end(JSON.stringify({ site: publicSite(site) }));
+  }
   if (action === "publish" && method === "POST") {
     const body = await readBody(req);
     if (site.status !== "draft") return json(res, 409, { detail: { code: "site_not_draft", message: "This site is already published." } });
     if (body.digest !== site.digest) {
       return json(res, 409, { detail: { code: "site_changed", message: "This is not the draft you looked at; look at it again before publishing." } });
     }
-    Object.assign(site, { status: "published", published_at: new Date().toISOString(), expires_at: null, indexable: Boolean(body.indexable) });
+    // A new link, never the draft's: the draft had none, and its preview ends here.
+    const cap = sha(randomUUID());
+    Object.assign(site, {
+      status: "published", published_at: new Date().toISOString(), expires_at: null, indexable: Boolean(body.indexable),
+      cap, url: `/sites/${cap}/`, preview: "", preview_url: null,
+    });
     return json(res, 200, { site: publicSite(site) });
   }
   if (!action && method === "DELETE") {
@@ -763,9 +789,20 @@ async function sitesApi(req, res, url, method) {
   return siteMissing(res);
 }
 
-function siteServe(res, path) {
-  const [, , cap, ...rest] = path.split("/");
-  const site = [...sites.values()].find((item) => item.cap === cap);
+function siteServe(req, res, path) {
+  const parts = path.split("/");
+  let site;
+  let rest;
+  if (parts[2] === "preview") {
+    // A draft, only for the browser holding its cookie.
+    const seen = cookieOf(req, SITE_COOKIE);
+    const draft = sites.get(parts[3]);
+    site = draft && draft.status === "draft" && draft.preview && seen === draft.preview ? draft : undefined;
+    rest = parts.slice(4);
+  } else {
+    site = [...sites.values()].find((item) => item.status === "published" && item.cap === parts[2]);
+    rest = parts.slice(3);
+  }
   const headers = { "Content-Security-Policy": SITE_CSP, "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" };
   const wanted = rest.join("/") || "index.html";
   const text = site && site.snapshot.get(wanted);
@@ -1373,7 +1410,7 @@ const server = http.createServer(async (req, res) => {
   if (path.startsWith("/api/files/")) return filesApi(res, url, method);
   if (path.startsWith("/api/media/") && method === "GET") return mediaApi(res, path);
   if (/^\/api\/workspaces\/[^/]+\/sites(\/|$)/.test(path)) return sitesApi(req, res, url, method);
-  if (path.startsWith("/sites/") && method === "GET") return siteServe(res, path);
+  if (path.startsWith("/sites/") && method === "GET") return siteServe(req, res, path);
   if (method === "GET" && documentExport(path, url)) return documentExportApi(res, url, path);
   if (path === "/api/workspaces" || path.startsWith("/api/workspaces/")) return workspaces(req, res, url);
   if (path === "/api/connectors" || path.startsWith("/api/connectors/")) return connectorsApi(req, res, url);

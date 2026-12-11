@@ -1,8 +1,9 @@
 /**
  * /code/:projectId/sites — a project's hosted sites (docs/coding-workspaces.md#publishing-a-site).
  * The person makes a draft from the project's built dist/, looks at it here (the same
- * sandbox the public link gets), and publishes exactly that draft; published sites are
- * listed with their link and can be revoked at any time.
+ * sandbox the public link gets; only their signed-in browser is given the draft), and
+ * publishes exactly that draft at a new link; published sites are listed with their
+ * link and can be revoked at any time.
  */
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
@@ -16,7 +17,7 @@ import { confirmDialog } from "@/components/ui/confirm";
 import { addToast } from "../../components/Toast";
 import { useProjects } from "../../features/code/projects";
 import {
-  draftLeft, type Site, SiteError, type SiteList, siteLink, sitesApi, siteSummary, splitSites,
+  draftLeft, previewSite, type Site, SiteError, type SiteList, siteLink, sitesApi, siteSummary, splitSites,
 } from "../../features/code/sites";
 
 const problemText = (problem: unknown) =>
@@ -60,6 +61,16 @@ function Draft({ projectId, draft }: { projectId: string; draft: Site | null }) 
     mutationFn: (site: Site) => sitesApi(projectId, `/${site.id}`, { method: "DELETE" }),
     onSuccess: () => refresh(),
   });
+  // Only this signed-in browser may look at the draft: asking gives it the draft's cookie.
+  const seen = useQuery({
+    queryKey: ["code", "sites", projectId, "preview", draft?.id],
+    queryFn: () => previewSite(projectId, draft!),
+    enabled: Boolean(draft),
+    staleTime: Infinity,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+  const preview = seen.data?.site.preview_url ?? null;
   const ask = async (site: Site) => {
     const ok = await confirmDialog({
       title: "Publish this site?",
@@ -68,28 +79,40 @@ function Draft({ projectId, draft }: { projectId: string; draft: Site | null }) 
     });
     if (ok) publish.mutate(site);
   };
-  const problem = make.error ?? publish.error ?? discard.error;
+  const problem = make.error ?? publish.error ?? discard.error ?? seen.error;
   return (
     <Section id="sites-draft" title="Draft"
-      hint="A snapshot of the project's dist/ folder. Look at it here: publishing puts out exactly this snapshot, never a later build.">
+      hint="A snapshot of the project's dist/ folder that only you can see. Look at it here: publishing puts out exactly this snapshot, never a later build, at a new link.">
       {problem && (
         <p role="alert" className="rounded-lg border border-destructive px-3 py-2 text-sm text-destructive">{problemText(problem)}</p>
       )}
       {draft ? (
         <>
           <p className="text-sm text-muted-foreground">{siteSummary({ ...draft, indexable })} · {draftLeft(draft)}</p>
-          {/* The draft runs as the public link will: sandboxed, never as MIZAN's origin. */}
-          <iframe
-            title="Draft of the site"
-            src={draft.url}
-            sandbox="allow-scripts allow-forms allow-popups"
-            referrerPolicy="no-referrer"
-            className="h-[55vh] w-full rounded-lg border bg-background"
-          />
-          <a href={draft.url} target="_blank" rel="noopener noreferrer"
-            className="inline-flex items-center gap-1 rounded text-sm text-brand underline focus-ring">
-            Open the draft in a new tab <ExternalLink className="size-3.5" aria-hidden />
-          </a>
+          {preview ? (
+            <>
+              {/* The draft runs as the public link will: sandboxed, never as MIZAN's origin. */}
+              <iframe
+                title="Draft of the site"
+                src={preview}
+                sandbox="allow-scripts allow-forms allow-popups"
+                referrerPolicy="no-referrer"
+                className="h-[55vh] w-full rounded-lg border bg-background"
+              />
+              <a href={preview} target="_blank" rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 rounded text-sm text-brand underline focus-ring">
+                Open the draft in a new tab <ExternalLink className="size-3.5" aria-hidden />
+              </a>
+            </>
+          ) : seen.isPending ? (
+            <p className="flex h-[55vh] items-center justify-center rounded-lg border text-sm text-muted-foreground">
+              Opening the draft…
+            </p>
+          ) : (
+            <Button variant="outline" size="sm" className="w-fit" onClick={() => void seen.refetch()}>
+              Look at the draft again
+            </Button>
+          )}
           <div className="flex items-center gap-2">
             <Switch id="sites-indexable" checked={indexable} onCheckedChange={(checked) => setIndexable(Boolean(checked))} />
             <Label htmlFor="sites-indexable" className="font-normal">Let search engines list it</Label>
@@ -141,7 +164,7 @@ function Published({ projectId, sites }: { projectId: string; sites: Site[] }) {
   };
   const copy = async (site: Site) => {
     try {
-      await navigator.clipboard.writeText(siteLink(site.url));
+      await navigator.clipboard.writeText(siteLink(site.url ?? ""));
       addToast({ type: "success", title: "Link copied" });
     } catch {
       addToast({ type: "error", title: "Could not copy the link", description: "Select the link and copy it yourself." });
@@ -159,9 +182,9 @@ function Published({ projectId, sites }: { projectId: string; sites: Site[] }) {
         <ul className="divide-y rounded-lg border" aria-label="Published sites">
           {sites.map((site) => (
             <li key={site.id} className="space-y-2 px-3 py-3">
-              <a href={site.url} target="_blank" rel="noopener noreferrer"
+              <a href={site.url ?? undefined} target="_blank" rel="noopener noreferrer"
                 className="block break-all rounded font-mono text-xs text-brand underline focus-ring">
-                {siteLink(site.url)}
+                {siteLink(site.url ?? "")}
               </a>
               <p className="text-xs text-muted-foreground">
                 Published {site.published_at ? new Date(site.published_at).toLocaleString() : ""} · {siteSummary(site)}
@@ -169,7 +192,7 @@ function Published({ projectId, sites }: { projectId: string; sites: Site[] }) {
               <div className="flex flex-wrap gap-2">
                 <Button variant="outline" size="sm" onClick={() => void copy(site)}>Copy link</Button>
                 <Button variant="destructive" size="sm" disabled={revoke.isPending} onClick={() => void ask(site)}
-                  aria-label={`Revoke ${siteLink(site.url)}`}>
+                  aria-label={`Revoke ${siteLink(site.url ?? "")}`}>
                   Revoke
                 </Button>
               </div>

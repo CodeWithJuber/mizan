@@ -8107,6 +8107,27 @@ async def revoke_site(workspace_id: str, site_id: str, user: TokenPayload = Depe
     return await _site_call(user.user_id, workspace_id, sites.revoke, site_id)
 
 
+@app.post("/api/workspaces/{workspace_id}/sites/{site_id}/preview")
+async def preview_site_draft(
+    workspace_id: str, site_id: str, user: TokenPayload = Depends(_site_editor)
+):
+    """Let this browser see one of your drafts: a cookie only that draft's preview
+    paths receive, for as long as the draft lives. Only you, signed in; a draft is
+    never served to anyone else."""
+    from inbox.service import clicked
+    from sinaah import sites
+
+    if not clicked(user):
+        raise _file_error(
+            403, "click_required", "Only you, signed in, can look at a draft of your site"
+        )
+    token, seconds, draft = await _site_call(user.user_id, workspace_id, sites.preview, site_id)
+    response = JSONResponse({"site": draft})
+    response.headers["Set-Cookie"] = sites.preview_cookie(site_id, token, seconds)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 def _site_missing() -> Response:
     from sinaah import sites
 
@@ -8115,12 +8136,99 @@ def _site_missing() -> Response:
     )
 
 
-@app.api_route("/sites/{cap}", methods=["GET", "HEAD"], include_in_schema=False)
-async def site_root(cap: str):
+def _site_limited(request: Request) -> Response | None:
+    """Wali's per-address limit on serving sites (as the public routes have): 429 with
+    when to come back, or None while the address has room."""
+    from sinaah import sites
+
+    client = request.client.host if request.client else "unknown"
+    found = wali.check_rate_limit(f"site:{client}")
+    if found["allowed"]:
+        return None
+    return Response(
+        "Too many requests; try again in a minute",
+        status_code=429,
+        media_type="text/plain",
+        headers={
+            **sites.headers("", False),
+            "Retry-After": str(found["retry_after"]),
+            "RateLimit-Limit": str(found["limit"]),
+            "RateLimit-Remaining": "0",
+        },
+    )
+
+
+async def _site_send(lookup, request: Request, *args) -> Response:
+    """Serve one file of a site (``sites.resolve``) or a draft (``sites.previewed``):
+    sandboxed so it never runs as MIZAN's origin, revalidated each time so a revoked
+    site is gone, its digest (checked when it was published) as the ETag, so an
+    unchanged file is answered without reading it."""
+    import sqlite3
+
+    from sinaah import sites
+
+    limited = _site_limited(request)
+    if limited is not None:
+        return limited
+    unavailable = Response(
+        "Site storage is unavailable",
+        status_code=503,
+        media_type="text/plain",
+        headers=sites.headers("", False),
+    )
+    try:
+        found = await asyncio.to_thread(lookup, *args)
+    except (OSError, sqlite3.Error):
+        return unavailable
+    if found is None:
+        return _site_missing()
+    headers = sites.headers(found.sha, found.indexable)
+    seen = request.headers.get("if-none-match", "")
+    if any(tag.strip().removeprefix("W/") == headers["ETag"] for tag in seen.split(",")):
+        return Response(status_code=304, headers=headers)
+    try:
+        data = await asyncio.to_thread(found.read)
+    except OSError:
+        return _site_missing()
+    return Response(data, media_type=found.type, headers=headers)
+
+
+# A draft's preview is declared before /sites/{cap}/…, which would read "preview" as a link.
+@app.api_route("/sites/preview/{site_id}", methods=["GET", "HEAD"], include_in_schema=False)
+async def site_preview_root(site_id: str, request: Request):
     from fastapi.responses import RedirectResponse
 
     from sinaah import sites
 
+    limited = _site_limited(request)
+    if limited is not None:
+        return limited
+    if not sites.well_formed_id(site_id):
+        return _site_missing()
+    return RedirectResponse(f"/sites/preview/{site_id}/", status_code=307)
+
+
+@app.api_route(
+    "/sites/preview/{site_id}/{path:path}", methods=["GET", "HEAD"], include_in_schema=False
+)
+async def site_preview_file(site_id: str, path: str, request: Request):
+    """A file of one of your drafts, for the browser a signed-in session gave its
+    preview cookie (``POST …/sites/{site_id}/preview``); 404 for anyone else."""
+    from sinaah import sites
+
+    token = request.cookies.get(sites.PREVIEW_COOKIE, "")
+    return await _site_send(sites.previewed, request, site_id, token, path)
+
+
+@app.api_route("/sites/{cap}", methods=["GET", "HEAD"], include_in_schema=False)
+async def site_root(cap: str, request: Request):
+    from fastapi.responses import RedirectResponse
+
+    from sinaah import sites
+
+    limited = _site_limited(request)
+    if limited is not None:
+        return limited
     if not sites.well_formed(cap):
         return _site_missing()
     return RedirectResponse(f"/sites/{cap}/", status_code=307)
@@ -8128,29 +8236,10 @@ async def site_root(cap: str):
 
 @app.api_route("/sites/{cap}/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
 async def site_file(cap: str, path: str, request: Request):
-    """A file of a live site: no login (the capability is the link), sandboxed so it
-    never runs as MIZAN's origin, revalidated each time so a revoked site is gone."""
-    import sqlite3
-
+    """A file of a published site: no login (the capability is the link)."""
     from sinaah import sites
 
-    try:
-        found = await asyncio.to_thread(sites.resolve, cap, path)
-    except (OSError, sqlite3.Error):
-        return Response(
-            "Site storage is unavailable",
-            status_code=503,
-            media_type="text/plain",
-            headers=sites.headers("", False),
-        )
-    if found is None:
-        return _site_missing()
-    data, content_type, sha, indexable = found
-    headers = sites.headers(sha, indexable)
-    seen = request.headers.get("if-none-match", "")
-    if any(tag.strip().removeprefix("W/") == headers["ETag"] for tag in seen.split(",")):
-        return Response(status_code=304, headers=headers)
-    return Response(data, media_type=content_type, headers=headers)
+    return await _site_send(sites.resolve, request, cap, path)
 
 
 # === PROVIDERS (Ruh al-Ilm - روح العلم) ===

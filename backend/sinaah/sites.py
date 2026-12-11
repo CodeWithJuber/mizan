@@ -7,10 +7,14 @@ digest, size, type) in ``private/<sha256(owner)>/sites.sqlite3``. It is served a
 and a global index maps only its SHA-256 to the owner's folder name, so the link
 names no one and the index holds no link.
 
-A snapshot starts as a draft the person looks at (it expires after ``DRAFT_SECONDS``);
-publishing takes that draft by its digest, so the public link shows only what the
-person saw. Revoking deletes the record and its index entry, so the link is 404 at
-once. Each publish and each unpublish of a published site is a Sakk receipt.
+A snapshot starts as a draft the person looks at (it expires after ``DRAFT_SECONDS``).
+A draft is never served publicly: it has no capability, and its owner sees it at
+``/sites/preview/<site id>/`` only with a cookie a signed-in session was given for that
+draft (:func:`preview`; HttpOnly, path-scoped, as long as the draft lives). Publishing
+takes that draft by its digest, so the public link shows only what the person saw,
+checks every file against its digest once, and mints a new capability the draft never
+had. Revoking deletes the record and its index entry, so the link is 404 at once. Each
+publish and each unpublish of a published site is a Sakk receipt.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ import tempfile
 import threading
 import time
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -125,6 +130,10 @@ def _connect(key: str) -> sqlite3.Connection:
         " NOT NULL, status TEXT NOT NULL, indexable INTEGER NOT NULL DEFAULT 0, created REAL"
         " NOT NULL, published REAL, expires REAL)"
     )
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(sites)")}
+    if "preview" not in columns:
+        # SHA-256 of the owner's preview cookie for a draft (none once published).
+        conn.execute("ALTER TABLE sites ADD COLUMN preview TEXT")
     return conn
 
 
@@ -171,11 +180,14 @@ def _expired(row: sqlite3.Row) -> bool:
 
 def _public(row: sqlite3.Row) -> dict:
     manifest = json.loads(row["manifest"])
+    published = row["status"] == "published"
     return {
         "id": row["id"],
         "workspace_id": row["workspace"],
         "status": row["status"],
-        "url": f"/sites/{row['cap']}/",
+        # Only a published site has a public link; a draft is seen by its owner only.
+        "url": f"/sites/{row['cap']}/" if published else None,
+        "preview_url": None if published else f"/sites/preview/{row['id']}/",
         "digest": row["digest"],
         "files": len(manifest),
         "bytes": row["bytes"],
@@ -187,10 +199,20 @@ def _public(row: sqlite3.Row) -> dict:
     }
 
 
+def _unlink(row: sqlite3.Row) -> None:
+    """Remove the site's entries from the global index: its public link (a draft made
+    before drafts had none may hold one) and its owner's preview."""
+    keys = [_cap_key(row["cap"])] if row["cap"] else []
+    if row["preview"]:
+        keys.append(row["preview"])
+    if keys:
+        with _index_lock, closing(_index()) as index, index:
+            index.executemany("DELETE FROM links WHERE cap = ?", [(key,) for key in keys])
+
+
 def _drop(conn: sqlite3.Connection, row: sqlite3.Row) -> None:
     conn.execute("DELETE FROM sites WHERE id = ?", (row["id"],))
-    with _index_lock, closing(_index()) as index, index:
-        index.execute("DELETE FROM links WHERE cap = ?", (_cap_key(row["cap"]),))
+    _unlink(row)
 
 
 def _sweep(key: str, conn: sqlite3.Connection) -> None:
@@ -281,14 +303,14 @@ def draft(owner: str, workspace_id: str) -> dict:
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         for path, data in files.items():
             _write_blob(folder, str(manifest[path]["sha"]), data)
-        site_id, cap, made = secrets.token_hex(16), secrets.token_hex(32), now()
+        site_id, made = secrets.token_hex(16), now()
+        # No capability yet: a draft is never served publicly (publish mints one).
         conn.execute(
             "INSERT INTO sites (id, workspace, cap, digest, manifest, bytes, status, created,"
-            " expires) VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?)",
+            " expires) VALUES (?, ?, '', ?, ?, ?, 'draft', ?, ?)",
             (
                 site_id,
                 workspace_id,
-                cap,
                 digest,
                 json.dumps(manifest),
                 sum(len(data) for data in files.values()),
@@ -296,11 +318,6 @@ def draft(owner: str, workspace_id: str) -> dict:
                 made + DRAFT_SECONDS,
             ),
         )
-        with _index_lock, closing(_index()) as index, index:
-            index.execute(
-                "INSERT INTO links (cap, owner, site) VALUES (?, ?, ?)",
-                (_cap_key(cap), key, site_id),
-            )
         row = conn.execute("SELECT * FROM sites WHERE id = ?", (site_id,)).fetchone()
         return _public(row)
 
@@ -343,33 +360,88 @@ def listed(owner: str, workspace_id: str, limit: int, offset: int) -> dict:
     }
 
 
+def _open_draft(row: sqlite3.Row) -> None:
+    if row["status"] != "draft":
+        raise SiteError(409, "site_not_draft", "This site is already published.")
+    if _expired(row):
+        raise SiteError(
+            409,
+            "site_expired",
+            f"The draft expired after {DRAFT_SECONDS // 60} minutes; make it again.",
+        )
+
+
+def preview(owner: str, workspace_id: str, site_id: str) -> tuple[str, int, dict]:
+    """A new preview cookie value for one of the owner's drafts, how many seconds it
+    may live (the draft's own time left), and the draft. The cookie replaces any
+    earlier one for the draft; only its SHA-256 is kept."""
+    key = _key(owner)
+    with _lock(key):
+        conn, row = _mine(key, workspace_id, site_id)
+        with closing(conn), conn:
+            _open_draft(row)
+            token = secrets.token_hex(32)
+            if row["preview"]:
+                with _index_lock, closing(_index()) as index, index:
+                    index.execute("DELETE FROM links WHERE cap = ?", (row["preview"],))
+            conn.execute("UPDATE sites SET preview = ? WHERE id = ?", (_cap_key(token), site_id))
+            with _index_lock, closing(_index()) as index, index:
+                index.execute(
+                    "INSERT INTO links (cap, owner, site) VALUES (?, ?, ?)",
+                    (_cap_key(token), key, site_id),
+                )
+            left = max(1, int((row["expires"] or 0) - now()))
+            row = conn.execute("SELECT * FROM sites WHERE id = ?", (site_id,)).fetchone()
+    return token, left, _public(row)
+
+
+def _intact(key: str, manifest: dict) -> bool:
+    """Every file of the snapshot still holds the bytes its digest names."""
+    folder = _blobs(key)
+    for entry in manifest.values():
+        try:
+            data = (folder / entry["sha"]).read_bytes()
+        except OSError:
+            return False
+        if hashlib.sha256(data).hexdigest() != entry["sha"]:
+            return False
+    return True
+
+
 def publish(owner: str, workspace_id: str, site_id: str, digest: str, indexable: bool) -> dict:
-    """Make the draft the person looked at public, by its digest."""
+    """Make the draft the person looked at public, by its digest, at a new link."""
     from security import sakk
 
     key = _key(owner)
     with _lock(key):
         conn, row = _mine(key, workspace_id, site_id)
         with closing(conn), conn:
-            if row["status"] != "draft":
-                raise SiteError(409, "site_not_draft", "This site is already published.")
-            if _expired(row):
-                raise SiteError(
-                    409,
-                    "site_expired",
-                    f"The draft expired after {DRAFT_SECONDS // 60} minutes; make it again.",
-                )
+            _open_draft(row)
             if not secrets.compare_digest(row["digest"], digest):
                 raise SiteError(
                     409,
                     "site_changed",
                     "This is not the draft you looked at; look at it again before publishing.",
                 )
+            # Each file is checked against its digest once, here; serving trusts it.
+            if not _intact(key, json.loads(row["manifest"])):
+                raise SiteError(
+                    409,
+                    "site_changed",
+                    "The draft's files changed on the server; make a new draft and look at it.",
+                )
+            _unlink(row)
+            cap = secrets.token_hex(32)
             conn.execute(
                 "UPDATE sites SET status = 'published', published = ?, expires = NULL,"
-                " indexable = ? WHERE id = ?",
-                (now(), int(indexable), site_id),
+                " indexable = ?, cap = ?, preview = NULL WHERE id = ?",
+                (now(), int(indexable), cap, site_id),
             )
+            with _index_lock, closing(_index()) as index, index:
+                index.execute(
+                    "INSERT INTO links (cap, owner, site) VALUES (?, ?, ?)",
+                    (_cap_key(cap), key, site_id),
+                )
             row = conn.execute("SELECT * FROM sites WHERE id = ?", (site_id,)).fetchone()
     manifest = json.loads(row["manifest"])
     sakk.record(
@@ -464,6 +536,10 @@ def well_formed(cap: str) -> bool:
     return bool(_CAP.fullmatch(cap))
 
 
+def well_formed_id(site_id: str) -> bool:
+    return bool(_ID.fullmatch(site_id))
+
+
 def _inside(path: str) -> str | None:
     """The snapshot path a request names, or None when it could leave the snapshot."""
     if not path or path.endswith("/"):
@@ -476,16 +552,25 @@ def _inside(path: str) -> str | None:
     return path
 
 
-def resolve(cap: str, path: str) -> tuple[bytes, str, str, bool] | None:
-    """(bytes, content type, digest, indexable) of a live site's file, else None."""
-    if not well_formed(cap):
-        return None
-    wanted = _inside(path)
-    if wanted is None:
-        return None
+@dataclass(frozen=True)
+class Found:
+    """A file of a site to serve: where its bytes are, its type and its digest (the
+    ETag, checked when the site was published), and whether search engines may list it."""
+
+    file: Path
+    type: str
+    sha: str
+    indexable: bool
+
+    def read(self) -> bytes:
+        return self.file.read_bytes()
+
+
+def _site_of(token: str) -> tuple[str, sqlite3.Row] | None:
+    """The owner's folder name and the site a capability or preview cookie names."""
     with closing(_index()) as index:
         link = index.execute(
-            "SELECT owner, site FROM links WHERE cap = ?", (_cap_key(cap),)
+            "SELECT owner, site FROM links WHERE cap = ?", (_cap_key(token),)
         ).fetchone()
     if link is None:
         return None
@@ -494,25 +579,67 @@ def resolve(cap: str, path: str) -> tuple[bytes, str, str, bool] | None:
         return None
     with closing(_connect(key)) as conn:
         row = conn.execute("SELECT * FROM sites WHERE id = ?", (site_id,)).fetchone()
-    if row is None or not secrets.compare_digest(row["cap"], cap) or _expired(row):
-        return None
+    return None if row is None else (key, row)
+
+
+def _file(key: str, row: sqlite3.Row, wanted: str, *, indexable: bool) -> Found | None:
     manifest = json.loads(row["manifest"])
     entry = manifest.get(wanted)
     if entry is None and "." not in wanted.rsplit("/", 1)[-1]:
         entry = manifest.get("index.html")  # a path a single-page app routes itself
     if entry is None:
         return None
-    try:
-        data = (_blobs(key) / entry["sha"]).read_bytes()
-    except OSError:
+    file = _blobs(key) / entry["sha"]
+    if not file.is_file():
         return None
-    if hashlib.sha256(data).hexdigest() != entry["sha"]:
+    return Found(file, entry["type"], entry["sha"], indexable)
+
+
+def resolve(cap: str, path: str) -> Found | None:
+    """A file of a published site, else None (a draft is never served publicly)."""
+    wanted = _inside(path)
+    if not well_formed(cap) or wanted is None:
         return None
+    found = _site_of(cap)
+    if found is None:
+        return None
+    key, row = found
+    if row["status"] != "published" or not secrets.compare_digest(row["cap"], cap):
+        return None
+    return _file(key, row, wanted, indexable=bool(row["indexable"]))
+
+
+def previewed(site_id: str, token: str, path: str) -> Found | None:
+    """A file of an open draft, for the browser holding its preview cookie, else None."""
+    wanted = _inside(path)
+    if not well_formed_id(site_id) or not well_formed(token) or wanted is None:
+        return None
+    found = _site_of(token)
+    if found is None:
+        return None
+    key, row = found
+    if (
+        row["id"] != site_id
+        or row["status"] != "draft"
+        or _expired(row)
+        or not row["preview"]
+        or not secrets.compare_digest(row["preview"], _cap_key(token))
+    ):
+        return None
+    return _file(key, row, wanted, indexable=False)
+
+
+PREVIEW_COOKIE = "mizan_site_preview"
+
+
+def preview_cookie(site_id: str, token: str, seconds: int) -> str:
+    """The ``Set-Cookie`` value for a draft's preview: sent back only to that draft's
+    paths, never readable by a script, over https only, and (``SameSite=None``)
+    with the sandboxed draft's own requests for its scripts and styles, which come
+    from an opaque origin."""
     return (
-        data,
-        entry["type"],
-        entry["sha"],
-        bool(row["indexable"]) and row["status"] == "published",
+        f"{PREVIEW_COOKIE}={token}; Path=/sites/preview/{site_id}/; Max-Age={int(seconds)};"
+        " HttpOnly; Secure; SameSite=None"
     )
 
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { draftLeft, siteError, siteLink, sitesApi, siteSummary, splitSites, type Site } from "./sites";
+import { draftLeft, previewSite, siteError, siteLink, sitesApi, siteSummary, splitSites, type Site } from "./sites";
 
 const NOW = Date.parse("2026-12-11T10:00:00Z");
 
@@ -8,7 +8,8 @@ function site(overrides: Partial<Site> = {}): Site {
     id: "a".repeat(32),
     workspace_id: "ws-1",
     status: "draft",
-    url: `/sites/${"b".repeat(64)}/`,
+    url: null,
+    preview_url: `/sites/preview/${"a".repeat(32)}/`,
     digest: "c".repeat(64),
     files: 2,
     bytes: 1536,
@@ -31,8 +32,9 @@ describe("splitSites", () => {
   it("takes the newest draft still open and lists published sites newest first", () => {
     const older = site({ id: "1".repeat(32), created_at: "2026-12-11T09:50:00Z" });
     const newer = site({ id: "2".repeat(32), created_at: "2026-12-11T09:58:00Z" });
-    const first = site({ id: "3".repeat(32), status: "published", published_at: "2026-12-01T00:00:00Z", expires_at: null });
-    const last = site({ id: "4".repeat(32), status: "published", published_at: "2026-12-10T00:00:00Z", expires_at: null });
+    const live = { status: "published" as const, expires_at: null, preview_url: null };
+    const first = site({ id: "3".repeat(32), published_at: "2026-12-01T00:00:00Z", url: `/sites/${"b".repeat(64)}/`, ...live });
+    const last = site({ id: "4".repeat(32), published_at: "2026-12-10T00:00:00Z", url: `/sites/${"d".repeat(64)}/`, ...live });
     const split = splitSites([older, first, newer, last], NOW);
     expect(split.draft?.id).toBe(newer.id);
     expect(split.published.map((item) => item.id)).toEqual([last.id, first.id]);
@@ -89,6 +91,19 @@ describe("sitesApi", () => {
     await expect(sitesApi("ws-1", "/x/publish", { method: "POST" })).rejects.toMatchObject({
       status: 409, code: "site_changed", message: "Look at it again.",
     });
+  });
+
+  it("asks, signed in, for this browser's look at a draft, keeping the cookie it is given", async () => {
+    const seen: { url: string; init?: RequestInit }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      seen.push({ url: String(input), init });
+      return new Response(JSON.stringify({ site: site() }), { status: 200 });
+    }));
+    const answer = await previewSite("ws-1", site());
+    expect(answer.site.preview_url).toBe(`/sites/preview/${"a".repeat(32)}/`);
+    expect(seen[0].url).toMatch(new RegExp(`/workspaces/ws-1/sites/${"a".repeat(32)}/preview$`));
+    expect(seen[0].init?.method).toBe("POST");
+    expect(seen[0].init?.credentials).toBe("same-origin");
   });
 
   it("asks for the project's own sites", async () => {

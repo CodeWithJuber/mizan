@@ -397,9 +397,15 @@ site never runs as MIZAN (`backend/sinaah/sites.py`).
 2. **Draft.** `POST /api/workspaces/{id}/sites` snapshots `dist/`: each file kept once by
    its SHA-256 under `private/<sha256(owner)>/sites/blobs/`, the snapshot's manifest (path,
    digest, size, type) in `private/<sha256(owner)>/sites.sqlite3`, and a `digest` over the
-   manifest. The draft is served at its own link right away, so the page shows it in an
-   iframe with the same sandbox. A draft not published within 15 minutes is gone. A later
-   build never changes a snapshot. Refused: no `dist/` (422 `site_not_built`), no
+   manifest. A draft has no public link and is never served to anyone else: the page shows it
+   to its owner in an iframe with the same sandbox at `/sites/preview/<site>/`, after
+   `POST /api/workspaces/{id}/sites/{site}/preview`, a signed-in person's own click
+   (`inbox.service.clicked`; an API key, a watcher or a channel gets 403 `click_required`),
+   sets a preview cookie: a new random token whose SHA-256 alone is kept, sent back only to that
+   draft's paths (`Path=/sites/preview/<site>/`), `HttpOnly`, `Secure`, `SameSite=None` (the
+   sandboxed page's own requests for its scripts come from an opaque origin) and living as long
+   as the draft. Asking again replaces it. A draft not published within 15 minutes is gone. A
+   later build never changes a snapshot. Refused: no `dist/` (422 `site_not_built`), no
    `dist/index.html` (422 `site_no_index`), more than `MIZAN_SITE_MAX_MB` (413
    `site_too_large`; default 10, the size of a project), or 20 sites and drafts held at once
    (409 `too_many_sites`).
@@ -407,7 +413,10 @@ site never runs as MIZAN (`backend/sinaah/sites.py`).
    publishes that draft only when the digest is the one the person saw (409
    `site_changed`), it has not expired (409 `site_expired`) and the request is a signed-in
    person's own click (`inbox.service.clicked`: an API key, a watcher, a queued task or a
-   channel gets 403 `click_required`). The page asks first. The link stays the draft's.
+   channel gets 403 `click_required`; no tool calls it). The page asks first. Each of the
+   snapshot's files is then read and checked against its SHA-256 once (409 `site_changed` when
+   one no longer matches), and publishing mints a new link: never the draft's preview token,
+   which stops working at once.
 4. **Revoke.** `DELETE /api/workspaces/{id}/sites/{site}` takes it down: its record and its
    link go at once, and bytes no other site names are deleted. Deleting the project takes
    every site of it down first (`api.coding_workspace.remove_project`), and account deletion
@@ -430,13 +439,22 @@ empty segments are 404. Every file, and every 404, is served with:
 | `X-Content-Type-Options` | `nosniff` (types from a fixed list by extension, else `application/octet-stream`) |
 | `X-Frame-Options` | `SAMEORIGIN` (MIZAN's own page shows the draft) |
 | `Access-Control-Allow-Origin` | `*` (a module script or font asked for from the opaque origin is a CORS request; the files are public anyway) |
-| `Cache-Control` | `no-cache`, with an `ETag` of the file's SHA-256, so a revoked site is gone on the next load |
+| `Cache-Control` | `no-cache`, with an `ETag` of the file's SHA-256 (the digest checked at publish, never hashed again per request; a matching `If-None-Match` is a 304 without reading the file), so a revoked site is gone on the next load |
+
+Serving is limited per address by Wali, as the public routes are: past
+`rate_limit_per_minute` requests a minute (and its burst), `/sites/` answers 429 with
+`Retry-After`, `RateLimit-Limit` and `RateLimit-Remaining: 0` and the same headers as a 404.
 
 **Receipts.** Each publish is a Sakk receipt `site_publish` (project, site, digest, files,
 bytes, indexable) and each unpublish of a published site `site_unpublish` (`why`:
 `revoked` or `project_deleted`). Neither holds the link. Dropping a draft writes none.
 
-**Serving.** nginx passes `/sites/` to the backend (both `docker/nginx*.conf`, with no access
-log there), as Vite's dev and preview proxy does. The backend's access log writes a site's
-path as `/sites/[link]/…` (`sites.LinkFilter` on `uvicorn.access`), so the link is in no log. The page is served from MIZAN's own host: the sandbox, not a
+**Serving.** nginx passes `/sites/` to the backend (both `docker/nginx*.conf`), as Vite's dev
+and preview proxy does. Its access log writes a site's path as `/sites/[link]/…` (the
+`mizan_site` log format, with no referrer, which a page of the site would fill with its link),
+and only critical error lines there, since nginx's error lines quote the request. The backend's
+access log masks it the same way (`sites.LinkFilter` on `uvicorn.access`), so the link is in no
+log. `docker/nginx.conf` passes the connecting address as `X-Forwarded-For`, so a forged header
+cannot spread one client over many Wali limits; behind a load balancer (`nginx-nossl.conf`) the
+balancer must replace the client's own header. The page is served from MIZAN's own host: the sandbox, not a
 separate domain, keeps it from MIZAN's origin.
