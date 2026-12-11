@@ -38,6 +38,23 @@ def allows_user_wide_tool(tool_name: str, registry, *, native_tools: dict | None
     )
 
 
+def _persons_words() -> tuple[str, str]:
+    """(this request's message, every word the person wrote in this chat): their own
+    messages and answers to MIZAN's questions, never MIZAN's or a tool's words. Empty
+    when no request of the person's is bound."""
+    from tadbir import tabayyun
+
+    inquiry = tabayyun.current()
+    if inquiry is None:
+        return "", ""
+    said = [
+        str(turn.get("content") or "")
+        for turn in inquiry.history
+        if isinstance(turn, dict) and turn.get("role") == "user"
+    ]
+    return inquiry.task, "\n".join([*said, inquiry.task, *inquiry.answers])
+
+
 class WideResearchSkill(SkillBase):
     manifest = SkillManifest(
         name="wide_research",
@@ -71,13 +88,18 @@ class WideResearchSkill(SkillBase):
         request = str(params.get("request") or "").strip()[: store.REQUEST_CAP]
         if not request:
             return {"error": "Give the person's request in request"}
+        asked, words = _persons_words()
         given = params.get("items")
         if isinstance(given, list) and given:
             raw = [
                 {"name": str(name), "context": ""} for name in given if isinstance(name, str | int)
             ]
         else:
-            raw = plan.items_from_text(request)
+            raw = plan.items_from_text(asked or request)
+        # An item is the person's only where their own words name it; any other (one a
+        # search found, one the lead added) is outside text, and the card says so.
+        for entry in raw:
+            entry["origin"] = "person" if plan.named_in(entry["name"], words) else "found"
         items, dropped = plan.clean_items(raw)
         if not items:
             return {
@@ -104,21 +126,28 @@ class WideResearchSkill(SkillBase):
                 columns=columns, model=model, estimate=estimate, cap=estimate["cap_usd"],
             )
         )  # fmt: skip
-        words = (
+        said = (
             f"Proposed: {len(items)} items × {len(columns)} columns, about "
             f"${estimate['estimate_usd']:.2f}."
         )
         if estimate["refused"]:
-            words += " That is more than the money left, so it cannot start as it is."
+            said += " That is more than the money left, so it cannot start as it is."
+        found = sum(1 for item in items if item["origin"] == "found")
+        if found:
+            said += (
+                f" {found} of the items {'was' if found == 1 else 'were'} not named by the "
+                "person: the card marks them, to check before Start."
+            )
         return {
             "run_id": made["id"],
             "state": made["state"],
             "items": len(items),
+            "found": found,
             "dropped": dropped,
             "columns": columns,
             "estimate": estimate,
             "page": f"/research/wide?run={made['id']}",
-            "message": words + " Nothing runs until the person checks the items and "
+            "message": said + " Nothing runs until the person checks the items and "
             "columns and presses Start on the card or the Wide research page.",
         }
 

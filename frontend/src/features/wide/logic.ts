@@ -29,10 +29,14 @@ export interface Cell {
   note?: "no_source" | "flagged";
 }
 
+/** Where an item came from: the person's own words, their file, or outside text (a search). */
+export type Origin = "person" | "file" | "found";
+
 export interface Row {
   idx: number;
   name: string;
   context: string;
+  origin: Origin;
   status: RowStatus;
   cells: Record<string, Cell> | null;
   error: string | null;
@@ -205,6 +209,15 @@ export function estimateWords(estimate: Estimate): string {
 }
 
 /** One item per line, as the person typed them; empty lines and repeats dropped. */
+/** The items a search found rather than the person named, in one plain sentence ("" when none). */
+export function foundWords(rows: Pick<Row, "origin">[]): string {
+  const found = rows.filter((row) => row.origin === "found").length;
+  if (found === 0) return "";
+  return found === 1
+    ? "1 item was found by a search, not named by you: check it before you start."
+    : `${found} items were found by a search, not named by you: check them before you start.`;
+}
+
 export function itemsFrom(text: string): string[] {
   const seen = new Set<string>();
   const items: string[] = [];

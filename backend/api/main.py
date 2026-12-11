@@ -7182,7 +7182,10 @@ def _wide_columns_given(given: list[WideColumn]) -> list[dict]:
 def _wide_items_given(names: list[str]) -> list[dict]:
     from wide import plan as wide_plan
 
-    kept: list[dict] = wide_plan.clean_items([{"name": name, "context": ""} for name in names])[0]
+    # Typed or kept by the person on the card: their own words.
+    kept: list[dict] = wide_plan.clean_items(
+        [{"name": name, "context": "", "origin": "person"} for name in names]
+    )[0]
     if not kept:
         raise _wide_error(422, "wide_no_items", "Give at least one item")
     return kept
@@ -7260,8 +7263,9 @@ async def _wide_search_items(user: TokenPayload, agent: Any, request: str) -> li
     if not isinstance(names, list):
         return []
     said = text.casefold()
+    # Read off a search's page: outside text, marked so on the card.
     return [
-        {"name": name.strip(), "context": ""}
+        {"name": name.strip(), "context": "", "origin": "found"}
         for name in names
         if isinstance(name, str) and name.strip() and name.strip().casefold() in said
     ]
@@ -7354,7 +7358,8 @@ async def plan_wide_research(body: WidePlan, user: TokenPayload = Depends(requir
     agent = await chat_agent_for(user, template) if template is not None else None
     model = str(getattr(template, "model", "") or "")
     if body.items:
-        raw, found_by = [{"name": name, "context": ""} for name in body.items], "items"
+        raw = [{"name": name, "context": "", "origin": "person"} for name in body.items]
+        found_by = "items"
     elif body.csv:
         try:
             raw, found_by = wide_plan.items_from_csv(body.csv), "csv"

@@ -15,7 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { edit, getRun, start, WideError, type RunPage } from "./api";
 import {
-  COLUMN_TYPES, active, columnsOut, estimateWords, finished, itemsFrom, money, runWords,
+  COLUMN_TYPES, active, columnsOut, estimateWords, finished, foundWords, itemsFrom, money, runWords,
   type Column, type ColumnType, type Run,
 } from "./logic";
 
@@ -169,10 +169,15 @@ export function WideCard({ runId, onStarted, table = true }: { runId: string; on
           <>
             <ul className="flex flex-wrap gap-1.5">
               {rows.slice(0, SHOWN).map((row) => (
-                <li key={row.idx} className="rounded-full bg-muted px-2 py-0.5 text-xs">{row.name}</li>
+                <li key={row.idx}
+                  className={row.origin === "found" ? "rounded-full border border-dashed border-border px-2 py-0.5 text-xs" : "rounded-full bg-muted px-2 py-0.5 text-xs"}>
+                  {row.name}
+                  {row.origin === "found" && <span className="text-muted-foreground"> · found</span>}
+                </li>
               ))}
               {run.total > SHOWN && <li className="px-1 py-0.5 text-xs text-muted-foreground">and {run.total - SHOWN} more</li>}
             </ul>
+            {foundWords(rows) && <p className="text-sm text-muted-foreground">{foundWords(rows)}</p>}
             <Button size="sm" variant="outline" disabled={working}
               onClick={() => setItemsDraft({ of: run.updated, text: rows.map((row) => row.name).join("\n") })}>
               Change the items

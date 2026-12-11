@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  EMPTY, active, canStop, cellText, columnsOut, errorCode, errorText, estimateWords, finished, host, itemsFrom,
+  EMPTY, active, canStop, cellText, columnsOut, errorCode, errorText, estimateWords, finished, foundWords, host, itemsFrom,
   missingWhy, retryable, runWords, tableReducer, type Row, type Run, type Table,
 } from "./logic";
 
@@ -17,7 +17,7 @@ function run(over: Partial<Run> = {}): Run {
 }
 
 function row(idx: number, over: Partial<Row> = {}): Row {
-  return { idx, name: `Item ${idx}`, context: "", status: "waiting", cells: null, error: null, cost_usd: 0, attempts: 0, updated: 10, ...over };
+  return { idx, name: `Item ${idx}`, context: "", origin: "person", status: "waiting", cells: null, error: null, cost_usd: 0, attempts: 0, updated: 10, ...over };
 }
 
 describe("tableReducer", () => {
@@ -131,5 +131,17 @@ describe("the plan", () => {
     expect(errorText({ detail: "Not found" }, 404)).toBe("Not found");
     expect(errorText(null, 500)).toBe("Request failed (500)");
     expect(errorCode({ detail: "x" })).toBeNull();
+  });
+});
+
+describe("foundWords", () => {
+  it("names the items a search found, not the person, so they are checked before Start", () => {
+    expect(foundWords([row(0), row(1, { origin: "file" })])).toBe("");
+    expect(foundWords([row(0), row(1, { origin: "found" })])).toBe(
+      "1 item was found by a search, not named by you: check it before you start.",
+    );
+    expect(foundWords([row(0, { origin: "found" }), row(1, { origin: "found" })])).toBe(
+      "2 items were found by a search, not named by you: check them before you start.",
+    );
   });
 });

@@ -71,7 +71,8 @@ def _connect(owner: str) -> Iterator[sqlite3.Connection]:
                 CREATE INDEX IF NOT EXISTS runs_chat ON runs(chat_id);
                 CREATE TABLE IF NOT EXISTS items (
                     run_id TEXT NOT NULL, idx INTEGER NOT NULL, name TEXT NOT NULL,
-                    context TEXT NOT NULL DEFAULT '', status TEXT NOT NULL, cells TEXT,
+                    context TEXT NOT NULL DEFAULT '', origin TEXT NOT NULL DEFAULT 'found',
+                    status TEXT NOT NULL, cells TEXT,
                     error TEXT, cost_usd REAL NOT NULL DEFAULT 0,
                     attempts INTEGER NOT NULL DEFAULT 0, updated REAL NOT NULL,
                     PRIMARY KEY (run_id, idx));
@@ -116,9 +117,18 @@ def _item_public(row: sqlite3.Row) -> dict:
 def _put_items(conn: sqlite3.Connection, run_id: str, items: list[dict], now: float) -> None:
     conn.execute("DELETE FROM items WHERE run_id = ?", (run_id,))
     conn.executemany(
-        "INSERT INTO items (run_id, idx, name, context, status, updated) VALUES (?,?,?,?,?,?)",
+        "INSERT INTO items (run_id, idx, name, context, origin, status, updated) "
+        "VALUES (?,?,?,?,?,?,?)",
         [
-            (run_id, n, item["name"], item.get("context") or "", "waiting", now)
+            (
+                run_id,
+                n,
+                item["name"],
+                item.get("context") or "",
+                item.get("origin") or "found",
+                "waiting",
+                now,
+            )
             for n, item in enumerate(items)
         ],
     )

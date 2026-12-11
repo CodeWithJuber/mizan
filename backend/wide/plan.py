@@ -1,7 +1,9 @@
 """Wide research's plan, in code: the items, the columns, a row's checks and the estimate.
 
 Nothing here calls a model or the network. Items come from the person's own words (a
-list, a pasted Markdown or tab table) or an attached CSV; columns are checked to a
+list, a pasted Markdown or tab table) or an attached CSV, and each keeps where it came
+from (``origin``): only an item the person's own words name is theirs, every other one
+(a search found it, the lead added it) is outside text; columns are checked to a
 small fixed shape; a helper's row is the last fenced JSON block with a ``row`` key,
 checked against a JSON schema built from the columns, and a cell counts only with a
 value, a link the helper itself opened and the sentence it quoted from that page.
@@ -15,6 +17,7 @@ import json
 import math
 import os
 import re
+import unicodedata
 from typing import Any
 
 from jsonschema import Draft202012Validator
@@ -37,6 +40,9 @@ _BLOCK = re.compile(r"```json[ \t]*\r?\n(.*?)```", re.IGNORECASE | re.DOTALL)
 _BULLET = re.compile(r"^\s*(?:[-*•]|\d{1,3}[.)])\s+(.+?)\s*$")
 _SEPARATOR = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
 _AND = re.compile(r"\s*(?:,|;|\band\b|\bor\b|&)\s*", re.IGNORECASE)
+# Where an item came from: the person's own words, the person's file, or outside text
+# (a page a search found, a name the lead added). Unknown is outside text.
+ORIGINS = ("person", "file", "found")
 
 
 class Invalid(ValueError):
@@ -63,8 +69,25 @@ def max_items() -> int:
 # ── items ────────────────────────────────────────────────────────────────
 
 
-def _item(name: str, context: str = "") -> dict:
-    return {"name": name.strip()[:ITEM_CAP], "context": context.strip()[:CONTEXT_CAP]}
+def _item(name: str, context: str = "", origin: str = "person") -> dict:
+    return {
+        "name": name.strip()[:ITEM_CAP],
+        "context": context.strip()[:CONTEXT_CAP],
+        "origin": origin if origin in ORIGINS else "found",
+    }
+
+
+def _folded(text: str) -> str:
+    return " ".join(unicodedata.normalize("NFKC", str(text or "")).casefold().split())
+
+
+def named_in(name: str, words: str) -> bool:
+    """Whether ``words`` (the person's own) name the item: the whole name, never a part
+    of a longer word, case and spacing ignored."""
+    folded = _folded(name)
+    if not folded:
+        return False
+    return re.search(rf"(?<!\w){re.escape(folded)}(?!\w)", _folded(words)) is not None
 
 
 def _with_context(header: list[str], cells: list[str]) -> dict:
@@ -156,7 +179,11 @@ def items_from_csv(data: bytes | str) -> list[dict]:
     if len(rows) < 2:
         return []
     header = rows[0]
-    return [item for row in rows[1:] if (item := _with_context(header, row))["name"]]
+    return [
+        {**item, "origin": "file"}
+        for row in rows[1:]
+        if (item := _with_context(header, row))["name"]
+    ]
 
 
 def clean_items(raw: list[dict]) -> tuple[list[dict], int]:
@@ -168,7 +195,7 @@ def clean_items(raw: list[dict]) -> tuple[list[dict], int]:
         if not name or name.casefold() in seen:
             continue
         seen.add(name.casefold())
-        kept.append(_item(name, str(entry.get("context") or "")))
+        kept.append(_item(name, str(entry.get("context") or ""), str(entry.get("origin") or "")))
     limit = max_items()
     return kept[:limit], max(0, len(kept) - limit)
 
