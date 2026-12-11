@@ -377,6 +377,42 @@ def test_tool_filters_follow_the_agents_own_lists(agent):
     assert "bash" not in names and "read_file" in names
 
 
+def test_an_agents_connectors_bound_its_connector_tools_whatever_tools_allow_holds(
+    agent, monkeypatch
+):
+    # The review of PR D: the app's "Connected apps" switch once wrote `mcp__*` into
+    # tools_allow, and that offered every connector past the agent's own choice.
+    for allow in (["web_search", "mcp__*"], ["mcp__drive__list"]):
+        settings = agent_settings.merge({}, {"tools_allow": allow, "connectors": ["github"]})
+        assert not agent_settings.tool_allowed(settings, "mcp__drive__list")
+        assert agent_settings.tool_allowed(settings, "mcp__github__list_issues")
+    # With no connector chosen, every connector of the person's stays offered.
+    assert agent_settings.tool_allowed(
+        agent_settings.merge({}, {"tools_allow": ["web_search"]}), "mcp__drive__list"
+    )
+
+    schema = {"type": "object", "properties": {}}
+    monkeypatch.setattr(
+        agent,
+        "_connector_schemas",
+        lambda: [
+            {"name": name, "description": "A connector tool.", "input_schema": schema}
+            for name in ("mcp__github__list_issues", "mcp__drive__list")
+        ],
+    )
+    monkeypatch.setattr(agent, "_chat_tool_allowed", lambda name: True)
+    agent_settings.apply(
+        agent.config,
+        agent_settings.merge(
+            {}, {"tools_allow": ["read_file", "mcp__*"], "connectors": ["github"]}
+        ),
+    )
+    offered = agent.effective_tools()
+    assert "mcp__github__list_issues" in offered
+    assert "mcp__drive__list" not in offered
+    assert "read_file" in offered and "bash" not in offered
+
+
 async def test_an_agents_orchestration_and_effort_hold_for_its_own_runs(agent, monkeypatch):
     from providers import AGENT_EFFORT
     from tadbir import orchestration_mode

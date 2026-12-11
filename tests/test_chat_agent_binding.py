@@ -34,6 +34,9 @@ class AnsweringAgent:
         self._last_tool_results: list = []
         self.artifacts: list = []
 
+    def to_dict(self):
+        return {"id": self.id, "name": self.name, "role": self.role}
+
     async def execute(self, content, context, **callbacks):
         self.answered.append(content)
         await callbacks["stream_callback"](self.name)
@@ -203,3 +206,48 @@ def test_a_deleted_agent_falls_back_cleanly(team):
     assert send(team, "c-5", agent_id="amina-agent")["agent_id"] == "mizan-agent"
     # Earlier answers keep the id of the agent that wrote them.
     assert saved_agents(team, "c-5") == ["amina-agent", "mizan-agent", "mizan-agent"]
+
+
+def test_mizans_own_agent_is_found_once_per_listing(team, monkeypatch):
+    # The review of PR D: GET /api/agents looked MIZAN's own agent up once per agent.
+    calls = []
+    looked_up = team.main._mizan_own_agent
+
+    def counted():
+        calls.append(1)
+        return looked_up()
+
+    monkeypatch.setattr(team.main, "_mizan_own_agent", counted)
+    response = team.client.get("/api/agents", headers=team.tokens["amina"])
+    assert response.status_code == 200, response.text
+    listed = response.json()["agents"]
+    assert len(listed) == 4  # the two shared agents and Amina's two own
+    assert [agent["id"] for agent in listed if agent["mizan_own"]] == ["mizan-agent"]
+    assert len(calls) == 1
+
+
+def test_an_administrators_shared_agent_is_never_mizans_own(team, monkeypatch):
+    # With no agent that no person owns, MIZAN has no agent of its own: an administrator's
+    # shared agent, even a Khalifah, is never taken for it (docs/personal-agents.md).
+    main, users = team.main, team.users
+    admins = AnsweringAgent("admin-agent", "Admin's", role="khalifah", owner_id="admin-1")
+    zaid = team.agents["amina"]
+    monkeypatch.setattr(main, "active_agents", {admins.id: admins, zaid.id: zaid})
+    assert main._mizan_own_agent() is None
+
+    listed = team.client.get("/api/agents", headers=team.tokens["amina"]).json()["agents"]
+    assert {agent["id"] for agent in listed} == {"admin-agent", "amina-agent"}
+    assert not any(agent["mizan_own"] for agent in listed)
+    # A chat naming none is answered by the person's own agent first, named as itself...
+    assert send(team, "c-own")["agent_id"] == "amina-agent"
+    # ...and by a shared one when they have none of their own.
+    assert send(team, "c-omar", who="omar")["agent_id"] == "admin-agent"
+    # "Back to MIZAN's own agent" with none to go back to unbinds the chat.
+    send(team, "c-back", agent_id="amina-agent")
+    answer = team.client.patch(
+        "/api/chat/c-back", json={"agent_id": None}, headers=team.tokens["amina"]
+    )
+    assert answer.status_code == 200 and answer.json()["agent_id"] is None
+    # Channels and watchers fall back the same way.
+    assert asyncio.run(main._default_agent_for(users["amina"].id)) is zaid
+    assert asyncio.run(main._default_agent_for(users["omar"].id)) is admins

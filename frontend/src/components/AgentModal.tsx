@@ -620,7 +620,9 @@ export function AgentModal({
                           <Label htmlFor={id} className="text-sm">{group.title}</Label>
                           <span id={`${id}-sentence`} className={cn(hint, "block")}>
                             {group.sentence}
-                            {state === "some" ? " Some of its tools are off: see single tools." : ""}
+                            {group.id === "apps" && settings.connectors.length
+                              ? " Only the connectors chosen below are offered."
+                              : state === "some" ? " Some of its tools are off: see single tools." : ""}
                           </span>
                         </span>
                         <Switch id={id} aria-describedby={`${id}-sentence`} checked={state !== "off"}

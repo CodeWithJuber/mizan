@@ -112,7 +112,12 @@ describe("AgentModal (the agent builder)", () => {
     fireEvent.click(screen.getByRole("button", { name: /Choose single tools/ }));
     fireEvent.click(screen.getByRole("button", { name: "web_search: available" }));
 
+    const apps = screen.getByRole("switch", { name: "Connected apps" });
+    const appsSentence = () => document.getElementById(apps.getAttribute("aria-describedby") ?? "")?.textContent ?? "";
+    expect(appsSentence()).not.toMatch(/Only the connectors chosen/);
     fireEvent.click(await screen.findByRole("button", { name: "GitHub" }));
+    // With a connector chosen, the apps switch says the connectors list decides which apps.
+    expect(appsSentence()).toMatch(/Only the connectors chosen below are offered/);
     fireEvent.click(await screen.findByRole("button", { name: "tafsir-notes" }));
     fireEvent.click(screen.getByRole("switch", { name: "Let this agent save what it learns as skills" }));
 

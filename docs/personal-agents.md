@@ -31,9 +31,12 @@ database from before this change reads every saved agent as shared with no owner
 
 Each agent in a response also says `editable` (the caller may change it), `is_default`
 (it is the caller's default agent), `follows_default` (it has no model of its own and
-uses MIZAN's default model) and `mizan_own` (it is MIZAN's own agent: the first shared
-agent, one with no owner before an owned one and Khalifah first; never a person's
-private agent). A person's chats run on their own copy of each agent
+uses MIZAN's default model) and `mizan_own` (it is MIZAN's own agent: a shared agent no
+person owns, Khalifah first). An agent with an owner is never MIZAN's own, an
+administrator's shared agent included: when no ownerless shared agent runs, MIZAN has no
+agent of its own, no agent is marked `mizan_own`, and where MIZAN's own agent would answer,
+your own agent answers, else a shared one, each under its own name (`_mizan_own_agent`,
+`_fallback_agent`, D-0094). A person's chats run on their own copy of each agent
 they may see (private memory and learning, `_private_agent`), which takes the agent's
 Nafs level; the copies of one person form their Majlis team. Someone else's private agent
 is never in that team, and a message that names it is answered by MIZAN's own agent
@@ -76,7 +79,7 @@ the server's own setting.
 | `permission_mode` | `auto`, `auto_edits`, `ask`, `plan` or `null` | The mode of a chat with this agent that sends none, instead of `MIZAN_DEFAULT_PERMISSION_MODE` ([agentic-coding.md](agentic-coding.md#permission-modes-izn-approvals)). |
 | `tools_allow` | tool names, `*` and `?` allowed | Only these tools are offered (connector tools are chosen by `connectors`); a model's [harness profile](harness.md#profiles-per-model) may narrow the list, never widen it. |
 | `tools_deny` | tool names, `*` and `?` allowed | Never offered, connector tools included, and refused where it runs (`code: tool_denied`) when a Tadbir recipe, Majlis or a sub-agent calls it; a sub-agent or delegate keeps the denials of the run that started it. |
-| `connectors` | connector server names | Only these connectors' tools (`mcp__<server>__…`) are offered. |
+| `connectors` | connector server names | Only these connectors' tools (`mcp__<server>__…`) are offered, whatever `tools_allow` holds (D-0093); empty: every connector of yours. |
 | `skills` | skill names | Only these Agent Skills are listed to `activate_skill` and may be loaded. |
 | `starter_prompts` | up to 12 lines | Suggestions the app shows for a new chat with the agent. |
 | `avatar` | text (an emoji or an image URL) | How the app shows the agent. |
@@ -114,7 +117,9 @@ changes it (`follow_default: true`); no model id is ever typed. **Advanced setti
   `frontend/src/utils/agentSettings.ts`): off adds the group's names to `tools_deny`; on
   removes them, and adds them to `tools_allow` only when the agent already has an "only
   these" list. A group with some single tools off reads "some" and points to **Choose
-  single tools**, which lists every tool as before;
+  single tools**, which lists every tool as before. **Connected apps** never writes to
+  `tools_allow`: which apps is the agent's `connectors` list (below), and with apps chosen
+  the switch says only those are offered (D-0093);
 - the access checklist, connectors, skills and **learn skills**.
 
 A field that fails the server's check opens the part it is in. On the agent's card,
@@ -189,8 +194,9 @@ step budget changes, whatever the stage (`tests/test_martaba.py` holds this).
   `agent_id` (`POST`/`PATCH /api/muraqabah/watchers`, one the person may use; `""`
   clears it).
 
-With none chosen, or when the chosen agent was deleted or is no longer theirs, Khalifah
-answers.
+With none chosen, or when the chosen agent was deleted or is no longer theirs, MIZAN's
+own agent (Khalifah) answers. A channel's answer records the agent that wrote it, as the
+web chat's does.
 
 ## The agent of a chat
 
@@ -210,7 +216,7 @@ gone or no longer yours is cleared. The binding is written after the message is 
 
 `PATCH /api/chat/{id}` with `{"agent_id": "<id>"}` binds the chat to an agent you may use
 (404 for any other, and nothing changes); `{"agent_id": null}` binds it to MIZAN's own
-agent. `GET /api/chat/{id}` returns `agent_id`: the bound agent, or `null` when none is
+agent (and unbinds it when MIZAN has none). `GET /api/chat/{id}` returns `agent_id`: the bound agent, or `null` when none is
 bound or it is gone. Every saved answer records the agent that wrote it (its `agent_id`,
 the agent you chose, not your private copy of it), and the stream's `typing` and
 `chat_complete` events carry it too.

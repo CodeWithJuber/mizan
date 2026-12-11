@@ -1634,23 +1634,50 @@ async def _default_agent_id(user_id: str) -> str | None:
 
 async def _default_agent_for(user_id: str):
     """The agent channels (Telegram, email, WhatsApp) and watchers use for this person:
-    their default agent, else MIZAN's own (Khalifah)."""
+    their default agent, else MIZAN's own (Khalifah), else ``_fallback_agent``."""
     chosen = await _default_agent_id(user_id)
-    return active_agents.get(chosen) if chosen else _mizan_own_agent() or _tadbir_coordinator()
+    if chosen:
+        return active_agents.get(chosen)
+    return _mizan_own_agent() or _fallback_agent(user_id) or _tadbir_coordinator()
 
 
 def _mizan_own_agent():
-    """MIZAN's own agent: the shared steward no person owns (Khalifah). It answers a chat
-    that names no agent when the person chose none for the chat and has no default."""
-    shared = [agent for agent in active_agents.values() if getattr(agent, "shared", True)]
-    # Never someone's own agent: ownerless first, then Khalifah first (a stable sort).
-    shared.sort(
-        key=lambda agent: (
-            getattr(agent, "owner_id", None) is not None,
-            getattr(agent, "role", "") != "khalifah",
-        )
-    )
-    return shared[0] if shared else None
+    """MIZAN's own agent: a shared agent no person owns, Khalifah first. It answers a chat
+    that names no agent when the person chose none for the chat and has no default.
+
+    An agent with an owner is never MIZAN's own, an administrator's shared one included.
+    When no ownerless shared agent runs, MIZAN has none (``None``): no agent is shown as
+    MIZAN's own, ``PATCH /api/chat/{id}`` with ``agent_id: null`` unbinds the chat, and a
+    chat, channel or watcher is answered by ``_fallback_agent`` under its own name; only
+    when that finds none either does a channel keep its older ``_tadbir_coordinator``
+    (D-0094)."""
+    ownerless = [
+        agent
+        for agent in active_agents.values()
+        if getattr(agent, "shared", True) and getattr(agent, "owner_id", None) is None
+    ]
+    ownerless.sort(key=lambda agent: getattr(agent, "role", "") != "khalifah")  # stable
+    return ownerless[0] if ownerless else None
+
+
+def _agent_key(agent) -> str | None:
+    """The id an agent is kept under in ``active_agents``: its own ``id``, else its key."""
+    if agent is None:
+        return None
+    own = getattr(agent, "id", None)
+    if isinstance(own, str) and own:
+        return own
+    return next((key for key, value in active_agents.items() if value is agent), None)
+
+
+def _fallback_agent(user_id: str | None):
+    """The agent that answers when MIZAN has no agent of its own: the person's own agent
+    first, then a shared one; never someone else's private agent, for an administrator
+    either (D-0094)."""
+    agents = list(active_agents.values())
+    own = [a for a in agents if user_id and getattr(a, "owner_id", None) == user_id]
+    shared = [a for a in agents if getattr(a, "shared", True)]
+    return (own or shared or [None])[0]
 
 
 async def _chat_agent(user: TokenPayload, session_id: str, requested: str | None):
@@ -1667,7 +1694,7 @@ async def _chat_agent(user: TokenPayload, session_id: str, requested: str | None
     stored = await memory.session_agent(user.user_id, session_id)
     if named is not None:
         if not _agent_visible(user, named):
-            return _mizan_own_agent(), _UNSET
+            return _mizan_own_agent() or _fallback_agent(user.user_id), _UNSET
         return named, (named.id if stored != named.id else _UNSET)
     rebind: Any = _UNSET
     if stored:
@@ -1677,17 +1704,18 @@ async def _chat_agent(user: TokenPayload, session_id: str, requested: str | None
         rebind = None
     default_id = await _default_agent_id(user.user_id)
     chosen = (active_agents.get(default_id) if default_id else None) or _mizan_own_agent()
-    if chosen is None:  # no shared agent runs: one of the person's own, if any
-        chosen = next((a for a in active_agents.values() if _agent_visible(user, a)), None)
-    return chosen, rebind
+    return chosen or _fallback_agent(user.user_id), rebind
 
 
 _UNSET: Any = object()
 
 
-async def _agent_view(user: Any, agent, *, template=None, default_id: Any = _UNSET) -> dict:
+async def _agent_view(
+    user: Any, agent, *, template=None, default_id: Any = _UNSET, own_id: Any = _UNSET
+) -> dict:
     """An agent as this caller sees it: whether they may change it, whether it is their
-    default, and its persona only when they may change it."""
+    default, and its persona only when they may change it. A listing passes
+    ``default_id`` and ``own_id`` (MIZAN's own agent's id) found once for all its agents."""
     template = template or agent
     data: dict = dict(agent.to_dict())
     data["id"] = template.id
@@ -1703,8 +1731,10 @@ async def _agent_view(user: Any, agent, *, template=None, default_id: Any = _UNS
     # No model of its own: it moves with MIZAN's default model (POST /api/agents with
     # follow_default, DELETE /api/agents/{id}/model).
     data["follows_default"] = not isinstance(template.config.get("provider_override"), dict)
-    own = _mizan_own_agent()
-    data["mizan_own"] = own is not None and own.id == template.id
+    if own_id is _UNSET:
+        own = _mizan_own_agent()
+        own_id = own.id if own is not None else None
+    data["mizan_own"] = own_id is not None and own_id == template.id
     if not editable:
         data.pop("system_prompt", None)
     from tadbir import martaba
@@ -1830,14 +1860,18 @@ async def list_agents(
     ``limit``/``offset`` page through them."""
     visible = [agent for agent in active_agents.values() if _agent_visible(user, agent)]
     default_id = await _default_agent_id(user.user_id)
+    own = _mizan_own_agent()
+    own_id = own.id if own is not None else None
     agents_data = []
     for agent in visible[offset : offset + limit]:
         if user.has_role("admin"):
-            d = await _agent_view(user, agent, default_id=default_id)
+            d = await _agent_view(user, agent, default_id=default_id, own_id=own_id)
             d["load"] = balancer.load_weights.get(agent.id, 0)
         else:
             private = await chat_agent_for(user, agent)
-            d = await _agent_view(user, private, template=agent, default_id=default_id)
+            d = await _agent_view(
+                user, private, template=agent, default_id=default_id, own_id=own_id
+            )
         agents_data.append(d if detail else _agent_summary(d))
     return {"agents": agents_data, "total": len(visible), "offset": offset}
 
@@ -2988,7 +3022,7 @@ async def _chat_turn(
     chosen_effort = req.effort or project_defaults.get("effort")
     # The chat's agent answers a message that names none (docs/personal-agents.md).
     template, chat_agent_binding = await _chat_agent(user, req.session_id, req.agent_id)
-    agent_id = template.id if template is not None else None
+    agent_id = _agent_key(template)
     if agent_id not in active_agents and not req.content.startswith("/"):
         raise HTTPException(503, "No agents available")
     agent = await chat_agent_for(user, template) if agent_id in active_agents else None
@@ -3718,6 +3752,11 @@ async def _agui(run: AguiRunInput, user: TokenPayload, agent_id: str | None):
         raise HTTPException(422, "Send a user message, or answer the run's interrupts in resume")
     held = agui.Held()
     inner: ChatStreamingResponse | None = None
+    named = agent_id or turn.props.get("agent_id")
+    if named and named not in active_agents:
+        # An AG-UI client names its agent: one that is not running is refused, as
+        # before (the web chat answers a stale page's deleted agent instead, D-0087).
+        raise HTTPException(503, "No agents available")
     if turn.message is not None:
         try:
             req = StreamChatMessage(
@@ -3838,7 +3877,7 @@ async def chat(
     )
     if user is not None and chat_agent_binding is not _UNSET:
         await memory.bind_session_agent(user.user_id, req.session_id, chat_agent_binding)
-    agent_id = template.id if template is not None else None
+    agent_id = _agent_key(template)
     agent = await chat_agent_for(user, template) if template is not None else None
 
     # Check for in-chat commands
@@ -5995,6 +6034,8 @@ async def _bab_turn(
     await memory.authorize_session(session_id, owner_id, create=True)
     await memory.save_message(session_id, "user", text, metadata={"channel": channel})
     agent = await chat_agent_for(user, template)
+    # The answer names the agent that answered, never this person's private copy of it.
+    answering_id = str(getattr(agent, "_template_id", None) or getattr(agent, "id", "") or "")
     session = active_sessions.setdefault(session_id, {"history": []})
     workspace_id = await _chat_project(owner_id, session_id) if live is not None else None
     binding = bind_principal(user)
@@ -6064,7 +6105,7 @@ async def _bab_turn(
         reply, metadata = failure["message"], {"status": "error", "channel": channel, **failure}
     if held:
         metadata["held"] = held
-    await memory.save_message(session_id, "assistant", reply, metadata=metadata)
+    await memory.save_message(session_id, "assistant", reply, answering_id, metadata=metadata)
     return reply, held
 
 

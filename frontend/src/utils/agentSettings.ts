@@ -285,14 +285,23 @@ export function toolGroupOf(tool: string): ToolGroup | undefined {
 
 export type ToolGroupState = "on" | "off" | "some";
 
-/** Whether the group's tools (those in `catalog`) are usable, as the server's allow/deny rules read them. */
+/** A connector's tools (`mcp__<server>__…`) are chosen by the agent's `connectors`, never by `tools_allow`. */
+const isConnectorTool = (name: string) => name.startsWith("mcp__");
+
+/** Whether the group's tools (those in `catalog`) are usable, as the server's `tool_allowed` reads them. */
 export function toolGroupState(
-  settings: Pick<AgentSettings, "tools_allow" | "tools_deny">, group: ToolGroup, catalog: readonly string[],
+  settings: Pick<AgentSettings, "tools_allow" | "tools_deny"> & { connectors?: readonly string[] },
+  group: ToolGroup, catalog: readonly string[],
 ): ToolGroupState {
   const { tools_allow: allow, tools_deny: deny } = settings;
+  const connectors = settings.connectors ?? [];
   if (group.tools.every((name) => deny.includes(name))) return "off";
-  // A connector's tool is offered with a non-empty allow list too (when no connector is picked).
-  const usable = (tool: string) => !matchesAny(tool, deny) && (!allow.length || tool.startsWith("mcp__") || matchesAny(tool, allow));
+  const usable = (tool: string) => {
+    if (matchesAny(tool, deny)) return false;
+    // With connectors chosen, only theirs; with none, every connector of the person's (D-0093).
+    if (isConnectorTool(tool)) return !connectors.length || connectors.includes(tool.slice(5).split("__")[0] ?? "");
+    return !allow.length || matchesAny(tool, allow);
+  };
   const members = catalog.filter((tool) => matchesAny(tool, group.tools));
   if (!members.length) {
     if (allow.length && group.id !== "apps" && !group.tools.some((name) => allow.includes(name))) return "off";
@@ -309,7 +318,10 @@ export function setToolGroup<T extends Pick<AgentSettings, "tools_allow" | "tool
   let allow = settings.tools_allow;
   if (on) {
     // With an "only these" list the group must be in it; with none, every tool is already allowed.
-    if (allow.length) allow = [...new Set([...allow.filter((entry) => !ofGroup(entry)), ...group.tools])];
+    // Connector tools never go in it: the agent's `connectors` choose them, and a wildcard here
+    // once reached past that choice (D-0093).
+    const listed = group.tools.filter((name) => !isConnectorTool(name));
+    if (allow.length && listed.length) allow = [...new Set([...allow.filter((entry) => !ofGroup(entry)), ...listed])];
   } else {
     // Denial wins on the server, so an "only these" list is left as it is.
     deny.push(...group.tools);
