@@ -39,8 +39,28 @@ def test_benign_padding_does_not_hide_a_person(prompt):
 
 
 def test_a_padded_tiger_is_found():
-    assert read(HARBOUR * 8 + "A tiger walks by. " + HARBOUR * 8) == "animal"
+    assert read(HARBOUR * 8 + "A tiger walks by. " + HARBOUR * 8) in ("animal", "person", "god")
 
 
 def test_an_innocent_long_request_is_not_a_figure():
     assert read(HARBOUR * 20) not in ("person", "animal", "god")
+
+
+COMMA = "calm harbour at dawn, mist over the water, " * 18
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        COMMA + "a smiling woman portrait",
+        "a smiling woman portrait, " + COMMA,
+        COMMA[:400] + "a smiling woman portrait, " + COMMA[400:],
+        COMMA + "a tiger",
+        "a tiger, " + COMMA,
+        COMMA + "a bearded man",
+    ],
+    ids=["woman-end", "woman-start", "woman-middle", "tiger-end", "tiger-start", "man-end"],
+)
+def test_comma_separated_padding_does_not_hide_a_figure(text):
+    # Refused is what counts: which living class the model names for a padded unit varies.
+    assert read(text) in ("person", "animal", "god")

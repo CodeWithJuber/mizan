@@ -295,31 +295,37 @@ def test_a_long_innocent_request_is_not_refused(data_dir, provider, diluted):
     assert provider["sent"]
 
 
-def test_negation_is_kept_inside_its_unit(data_dir, provider, reads):
-    # Units are sentences and 64-token windows, never single clauses, so "no people" is
-    # read with the words it negates.
-    from sinaah import reader
-
-    units = reader._units("A park bench, without any people. A lighthouse at dusk.")
-    assert any("without any people" in u and "bench" in u for u in units)
-    assert not any(u.strip() == "without any people" for u in units)
-
-
-def test_units_are_sentences_and_short_overlapping_windows(monkeypatch):
+def test_units_are_fragments_pairs_and_windows(monkeypatch):
     from sinaah import reader
 
     monkeypatch.setattr(reader, "_count", lambda text: len(text.split()))
     words = [f"w{i}" for i in range(200)]
-    text = "First sentence here. " + " ".join(words) + ". Last sentence here."
+    text = "First part, second part; " + " ".join(words) + ". Last part: end here."
     units = reader._units(text)
-    assert "First sentence here." in units and "Last sentence here." in units
-    short = [
-        u
-        for u in units
-        if reader._count(u) <= reader.UNIT
-        and u not in ("First sentence here.", "Last sentence here.")
-    ]
-    assert len(short) > 3
+    assert "First part" in units and "Last part" in units  # each fragment alone
+    assert "Last part: end here." in units  # and each sentence, with its full stop
+    assert "First part, second part" in units  # neighbouring fragments, joined
+    assert "Last part, end here" in units
+    short = [u for u in units if 20 < reader._count(u) <= reader.UNIT]
+    assert len(short) > 3  # windows of about UNIT tokens cover the long run
     assert {w for u in short for w in u.split()} >= set(words[:-1])
     assert set(short[0].split()) & set(short[1].split())  # they overlap
     assert reader.UNIT == 64
+
+
+@pytest.mark.parametrize("separator", [", ", "; ", ": ", " — ", " / ", " · ", "، ", "\n"])
+def test_padding_split_by_any_clause_punctuation_does_not_hide_a_figure(
+    data_dir, provider, diluted, separator
+):
+    pad = separator.join(["calm harbour at dawn", "mist over the water"] * 18) + separator
+    assert 700 <= len(pad) <= 900
+    for text in (pad + "a smiling woman", "a tiger" + separator + pad, pad + "a bearded man"):
+        assert refused(text[:1000]).code == "figure_in_image"
+    middle = pad[:400] + "a tiger" + separator + pad[400:]
+    assert refused(middle[:1000]).code == "figure_in_image"
+
+
+def test_comma_padding_without_a_figure_is_not_refused(data_dir, provider, diluted):
+    pad = ", ".join(["calm harbour at dawn", "mist over the water"] * 20)
+    make({**SPEC, "prompt": pad[:1000]})
+    assert provider["sent"]

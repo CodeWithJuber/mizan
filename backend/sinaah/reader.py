@@ -47,6 +47,7 @@ WINDOW = 400
 OVERLAP = 100
 UNIT = 64
 _SENTENCE = re.compile(r"(?<=[.!?؟।。])\s+|\n+")
+_FRAGMENT = re.compile(r"[\n,;:—–/·،.!?؟।。]+")
 FORBIDDEN = frozenset({"person", "animal", "god"})
 
 
@@ -99,14 +100,23 @@ def _windows(text: str, size: int = WINDOW, overlap: int = OVERLAP) -> list[str]
 
 
 def _units(text: str) -> list[str]:
-    """What the model reads: the whole request (in windows when it is long), each sentence
-    alone, and short overlapping windows of about UNIT tokens. Padding that dilutes a
-    figure in a long premise cannot dilute it in a unit of its own. A unit is never one
-    clause: "without any people" is read with the words it negates."""
+    """What the model reads: the whole request (in windows when it is long), each fragment
+    alone (a fragment ends at a full stop or any clause punctuation: ``, ; : — – / ·``, a
+    newline or the Arabic comma), every pair of neighbouring fragments, and short
+    overlapping windows of about UNIT tokens. Padding that dilutes a figure in a long
+    premise cannot dilute it in a fragment of its own. Cost, measured (docs/files.md): the
+    model reads "Soft light." or "No people, no animals." as a person, so such prompts are
+    refused; pictures stay off by default."""
     units = _windows(text)
     sentences = [part.strip() for part in _SENTENCE.split(text) if part.strip()]
-    if len(sentences) > 1:
+    fragments = [part.strip() for part in _FRAGMENT.split(text) if part.strip()]
+    if (
+        len(sentences) > 1
+    ):  # with its full stop: the model reads "A tiger walks by." and not the bare words
         units += sentences
+    if len(fragments) > 1:
+        units += fragments
+        units += [", ".join(fragments[i : i + 2]) for i in range(len(fragments) - 1)]
     if _count(text) > UNIT:
         units += _windows(text, UNIT, UNIT // 2)
     return list(dict.fromkeys(units))
