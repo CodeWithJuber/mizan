@@ -92,6 +92,13 @@ test("Tasks is a place in the sidebar: one click from the chat, Watchers one mor
   ).not.toBe("none");
   for (const scheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
+    // Tabs and links ease their colours (transition-colors): scan once the switch has
+    // settled, or axe reads a colour half way between the two schemes.
+    // (The transitions start at the next frame, so wait for it before waiting on them.)
+    await page.evaluate(async () => {
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      await Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => null)));
+    });
     const scan = await new AxeBuilder({ page }).analyze();
     expect(serious(scan.violations), scheme).toEqual([]);
   }
