@@ -14,6 +14,7 @@ import functools
 import json
 import logging
 import os
+import sqlite3
 import sys
 import time
 import unicodedata
@@ -30,6 +31,7 @@ from fastapi import (
     BackgroundTasks,
     Depends,
     FastAPI,
+    Form,
     Header,
     HTTPException,
     Query,
@@ -1672,29 +1674,9 @@ def _new_agent_config(
     return config
 
 
-async def _build_agent(
-    user: Any,
-    *,
-    name: str,
-    agent_type: str,
-    provider: str | None,
-    model: str | None,
-    system_prompt: str | None,
-    settings: dict | None,
-    capabilities: list[str] | None = None,
-    shared: bool | None = None,
-):
-    """Resolve a provider once, then persist the validated agent before publishing it."""
-    _settings_allowed(user, settings)
-    caller = _caller(user)
-    if caller is not None and not caller.has_role("admin"):
-        owned = sum(
-            1
-            for agent in active_agents.values()
-            if getattr(agent, "owner_id", None) == caller.user_id
-        )
-        if owned >= MAX_AGENTS_PER_USER:
-            raise HTTPException(413, f"You have {owned} agents; delete one to make another")
+def _resolved_provider(provider: str | None, model: str | None) -> tuple[str, str]:
+    """The provider and model an agent is built with: the ones named, else the active
+    provider and its default model."""
     selected_provider = provider
     selected_model = model
     if selected_provider is None or selected_model is None:
@@ -1719,6 +1701,22 @@ async def _build_agent(
                 )
     if not selected_provider or not selected_model or not selected_model.strip():
         raise HTTPException(400, "Select a configured provider and a model")
+    return selected_provider, selected_model
+
+
+def _unsaved_agent(
+    *,
+    name: str,
+    agent_type: str,
+    provider: str | None,
+    model: str | None,
+    system_prompt: str | None,
+    settings: dict | None,
+    capabilities: list[str] | None = None,
+    services: dict | None = None,
+):
+    """An agent built from a definition, neither saved nor published."""
+    selected_provider, selected_model = _resolved_provider(provider, model)
     config = _new_agent_config(selected_model, system_prompt, settings, capabilities or [])
     config["provider_override"] = {"provider": selected_provider, "model": selected_model}
 
@@ -1726,7 +1724,9 @@ async def _build_agent(
     # Building privately avoids a second provider initialization or a partial
     # agent becoming visible when that factory rejects the selection.
     try:
-        agent = create_agent(agent_type, name=name, config=config, **_agent_services())
+        agent = create_agent(
+            agent_type, name=name, config=config, **(services or _agent_services())
+        )
     except Exception as exc:
         logger.warning("Agent initialization unavailable (%s)", type(exc).__name__)
         raise HTTPException(400, "Cannot initialize the requested provider") from exc
@@ -1737,6 +1737,41 @@ async def _build_agent(
         "provider": agent.ai_client.provider_name,
         "model": agent.ai_model,
     }
+    return agent
+
+
+async def _build_agent(
+    user: Any,
+    *,
+    name: str,
+    agent_type: str,
+    provider: str | None,
+    model: str | None,
+    system_prompt: str | None,
+    settings: dict | None,
+    capabilities: list[str] | None = None,
+    shared: bool | None = None,
+):
+    """Resolve a provider once, then persist the validated agent before publishing it."""
+    _settings_allowed(user, settings)
+    caller = _caller(user)
+    if caller is not None and not caller.has_role("admin"):
+        owned = sum(
+            1
+            for agent in active_agents.values()
+            if getattr(agent, "owner_id", None) == caller.user_id
+        )
+        if owned >= MAX_AGENTS_PER_USER:
+            raise HTTPException(413, f"You have {owned} agents; delete one to make another")
+    agent = _unsaved_agent(
+        name=name,
+        agent_type=agent_type,
+        provider=provider,
+        model=model,
+        system_prompt=system_prompt,
+        settings=settings,
+        capabilities=capabilities,
+    )
     # Administrators make agents for everyone unless they say otherwise; anyone
     # else's agent is their own.
     admin = caller is None or caller.has_role("admin")
@@ -1746,6 +1781,7 @@ async def _build_agent(
 
     await memory.save_agent_profile({**_agent_profile(agent), "role": agent_type})
     _publish_agent(agent)
+    await _keep_version(agent, None, user=user, action="created")
 
     if view := _broadcast_view(agent):  # someone's own agent is told to no one else
         await manager.broadcast({"type": "agent_created", "agent": view})
@@ -1948,8 +1984,10 @@ async def export_agent(agent_id: str, user: TokenPayload = Depends(require_auth)
 
 @app.delete("/api/agents/{agent_id}")
 async def delete_agent(agent_id: str, user: TokenPayload | None = Depends(get_current_user)):
-    """Delete an agent you own (administrators: any); its saved profile goes too."""
-    _editable_agent(user, agent_id)
+    """Delete an agent you own (administrators: any); its saved profile, its edit
+    history and the files its owner gave it (My knowledge) go too."""
+    agent = _editable_agent(user, agent_id)
+    owner = getattr(agent, "owner_id", None)
     del active_agents[agent_id]
     balancer.agents.pop(agent_id, None)
     shura.members.pop(agent_id, None)
@@ -1958,6 +1996,7 @@ async def delete_agent(agent_id: str, user: TokenPayload | None = Depends(get_cu
     for key in [key for key in _user_agents if key[1] == agent_id]:
         copy = _user_agents.pop(key)
         _user_teams.get(key[0], {}).pop(copy.id, None)
+    await _forget_agent_context(owner, agent_id)
     wali.audit.log("agent_deleted", {"agent_id": agent_id})
     await event_bus.emit("agent.deleted", {"agent_id": agent_id})
     return {"deleted": agent_id}
@@ -1983,7 +2022,10 @@ async def update_agent(
         provider_obj = create_provider(model=req.model)
         if provider_obj is None:
             raise HTTPException(400, "Requested model provider is unavailable")
+    from agents import agent_versions
+
     async with agent_settings_lock(agent):
+        before = agent_versions.snapshot(agent)
         if req.name is not None:
             agent.name = req.name
         if req.system_prompt is not None:
@@ -2007,6 +2049,7 @@ async def update_agent(
         agent._config_revision = getattr(agent, "_config_revision", 0) + 1
 
     await memory.save_agent_profile(_agent_profile(agent))
+    await _keep_version(agent, before, user=user, action="edited")
 
     if view := _broadcast_view(agent):  # someone's own agent is told to no one else
         await manager.broadcast({"type": "agent_updated", "agent": view})
@@ -2039,7 +2082,10 @@ async def set_agent_model(
 
     req.provider = getattr(provider, "provider_name", req.provider)
     req.model = normalize_model_for_provider(req.model, req.provider)
+    from agents import agent_versions
+
     async with agent_settings_lock(agent):
+        before = agent_versions.snapshot(agent)
         agent.ai_client = provider
         agent.ai_model = req.model
         agent.config["model"] = req.model
@@ -2047,6 +2093,7 @@ async def set_agent_model(
         agent.provider_warning = None
         agent._config_revision = getattr(agent, "_config_revision", 0) + 1
     await memory.save_agent_profile(_agent_profile(agent))
+    await _keep_version(agent, before, user=user, action="model")
 
     await manager.broadcast(
         {
@@ -2059,6 +2106,242 @@ async def set_agent_model(
 
     wali.audit.log("agent_model_changed", {"agent_id": agent_id, "model": req.model})
     return {"agent_id": agent_id, "provider": req.provider, "model": req.model}
+
+
+# ── An agent's preview and edit history (docs/personal-agents.md) ─────────
+
+
+async def _keep_version(
+    agent, before: dict | None, *, user: Any, action: str, restored_from: int | None = None
+) -> dict | None:
+    """Keep the agent's definition as its next version, in its owner's history. A
+    history that cannot be written never undoes the change it records."""
+    from agents import agent_versions
+
+    caller = _caller(user)
+    try:
+        return await asyncio.to_thread(
+            agent_versions.record,
+            getattr(agent, "owner_id", None),
+            agent.id,
+            before,
+            agent_versions.snapshot(agent),
+            by=caller.user_id if caller is not None else None,
+            action=action,
+            restored_from=restored_from,
+        )
+    except (OSError, sqlite3.Error) as exc:
+        logger.warning("Agent history unavailable (%s)", type(exc).__name__)
+        return None
+
+
+async def _forget_agent_context(owner: str | None, agent_id: str) -> None:
+    """An agent deleted: its edit history and the files given to it go too."""
+    from agents import agent_versions
+    from personal import knowledge
+
+    try:
+        await asyncio.to_thread(agent_versions.forget, owner, agent_id)
+        if owner:
+            await asyncio.to_thread(knowledge.forget_scope, owner, f"agent:{agent_id}")
+    except (OSError, sqlite3.Error, knowledge.KnowledgeError) as exc:
+        logger.warning("An agent's history or files could not be erased (%s)", type(exc).__name__)
+
+
+def _history_agent(user: TokenPayload, agent_id: str):
+    """An agent whose history this person may read and restore: their own, and for an
+    administrator a shared one. Anyone else's is not found."""
+    agent = active_agents.get(agent_id)
+    if agent is None:
+        raise HTTPException(404, {"code": "agent_not_found", "message": "No such agent of yours"})
+    own = getattr(agent, "owner_id", None) == user.user_id
+    shared = bool(getattr(agent, "shared", True)) and user.has_role("admin")
+    if not (own or shared):
+        raise HTTPException(404, {"code": "agent_not_found", "message": "No such agent of yours"})
+    return agent
+
+
+class AgentPreview(BaseModel):
+    """One message to an agent as defined here, not saved: start from one of your
+    agents (``agent_id``) or from nothing, and change any field."""
+
+    message: str = Field(..., min_length=1, max_length=20000)
+    agent_id: str | None = Field(None, max_length=100)
+    name: str | None = Field(None, min_length=1, max_length=100)
+    type: str | None = Field(None, pattern=AGENT_TYPE_PATTERN)
+    provider: str | None = Field(None, pattern=AGENT_PROVIDER_PATTERN)
+    model: str | None = Field(None, min_length=1, max_length=200)
+    system_prompt: str | None = Field(None, max_length=10000)
+    settings: AgentSettingsPatch | None = None
+    timezone: str | None = Field(None, max_length=64)
+
+
+@app.post("/api/agents/preview")
+async def preview_agent(req: AgentPreview, user: TokenPayload = Depends(require_auth)):
+    """Try an agent before saving it: one message, answered with MIZAN's checks and
+    charged like a chat, in a stateless run in plan mode, so nothing is remembered or
+    learned and nothing is changed. Nothing about the agent is saved."""
+    from agents import agent_settings
+    from agents.provider_limits import chat_run_seconds, run_clock
+    from memory import stateless
+    from security.approvals import ApprovalContext, bind_approvals
+    from tadbir.waqt import bind_timezone
+
+    key = f"user:{user.user_id}"
+    if not _chat_messages.check(key):
+        raise HTTPException(
+            429, "Too many messages; wait a moment", headers=_rate_headers(_chat_messages, key)
+        )
+    base: dict[str, Any] = {}
+    if req.agent_id is not None:
+        start = active_agents.get(req.agent_id)
+        if start is None or not _agent_editable(user, start):
+            raise HTTPException(
+                404, {"code": "agent_not_found", "message": "No such agent of yours"}
+            )
+        override = start.config.get("provider_override") or {}
+        base = {
+            "name": start.name,
+            "type": _agent_type(start),
+            "provider": override.get("provider") or getattr(start.ai_client, "provider_name", None),
+            "model": override.get("model") or start.ai_model,
+            "system_prompt": start.config.get("system_prompt"),
+            "settings": agent_settings.of(start.config),
+        }
+    patch = req.settings.model_dump(exclude_unset=True) if req.settings else {}
+    settings = agent_settings.merge(base.get("settings") or {}, patch)
+    _settings_allowed(user, patch)
+    provider = req.provider or base.get("provider")
+    if provider is not None and not _provider_startable(provider):
+        provider = None
+    private = None if user.has_role("admin") else _private_memory(user)
+    agent = _unsaved_agent(
+        name=req.name or base.get("name") or "Preview",
+        agent_type=req.type or base.get("type") or "general",
+        provider=provider,
+        model=(req.model or base.get("model")) if provider else req.model,
+        system_prompt=req.system_prompt
+        if req.system_prompt is not None
+        else base.get("system_prompt"),
+        settings=settings,
+        services=_agent_services(
+            memory=private,
+            knowledge_graph=private.knowledge_graph,
+            plugin_manager=None,
+        )
+        if private is not None
+        else None,
+    )
+    agent.owner_id, agent.shared = user.user_id, False
+    _wire_agent(agent, {agent.id: agent})  # it delegates to no one else's agents
+    # Plan mode with no one asked: anything that would change something is refused.
+    approvals = ApprovalContext(user.user_id, f"preview-{uuid.uuid4().hex}", "plan")
+    run_seconds = chat_run_seconds()
+    try:
+        async with asyncio.timeout(run_seconds), run_clock(run_seconds):
+            with (
+                stateless.bind(),
+                await owner_consent(user.user_id),
+                bind_approvals(approvals),
+                bind_timezone(req.timezone),
+            ):
+                result = await agent.execute(
+                    req.message,
+                    {"history": [], "user_preferences": [], "preview": True},
+                )
+    except TimeoutError as exc:
+        raise HTTPException(
+            504, {"code": "preview_timeout", "message": "The preview took too long; try again"}
+        ) from exc
+    wali.audit.log("agent_previewed", {"user_id": user.user_id})
+    return {
+        "answer": str(result.get("result") or ""),
+        "success": bool(result.get("success")),
+        "error_code": result.get("error_code"),
+        "usage": result.get("usage") or {},
+    }
+
+
+@app.get("/api/agents/{agent_id}/versions")
+async def agent_versions_list(
+    agent_id: str,
+    user: TokenPayload = Depends(require_auth),
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+):
+    """Your agent's saved versions, newest first: who changed it, when, and each field
+    from what to what. A shared agent's history is its administrators'."""
+    from agents import agent_versions
+
+    agent = _history_agent(user, agent_id)
+    try:
+        versions, total = await asyncio.to_thread(
+            agent_versions.listing, getattr(agent, "owner_id", None), agent_id, limit, offset
+        )
+    except (OSError, sqlite3.Error) as exc:
+        raise HTTPException(
+            503,
+            {"code": "history_unavailable", "message": "This agent's history cannot be read now"},
+        ) from exc
+    return {"versions": versions, "total": total, "limit": limit, "offset": offset}
+
+
+@app.post("/api/agents/{agent_id}/versions/{version}/restore")
+async def agent_version_restore(
+    agent_id: str, version: int, user: TokenPayload = Depends(require_auth)
+):
+    """Bring back an earlier version's name, persona, settings and model (when its
+    provider can still start); the restore is kept as a new version."""
+    from agents import agent_settings, agent_versions
+
+    agent = _history_agent(user, agent_id)
+    owner = getattr(agent, "owner_id", None)
+    try:
+        old = await asyncio.to_thread(agent_versions.get, owner, agent_id, version)
+    except (OSError, sqlite3.Error) as exc:
+        raise HTTPException(
+            503,
+            {"code": "history_unavailable", "message": "This agent's history cannot be read now"},
+        ) from exc
+    if old is None:
+        raise HTTPException(404, {"code": "version_not_found", "message": "No such version"})
+    fields = old["fields"]
+    settings = fields.get("settings") or {}
+    _settings_allowed(user, settings)
+    provider_obj = None
+    provider, model = fields.get("provider"), fields.get("model")
+    current = agent_versions.snapshot(agent)
+    if model and (provider, model) != (current["provider"], current["model"]):
+        if provider and _provider_startable(provider):
+            provider_obj = create_provider(provider=provider, model=model)
+    async with agent_settings_lock(agent):
+        before = agent_versions.snapshot(agent)
+        agent.name = str(fields.get("name") or agent.name)[:100]
+        agent.config["system_prompt"] = fields.get("system_prompt") or ""
+        agent_settings.apply(agent.config, agent_settings.merge({}, settings))
+        if provider_obj is not None:
+            agent.ai_client = provider_obj
+            agent.ai_model = normalize_model_for_provider(model, provider_obj.provider_name)
+            agent.config["model"] = agent.ai_model
+            agent.config["provider_override"] = {
+                "provider": provider_obj.provider_name,
+                "model": agent.ai_model,
+            }
+            agent.provider_warning = None
+        agent._config_revision = getattr(agent, "_config_revision", 0) + 1
+    await memory.save_agent_profile(_agent_profile(agent))
+    kept = await _keep_version(agent, before, user=user, action="restored", restored_from=version)
+    if view := _broadcast_view(agent):
+        await manager.broadcast({"type": "agent_updated", "agent": view})
+    wali.audit.log("agent_restored", {"agent_id": agent_id, "version": version})
+    return {
+        "agent": await _agent_view(user, agent),
+        "version": kept,
+        # The model of that version, when its provider cannot start here now.
+        "model_kept": provider_obj is None
+        and bool(model)
+        and (provider, model) != (current["provider"], current["model"]),
+    }
 
 
 # === TASKS ===
@@ -2383,6 +2666,7 @@ async def chat_context(
             )
         except Exception:  # noqa: BLE001 - a hand-off never stops a chat
             logger.warning("Hand-off unavailable for a new chat", exc_info=True)
+    files = await _my_knowledge_for(user.user_id, session_id, agent, task, workspace_id)
     return {
         "session_id": session_id,
         **({"workspace_id": workspace_id} if workspace_id else {}),
@@ -2394,7 +2678,38 @@ async def chat_context(
         else await memory.recall_conversations(user.user_id, task, exclude_session=session_id),
         "user_preferences": preferences,
         **({"handoff": handoff} if handoff else {}),
+        **({"knowledge": files} if files else {}),
     }
+
+
+async def _my_knowledge_for(
+    owner: str, session_id: str, agent: Any, task: str, workspace_id: str | None
+) -> list[dict]:
+    """Passages of the person's own files for this request (docs/my-knowledge.md): their
+    files for every chat, the chatting agent's and the chat's project's. Only the
+    person's own store is read; a stateless chat or an evaluation reads none."""
+    from memory import stateless
+    from personal import knowledge as my_knowledge
+    from personal import store as personal_store
+
+    if stateless.active() or stateless.evaluating() or not personal_store.exists(owner):
+        return []
+    try:
+        used = await asyncio.to_thread(my_knowledge.scopes_used, owner)
+        if not used:
+            return []
+        scopes = ["me"]
+        agent_id = str(getattr(agent, "_template_id", None) or getattr(agent, "id", "") or "")
+        if agent_id:
+            scopes.append(f"agent:{agent_id}")
+        if any(scope.startswith("project:") for scope in used):
+            project = workspace_id or await memory.session_workspace(owner, session_id)
+            if project:
+                scopes.append(f"project:{project}")
+        return await asyncio.to_thread(my_knowledge.retrieve, owner, task, scopes)
+    except Exception:  # noqa: BLE001 - the person's files never stop a chat
+        logger.warning("My knowledge unavailable for a chat", exc_info=True)
+        return []
 
 
 _stream_sessions: set[tuple[str, str]] = set()
@@ -5344,7 +5659,10 @@ async def set_user_spending_limits(
 @app.get("/api/daftar")
 async def daftar_ledger(
     query: str = Query("", max_length=200),
-    kind: str = Query("", pattern=r"^(|note|preference|summary|learned|decision|handoff)$"),
+    kind: str = Query(
+        "",
+        pattern=r"^(|note|preference|summary|learned|decision|handoff|knowledge|instructions|prompt)$",
+    ),
     user: TokenPayload = Depends(require_auth),
 ):
     from memory import daftar
@@ -5422,7 +5740,8 @@ async def daftar_forget(req: DaftarForget, user: TokenPayload = Depends(require_
     from memory import azm, mahw
 
     planning = [entry for entry in ids if entry.startswith(("decision:", "handoff:"))]
-    ids = [entry for entry in ids if entry not in planning]
+    mine = [entry for entry in ids if entry.startswith(("knowledge:", "instructions:", "prompt:"))]
+    ids = [entry for entry in ids if entry not in planning and entry not in mine]
     notes = [entry.partition(":")[2] for entry in ids if entry.startswith("note:")]
     others = [entry for entry in ids if not entry.startswith("note:")]
     chosen = {item["key"] for item in await memory.get_chat_preferences(user.user_id)}
@@ -5431,6 +5750,12 @@ async def daftar_forget(req: DaftarForget, user: TokenPayload = Depends(require_
     )
     if planning:
         forgotten.update(await asyncio.to_thread(azm.forget_entries, user.user_id, planning))
+    file_receipts: list[dict] = []
+    if mine:
+        from personal import ledger as personal
+
+        counts, file_receipts = await asyncio.to_thread(personal.forget, user.user_id, mine)
+        forgotten.update(counts)
     for key in CONSENT_KEYS:
         if key in chosen and f"preference:{key}" in others:
             _consent_receipt(user.user_id, key, "default")
@@ -5441,7 +5766,11 @@ async def daftar_forget(req: DaftarForget, user: TokenPayload = Depends(require_
             private=notes_store, owner=user.user_id, note_ids=notes, chat_db=memory.db_path
         )
         forgotten["note"] = receipt["removed"].get("notes", 0)
-    return {"forgotten": forgotten, **({"receipt": receipt} if receipt else {})}
+    return {
+        "forgotten": forgotten,
+        **({"receipt": receipt} if receipt else {}),
+        **({"file_receipts": file_receipts} if file_receipts else {}),
+    }
 
 
 @app.get("/api/daftar/receipts")
@@ -5490,6 +5819,235 @@ async def daftar_import(data: dict, user: TokenPayload = Depends(require_auth)):
         }
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+# === MY CONTEXT: your files, custom instructions and saved prompts (docs/my-knowledge.md) ===
+
+
+def _mine_error(status: int, code: str, message: str, **extra: Any) -> HTTPException:
+    return HTTPException(status, {"code": code, "message": message, **extra})
+
+
+async def _my_knowledge(work: Any, *args: Any) -> Any:
+    """A My knowledge call off the event loop, its refusals as typed HTTP errors."""
+    from personal import knowledge as my_knowledge
+
+    try:
+        return await asyncio.to_thread(work, *args)
+    except my_knowledge.KnowledgeError as exc:
+        raise _mine_error(exc.status, exc.code, exc.message) from None
+
+
+def _own_scope(user: TokenPayload, scope: str) -> str:
+    """A scope a file may join: ``me``, or an agent or project that is the caller's
+    own (another person's, or one that does not exist: 404)."""
+    from personal import knowledge as my_knowledge
+
+    try:
+        scope = my_knowledge.scope_of(scope)
+    except my_knowledge.KnowledgeError as exc:
+        raise _mine_error(exc.status, exc.code, exc.message) from None
+    kind, _, key = scope.partition(":")
+    if kind == "agent":
+        agent = active_agents.get(key)
+        if agent is None or getattr(agent, "owner_id", None) != user.user_id:
+            raise HTTPException(404, "No such agent of yours")
+    elif kind == "project":
+        from workspace.store import WorkspaceStore
+
+        WorkspaceStore(user.user_id).project(key)  # 404 when not the caller's
+    return scope
+
+
+@app.post("/api/my/knowledge")
+async def my_knowledge_upload(
+    file: UploadFile,
+    scope: str = Form("me", max_length=100),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Keep a PDF, Word (.docx), Markdown, CSV or text file in My knowledge: read in every
+    chat (``me``), with one of your agents (``agent:<id>``) or on one of your projects
+    (``project:<id>``). Its text is read, never run; the same file again in the same
+    scope returns the first (``duplicate``)."""
+    from personal import knowledge as my_knowledge
+
+    if not _chat_messages.check(f"user:{user.user_id}"):
+        raise HTTPException(429, "Too many uploads; wait a moment",
+                            headers=_rate_headers(_chat_messages, f"user:{user.user_id}"))  # fmt: skip
+    chosen = _own_scope(user, scope)
+    data = await file.read(my_knowledge.FILE_BYTES + 1)
+    if not data:
+        raise _mine_error(422, "empty_file", "The file is empty")
+    if len(data) > my_knowledge.FILE_BYTES:
+        raise _mine_error(413, "knowledge_full", "One file may be 20 MB at most")
+    kept, created = await _my_knowledge(
+        my_knowledge.add, user.user_id, chosen, file.filename or "file", data
+    )
+    return {"file": kept, "duplicate": not created}
+
+
+@app.get("/api/my/knowledge")
+async def my_knowledge_list(
+    scope: str = Query("", max_length=100),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Your files, newest first (one scope's only when ``scope`` is given), with how much
+    of your limits they use."""
+    from personal import knowledge as my_knowledge
+
+    files, total = await _my_knowledge(
+        my_knowledge.listing, user.user_id, scope or None, limit, offset
+    )
+    usage = await asyncio.to_thread(my_knowledge.usage, user.user_id)
+    return {"files": files, "total": total, "limit": limit, "offset": offset, "usage": usage}
+
+
+@app.get("/api/my/knowledge/passages/{passage_id}")
+async def my_knowledge_passage(passage_id: str, user: TokenPayload = Depends(require_auth)):
+    """A passage cited under an answer, read back word for word from your file."""
+    from personal import knowledge as my_knowledge
+
+    found = await asyncio.to_thread(my_knowledge.passage, user.user_id, passage_id[:64])
+    if found is None:
+        raise HTTPException(404, "No such passage of yours (its file may have been removed)")
+    return found
+
+
+@app.post("/api/my/knowledge/{file_id}/reindex")
+async def my_knowledge_reindex(file_id: str, user: TokenPayload = Depends(require_auth)):
+    """Read the file's kept original again and rebuild its passages."""
+    from personal import knowledge as my_knowledge
+
+    found = await _my_knowledge(my_knowledge.reindex, user.user_id, file_id[:64])
+    if found is None:
+        raise HTTPException(404, "No such file of yours")
+    return found
+
+
+@app.delete("/api/my/knowledge/{file_id}")
+async def my_knowledge_delete(file_id: str, user: TokenPayload = Depends(require_auth)):
+    """Erase a file: its text, passages and original, with Mahw's receipt."""
+    from personal import knowledge as my_knowledge
+
+    receipt = await _my_knowledge(my_knowledge.remove, user.user_id, file_id[:64])
+    if receipt is None:
+        raise HTTPException(404, "No such file of yours")
+    return {"deleted": file_id, "receipt": receipt}
+
+
+class MyInstructions(BaseModel):
+    about: str = Field("", max_length=4000)
+    style: str = Field("", max_length=4000)
+    enabled: bool = True
+
+
+@app.get("/api/my/instructions")
+async def my_instructions_get(user: TokenPayload = Depends(require_auth)):
+    """Your custom instructions: what MIZAN should know about you and how to answer."""
+    from personal import instructions
+
+    kept = await asyncio.to_thread(instructions.get, user.user_id)
+    return {**kept, "max_chars": instructions.MAX_CHARS}
+
+
+@app.put("/api/my/instructions")
+async def my_instructions_put(req: MyInstructions, user: TokenPayload = Depends(require_auth)):
+    """Save your custom instructions. They join your chats after MIZAN's rules, never
+    above them; instructions that ask MIZAN to set its rules aside, hide something from
+    you or send your data away are refused with the reason (Amanah)."""
+    from personal import instructions
+
+    try:
+        kept = await asyncio.to_thread(
+            lambda: instructions.save(
+                user.user_id, about=req.about, style=req.style, enabled=req.enabled
+            )
+        )
+    except instructions.Refused as exc:
+        raise _mine_error(422, "instructions_refused", exc.reason, amanah=exc.summary) from None
+    return {**kept, "max_chars": instructions.MAX_CHARS}
+
+
+class SavedPromptCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=48)
+    text: str = Field(..., min_length=1, max_length=8000)
+
+
+class SavedPromptUpdate(BaseModel):
+    name: str | None = Field(None, min_length=1, max_length=48)
+    text: str | None = Field(None, min_length=1, max_length=8000)
+
+
+class SavedPromptFill(BaseModel):
+    values: dict[str, str] = Field(default_factory=dict, max_length=40)
+
+
+async def _my_prompts(work: Any, *args: Any, **kwargs: Any) -> Any:
+    from personal import prompts
+
+    try:
+        return await asyncio.to_thread(work, *args, **kwargs)
+    except prompts.PromptError as exc:
+        raise _mine_error(exc.status, exc.code, exc.message) from None
+
+
+@app.get("/api/my/prompts")
+async def my_prompts_list(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Your saved prompts by name, each with the variables its text asks for."""
+    from personal import prompts
+
+    found, total = await _my_prompts(prompts.listing, user.user_id, limit, offset)
+    return {"prompts": found, "total": total, "limit": limit, "offset": offset}
+
+
+@app.post("/api/my/prompts")
+async def my_prompts_add(req: SavedPromptCreate, user: TokenPayload = Depends(require_auth)):
+    """Save a prompt under a name (small letters, digits, hyphens; not a command's)."""
+    from personal import prompts
+
+    return await _my_prompts(prompts.add, user.user_id, req.name, req.text)
+
+
+@app.put("/api/my/prompts/{prompt_id}")
+async def my_prompts_update(
+    prompt_id: str, req: SavedPromptUpdate, user: TokenPayload = Depends(require_auth)
+):
+    from personal import prompts
+
+    found = await _my_prompts(
+        prompts.update, user.user_id, prompt_id[:64], name=req.name, text=req.text
+    )
+    if found is None:
+        raise HTTPException(404, "No such prompt of yours")
+    return found
+
+
+@app.delete("/api/my/prompts/{prompt_id}")
+async def my_prompts_delete(prompt_id: str, user: TokenPayload = Depends(require_auth)):
+    from personal import prompts
+
+    if not await _my_prompts(prompts.remove, user.user_id, prompt_id[:64]):
+        raise HTTPException(404, "No such prompt of yours")
+    return {"deleted": prompt_id}
+
+
+@app.post("/api/my/prompts/{prompt_id}/fill")
+async def my_prompts_fill(
+    prompt_id: str, req: SavedPromptFill, user: TokenPayload = Depends(require_auth)
+):
+    """The prompt's text with each variable filled in once, as written."""
+    from personal import prompts
+
+    found = await _my_prompts(prompts.get, user.user_id, prompt_id[:64])
+    if found is None:
+        raise HTTPException(404, "No such prompt of yours")
+    return {"text": await _my_prompts(prompts.fill, found["text"], req.values)}
 
 
 # === 'AZM (عزم): the person's decisions and where the work stands ===

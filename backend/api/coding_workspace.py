@@ -349,6 +349,10 @@ async def remove_project(owner_id: str, workspace_id: str) -> None:
         except HTTPException:
             pass  # the runner reaps sessions whose project is gone
     store.remove(workspace_id)
+    from personal import knowledge
+
+    # The project's own files in My knowledge go with it (docs/my-knowledge.md).
+    await asyncio.to_thread(knowledge.forget_scope, owner_id, f"project:{workspace_id}")
 
 
 @router.get("/{workspace_id}/export.zip")

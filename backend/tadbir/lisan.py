@@ -49,6 +49,11 @@ _BASE = (
 )
 
 
+# The tasks whose words are the reply the person reads: only these carry the person's
+# own instructions (a program written for MIZAN to check is not an answer to them).
+_SPEAKS_TO_THE_PERSON = frozenset({"express", "answer_from_sources"})
+
+
 def persona(agent: Any) -> str:
     """The agent's name and the persona its owner gave it, for Lisan to speak as. It
     comes after Lisan's role and each task's own rules, which still hold."""
@@ -266,6 +271,14 @@ class Lisan:
         if task:
             self.last.setdefault(task, {})["model"] = model
         purpose = task or sys._getframe(1).f_code.co_name  # the Lisan task that asked
+        if purpose in _SPEAKS_TO_THE_PERSON:
+            from personal import instructions as personal_instructions
+            from security.auth import current_user_id
+
+            # The person's own instructions: after the task's rules, before the persona.
+            mine = personal_instructions.block(current_user_id())
+            if mine:
+                system = f"{system}\n\n{mine}"
         before = self.calls
         # Iqtisad records the call's spend under this task.
         with bind_task(purpose):

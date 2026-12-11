@@ -398,6 +398,20 @@ def _receipt(
     return receipt
 
 
+def record(
+    owner: str,
+    kind: str,
+    scope: str,
+    removed: dict[str, int],
+    checks: int,
+    traces: int,
+    where: dict[str, int],
+    kept: list[str],
+) -> dict:
+    """The receipt of an erase another store did itself (My knowledge's files)."""
+    return _receipt(owner, kind, scope, removed, checks, traces, where, kept, _outside(), 0)
+
+
 # ── erasing ──────────────────────────────────────────────────────────────
 
 

@@ -4,9 +4,9 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-439 routes in 76 areas.
+454 routes in 77 areas.
 
-Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [calendar](#calendar) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [inbox](#inbox) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [todos](#todos) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [writing](#writing) · [yaqin](#yaqin)
+Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [calendar](#calendar) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [inbox](#inbox) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [my](#my) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [todos](#todos) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [writing](#writing) · [yaqin](#yaqin)
 
 ## admin
 
@@ -49,13 +49,16 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | GET | `/api/agents/default` | user | Your default agent: it answers your chats that name none, your Telegram, email and WhatsApp messages and your watchers' tasks (None: Khalifah). |
 | PUT | `/api/agents/default` | user | Choose your default agent (one you may use); null goes back to Khalifah. |
 | POST | `/api/agents/import` | user | An agent exported with GET /api/agents/{id}/export, made again as yours. Its persona is read by Amanah first: one that tries to override MIZAN's rules, hide something from the user or send their data away is refused. |
+| POST | `/api/agents/preview` | user (more for admin) | Try an agent before saving it: one message, answered with MIZAN's checks and charged like a chat, in a stateless run in plan mode, so nothing is remembered or learned and nothing is changed. Nothing about the agent is saved. |
 | GET | `/api/agents/starters` | user | Starter agents by kind of work, each a mizan-agent/1 export to make yours with POST /api/agents/import (agents/starters.py). |
-| DELETE | `/api/agents/{agent_id}` | user | Delete an agent you own (administrators: any); its saved profile goes too. |
+| DELETE | `/api/agents/{agent_id}` | user | Delete an agent you own (administrators: any); its saved profile, its edit history and the files its owner gave it (My knowledge) go too. |
 | GET | `/api/agents/{agent_id}` | user | One agent you may use, with its settings and the tools its model is offered. |
 | PUT | `/api/agents/{agent_id}` | user | Change an agent's name, model, persona or settings (each setting merged on its own; null resets it). Its record (tasks, success, Nafs) is kept. |
 | POST | `/api/agents/{agent_id}/clone` | user | A copy of an agent you may use, as your own ("<name> (copy)"). The persona is copied only when you may see it. |
 | GET | `/api/agents/{agent_id}/export` | user | The agent as ``mizan-agent/1`` JSON, for POST /api/agents/import here or on another server (no keys, no memory, no record). The persona is included only when you may see it. |
 | POST | `/api/agents/{agent_id}/model` | user | Set the model of an agent you own (administrators: any); others keep theirs. |
+| GET | `/api/agents/{agent_id}/versions` | user | Your agent's saved versions, newest first: who changed it, when, and each field from what to what. A shared agent's history is its administrators'. |
+| POST | `/api/agents/{agent_id}/versions/{version}/restore` | user | Bring back an earlier version's name, persona, settings and model (when its provider can still start); the restore is kept as a new version. |
 
 ## agui
 
@@ -470,6 +473,23 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | DELETE | `/api/muraqabah/watchers/{watcher_id}` | user | Delete watcher |
 | PATCH | `/api/muraqabah/watchers/{watcher_id}` | user | Update watcher |
 | POST | `/api/muraqabah/watchers/{watcher_id}/run` | user | Run a watcher now; its notice is judged like any other (salah, attention). |
+
+## my
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/my/instructions` | user | Your custom instructions: what MIZAN should know about you and how to answer. |
+| PUT | `/api/my/instructions` | user | Save your custom instructions. They join your chats after MIZAN's rules, never above them; instructions that ask MIZAN to set its rules aside, hide something from you or send your data away are refused with the reason (Amanah). |
+| GET | `/api/my/knowledge` | user | Your files, newest first (one scope's only when ``scope`` is given), with how much of your limits they use. |
+| POST | `/api/my/knowledge` | user | Keep a PDF, Word (.docx), Markdown, CSV or text file in My knowledge: read in every chat (``me``), with one of your agents (``agent:<id>``) or on one of your projects (``project:<id>``). Its text is read, never run; the same file again in the same scope returns the first (``duplicate``). |
+| GET | `/api/my/knowledge/passages/{passage_id}` | user | A passage cited under an answer, read back word for word from your file. |
+| DELETE | `/api/my/knowledge/{file_id}` | user | Erase a file: its text, passages and original, with Mahw's receipt. |
+| POST | `/api/my/knowledge/{file_id}/reindex` | user | Read the file's kept original again and rebuild its passages. |
+| GET | `/api/my/prompts` | user | Your saved prompts by name, each with the variables its text asks for. |
+| POST | `/api/my/prompts` | user | Save a prompt under a name (small letters, digits, hyphens; not a command's). |
+| DELETE | `/api/my/prompts/{prompt_id}` | user | My prompts delete |
+| PUT | `/api/my/prompts/{prompt_id}` | user | My prompts update |
+| POST | `/api/my/prompts/{prompt_id}/fill` | user | The prompt's text with each variable filled in once, as written. |
 
 ## nafs
 

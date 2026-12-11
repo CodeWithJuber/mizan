@@ -17,6 +17,7 @@ read) and JSON (to import into another MIZAN).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from datetime import UTC, datetime
@@ -257,6 +258,7 @@ async def ledger(
     sessions = await memory.list_sessions(limit=200, owner_id=owner_id)
     titles = {item["session_id"]: item.get("title") or "" for item in sessions}
     from memory import azm
+    from personal import ledger as personal
 
     entries = [
         *notes(notes_store, titles),
@@ -264,6 +266,8 @@ async def ledger(
         *(await summaries(memory, sessions)),
         *learned(adaptive, owner_id),
         *azm.ledger(owner_id),
+        # Your files, custom instructions and saved prompts (docs/my-knowledge.md).
+        *(await asyncio.to_thread(personal.entries, owner_id)),
     ]
     for entry in entries:
         # A decision or hand-off names its chat by title, as notes do.
@@ -412,6 +416,9 @@ async def import_entries(
             continue
         if item.get("kind") in ("handoff", "summary", "learned"):
             added["skipped"] += 1  # MIZAN's own state, rebuilt where it is used
+            continue
+        if item.get("kind") in ("knowledge", "instructions", "prompt"):
+            added["skipped"] += 1  # a file's name is not the file; set these where they live
             continue
         if item.get("kind") == "preference" and item.get("key"):
             from memory.dhikr import CONSENT_PREFERENCES
