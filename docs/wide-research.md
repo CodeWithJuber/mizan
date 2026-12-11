@@ -155,10 +155,15 @@ a person is held).
   kept:
   - no link or no quote: **not found** (`no_source`);
   - the value or the quote is, or cites, the Quran or a hadith (`plan.scripture`: a line
-    that gives a Quran or hadith reference, a mark only the mushaf writes, or a stretch
-    of four or more Arabic words in which Iqtibas finds a run of the Quran's words,
-    altered or not; with the Quran's text not read yet, any such stretch): **not
-    verified** (`scripture`). Scripture never comes from a helper or a page;
+    that gives a Quran or hadith reference, a mark only the mushaf writes, a run of four
+    or more words that Iqtibas finds in an edition of the Quran (Arabic, transliteration
+    or a translation) and reads as likelier a quote than ordinary speech, altered or
+    not, or five or more words that more than half of one narration's distinctive
+    information holds in the hadith index; with the Quran's text not read yet, any
+    stretch of four Arabic words), or the column itself asks for an ayah or a hadith
+    (`plan.asks_for_scripture`): **not verified** (`scripture`). Scripture never comes
+    from a helper or a page. A web run reads both indexes first (`run._warm_indexes`,
+    best effort, 60 s each, never for a table the sources answer);
   - a link the helper never fetched (a search only listed it), a quote the page does not
     hold, or no sentence around it that holds the value and is about the item: **not
     verified** (`not_verified`). With no item to bind to, nothing is verified;
@@ -191,14 +196,18 @@ a person is held).
 A table about the deen is read as Ahl al-Dhikr reads a question
 ([ahl-dhikr.md](ahl-dhikr.md)), with Qasd's `deen` and `ruling` facets
 (`wide.plan.reading`): from the request (or a Quran or hadith reference in it), each
-column's name and description, and each item that names a Quran or hadith reference.
+column's name and description (each column on its own, not only with the request), and
+each item that names a Quran or hadith reference or a surah by the source's own name
+(`quran.named_surah`: "Al-Fatiha", "An-Nas", "Al-Baqarah 255", "Al-Baqarah 2:255", a name
+in Arabic script; a bare "Noor" or "Ibrahim" is an ordinary name).
 The reading is kept with the run (`run.deen`) and read again whenever its items or
 columns change. Such a table:
 
 - is never researched on Wikipedia or the web: no helper starts, no search looks for its
   items, and the card says so plainly before Start (`run.deen.message`);
-- fills a **text** column that asks for an ayah's or a hadith's text (of the requests
-  Qasd knows other than conversation, the Quran or hadith recipe reads it best) from
+- fills a **text** column that asks for an ayah's or a hadith's text (Qasd's Quran and
+  hadith recipes together are the most probable reading of its name and description,
+  ahead of conversation and of every other recipe) from
   MIZAN's own Quran and hadith sources (`quran.fetch`, `hadith.fetch`), by the
   reference the item names ("Surah Al-Ikhlas" with "the first ayah's text" →
   112:1), word for word, graded **sahih**, with the reference (a hadith also with its
@@ -213,10 +222,16 @@ columns change. Such a table:
   column is not started (409 `wide_deen`, with the message).
 
 Outside a table about the deen, a helper's Quran or hadith words are never kept (see
-**A cell counts**). Known limits: a translated ayah or hadith given without a reference,
-and a hadith's Arabic given without a reference while the Quran's text is read, are not
-recognised as scripture; a column such as "Belief" may read as about the deen and stop
-a table about companies (the message says why: rename the column).
+**A cell counts**). Known limits: a translation is told from ordinary speech only while
+Iqtibas and the hadith index are loaded (otherwise only a column that asks for scripture
+refuses it), only from four words on (a hadith five), and an ayah or hadith reworded
+beyond those indexes' words is not recognised; Qasd reads a bare one-word column name
+("Verse", "Hadith", "Surah", "Dua", "Tafsir") as conversation, so such a column is
+caught by its values or items only (give it a description: "An ayah that relates to
+it"); a bare name such as "Company mission" may read as scripture and a column such as
+"Belief" as about the deen, which stops a table about companies before Start (the message
+says why: rename the column or describe it); an item named like a surah without its
+article or a number ("Ibrahim") is an ordinary name.
 - **Never training data:** what the helpers read (pages, found items, their reports) is
   outside text, so it is never a training candidate, even for a person with
   `training: on` (`stateless.no_training` around the helpers).

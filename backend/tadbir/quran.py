@@ -146,6 +146,11 @@ _ARABIC_VARIANTS = str.maketrans(
 )
 
 
+# The Arabic article as Latin spellings write it before a surah's name ("Al-Fatihah",
+# "An-Nas", "Ash-Shams").
+_ARTICLES = frozenset({"al", "an", "ash", "ad", "at", "ar", "as", "az", "adh", "aal", "ul", "el"})
+
+
 def _key(text: str) -> str:
     text = unicodedata.normalize("NFKC", text).lower()
     if re.search(r"[؀-ۿ]", text):
@@ -155,20 +160,7 @@ def _key(text: str) -> str:
         return re.sub("[\\s\u093c]+", "", text).removeprefix("सूरह").removeprefix("सूरा")
     text = re.sub(r"[^a-z ]+", "", text.replace("-", " "))
     words = [w for w in text.split() if w not in {"surah", "surat", "sura", "soorah"}]
-    if words and words[0] in {
-        "al",
-        "an",
-        "ash",
-        "ad",
-        "at",
-        "ar",
-        "as",
-        "az",
-        "adh",
-        "aal",
-        "ul",
-        "el",
-    }:
+    if words and words[0] in _ARTICLES:
         words = words[1:]
     joined = "".join(words)
     joined = re.sub(r"(.)\1+", r"\1", joined)
@@ -187,6 +179,49 @@ for _alias, _number in ALIASES.items():
 def surah_number(name: str) -> int | None:
     key = _key(name)
     return _INDEX.get(key) if key else None
+
+
+# Only the source's own names (the Latin and Arabic names of ``SURAHS``), spellings
+# folded as ``_key`` folds them: "Al-Fatiha" and "Al-Fatihah" are one name, "Noor" (an
+# alias for An-Nur, and an ordinary name) is not.
+_OWN: dict[str, int] = {}
+for _number, (_latin, _arabic, _count) in enumerate(SURAHS, start=1):
+    _OWN[_key(_latin)] = _number
+    _OWN[_key(_arabic)] = _number
+    _OWN[_key("ال" + _arabic) if not _arabic.startswith("ال") else _key(_arabic[2:])] = _number
+
+_NAMED_SURAH = re.compile(
+    r"\s*(?P<name>[^\d:：]+?)[\s,]*"
+    r"(?:(?P<n>\d{1,3})\s*[:：]\s*(?P<a>\d{1,3})(?:\s*[-–]\s*(?P<e>\d{1,3}))?"
+    r"|(?P<ayah>\d{1,3})(?:\s*[-–]\s*(?P<end>\d{1,3}))?)?\s*"
+)
+
+
+def named_surah(text: str) -> Reference | None:
+    """The reference a whole item names by a surah's own name, written as people write
+    one: with its Arabic article ("Al-Fatiha", "An-Nas"), in Arabic or Devanagari
+    script, or beside an ayah ("Al-Baqarah 255", "Al-Baqarah 2:255"). A bare "Ibrahim"
+    or "Noor" is a name like any other. None when the text is not exactly that."""
+    match = _NAMED_SURAH.fullmatch(text or "")
+    if not match:
+        return None
+    name = match["name"].strip()
+    number = _OWN.get(_key(name))
+    if number is None:
+        return None
+    if match["n"] and int(match["n"]) != number:
+        return None
+    first = match["a"] or match["ayah"]
+    last = match["e"] or match["end"]
+    marked = bool(first) or bool(re.search(r"[\u0600-\u06ff\u0900-\u097f]", name))
+    if not marked:
+        words = re.sub(r"[^a-z ]+", "", name.replace("-", " ").lower()).split()
+        marked = bool(words) and words[0] in _ARTICLES
+    if not marked:
+        return None
+    if first is None:
+        return Reference(number, None, None)
+    return _validated(number, int(first), int(last or first))
 
 
 @dataclass(frozen=True)

@@ -1181,6 +1181,226 @@ def test_a_deen_table_in_hybrid_mode_gives_no_item_a_helper(data_dir, monkeypatc
     assert row["cells"]["ayah"]["value"] == SOURCE_AYAHS[(112, 1)]
 
 
+# ── second review R2: scripture never reaches a cell through the web path ──
+
+NEUTRAL = "Find the founders of these companies"
+AYAH_ENGLISH = "Allah is the Light of the heavens and the earth"
+
+
+@pytest.mark.parametrize(
+    ("name", "description"),
+    [
+        ("Relevant ayah", "An ayah that relates to its business"),
+        ("Relevant ayah", ""),
+        ("Quran verse about trade", ""),
+        ("koi ayat", "is se mutalliq Quran ki ayat"),
+        ("آية ذات صلة", ""),
+        ("متعلقہ آیت", ""),
+        ("संबंधित आयत", ""),
+    ],
+)
+def test_a_column_asking_for_scripture_is_read_so_in_any_script_under_a_neutral_request(
+    name, description
+):
+    columns = plan.check_columns(
+        [COLUMNS[0], {"name": name, "type": "text", "description": description}]
+    )
+    got = plan.reading(NEUTRAL, columns, person("Stripe", "Plaid"))
+    assert got is not None and got["columns"][columns[1]["key"]] == "text"
+
+
+def test_ordinary_columns_are_never_read_as_scripture():
+    columns = plan.check_columns([
+        {"name": name, "type": "text", "description": about}
+        for name, about in (
+            ("Founders", "Who founded it"),
+            ("Company mission", "What the company says its mission is"),
+            ("Headquarters city", "City of its headquarters"),
+            ("Date founded", "When it was founded"),
+            ("Competitors", "Main competitors"),
+            ("Pros", "Main strengths"),
+        )
+    ])  # fmt: skip
+    assert plan.reading(NEUTRAL, columns, person("Stripe", "Plaid")) is None
+
+
+def test_an_item_that_names_a_surah_is_a_reference_by_the_sources_own_names():
+    from tadbir import quran
+
+    assert plan.reference("Al-Fatiha") == quran.Reference(1, None, None)
+    assert plan.reference("Al-Ikhlas") == quran.Reference(112, None, None)
+    assert plan.reference("Al-Baqarah 255") == quran.Reference(2, 255, 255)
+    assert plan.reference("Al-Baqarah 2:255") == quran.Reference(2, 255, 255)
+    assert plan.reference("الفاتحة") == quran.Reference(1, None, None)
+    # A column's words narrow a whole surah to the ayah they count.
+    assert plan.reference("Al-Fatiha", "The first ayah") == quran.Reference(1, 1, 1)
+    # A name that is only a common word is no reference.
+    assert plan.reference("Stripe") is None and plan.reference("Noor") is None
+    assert plan.reference("Room") is None
+
+
+async def test_a_neutral_table_of_surah_names_is_read_from_the_source_and_never_the_web(
+    data_dir, quran_source
+):
+    made = store.create(
+        OWNER, chat_id="chat-1", request="Make a table of these",
+        items=person("Al-Ikhlas", "Al-Falaq"),
+        columns=plan.check_columns([AYAH_COLUMN]),
+        model="test-model",
+    )  # fmt: skip
+    assert made["deen"] is not None and made["deen"]["columns"] == {"ayah": "text"}
+    store.start(OWNER, made["id"], cap=2.0, estimate={"estimate_usd": 0.0})
+    helpers = Helpers()
+    await work(helpers, made["id"])
+    assert helpers.calls == []
+    cells = {row["name"]: row["cells"]["ayah"] for row in store.rows(OWNER, made["id"], 9, 0)}
+    assert cells["Al-Ikhlas"]["value"] == SOURCE_AYAHS[(112, 1)]
+    assert cells["Al-Falaq"]["value"] == SOURCE_AYAHS[(113, 1)]
+
+
+@pytest.fixture
+def scripture_indexes(monkeypatch):
+    """MIZAN's own Quran texts and hadith index, as small fixtures."""
+    from tadbir import hadith_index, iqtibas
+    from tests.test_fihris import editions
+    from tests.test_hadith_index import INTENTIONS
+
+    monkeypatch.setattr(iqtibas, "_quotes", iqtibas.build(editions()))
+    monkeypatch.setenv("MIZAN_HADITH_INDEX", "on")
+    held = hadith_index.build({"bukhari": [{"hadithnumber": 1, "text": INTENTIONS}]})
+    monkeypatch.setattr(hadith_index, "_index", held)
+    return INTENTIONS
+
+
+HADITH_WORDS = (
+    "the reward of deeds depends upon the intentions and every person will get the reward "
+    "according to what he has intended"
+)
+
+
+def test_a_helpers_english_wording_of_an_ayah_or_a_hadith_is_never_kept_as_found(
+    scripture_indexes,
+):
+    columns = plan.check_columns([
+        {"name": "Motto", "type": "text", "description": "Its motto"},
+        {"name": "Belief", "type": "text", "description": "What it believes"},
+        COLUMNS[0],
+    ])  # fmt: skip
+    motto = f"Stripe's motto: {AYAH_ENGLISH}."
+    belief = f"Stripe believes that {HADITH_WORDS}."
+    page = f"{motto} {belief} {STRIPE_PAGE}"
+    row = {
+        "motto": cell(AYAH_ENGLISH, STRIPE, motto),
+        "belief": cell(HADITH_WORDS, STRIPE, belief),
+        "founders": stripe_row()["founders"],
+    }
+    cells = plan.check_row(report(row), columns, {research.normal(STRIPE): page}, item="Stripe")[
+        "cells"
+    ]
+    not_kept = {"value": None, "found": False, "note": "scripture", "grade": "daif"}
+    assert cells["motto"] == not_kept and cells["belief"] == not_kept
+    assert cells["founders"]["found"] and cells["founders"]["grade"] == "hasan"
+
+
+def test_scripture_is_told_by_the_sources_not_by_how_it_is_worded(monkeypatch, scripture_indexes):
+    assert plan.scripture(AYAH_ENGLISH) and plan.scripture(HADITH_WORDS)
+    # Ordinary sentences, short phrases and a lone shared word are not.
+    assert not plan.scripture("Stripe was founded by Patrick and John Collison.")
+    assert not plan.scripture("the light of day")
+    assert not plan.scripture("Patrick said that Stripe will get its licence next year")
+
+
+def test_a_cell_in_a_column_read_as_quran_or_hadith_is_refused_whatever_the_indexes_know(
+    monkeypatch,
+):
+    """Neither index is loaded, so nothing can tell a helper's wording from the source's:
+    a column that asks for an ayah or a hadith gets no helper cell at all."""
+    from tadbir import hadith_index, iqtibas
+
+    monkeypatch.setattr(iqtibas, "_quotes", None)
+    monkeypatch.setattr(hadith_index, "_index", None)
+    columns = plan.check_columns([
+        COLUMNS[0], {"name": "Relevant ayah", "type": "text", "description": ""}
+    ])  # fmt: skip
+    line = "Stripe is a company that values patience and honest work."
+    row = {"founders": stripe_row()["founders"], "relevant_ayah": cell("patience", STRIPE, line)}
+    page = f"{line} {STRIPE_PAGE}"
+    cells = plan.check_row(report(row), columns, {research.normal(STRIPE): page},
+                           item="Stripe")["cells"]  # fmt: skip
+    assert cells["relevant_ayah"] == {"value": None, "found": False, "note": "scripture",
+                                      "grade": "daif"}  # fmt: skip
+    assert cells["founders"]["found"]
+
+
+async def test_a_helper_wording_an_ayah_with_a_web_link_in_a_neutral_table_is_not_kept(
+    data_dir, scripture_indexes
+):
+    columns = [COLUMNS[0], {"name": "Motto", "type": "text", "description": "The company's motto"}]
+    made = store.create(
+        OWNER, chat_id="chat-1", request=NEUTRAL, items=person("Stripe"),
+        columns=plan.check_columns(columns), model="test-model",
+    )  # fmt: skip
+    assert made["deen"] is None  # a neutral table: the helpers go to the web
+    store.start(OWNER, made["id"], cap=2.0, estimate={"estimate_usd": 0.0})
+    row = {
+        "founders": stripe_row()["founders"],
+        "motto": cell(AYAH_ENGLISH, STRIPE, f"Stripe's motto: {AYAH_ENGLISH}."),
+    }
+    helpers = Helpers({"Stripe": row})
+    outcome = await work(helpers, made["id"])
+    assert helpers.calls == [("subtask", "Stripe")]
+    [stored] = store.rows(OWNER, made["id"], 9, 0)
+    assert stored["cells"]["motto"]["found"] is False
+    assert stored["cells"]["motto"]["note"] == "scripture"
+    assert stored["cells"]["founders"]["found"] is True
+    assert AYAH_ENGLISH not in json.dumps(outcome, ensure_ascii=False)
+
+
+async def test_the_sources_that_tell_scripture_apart_are_read_before_the_helpers_start(
+    data_dir, monkeypatch
+):
+    """A helper's wording is judged against MIZAN's own Quran texts and hadith index, so
+    a web run reads both first (best effort, never for a table the sources answer)."""
+    from tadbir import hadith_index, iqtibas
+
+    warmed = []
+
+    async def hadith():
+        warmed.append("hadith")
+
+    async def quran_texts():
+        warmed.append("quran")
+
+    monkeypatch.setenv("MIZAN_HADITH_INDEX", "on")
+    monkeypatch.setenv("MIZAN_IQTIBAS", "on")
+    monkeypatch.setattr(hadith_index, "index", hadith)
+    monkeypatch.setattr(iqtibas, "warm", quran_texts)
+    monkeypatch.setattr(iqtibas, "_quotes", None)
+    made = start(["Stripe"])
+    helpers = Helpers()
+    await work(helpers, made["id"])
+    assert sorted(warmed) == ["hadith", "quran"] and helpers.calls == [("subtask", "Stripe")]
+
+
+async def test_a_table_the_sources_answer_reads_no_index_first(data_dir, monkeypatch, quran_source):
+    from tadbir import hadith_index, iqtibas
+
+    async def never(*_args):
+        raise AssertionError("an index was read for a table the sources answer")
+
+    monkeypatch.setenv("MIZAN_HADITH_INDEX", "on")
+    monkeypatch.setenv("MIZAN_IQTIBAS", "on")
+    monkeypatch.setattr(hadith_index, "index", never)
+    monkeypatch.setattr(iqtibas, "warm", never)
+    made = store.create(
+        OWNER, chat_id="chat-1", request="Give the first ayah of each of these surahs",
+        items=person("Al-Ikhlas"), columns=plan.check_columns([AYAH_COLUMN]),
+        model="test-model",
+    )  # fmt: skip
+    store.start(OWNER, made["id"], cap=2.0, estimate={"estimate_usd": 0.0})
+    await work(Helpers(), made["id"])
+
+
 # ── storage and erasure ───────────────────────────────────────────────────
 
 

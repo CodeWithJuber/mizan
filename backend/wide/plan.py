@@ -505,12 +505,16 @@ def evidence(
 
 def scripture(text: str) -> bool:
     """Whether a helper's words are (or cite) the Quran or a hadith, which MIZAN takes
-    only from its own sources: a line that gives a Quran or hadith reference
-    (``ahl_dhikr.cites_scripture``), a mark only the mushaf writes, or a stretch of at
-    least four Arabic words in which Iqtibas finds a run of the Quran's words, altered
-    or not. Without the Quran's text read (Iqtibas off or still loading) such a stretch
-    cannot be told apart from it, so any one counts."""
-    from tadbir import ahl_dhikr, iqtibas, muhasaba, muqabala, quran
+    only from its own sources, however they are worded: a line that gives a Quran or
+    hadith reference (``ahl_dhikr.cites_scripture``), a mark only the mushaf writes, a
+    run of at least four words that Iqtibas finds in an edition of the Quran (Arabic,
+    transliteration, or a translation), which is likelier a quote than ordinary speech,
+    or at least five words that more than half of one narration's distinctive
+    information holds (the hadith index). Without the Quran's text read (Iqtibas off or
+    still loading) a stretch of Arabic cannot be told apart from it, so any one counts;
+    a translation cannot be, and the column decides instead (``asks_for_scripture``)."""
+    from core.adaptive import tokenize
+    from tadbir import ahl_dhikr, hadith_index, iqtibas, muhasaba, muqabala, quran
 
     text = str(text or "")
     if ahl_dhikr.cites_scripture(text) or muqabala.MUSHAF_ONLY.search(text):
@@ -522,6 +526,13 @@ def scripture(text: str) -> bool:
             continue
         if quotes is None or quotes.passage(found, muhasaba.LEAST_SHARED, quran.MAX_AYAHS):
             return True
+    if quotes is not None:
+        span = iqtibas.quoted(text, quotes)
+        if span is not None and len(span.words) >= muhasaba.LEAST_SHARED and span.evidence > 0:
+            return True
+    narrations = hadith_index.ready()
+    if narrations is not None and len(tokenize(text)) >= hadith_index.LEAST_WORDS:
+        return bool(narrations.holders(text, 1))
     return False
 
 
@@ -557,6 +568,9 @@ def check_row(
         raise BadRow(f"The row does not match the columns: {errors[0].message[:200]}")
     cells: dict[str, dict] = {}
     found = dropped = readings = 0
+    # A column that asks for an ayah or a hadith never has a helper's cell: MIZAN's own
+    # sources give it (``reading``); this holds when the indexes cannot tell wording.
+    asked = {column["key"]: asks_for_scripture(column) for column in columns}
     for column in columns:
         given = row.get(column["key"]) or {}
         value = given.get("value")
@@ -568,7 +582,7 @@ def check_row(
         page = pages.get(normal(source)) if source else None
         note = None
         kept: Evidence | None = None
-        if scripture(str(value)) or scripture(quote):
+        if asked[column["key"]] or scripture(str(value)) or scripture(quote):
             note = "scripture"
         elif not source or not quote:
             note = "no_source"
@@ -610,7 +624,7 @@ def check_row(
 # What a column of a table about the deen is filled with: "text" (an ayah's or a
 # hadith's text, from MIZAN's own sources by reference), "ruling" (a scholar's, never
 # a table cell), "deen" (left for the person's own sources).
-_SCRIPTURE_INTENTS = ("quran", "hadith")
+_SCRIPTURE_INTENTS = ("quran", "hadith")  # every recipe of either family: quran_search, …
 
 
 def column_words(column: dict) -> str:
@@ -619,32 +633,44 @@ def column_words(column: dict) -> str:
     return f"{column['name']}: {about}" if about else str(column["name"])
 
 
-def _asks_for_text(column: dict) -> bool:
-    """A text column asks for an ayah's or a hadith's text when, of the requests Qasd
-    knows other than plain conversation, the Quran or hadith recipe is the most
-    probable reading of its name and description."""
+def _scripture_recipe(column: dict) -> bool:
+    """Qasd reads the column's name and description as a request for the Quran's or a
+    hadith's words: the family of those recipes (``quran``, ``quran_search``,
+    ``hadith`` …) is the most probable class, ahead of plain conversation and of every
+    other recipe (the MAP decision, converse a class of its own)."""
     from tadbir import qasd
 
-    if column.get("type") != "text":
-        return False
-    for intent, _probability in qasd.ranked(column_words(column)):
-        if intent != "converse":
-            return intent in _SCRIPTURE_INTENTS
-    return False
+    ranked = qasd.ranked(column_words(column))
+    family = sum(p for intent, p in ranked if intent.startswith(_SCRIPTURE_INTENTS))
+    others = [p for intent, p in ranked if not intent.startswith(_SCRIPTURE_INTENTS)]
+    return family > max(others, default=0.0)
+
+
+def asks_for_scripture(column: dict) -> bool:
+    """Whether a column asks for the Quran's or a hadith's words, or about the deen:
+    Qasd's recipe for its name and description (``_scripture_recipe``), or the ``deen``
+    or ``ruling`` facet reads it as a question of the deen. Read on its own, in the
+    person's language."""
+    from tadbir import ahl_dhikr
+
+    return _scripture_recipe(column) or ahl_dhikr.religious(column_words(column))
 
 
 def reference(name: str, words: str = "") -> Any:
     """The Quran or hadith reference an item names (``quran.Reference`` or
     ``hadith.HadithRef``), else None. Read from the item's own name, so a number in the
-    request or a column never applies to every item; a whole surah takes the ayah the
-    column's words count ("the first ayah")."""
+    request or a column never applies to every item. A surah is named as the source's
+    own index names it ("Surah Yasin", "Al-Fatiha", "Al-Baqarah 255": ``quran.named_surah``);
+    a whole surah takes the ayah the column's words count ("the first ayah")."""
     from tadbir import hadith, quran
 
-    found = quran.parse_reference(name)
+    found = quran.parse_reference(name) or quran.named_surah(name)
     if found is not None and found.start is None and words:
-        narrowed = quran.parse_reference(f"{name} {words}")
-        if narrowed is not None and narrowed.surah == found.surah:
-            found = narrowed
+        for said in (f"{name} {words}", f"surah {name} {words}"):
+            narrowed = quran.parse_reference(said)
+            if narrowed is not None and narrowed.surah == found.surah:
+                found = narrowed
+                break
     return found if found is not None else hadith.parse_reference(name)
 
 
@@ -656,13 +682,17 @@ def reading(request: str, columns: list[dict], items: list[dict]) -> dict | None
     "text"|"ruling"|"deen"}, "message"}``, the message said before Start."""
     from tadbir import ahl_dhikr, express
 
-    asked = {column["key"]: _asks_for_text(column) for column in columns}
+    scripture_asked = {column["key"]: asks_for_scripture(column) for column in columns}
+    asked = {
+        column["key"]: column.get("type") == "text" and _scripture_recipe(column)
+        for column in columns
+    }
     ruled = {column["key"]: ahl_dhikr.ruling(column_words(column)) for column in columns}
     religious = {column["key"]: ahl_dhikr.religious(column_words(column)) for column in columns}
     request_ruling = ahl_dhikr.ruling(request)
     about = (
         ahl_dhikr.religious(request, request)
-        or any(asked.values())
+        or any(scripture_asked.values())
         or any(religious.values())
         or any(reference(str(item.get("name") or "")) is not None for item in items)
     )

@@ -37,6 +37,7 @@ BOOKS = ("bukhari", "muslim", "abudawud", "tirmidhi", "nasai", "ibnmajah")
 # itself, through their document frequency, never listed here.
 _K1, _B = 1.5, 0.75
 _QUOTED = re.compile(r"[\"“”«»‘’']([^\"“”«»]{20,600})[\"“”«»’']")
+LEAST_WORDS = 5  # a quote shorter than this says too little to be placed in a narration
 
 
 def _data_dir() -> Path:
@@ -130,6 +131,15 @@ _lock = asyncio.Lock()
 _index: Index | None = None
 
 
+def enabled() -> bool:
+    return os.getenv("MIZAN_HADITH_INDEX", "on").strip().lower() != "off"
+
+
+def ready() -> Index | None:
+    """The index if it is already built (never downloads it: ``index`` does), else None."""
+    return _index if enabled() else None
+
+
 async def index() -> Index:
     """The index, downloaded once and built off the event loop."""
     global _index
@@ -163,7 +173,7 @@ def citations(text: str) -> list[Citation]:
             continue
         for match in _QUOTED.finditer(line):
             quote = match.group(1).strip()
-            if len(tokenize(quote)) >= 5:
+            if len(tokenize(quote)) >= LEAST_WORDS:
                 found.append(Citation(quote, books))
     return found[:6]
 

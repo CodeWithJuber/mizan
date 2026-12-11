@@ -509,6 +509,30 @@ async def _from_sources(owner: str, run_id: str, columns: list[dict], kinds: dic
         await asyncio.to_thread(store.finish, owner, run_id, item["idx"], "done", cells=cells)
 
 
+WARM_SECONDS = 60.0
+
+
+async def _warm_indexes() -> None:
+    """Read what tells a helper's wording of the Quran or a hadith from the source's own
+    (``plan.scripture``): the Quran's texts (Iqtibas) and the six books' index. Each is
+    fetched once and kept; a failure or a slow network is not the run's: the check
+    then rests on the column (``plan.asks_for_scripture``)."""
+    from tadbir import hadith_index, iqtibas
+
+    jobs = []
+    if iqtibas.enabled() and iqtibas.ready() is None:
+        jobs.append(iqtibas.warm())
+    if hadith_index.enabled() and hadith_index.ready() is None:
+        jobs.append(hadith_index.index())
+    for job in jobs:
+        try:
+            await asyncio.wait_for(job, WARM_SECONDS)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - best effort, never the run's failure
+            logger.info("[WIDE] a scripture index was not read: %s", type(exc).__name__)
+
+
 async def work(agent: Any, owner: str, run_id: str) -> dict:
     """Research every waiting item of the run, at most ``parallel()`` at once; a table
     about the deen is filled from MIZAN's own sources instead (``_from_sources``)."""
@@ -629,6 +653,8 @@ async def work(agent: Any, owner: str, run_id: str) -> dict:
         while True:
             # What the helpers read (pages, found items, their own reports) is outside
             # text: never a training candidate, whatever the person chose.
+            if not deen:
+                await _warm_indexes()
             with iqtisad.bind_cap(left) as envelope, stateless.no_training("wide research"):
                 if deen:
                     await _from_sources(owner, run_id, columns, deen.get("columns") or {})
