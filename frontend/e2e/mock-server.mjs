@@ -159,6 +159,13 @@ sessions.set("chat-cut", {
   title: "Invoices", started: new Date().toISOString(),
   messages: [{ id: nextId++, role: "user", content: "Check the three invoices", created_at: new Date().toISOString(), metadata: {} }],
 });
+// The chat share.spec.ts shares. Only that spec reads it and nothing writes to it, so it
+// reads the same in the phone run as in the desktop run (standup.spec.ts continues the
+// run in chat-cut, which adds its request again).
+sessions.set("chat-share", {
+  title: "Orchard lease", started: new Date().toISOString(),
+  messages: [{ id: nextId++, role: "user", content: "Summarise the orchard lease terms", created_at: new Date().toISOString(), metadata: {} }],
+});
 // A chat bound to Katib, and one answered by an agent that has since been deleted.
 for (const [id, title, bound, question, answer, by] of [
   ["chat-katib", "Thank-you letter", "agent-2", "Draft a short letter of thanks", "Dear Amina, thank you for the books you lent me.", "agent-2"],
@@ -1495,8 +1502,12 @@ function shareSnapshot(chatId, messageId) {
   if (!chat || !chat.messages.length) return null;
   let chosen = chat.messages.filter((m) => m.role === "user" || m.role === "assistant");
   if (messageId) {
-    // One answer and the question just before it; an unknown id is no such answer.
-    const at = chosen.findIndex((m) => m.role === "assistant" && m.metadata?.message_id === messageId);
+    // One answer and the question just before it, found as the backend finds it
+    // (sharing/snapshot.py build_message): in this chat only, by the row's own id, else by
+    // the id it streamed under (metadata.message_id, what the app knows it by).
+    const answer = (match) => chosen.findIndex((m) => m.role === "assistant" && match(m));
+    let at = answer((m) => String(m.id) === messageId);
+    if (at < 0) at = answer((m) => m.metadata?.message_id === messageId);
     if (at < 0) return null;
     const question = chosen[at - 1]?.role === "user" ? chosen[at - 1] : null;
     chosen = question ? [question, chosen[at]] : [chosen[at]];

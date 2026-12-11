@@ -296,6 +296,12 @@ def shown(message: dict) -> bool:
     return bool(str(message.get("content") or "").strip() or _images(metadata))
 
 
+def _stream_id(message: dict) -> str:
+    """The id an answer streamed under (``metadata.message_id``), or ''."""
+    stream = _dict(message.get("metadata")).get("message_id")
+    return stream if isinstance(stream, str) else ""
+
+
 def run_of(message: dict) -> str:
     """The Katib run record an answer names (``usage.run_record``), or ''."""
     metadata = _dict(message.get("metadata"))
@@ -581,15 +587,19 @@ def build_chat(messages: list[dict], steps_for, title: str = "") -> dict:
 
 def build_message(messages: list[dict], message_id: str, steps_for, title: str = "") -> dict | None:
     """One answer of the chat and the question just before it; None when the id is not
-    an answer of this chat."""
-    position = next(
-        (
-            index
-            for index, message in enumerate(messages)
-            if message.get("id") == message_id and message.get("role") == "assistant"
-        ),
-        None,
-    )
+    an answer of this chat. ``messages`` are this chat's only, so an id is looked for
+    nowhere else. The id is the row's own or, as the app knows an answer, its stream's
+    (``metadata.message_id``, as Writing's from-chat reads it); the row's own wins."""
+    answers = [
+        (index, message)
+        for index, message in enumerate(messages)
+        if message.get("role") == "assistant"
+    ]
+    position = next((index for index, message in answers if message.get("id") == message_id), None)
+    if position is None:
+        position = next(
+            (index for index, message in answers if _stream_id(message) == message_id), None
+        )
     if position is None or not shown(messages[position]):
         return None
     chosen = [messages[position]]
