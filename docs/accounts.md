@@ -198,8 +198,9 @@ The list is `erasure.STEPS` in `backend/security/erasure.py`, in this order; eac
 in `tests/test_account_deletion.py` that creates data for two people, deletes one, and
 checks the other's is untouched.
 
-1. **watchers**: each watcher, its notices and the messages they posted (Muraqabah's own
-   erase), then the person's place and attention posteriors.
+1. **watchers**: each watcher, its notices, its run history and the messages they posted
+   (Muraqabah's own erase), then the person's place, attention posteriors and any run row
+   left by a watcher removed while it ran.
 2. **chats**: every chat through Mahw (messages, summary, receipts, reviews, artifacts of the
    chat, held actions, notes, learned wording, learner rows, plan file), each with its Mahw
    receipt.
@@ -210,14 +211,18 @@ checks the other's is untouched.
 5. **audit log**: the security events kept in the chat database (`audit_log`) whose user or
    details name the person.
 6. **artifacts**: the person's artifacts and their versions.
-7. **agents**: their personal agents (live and saved) and their default-agent choice.
+7. **agents**: their personal agents (live and saved) and their default-agent choice. The
+   agent each of their chats keeps is on the chat's row (chat records, above).
 8. **projects**: each project as the Code page deletes one (its sandbox session stopped
-   first), then the person's whole workspace folder.
+   first), then the person's whole workspace folder (fresh copies a job made included).
 9. **connectors**: each connector signed out where the server allows (best effort), its
-   connection closed, then the sealed configuration file.
-10. **channels and devices**: Bab links, link codes, Slack threads and web-push devices.
+   connection closed, then the sealed configuration file and the home folders host-run
+   (stdio) connectors were given (`connectors/home/<first 16 of sha256(owner)>/`).
+10. **channels and devices**: Bab links, link codes, Slack threads, web-push devices and the
+    agent chosen to answer in each messaging app (`app_agents`).
 11. **voice allowance**: the per-day `stt:<owner>:<date>` counters of speech turned into text.
-12. **jobs and webhooks**: scheduled jobs and webhook triggers, from the scheduler and its table.
+12. **jobs and webhooks**: scheduled jobs and webhook triggers, from the scheduler and its
+    table, with each job's run history (also runs of a job no longer loaded).
 13. **queue**: queued and finished tasks they made, with payload and result.
 14. **held actions**: held actions and "Always" grants.
 15. **escalations**: cases they opened.
@@ -231,22 +236,56 @@ checks the other's is untouched.
 20. **github token**: the saved GitHub token.
 21. **learning notes**: Sijill's live learning notes.
 22. **pauses**: Waqf pauses that name them.
-23. **private folder**: `private/<sha256(owner)>/`, which holds their own memory database (notes,
+23. **shared links**: every share link's snapshot and its code (`sharing.store.erase_owner`;
+    the chats step already removed those of chats with a row, through Mahw).
+24. **saved skills**: their skills folder (`agent_skills/<sha256(owner)>/`): skills written
+    by hand, installed, or saved from a recorded draft.
+25. **private folder**: `private/<sha256(owner)>/`, which holds their own memory database (notes,
     task records, wisdom, knowledge graph, learned state), Daftar, Azm, Katib run records,
     the Tadrib and learning stores, episodes, Writing, Inbox (mail accounts), Calendar and
-    to-dos, documents, the learner and debug runs.
-24. **recovery codes and email**: recovery codes, the sealed address, confirmation and reset links.
-25. **erase receipts**: their Mahw receipts (the step before only wrote them for chats).
-26. **receipt chain**: see below.
+    to-dos, documents, skill drafts and recorded recipes (`skill_drafts.sqlite3`), share
+    snapshots, the learner and debug runs.
+26. **recovery codes and email**: recovery codes, the sealed address, confirmation and reset links.
+27. **erase receipts**: their Mahw receipts (the step before only wrote them for chats).
+28. **receipt chain**: see below.
+29. **freed pages** (D-0241): a deleted row stays in its database's freed pages and
+    write-ahead log until SQLite reuses them, so every shared database (each SQLite file at
+    the top of the data folder, the chat database, the queue, artifacts and owned reviews)
+    is checkpointed and rewritten (`VACUUM`). It needs free disk space the size of the
+    largest database and takes as long as copying it; when one cannot be rewritten (busy
+    for 30 seconds, disk full) this step fails like any other and the account stays.
 
 Then the account record, its API keys and its tokens.
+
+A change that adds a store of a person's data adds its step in the marked "Later stores"
+place in `erasure.STEPS` (after the steps above up to saved skills, before the private
+folder and the freed pages), its case in `tests/test_account_deletion.py` and its line
+here.
+
+`tests/test_account_deletion.py` also sweeps: it puts something of a person in every store
+(their id, name and a word of their own), deletes the account, then reads every file under
+the data folder and the chat database, names and bytes, for the id, the name, the SHA-256
+of the id (and its first 16 characters) and the word. Only what is listed next may hold
+any of them.
+
+Kept, and why:
+
+- **the Sakk chain** (`sakk.db`): its rows name the account id and its signed checkpoints
+  the SHA-256 of the id, under a tombstone whose digest key is deleted (below).
+- **the record of the deletion** (`mahw.db`): its owner column is `deleted-` and the first 16
+  characters of the id's SHA-256, and it holds counts only (below).
+- **the account's revocation** (`revocations.json`): the id with the moment of the deletion,
+  which refuses every token issued before it. It is dropped at the first save after the last
+  of those tokens would have expired (`expiry_hours`, 24 by default); a living account's line
+  stays, since it also refuses API keys made before it.
 
 Not erased, and why: the in-process security event list (`wali.audit`, ids and no content,
 gone at the next restart; failed sign-ins there still name the typed username); an
 administrator's own notes and knowledge in
 the shared store that administrators use (rows there carry no owner, so they cannot be told
 apart); the mail MIZAN already sent (reset links, notices) and copies pushed to Telegram or
-another service; what a connector's remote service holds; spans a telemetry endpoint received.
+another service; what a connector's remote service holds; spans a telemetry endpoint
+received; copies of the data volume (backups) made before the deletion.
 
 ### The receipt chain (D-0217)
 

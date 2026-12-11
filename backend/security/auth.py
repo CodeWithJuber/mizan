@@ -276,6 +276,16 @@ class MizanAuth:
     def _save_revocations(self) -> None:
         now = time.time()
         self._revoked_tokens = {jti: exp for jti, exp in self._revoked_tokens.items() if exp > now}
+        # A deleted account's line keeps refusing tokens issued before the deletion; once
+        # the last of them would have expired it refuses nothing, and is dropped so no
+        # file names the account any more (docs/accounts.md). A living account's line
+        # stays: it also refuses API keys made before it, which never expire.
+        horizon = now - self.expiry_hours * 3600
+        self._revoked_before = {
+            user: moment
+            for user, moment in self._revoked_before.items()
+            if user in self._users or moment > horizon
+        }
         payload = json.dumps({"tokens": self._revoked_tokens, "before": self._revoked_before})
         try:
             self.data_dir.mkdir(parents=True, exist_ok=True)

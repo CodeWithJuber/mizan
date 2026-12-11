@@ -79,7 +79,12 @@ async def _watchers(t: Targets) -> int:
         count += int(await asyncio.to_thread(store.erase, t.user_id, watcher["id"]))
     count += _tables(
         store.path,
-        (("notices", "owner_id"), ("attention", "owner_id"), ("places", "owner_id")),
+        (
+            ("notices", "owner_id"),
+            ("attention", "owner_id"),
+            ("places", "owner_id"),
+            ("runs", "owner_id"),  # also runs of a watcher removed while one was written
+        ),
         t.user_id,
     )
     return count
@@ -186,7 +191,9 @@ async def _connectors(t: Targets) -> int:
     if path.exists():
         path.unlink()
     store.invalidate(t.user_id)
-    return len(servers)
+    # The home folders host-run (stdio) connectors were given: one per connector.
+    homes = await asyncio.to_thread(_folder, manager.homes(t.user_id))
+    return len(servers) + homes
 
 
 async def _channels(t: Targets) -> int:
@@ -199,6 +206,7 @@ async def _channels(t: Targets) -> int:
             ("codes", "owner_id"),
             ("threads", "owner_id"),
             ("push", "owner_id"),
+            ("app_agents", "owner_id"),  # the agent chosen to answer in each app
         ),
         t.user_id,
     )
@@ -213,7 +221,10 @@ async def _jobs(t: Targets) -> int:
     for hook in [h for h in t.triggers.webhooks.values() if h.owner_id == t.user_id]:
         count += int(t.triggers.remove(hook.id))
     return count + _tables(
-        default_store().path, (("jobs", "owner_id"), ("triggers", "owner_id")), t.user_id
+        default_store().path,
+        # A job's runs go with it; a run of a job no longer loaded names only its owner.
+        (("jobs", "owner_id"), ("triggers", "owner_id"), ("job_runs", "owner_id")),
+        t.user_id,
     )
 
 
@@ -319,6 +330,68 @@ async def _erase_receipts(t: Targets) -> int:
     return _sql(str(mahw._receipts_path()), "receipts", "owner_id", t.user_id)
 
 
+async def _shares(t: Targets) -> int:
+    """Share links: each snapshot and its code (also of a chat with no chat row, which
+    the chats step does not reach)."""
+    from sharing import store
+
+    return int(await asyncio.to_thread(store.erase_owner, t.user_id))
+
+
+async def _skills(t: Targets) -> int:
+    """The person's saved skills (written by hand, installed or saved from a recorded
+    draft). Their drafts and recipes are in the private folder."""
+    from agent_skills import loader
+
+    return await asyncio.to_thread(_folder, loader.user_root(t.user_id))
+
+
+def _is_sqlite(path: Any) -> bool:
+    try:
+        with open(path, "rb") as handle:
+            return handle.read(16) == b"SQLite format 3\x00"
+    except OSError:
+        return False
+
+
+def _shared_databases(t: Targets) -> list[str]:
+    """Every database the steps above deleted rows from: those at the top of the data
+    folder, and the ones configured elsewhere (chat, queue, artifacts, owned reviews)."""
+    from api import artifacts
+
+    root = mahw._data_dir()
+    found = {str(path) for path in root.glob("*") if path.is_file()} if root.exists() else set()
+    found |= {
+        str(t.memory.db_path),
+        str(getattr(t.task_queue, "_db_path", "") or ""),
+        artifacts._db_path(),
+        os.getenv("MIZAN_OWNED_DB", "data/mizan_owned.sqlite3"),
+    }
+    return sorted(path for path in found if path and _is_sqlite(path))
+
+
+def _rewrite(path: str) -> None:
+    import sqlite3
+
+    conn = sqlite3.connect(path, timeout=30)
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        conn.execute("VACUUM")
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    finally:
+        conn.close()
+
+
+async def _freed_pages(t: Targets) -> int:
+    """A deleted row stays in its database's freed pages (and write-ahead log) until
+    SQLite reuses them; each shared database is rewritten without them, so no copy of
+    the person's words or id is left on disk (D-0241)."""
+    paths = _shared_databases(t)
+    for path in paths:
+        await asyncio.to_thread(_rewrite, path)
+    return len(paths)
+
+
 async def _receipt_chain(t: Targets) -> int:
     """The chain holds digests and no content, and signed checkpoints cover it, so it
     stays under a tombstone: one last receipt, then the digest key is deleted and
@@ -330,7 +403,8 @@ async def _receipt_chain(t: Targets) -> int:
 
 
 # Order matters only here: watchers first (their notices live in a chat), chats before
-# the folder that holds the person's own memory, the chain's key last.
+# the folder that holds the person's own memory, the chain's key, then the rewrite of
+# the freed pages, last.
 STEPS: list[Step] = [
     ("watchers", _watchers),
     ("chats", _chats),
@@ -354,10 +428,21 @@ STEPS: list[Step] = [
     ("github token", _github),
     ("learning notes", _learning_notes),
     ("pauses", _pauses),
+    ("shared links", _shares),
+    ("saved skills", _skills),
+    # ── Later stores ─────────────────────────────────────────────────────────────
+    # A change that adds a store of a person's data adds its step HERE: after the chats
+    # (whose Mahw erase it may also join), before the private folder and the rewrite of
+    # the freed pages, so a row it deletes from a shared database leaves no copy. Add,
+    # with it, a case in STORES and in seed_words in tests/test_account_deletion.py
+    # (the sweep fails on any file still holding the person) and a line in
+    # docs/accounts.md ("What deleting your account erases").
+    # ── end of later stores ──────────────────────────────────────────────────────
     ("private folder", _private_folder),
     ("recovery codes and email", _sign_in_helpers),
     ("erase receipts", _erase_receipts),
     ("receipt chain", _receipt_chain),
+    ("freed pages", _freed_pages),
 ]
 
 

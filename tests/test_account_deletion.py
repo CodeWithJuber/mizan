@@ -299,7 +299,7 @@ def seed_watcher_extra(client, who):
     with store._lock, store._connect() as conn:
         conn.execute("INSERT INTO attention VALUES (?,?,?,?)", (who.id, "digest", 1.0, 1.0))
         conn.execute(
-            "INSERT INTO places VALUES (?,?)", (who.id, '{"name":"x","lat":1,"lon":1,"tz":"UTC"}')
+            "INSERT INTO places VALUES (?,?)", (who.id, '{"label":"x","lat":1,"lon":1,"tz":"UTC"}')
         )
 
 
@@ -570,6 +570,140 @@ STORES.update(
 )
 
 
+# ---- stores main added since: share links, skills, agents chosen per app, runs --------
+
+
+def seed_share(client, who):
+    from sharing import store
+
+    store.create(
+        who.id, kind="chat", chat_id=f"chat-{who.id}", ref="", snapshot={"title": "mine"}, days=7
+    )
+
+
+def count_share(client, who):
+    from sharing import store
+
+    index = data(os.environ["MIZAN_DATA_DIR"]) / "shares.db"
+    held = rows(index, "SELECT COUNT(*) FROM codes WHERE owner_id=?", (who.id,))
+    return held + int(store._private_path(who.id).exists())
+
+
+def seed_draft(client, who):
+    from agent_skills import drafts
+
+    drafts.create(who.id, {"name": "mine", "steps": [], "source": {"chat": f"chat-{who.id}"}})
+
+
+def count_draft(client, who):
+    from agent_skills import drafts
+
+    return int(drafts.path(who.id).exists())
+
+
+def seed_skill(client, who):
+    from agent_skills import loader
+
+    folder = loader.user_root(who.id) / "mine"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "SKILL.md").write_text("---\nname: mine\ndescription: mine\n---\nDo it.\n")
+
+
+def count_skill(client, who):
+    from agent_skills import loader
+
+    root = loader.user_root(who.id)
+    return len(list(root.rglob("*"))) if root.exists() else 0
+
+
+def seed_app_agent(client, who):
+    from gateway.store import store
+
+    store().set_app_agent(who.id, "telegram", f"agent-{who.id}")
+
+
+def count_app_agent(client, who):
+    from gateway.store import store
+
+    return rows(store().path, "SELECT COUNT(*) FROM app_agents WHERE owner_id=?", (who.id,))
+
+
+def seed_watcher_run(client, who):
+    from datetime import UTC, datetime
+
+    from automation import muraqabah
+
+    store = muraqabah.default_store()
+    watcher = store.add(who.id, "a reminder", {"kind": "daily", "at": "09:00"}, "say hello")
+    with store._lock, store._connect() as conn:
+        muraqabah._record_run(conn, watcher, datetime.now(UTC), "posted", None, "said hello")
+        # A run row its watcher no longer names (removed while the run was written).
+        conn.execute(
+            "INSERT INTO runs (owner_id, watcher_id, at, outcome) VALUES (?,?,?,?)",
+            (who.id, "gone", "2026-12-08T00:00:00+00:00", "posted"),
+        )
+
+
+def count_watcher_run(client, who):
+    from automation import muraqabah
+
+    path = muraqabah.default_store().path
+    return rows(path, "SELECT COUNT(*) FROM runs WHERE owner_id=?", (who.id,))
+
+
+def seed_job_run(client, who):
+    from automation.store import default_store
+
+    # A run of a job the scheduler no longer holds: only the table names its owner.
+    default_store().add_run(
+        {"job_id": f"gone-{who.id}", "owner_id": who.id, "at": "2026-12-08", "outcome": "ok"}, 10
+    )
+
+
+def count_job_run(client, who):
+    from automation.store import default_store
+
+    return rows(default_store().path, "SELECT COUNT(*) FROM job_runs WHERE owner_id=?", (who.id,))
+
+
+def seed_default_agent(client, who):
+    main = client.main
+    asyncio.run(main.memory.set_preference(main._default_agent_key(who.id), f"agent-{who.id}"))
+
+
+def count_default_agent(client, who):
+    key = client.main._default_agent_key(who.id)
+    return rows(chat_db(client), "SELECT COUNT(*) FROM preferences WHERE key=?", (key,))
+
+
+def seed_connector_home(client, who):
+    from connectors.manager import manager
+
+    (manager._home(who.id, "mine") / "state.json").write_text("{}")
+
+
+def count_connector_home(client, who):
+    from connectors.manager import manager
+
+    folder = manager._home(who.id, "x").parent
+    shutil.rmtree(folder / "x", ignore_errors=True)  # counting must not leave a folder behind
+    return len(list(folder.rglob("*"))) if folder.exists() else 0
+
+
+STORES.update(
+    {
+        "shared links": (seed_share, count_share),
+        "skill drafts": (seed_draft, count_draft),
+        "saved skills": (seed_skill, count_skill),
+        "agents chosen per app": (seed_app_agent, count_app_agent),
+        "watcher runs": (seed_watcher_run, count_watcher_run),
+        "job runs": (seed_job_run, count_job_run),
+        "default agent": (seed_default_agent, count_default_agent),
+        "connector homes": (seed_connector_home, count_connector_home),
+    }
+)
+
+
 @pytest.mark.parametrize("store_name", sorted(STORES))
 def test_a_store_is_emptied_for_the_person_and_untouched_for_the_other(api, store_name):
     seed, count = STORES[store_name]
@@ -600,6 +734,168 @@ def test_every_store_together_in_one_deletion(api):
     for name, (_, count) in STORES.items():
         assert count(api, mine) == 0, name
         assert count(api, other) == others[name], name
+
+
+# ---- the sweep: no file under the data folder still holds the person ----------------
+
+
+def seed_words(client, who, word):
+    """The person's own words in the stores that keep text, so the sweep can look for
+    one of them afterwards (ids alone would miss a sentence left in a freed page)."""
+    from agent_skills import drafts, loader
+    from api import artifacts
+    from automation import muraqabah
+    from automation.store import default_store
+    from connectors import store as connectors
+    from connectors.manager import manager
+    from memory import mahw
+    from security import approvals, escalation
+    from sharing import store as shares
+    from tadbir import sijill
+    from workspace.store import WorkspaceStore
+
+    main = client.main
+    chat = f"words-{who.id}"
+
+    async def chat_with_words():
+        await main.memory.authorize_session(chat, who.id, create=True)
+        await main.memory.save_message(chat, "user", f"remember the {word} for me")
+        await main.memory.save_message(chat, "assistant", f"I will remember the {word}.")
+
+    asyncio.run(chat_with_words())
+    with sqlite3.connect(chat_db(client)) as conn:
+        conn.execute(
+            "UPDATE agent_profiles SET name=? WHERE owner_id=?", (f"{word} helper", who.id)
+        )
+        conn.execute(
+            "UPDATE chat_sessions SET agent_id=? WHERE session_id=?", (f"agent-{who.id}", chat)
+        )
+        conn.execute(
+            "INSERT INTO audit_log (timestamp, event_type, user_id, details) VALUES (?,?,?,?)",
+            ("2026-12-08T00:00:00", "tool_check", who.id, f'{{"note": "{word}"}}'),
+        )
+    shares.create(
+        who.id, kind="chat", chat_id=chat, ref="", snapshot={"title": f"the {word}"}, days=None
+    )
+    drafts.create(who.id, {"name": word, "steps": [], "source": {"chat": chat}})
+    folder = loader.user_root(who.id) / word
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "SKILL.md").write_text(f"---\nname: {word}\ndescription: {word}\n---\n{word}\n")
+    store = muraqabah.default_store()
+    watcher = store.add(who.id, f"the {word}", {"kind": "daily", "at": "07:00"}, word)
+    from datetime import UTC, datetime
+
+    with store._lock, store._connect() as conn:
+        muraqabah._record_run(conn, watcher, datetime.now(UTC), "posted", None, word)
+    job = asyncio.run(main.scheduler.add_job(word, "0 7 * * *", f"look up {word}", owner_id=who.id))
+    default_store().add_run(
+        {"job_id": job.id, "owner_id": who.id, "at": "2026-12-08", "outcome": "ok", "detail": word},
+        10,
+    )
+    asyncio.run(
+        main.task_queue.submit(
+            {"task": f"find {word}", "owner_id": who.id, "agent_id": None}, 2, None
+        )
+    )
+    context = approvals.ApprovalContext(who.id, chat, "ask", deferred=True)
+    approvals.held_store().hold(context, "bash", {"cmd": f"echo {word}"})
+    escalation.open_case(who.id, "chat", chat, f"about the {word}", chat)
+    artifacts.create_artifact(
+        user_id=who.id, session_id=chat, title=word, kind="code", content=f"print('{word}')"
+    )
+    from mizan_owned.provider import store_from_env
+
+    store_from_env().save(who.id, {"messages": [word]}, f"the {word}", "mizan-reply", True)
+    from agents import session_state
+
+    plan = session_state._path(who.id, chat)
+    plan.parent.mkdir(parents=True, exist_ok=True)
+    plan.write_text(f'{{"plan": "{word}"}}')
+    connectors.add_server(
+        who.id, {"name": word, "transport": "http", "url": "https://example.com/mcp"}
+    )
+    (manager._home(who.id, "words") / "notes.txt").write_text(word)
+    WorkspaceStore(who.id).create(f"{word} project")
+    sijill.note("learn", {"detail": word}, owner=who.id)
+    private = mahw.private_dir(who.id)
+    private.mkdir(parents=True, exist_ok=True)
+    (private / "notes.txt").write_text(word)
+
+
+def _sweep(files, needles):
+    """{file: [needle names]} for every file whose name or bytes hold a needle."""
+    found: dict[str, list[str]] = {}
+    for path, shown in files:
+        try:
+            content = path.read_bytes()
+        except OSError:
+            continue
+        hits = [
+            name
+            for name, needle in needles.items()
+            if needle.encode() in content or needle in str(shown)
+        ]
+        if hits:
+            found[str(shown)] = hits
+    return found
+
+
+def _files(client, root):
+    """Every file under the data folder, and the chat database (beside it in tests)."""
+    under = [(path, path.relative_to(root)) for path in root.rglob("*") if path.is_file()]
+    chat = Path(chat_db(client))
+    beside = [
+        (path, path.name)
+        for path in (chat, Path(f"{chat}-wal"), Path(f"{chat}-journal"))
+        if path.exists() and root not in path.parents
+    ]
+    return under + beside
+
+
+# What docs/accounts.md says is kept, and why: the Sakk chain stays under a tombstone
+# (its rows name the account, its signed checkpoints the hash of the id; the key that
+# linked its digests to content is deleted); the content-free record of the deletion
+# names the first 16 characters of that hash; the revocation that keeps the account's
+# tokens refused names its id until the last of them would have expired.
+KEPT = {
+    "sakk.db": {"id", "id hash", "id hash prefix"},
+    "mahw.db": {"id hash prefix"},
+    "revocations.json": {"id"},
+}
+
+
+def test_no_file_under_the_data_folder_holds_the_person_after_deletion(api, tmp_path):
+    mine, other = Person(api), Person(api)
+    word = "quill" + secrets.token_hex(5)
+    for person in (mine, other):
+        for seed, _ in STORES.values():
+            seed(api, person)
+    seed_words(api, mine, word)
+    from security import sakk
+
+    sakk.record(mine.id, "tool", {"a": 1}, "ran a tool")
+    needles = {
+        "id": mine.id,
+        "name": mine.name,
+        "id hash": sha(mine.id),
+        "id hash prefix": sha(mine.id)[:16],  # folder names and chat ids use 16 of it
+        "word": word,
+    }
+    before = _sweep(_files(api, tmp_path), needles)
+    for name in needles:  # the sweep would see each of them
+        assert any(name in hits for hits in before.values()), f"{name} never reached a file"
+
+    assert mine.delete().status_code == 200
+
+    left = _sweep(_files(api, tmp_path), needles)
+    unexplained = {
+        path: hits
+        for path, hits in left.items()
+        if not set(hits) <= KEPT.get(Path(path).name.split("-")[0], set())
+    }
+    assert not unexplained, f"files still holding the person: {unexplained}"
+    # The other person was never touched.
+    assert api.get("/api/auth/me", headers=other.headers).status_code == 200
 
 
 # ---- the account itself ------------------------------------------------------
@@ -726,6 +1022,30 @@ def test_after_deletion_the_token_and_the_api_key_are_refused(api):
         api.post("/api/auth/login", json={"username": mine.name, **body(mine.phrase)}).status_code
         == 401
     )
+
+
+def test_a_deleted_accounts_revocation_goes_once_its_last_token_would_have_expired(api):
+    """The line that keeps a deleted account's tokens refused names its id; it stays
+    only while a token issued before the deletion could still be valid."""
+    import json
+    import time
+
+    main = api.main
+    mine, other = Person(api), Person(api)
+    main.auth.revoke_all(other.id)
+    assert mine.delete().status_code == 200
+    file = main.auth._revocations_file
+    assert mine.id in json.loads(file.read_text())["before"]  # still refusing its tokens
+    assert main.auth.verify_token(mine.bearer) is None
+
+    gone = time.time() - main.auth.expiry_hours * 3600 - 60
+    main.auth._revoked_before[mine.id] = gone
+    main.auth._revoked_before[other.id] = gone  # a living account's line is kept
+    main.auth.revoke_token("x", time.time() + 60)  # any save prunes
+
+    kept = json.loads(file.read_text())["before"]
+    assert mine.id not in kept and mine.id not in file.read_text()
+    assert other.id in kept
 
 
 def test_a_new_account_with_the_same_name_inherits_nothing(api):
