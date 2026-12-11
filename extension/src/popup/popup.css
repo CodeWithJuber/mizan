@@ -1,0 +1,220 @@
+/* MIZAN's tokens (DESIGN.md): a neutral base and the gold as the only accent. */
+:root {
+  color-scheme: light dark;
+  --background: oklch(0.993 0 0);
+  --foreground: oklch(0.18 0 0);
+  --muted-foreground: oklch(0.5 0 0);
+  --border: oklch(0.89 0 0);
+  --primary: oklch(0.76 0.135 85);
+  --primary-foreground: oklch(0.22 0.04 75);
+  --brand: oklch(0.52 0.1 75);
+  --destructive: oklch(0.577 0.245 27.3);
+  --success: oklch(0.6 0.13 155);
+  --ring: oklch(0.76 0.135 85 / 0.6);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: oklch(0.155 0 0);
+    --foreground: oklch(0.95 0 0);
+    --muted-foreground: oklch(0.68 0 0);
+    --border: oklch(1 0 0 / 0.14);
+    --primary: oklch(0.79 0.13 86);
+    --primary-foreground: oklch(0.2 0.035 75);
+    --brand: oklch(0.83 0.12 88);
+    --destructive: oklch(0.68 0.19 22);
+    --success: oklch(0.72 0.14 155);
+    --ring: oklch(0.79 0.13 86 / 0.55);
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-width: 340px;
+  background: var(--background);
+  color: var(--foreground);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+main {
+  max-width: 480px;
+  margin: 0 auto;
+  padding: 16px;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+h1 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--brand);
+}
+
+h2 {
+  margin: 16px 0 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+p {
+  margin: 0 0 8px;
+}
+
+.lead,
+.muted {
+  color: var(--muted-foreground);
+}
+
+.pill {
+  margin-left: auto;
+  padding: 2px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+
+.pill.online {
+  color: var(--success);
+  border-color: var(--success);
+}
+
+label {
+  display: block;
+  margin: 8px 0 4px;
+  font-weight: 500;
+}
+
+input {
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+button {
+  min-height: 32px;
+  min-width: 24px;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+button.primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-foreground);
+}
+
+button.danger {
+  color: var(--destructive);
+  border-color: var(--destructive);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+#pair-form button,
+#allow-here,
+#record {
+  margin-top: 10px;
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.row input {
+  flex: 1;
+}
+
+ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+li span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.work {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--primary);
+  border-radius: 12px;
+}
+
+.work p {
+  flex: 1 1 100%;
+  margin: 0;
+}
+
+.error {
+  color: var(--destructive);
+  min-height: 0;
+}
+
+.error:empty {
+  display: none;
+}
+
+footer {
+  margin-top: 20px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+[hidden] {
+  display: none !important;
+}

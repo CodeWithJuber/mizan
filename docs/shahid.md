@@ -6,6 +6,10 @@ https://example.com/contact and fill my name Zubair": MIZAN opens the page in a
 sandboxed browser, does the steps, answers from what the page says, and shows a
 screenshot.
 
+Shahid sees the public web as a stranger, on MIZAN's server. To let MIZAN use pages in
+your own browser, signed in as you, on the sites you allow and while you watch, use the
+browser extension instead ([my-browser.md](my-browser.md)).
+
 ## What MIZAN fixes before the browser starts
 
 - **Where.** The sites are the hosts of the links in your own words, with their

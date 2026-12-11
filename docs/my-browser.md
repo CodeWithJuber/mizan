@@ -12,7 +12,9 @@ see, signed in as you. That is why it asks more.
 
 The server side is `backend/devices/browser.py` (the checks) and
 `backend/skills/builtin/my_browser.py` (the tool); pairing and the connection are the
-device layer ([devices.md](devices.md)).
+device layer ([devices.md](devices.md)). The extension is `extension/`: one TypeScript
+source for Chrome, Edge, Brave, Opera, Vivaldi, Arc, Firefox (desktop and Android) and
+Safari (macOS and iOS) ([The extension](#the-extension)).
 
 ## What MIZAN may do
 
@@ -23,7 +25,7 @@ while one of your browsers is connected. Each call is one step:
 |---|---|---|
 | `goto` | Opens an http or https page in MIZAN's tab | looks |
 | `read` | The page's words and its elements, each with a ref (`e12`), role and name; never a field's value | looks |
-| `screenshot` | The visible part of MIZAN's tab, as an image | looks |
+| `screenshot` | The visible part of MIZAN's tab, as an image, only after you pressed the MIZAN button on that tab ([why](#screenshots)) | looks |
 | `wait` | Waits up to 10 seconds for the page | looks |
 | `click` | Clicks an element by its ref | acts |
 | `fill` | Types text into a field by its ref | acts |
@@ -61,10 +63,17 @@ is never trusted.
 
 ## Stop and pause
 
-While MIZAN works, its tab shows the **MIZAN is working** bar. **Stop** ends the work:
-the next step is refused, and the model is told not to use the browser again in this
-answer. When you type or click in MIZAN's tab, MIZAN pauses: its next step waits up to
-90 seconds for **Continue**, then is refused and the model is told to ask you.
+While MIZAN works, its tab shows the **MIZAN is working** bar at the bottom (in a closed
+shadow root, so the page can neither read nor restyle it, and only your own click on it
+counts). **Stop** ends the work: every step is refused, and the model is told not to use
+the browser again in this answer, until you press **Let MIZAN continue** or MIZAN has
+asked nothing for two minutes. When you type or click in MIZAN's tab, MIZAN pauses: its
+next step waits up to 90 seconds for **Continue** (MIZAN's own look before an action, 10
+seconds), then is refused and the model is told to ask you. The popup shows the same
+Stop and Continue. The bar goes 30 seconds after the last step.
+
+A Stop or a pause in the middle of an action does not release what that action holds:
+whatever MIZAN's click made the page try to send stays held until the action ends.
 
 ## What is kept
 
@@ -93,8 +102,116 @@ another site or the element changed meanwhile.
 | `{"action": "screenshot"}` | `{url, image (base64), media_type}` |
 | `{"action": "wait", "ms"}` | `{url, title}` |
 | `{"action": "click", "ref", "expect": {"site", "label"?}, "send"}` | `{url, title, held: [{method, url}]}` |
-| `{"action": "fill", "ref", "value", "expect": {"site", "label"?}}` | `{url, title}` |
+| `{"action": "fill", "ref", "value", "expect": {"site", "label"?}}` | `{url, title, held: [...]}` (typing never lets the page send) |
 | `{"action": "press", "key", "ref"?, "expect": {...}, "send"}` | `{url, title, held: [...]}` |
 
-A refusal is `{"id", "ok": false, "error": "<code>: <words>"}`; the codes MIZAN reads
-are `stopped`, `paused`, `not_allowed`, `no_element`, `secure_field` and `changed`.
+A refusal is `{"id", "ok": false, "error": "<code>: <words>"}`. MIZAN reads `stopped` and
+`paused` itself; the others reach the model with their words: `not_allowed` (not a site
+you allowed; an answer from another site never names it), `no_element`, `secure_field`
+(a password or file field), `changed` (the tab moved to another site, the element is
+not the one checked, or the page went away while it was read), `cannot_type` (not a
+field, read-only, or no such choice in a list), `no_tab` (MIZAN's tab is closed),
+`hidden` (MIZAN's tab is not the one showing, for a screenshot), `no_picture` (the
+browser gives no picture, below), `bad_step` and `failed`.
+
+## The extension
+
+`extension/` builds one source (plain TypeScript, bundled by esbuild; no framework and
+nothing at run time but the browser's own calls) into `dist/chromium`, `dist/firefox`
+and `dist/safari`:
+
+```bash
+cd extension
+npm ci
+npm run build          # dist/chromium, dist/firefox, dist/safari
+npm test               # Vitest: checks, executor, Stop and pause, page script, Record, manifest
+npm run typecheck
+npm run lint:firefox   # web-ext lint (pinned) on dist/firefox
+npm run build:e2e && npm run e2e   # Playwright: the unpacked Chromium build in a real browser
+```
+
+To try it before it is in a store: Chrome, Edge, Brave, Opera, Vivaldi or Arc: the
+browser's extensions page → Developer mode → **Load unpacked** → `dist/chromium`.
+Firefox: `about:debugging` → This Firefox → **Load Temporary Add-on** → any file in
+`dist/firefox` (until a restart; a signed build stays). Safari (macOS 14+, Xcode):
+
+```bash
+xcrun safari-web-extension-converter extension/dist/safari --app-name MIZAN \
+  --bundle-identifier <your reverse-domain id> --swift --copy-resources
+```
+
+then build and run the app Xcode makes (macOS and iOS targets), and turn the extension
+on in Safari's settings (Allow Unsigned Extensions while developing).
+
+### Pairing and what is stored
+
+Open the extension's popup, type your MIZAN address and the code from Settings →
+Devices (**Connect**). The browser first asks to let the extension reach that address;
+then it claims the code (`POST /api/devices/claim`, `kind: "browser"`, its name such as
+"Chrome on Linux" and platform) and connects to `/ws/devices`, carrying its credential
+as the WebSocket subprotocol `device.<credential>` beside `mizan.device` (a browser
+cannot set a header on a WebSocket). An address is https, except `localhost`,
+`127.0.0.1` and `[::1]` over http.
+
+Kept in the extension's own storage: the server's address, the credential, the device
+id and name, and the list of sites you allowed; MIZAN's tab id in session storage. No
+page words, values or history are kept. **Disconnect this browser** removes the device
+from MIZAN (`DELETE /api/devices/self`) and forgets the credential; when MIZAN removed
+it (Settings → Devices), the extension sees its connection refused and forgets it too.
+
+### Sites, one at a time
+
+The extension holds no site access when installed. **Allow** in the popup (for the
+site of the tab you are on, or one you type) asks the browser for that site and its
+`www.` twin, from your click; **Remove** gives it back. A site is used only while it is
+both in your list and granted, and MIZAN's own server is never one: MIZAN must not click
+its own approvals. The list goes to MIZAN on every change; a site removed in Settings →
+Devices is removed in the extension too.
+
+| Permission | Why |
+|---|---|
+| Sites you allow (optional, asked one by one) | open, read and use their pages in MIZAN's tab; see what they send while held |
+| `scripting` | put the page script into MIZAN's tab only (no content script runs anywhere by itself) |
+| `declarativeNetRequest` | the hold: one session rule blocks every request that is not a GET from MIZAN's tab, only during an action you were not asked about |
+| `webRequest` | see (never change) what the page tried to send while held, to tell MIZAN |
+| `storage`, `alarms` | the pairing and sites; a 30-second alarm keeps the connection |
+| `activeTab` | a screenshot of a tab after you pressed the MIZAN button on it |
+
+No `tabs`, `cookies`, `history`, `<all_urls>` or content scripts.
+
+### Holding what a page sends
+
+During an action you were not asked about (every fill, and a click or key without
+`send`), two holds run: a session rule blocks every request from MIZAN's tab that is not
+a GET (forms, `fetch`, beacons), and the page script stops a form the page would post.
+What was stopped comes back as `held: [{method, url}]` (at most 10), and the page
+stays where it was. Both end when the action has settled (about a second). While MIZAN
+works, a form in its tab posts only through such an action; press **Stop** to use the
+page yourself. An action whose page navigated while it answered counts as done and is
+never sent to the new page again.
+
+### Screenshots
+
+Chromium (and, by its documentation, Firefox) gives an extension a picture of a tab only
+with access to every site, which this extension never asks for, or after the person
+pressed the extension's button on that tab (until the tab moves to another page). So a
+`screenshot` step works after you pressed the MIZAN button on MIZAN's tab; otherwise
+it is refused with `no_picture` and the model is told to read the page instead. The bar
+is out of the picture.
+
+### Record
+
+**Record on this page** (on an https page of a site you allowed) notes where you click
+and which fields you type into, never what you type; password and file fields, checkboxes
+and radio buttons are left out, and only Enter, Escape, ArrowDown and ArrowUp without a
+modifier key are noted. A recording starts with the page you are on and holds at most 40
+steps. **Send to MIZAN** posts it (`POST /api/skills/recordings`: `{device_id, name?,
+steps}`, each typed field becoming a named parameter) and opens the draft skill in
+MIZAN; an older MIZAN without Record answers that it needs a newer one.
+
+### Store listings
+
+The extension is not in a store yet. Listing it (Chrome Web Store, Edge Add-ons, Opera
+add-ons, addons.mozilla.org, and Safari through Xcode with an Apple developer account)
+and signing are the owner's steps; Firefox's id is `browser@mizan.codewithjuber`
+(Firefox 140+, Android 142+).

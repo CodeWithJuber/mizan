@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MIZAN</title>
+    <link rel="stylesheet" href="popup.css" />
+    <script src="popup.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <img src="icons/icon-32.png" alt="" width="20" height="20" />
+        <h1>MIZAN</h1>
+        <span id="state" class="pill" role="status" aria-live="polite">Loading…</span>
+      </header>
+
+      <section id="pair" hidden>
+        <p class="lead">
+          Let MIZAN open, read and use pages in this browser, on the sites you allow, while you
+          watch.
+        </p>
+        <form id="pair-form" novalidate>
+          <label for="server">Your MIZAN address</label>
+          <input id="server" name="server" type="text" inputmode="url" autocomplete="url"
+            placeholder="mizan.example.com" spellcheck="false" required />
+          <label for="code">Code from Settings → Devices</label>
+          <input id="code" name="code" type="text" autocomplete="one-time-code"
+            spellcheck="false" required />
+          <button id="connect" class="primary" type="submit">Connect</button>
+          <p id="pair-error" class="error" role="alert"></p>
+        </form>
+      </section>
+
+      <section id="paired" hidden>
+        <p id="who"></p>
+
+        <div id="work" class="work" hidden>
+          <p id="work-words"></p>
+          <button id="work-stop" class="danger" type="button">Stop</button>
+          <button id="work-go" type="button">Continue</button>
+        </div>
+
+        <h2>Sites MIZAN may use</h2>
+        <ul id="sites"></ul>
+        <p id="no-sites" class="muted" hidden>
+          No sites yet. Open a site you want MIZAN to use, then press Allow below.
+        </p>
+        <button id="allow-here" type="button" hidden></button>
+        <form id="allow-form" class="row" novalidate>
+          <label for="other" class="sr-only">Allow another site</label>
+          <input id="other" type="text" inputmode="url" placeholder="Allow another site, such as example.org"
+            spellcheck="false" />
+          <button type="submit">Allow</button>
+        </form>
+        <p id="sites-error" class="error" role="alert"></p>
+
+        <h2>Record a task</h2>
+        <p class="muted">
+          Show MIZAN a task once on an allowed site; it becomes a draft skill in MIZAN. What you
+          type is never recorded.
+        </p>
+        <button id="record" type="button">Record on this page</button>
+        <div id="recording" hidden>
+          <p id="rec-count" role="status" aria-live="polite"></p>
+          <label for="rec-name">Name</label>
+          <input id="rec-name" type="text" maxlength="80" placeholder="Apply a coupon" />
+          <div class="row">
+            <button id="rec-send" class="primary" type="button">Send to MIZAN</button>
+            <button id="rec-discard" type="button">Discard</button>
+          </div>
+        </div>
+        <p id="rec-error" class="error" role="alert"></p>
+
+        <footer>
+          <button id="disconnect" class="danger" type="button">Disconnect this browser</button>
+        </footer>
+      </section>
+    </main>
+  </body>
+</html>

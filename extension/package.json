@@ -1,0 +1,31 @@
+{
+  "name": "mizan-browser",
+  "description": "MIZAN in your own browser: checked steps on the sites you allow, while you watch.",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/CodeWithJuber/mizan"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:e2e": "node scripts/build.mjs --e2e",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "lint:firefox": "npx --yes web-ext@10.9.0 lint --source-dir dist/firefox --self-hosted",
+    "e2e": "playwright test -c e2e/playwright.config.ts"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/chrome": "0.3.10",
+    "esbuild": "0.28.2",
+    "happy-dom": "21.0.4",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}
