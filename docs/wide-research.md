@@ -253,8 +253,12 @@ shipped tools, scikit-learn datasets and this suite's entity columns) 7 are refu
 "text", "Quote of the CEO", "Prayer room", "Sunnah Foods owner", "Fasting" and, by
 Qasd's recipe, "Company mission" and "Mission statement"; a bare name such as "Company mission" may read as scripture and a column such as
 "Belief" as about the deen, which stops a table about companies before Start (the message
-says why: rename the column or describe it); an item named like a surah without its
-article or a number ("Ibrahim") is an ordinary name.
+says why: rename the column or describe it); an item that is only a surah's name is a
+surah reference when it has four letters or more or the article ("Fatiha", "Al-Fateha",
+"Alfatihah", "Yasin", "Ya-Sin", "Maryam", "Ibrahim"; vowels, doubled letters and a joined
+article are folded), so a table of people called Maryam is read as about the deen; a
+name of three letters or fewer without the article ("Sad", "Nas", "Noor") and any item
+with more words ("Noor Ahmed", "Ibrahim Ltd") is an ordinary name.
 - **Never training data:** what the helpers read (pages, found items, their reports) is
   outside text, so it is never a training candidate, even for a person with
   `training: on` (`stateless.no_training` around the helpers).

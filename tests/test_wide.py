@@ -1862,6 +1862,41 @@ def test_a_name_that_only_contains_a_scripture_word_is_still_scripture():
     assert plan.asks_for_scripture({"name": "Ayah text", "type": "text", "description": ""})
 
 
+# ── third review: surah names as people spell them (B3) ───────────────────
+
+
+@pytest.mark.parametrize(
+    ("written", "surah"),
+    [
+        ("Fatiha", 1), ("Al-Fateha", 1), ("Al-Fatehah", 1), ("Alfatihah", 1), ("alfatiha", 1),
+        ("Ikhlas", 112), ("Yasin", 36), ("Ya-Sin", 36), ("Maryam", 19), ("Al-Ikhlaas", 112),
+        ("An-Noor", 24), ("Surah Yaseen", 36),
+    ],
+)  # fmt: skip
+def test_a_surah_named_as_people_spell_it_is_a_surah_reference(written, surah):
+    from tadbir import quran
+
+    found = plan.reference(written)
+    assert found == quran.Reference(surah, None, None), written
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Noor Ahmed",
+        "Ibrahim Ltd",
+        "Noor",
+        "Maryam Bakery",
+        "Stripe",
+        "Yasin Holdings",
+        "Sad",
+        "Nas",
+    ],
+)
+def test_a_name_that_is_not_only_a_surah_stays_an_ordinary_name(name):
+    assert plan.reference(name) is None, name
+
+
 # ── storage and erasure ───────────────────────────────────────────────────
 
 

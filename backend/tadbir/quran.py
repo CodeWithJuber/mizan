@@ -190,6 +190,50 @@ for _number, (_latin, _arabic, _count) in enumerate(SURAHS, start=1):
     _OWN[_key(_arabic)] = _number
     _OWN[_key("ال" + _arabic) if not _arabic.startswith("ال") else _key(_arabic[2:])] = _number
 
+
+def _loose(text: str) -> list[str]:
+    """How people spell a surah's Latin name without the source's hyphens and vowels:
+    letters only, doubled letters and "aa"/"ee"/"oo" once, e as i and o as u ("Fateha" =
+    "Fatiha", "Yaseen" = "Yasin", "Noor" = "Nur"), no final h, and the article ("al",
+    "an", "ash" …) taken off when it is written joined ("Alfatihah"). Every reading."""
+    text = re.sub(r"[^a-z ]+", "", unicodedata.normalize("NFKC", text).lower().replace("-", " "))
+    words = [w for w in text.split() if w not in {"surah", "surat", "sura", "soorah"}]
+    if words and words[0] in _ARTICLES:
+        words = words[1:]
+    joined = re.sub(r"(.)\1+", r"\1", "".join(words)).translate(str.maketrans("eo", "iu"))
+    joined = re.sub(r"(.)\1+", r"\1", joined)
+    joined = joined[:-1] if joined.endswith("h") and len(joined) > 3 else joined
+    found = [joined]
+    for article in sorted(_ARTICLES, key=len, reverse=True):
+        if (
+            len(words) == 1
+            and joined.startswith(article)
+            and len(joined) - len(article) >= _LOOSE_LEAST
+        ):
+            found.append(joined[len(article) :])
+    return found
+
+
+_LOOSE_LEAST = 4  # a bare name this short ("Sad", "Nas", "Noor") is an ordinary word or name
+_LOOSE: dict[str, int] = {}
+_AMBIGUOUS: set[str] = set()
+for _number, (_latin, _arabic, _count) in enumerate(SURAHS, start=1):
+    _read = _loose(_latin)[0]
+    if _LOOSE.setdefault(_read, _number) != _number:
+        _AMBIGUOUS.add(_read)
+for _read in _AMBIGUOUS:
+    del _LOOSE[_read]
+
+
+def _loose_number(name: str) -> int | None:
+    words = re.sub(r"[^a-z ]+", "", name.lower().replace("-", " ")).split()
+    articled = bool(words) and words[0] in _ARTICLES
+    for read in _loose(name):
+        if read in _LOOSE and (articled or len(read) >= _LOOSE_LEAST):
+            return _LOOSE[read]
+    return None
+
+
 _NAMED_SURAH = re.compile(
     r"\s*(?P<name>[^\d:：]+?)[\s,]*"
     r"(?:(?P<n>\d{1,3})\s*[:：]\s*(?P<a>\d{1,3})(?:\s*[-–]\s*(?P<e>\d{1,3}))?"
@@ -201,12 +245,18 @@ def named_surah(text: str) -> Reference | None:
     """The reference a whole item names by a surah's own name, written as people write
     one: with its Arabic article ("Al-Fatiha", "An-Nas"), in Arabic or Devanagari
     script, or beside an ayah ("Al-Baqarah 255", "Al-Baqarah 2:255"). A bare "Ibrahim"
-    or "Noor" is a name like any other. None when the text is not exactly that."""
+    or "Noor" is a name like any other. None when the text is not exactly that. A bare
+    name of four letters or more ("Fatiha", "Yasin", "Maryam") and the spellings people
+    write ("Al-Fateha", "Alfatihah", "Yaseen") are read too (``_loose``); a name of three
+    letters or fewer ("Sad", "Nas", "Hud") is an ordinary word or name unless it has the
+    article, a number or its script."""
     match = _NAMED_SURAH.fullmatch(text or "")
     if not match:
         return None
     name = match["name"].strip()
     number = _OWN.get(_key(name))
+    if number is None:
+        number = _loose_number(name)
     if number is None:
         return None
     if match["n"] and int(match["n"]) != number:
@@ -216,7 +266,7 @@ def named_surah(text: str) -> Reference | None:
     marked = bool(first) or bool(re.search(r"[\u0600-\u06ff\u0900-\u097f]", name))
     if not marked:
         words = re.sub(r"[^a-z ]+", "", name.replace("-", " ").lower()).split()
-        marked = bool(words) and words[0] in _ARTICLES
+        marked = (bool(words) and words[0] in _ARTICLES) or len(_key(name)) >= _LOOSE_LEAST
     if not marked:
         return None
     if first is None:
