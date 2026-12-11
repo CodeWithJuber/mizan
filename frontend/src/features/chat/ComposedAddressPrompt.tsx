@@ -20,6 +20,15 @@ export const COMPOSED_WORDS = {
   deny: "Deny",
 };
 
+export const DATA_WORDS = {
+  eyebrow: "MIZAN asks before it sends this",
+  title: "MIZAN wants to send data to this address",
+  why:
+    "MIZAN has read outside text in this run, and a page or a file can plant a request that carries " +
+    "your data out. So every request that sends something asks first, every time.",
+  sent: "What would be sent",
+};
+
 /** What the card says once answered: one quiet line in the run's steps. */
 export function composedOutcome(composed: ComposedAddress, decision: string): string {
   if (decision === "deny") return "declined";
@@ -44,7 +53,7 @@ export function ComposedAddressPrompt({
     return (
       <li className="flex min-w-0 items-center gap-2 px-1.5 text-xs text-muted-foreground">
         <Globe className="size-3.5 shrink-0" aria-hidden />
-        <span className="truncate">Address on {composed.host}</span>
+        <span className="truncate">{composed.kind === "data" ? "Data to" : "Address on"} {composed.host}</span>
         <span className="shrink-0">· {composedOutcome(composed, approval.decision)}</span>
       </li>
     );
@@ -59,14 +68,16 @@ export function ComposedAddressPrompt({
     }
   };
   const addressId = `composed-${approval.approvalId}`;
+  const sends = composed.kind === "data";
+  const words = sends ? DATA_WORDS : COMPOSED_WORDS;
   return (
     <li>
       <div role="alert" className="rounded-lg border border-primary/60 bg-card p-3">
         <div className="flex items-start gap-2">
           <Globe className="mt-0.5 size-4 shrink-0 text-brand" aria-hidden />
           <div className="min-w-0 flex-1">
-            <p className="text-xs text-muted-foreground">{COMPOSED_WORDS.eyebrow}</p>
-            <p className="mt-0.5 text-sm font-medium">{COMPOSED_WORDS.title}</p>
+            <p className="text-xs text-muted-foreground">{words.eyebrow}</p>
+            <p className="mt-0.5 text-sm font-medium">{words.title}</p>
             <p id={addressId} className="sr-only">The address</p>
             <code
               aria-labelledby={addressId}
@@ -74,15 +85,28 @@ export function ComposedAddressPrompt({
             >
               {composed.address}
             </code>
-            <p className="mt-1.5 text-xs text-muted-foreground">{COMPOSED_WORDS.why}</p>
+            {sends && (
+              <>
+                <p id={`${addressId}-data`} className="mt-1.5 text-xs text-muted-foreground">{DATA_WORDS.sent}</p>
+                <code
+                  aria-labelledby={`${addressId}-data`}
+                  className="mt-1 block max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted px-2 py-1.5 font-mono text-xs text-foreground"
+                >
+                  {composed.data}
+                </code>
+              </>
+            )}
+            <p className="mt-1.5 text-xs text-muted-foreground">{words.why}</p>
             {onDecision && (
               <div className="mt-2.5 flex flex-wrap gap-2">
                 <Button size="sm" disabled={busy} onClick={() => decide("allow")}>
                   {COMPOSED_WORDS.once}
                 </Button>
-                <Button size="sm" variant="outline" disabled={busy} onClick={() => decide("always")}>
-                  {COMPOSED_WORDS.always(composed.host)}
-                </Button>
+                {!sends && (
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => decide("always")}>
+                    {COMPOSED_WORDS.always(composed.host)}
+                  </Button>
+                )}
                 <Button size="sm" variant="destructive" disabled={busy} onClick={() => decide("deny")}>
                   {COMPOSED_WORDS.deny}
                 </Button>

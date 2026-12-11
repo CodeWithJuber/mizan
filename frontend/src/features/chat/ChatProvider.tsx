@@ -54,6 +54,7 @@ import { useAuth, useMe } from "../../app/auth";
 import { setSocketHandlers, sendSocket, useSocketStatus } from "../../realtime/socket";
 import { addTerminalLine, useTerminal } from "../../realtime/terminal";
 import { boundAgentId, useChatAgents, useRefreshAgents, useSelectedAgent } from "../agents/agents";
+import { pasteTracker } from "../../utils/pasteMarks";
 import { setLiveText, useChatSummary } from "./liveStore";
 
 function fileToBase64(file: File): Promise<string> {
@@ -1465,6 +1466,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       return;
     }
     const content = text;
+    // The spans the composer saw pasted (the server's composed-address rule), or none when it cannot vouch.
+    const pasted = contentOverride === undefined ? pasteTracker.marksFor(text) : undefined;
     const files = [...attachedFiles];
     // Images go with the chat message itself (Basar); audio still uses the older media connection.
     const images = files.filter((f) => f.type.startsWith("image/")).slice(0, 4);
@@ -1519,6 +1522,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     setTruncatedContinue(null);
     streamBufferRef.current = new StreamBuffer(setLiveText);
     setInput("");
+    pasteTracker.reset();
     setAttachedFiles([]);
     addTerminalLine(`> ${content.substring(0, 60)}...`, "info");
 
@@ -1583,6 +1587,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             ...(options.continueRun ? { continue_run: options.continueRun } : {}),
             ...(override ? { model_override: override } : {}),
             ...(effort ? { effort } : {}),
+            ...(pasted ? { pasted } : {}),
             ...(imagePayload.length ? { images: imagePayload } : {}),
             // The server refuses research whose cost was not confirmed, before any model call.
             ...(research ? { research: true, research_confirmed: deepResearchConfirmed } : {}),

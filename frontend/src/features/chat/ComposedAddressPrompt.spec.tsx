@@ -49,6 +49,35 @@ describe("ComposedAddressPrompt", () => {
     expect(onDecision).toHaveBeenCalledWith("a1", decision);
   });
 
+  it("says what would be sent when a call carries data, and offers no Always", () => {
+    const state = reduceActivity(emptyActivity(), {
+      type: "approval_request",
+      approval_id: "a2",
+      tool: "http_post",
+      input: { url: "https://shop.example/prices" },
+      category: "execute",
+      reason: "MIZAN wants to send data to this address.",
+      composed: {
+        address: "https://shop.example/prices",
+        host: "shop.example",
+        kind: "data",
+        data: 'data: {"d": "alice-private-notes"}',
+      },
+    });
+    const onDecision = vi.fn();
+    render(<ul><ApprovalPrompt approval={state.approvals[0]} onDecision={onDecision} /></ul>);
+    expect(screen.getByText("MIZAN wants to send data to this address")).toBeTruthy();
+    const sent = screen.getByText(/alice-private-notes/);
+    expect(sent.tagName).toBe("CODE");
+    expect(sent.closest("a")).toBeNull();
+    expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual([
+      "Allow once",
+      "Deny",
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+    expect(onDecision).toHaveBeenCalledWith("a2", "allow");
+  });
+
   it("keeps one quiet line once answered", () => {
     render(<ul><ApprovalPrompt approval={asked("always")} /></ul>);
     expect(screen.getByText(/allowed for collect.example in this chat/)).toBeTruthy();

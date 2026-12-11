@@ -5,6 +5,7 @@
  * message, an attached project. "/" opens commands and the person's skills;
  * images can be pasted or dropped.
  */
+import { pasteTracker } from "../../utils/pasteMarks";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
@@ -107,9 +108,22 @@ export function Composer() {
   const { allowed, revoke } = useAllowedAlways();
 
   useEffect(() => {
+    const element = textareaRef.current;
+    if (!element) return;
+    const onBeforeInput = (event: Event) => pasteTracker.input((event as InputEvent).inputType ?? "");
+    element.addEventListener("beforeinput", onBeforeInput);
+    return () => element.removeEventListener("beforeinput", onBeforeInput);
+  }, []);
+
+  useEffect(() => {
     actions.registerComposer(textareaRef.current);
     return () => actions.registerComposer(null);
   }, [actions]);
+
+  // An empty box starts a message afresh: nothing pasted or put in by the app is left over.
+  useEffect(() => {
+    if (input === "") pasteTracker.reset();
+  }, [input]);
 
   // Keep the box sized to its text (up to a limit) whoever changes it.
   useEffect(() => {
@@ -308,13 +322,23 @@ export function Composer() {
             placeholder="Message MIZAN…"
             aria-label="Message MIZAN"
             className="block max-h-60 min-h-[52px] w-full resize-none bg-transparent px-4 pb-1 pt-3.5 text-[15px] leading-relaxed text-foreground outline-none placeholder:text-muted-foreground"
-            onChange={(event) => actions.setInput(event.target.value)}
+            onChange={(event) => {
+              // What the box held before this edit lets the tracker see words nobody typed here.
+              pasteTracker.edited(input, event.target.value);
+              actions.setInput(event.target.value);
+            }}
             onPaste={(event) => {
               const files = Array.from(event.clipboardData.files).filter((file) => file.type.startsWith("image/"));
               if (files.length) {
                 event.preventDefault();
                 addFiles(files);
+                return;
               }
+              // Pasted words are outside text for the server's composed-address rule.
+              pasteTracker.paste(event.clipboardData.getData("text/plain"));
+            }}
+            onDrop={(event) => {
+              pasteTracker.paste(event.dataTransfer.getData("text/plain"));
             }}
             onKeyDown={(event) => {
               if (slashOpen) {

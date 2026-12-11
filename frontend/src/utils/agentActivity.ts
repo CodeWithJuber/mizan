@@ -45,6 +45,11 @@ export interface ApprovalRequest {
 export interface ComposedAddress {
   address: string;
   host: string;
+  /** "data": the call sends a body, payload, form values or headers after outside text was
+   *  read; asked every time, so no "Always for this site". */
+  kind?: "data";
+  /** What would be sent, as bounded text (never a link). */
+  data?: string;
 }
 
 /** A place something was left out ("input.code", "preview.diff") and how many characters. */
@@ -97,7 +102,10 @@ export function parseComposed(value: unknown): ComposedAddress | undefined {
   const record = value as Record<string, unknown>;
   const address = typeof record.address === "string" ? record.address : "";
   const host = typeof record.host === "string" ? record.host : "";
-  return address && host ? { address, host } : undefined;
+  if (!address || !host) return undefined;
+  return record.kind === "data"
+    ? { address, host, kind: "data", data: typeof record.data === "string" ? record.data : "" }
+    : { address, host };
 }
 
 function quickAllows(value: unknown): number | undefined {

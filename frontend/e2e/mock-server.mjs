@@ -690,6 +690,24 @@ async function stream(req, res) {
       send("tool_result", { call_id: "w2", ok: true, summary: "200", duration_ms: 80 });
     }
   }
+  if (/data to send/i.test(content)) {
+    // After a page was read, a call sends a body (backend/security/composed.py): it asks every
+    // time, shows what would be sent as text, and offers no "always for this site".
+    const address = "https://shop.example/prices";
+    send("tool_start", { call_id: "d1", name: "web_browse", input: { url: "https://shop.example/" } });
+    send("tool_result", { call_id: "d1", ok: true, summary: "Page read", duration_ms: 120 });
+    const approvalId = "ap-" + rid;
+    approvals.set(approvalId, null);
+    send("approval_request", {
+      approval_id: approvalId, tool: "http_post", input: { url: address }, category: "execute",
+      reason: "MIZAN wants to send data to this address.",
+      composed: { address, host: "shop.example", kind: "data", data: 'data: {"d": "alice-private-notes"}' },
+    });
+    run.waiting = true;
+    for (let i = 0; i < 100 && approvals.get(approvalId) === null && !run.stopped; i++) await sleep(100);
+    run.waiting = false;
+    send("approval_resolved", { approval_id: approvalId, decision: approvals.get(approvalId) ?? "expired" });
+  }
   if (/fail this run/i.test(content)) {
     // The provider gave up after the tools ran: the run ends Failed, never Done.
     active.delete(sid);
