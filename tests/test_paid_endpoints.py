@@ -242,6 +242,32 @@ def test_ruh_generate_and_compare_answer_402_before_any_job(api, jobs):
     assert jobs == []
 
 
+def test_a_refused_compare_judge_answers_402_and_the_round_can_still_be_shown(api, monkeypatch):
+    """The judge is one more paid call: refused by Iqtisad it is 402, as an arm is."""
+    from api import modes
+
+    async def answer(model, system, messages, max_tokens):
+        if model is None:  # the judge runs on the server's default model
+            raise BudgetExhausted("day", 0.0, 0.0, "2026-12-12T00:00:00+00:00")
+        return "an answer", 1, 1
+
+    monkeypatch.setattr(modes, "_chat_completion", answer)
+    client, headers = api
+    round_ = {"prompt": "hi", "models": ["m-a", "m-b"]}
+    judged = client.post("/api/compare", json={**round_, "judge": True}, headers=headers)
+    assert judged.status_code == 402
+    assert judged.json()["detail"]["code"] == "budget_exhausted"
+    blind = client.post("/api/compare", json=round_, headers=headers)
+    assert blind.status_code == 200
+    compare_id = blind.json()["compare_id"]
+    judged = client.post(f"/api/compare/{compare_id}/reveal", json={"judge": True}, headers=headers)
+    assert judged.status_code == 402
+    assert judged.json()["detail"]["code"] == "budget_exhausted"
+    shown = client.post(f"/api/compare/{compare_id}/reveal", json={}, headers=headers)
+    assert shown.status_code == 200
+    assert sorted(shown.json()["mapping"].values()) == ["m-a", "m-b"]
+
+
 async def test_paid_speech_answers_administrators_only(monkeypatch):
     """The WebSocket's audio message reaches speech to text: a person who is not an
     administrator never makes the server's speech keys pay for it."""

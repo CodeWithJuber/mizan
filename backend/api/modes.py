@@ -265,6 +265,19 @@ def _merge_answer(judge_data: dict) -> str:
     return "\n".join(out)
 
 
+def _budget_exhausted(refused: Exception) -> HTTPException:
+    """Iqtisad's refusal of a paid call as the 402 every paid route answers."""
+    public = getattr(refused, "public", None)
+    return HTTPException(
+        402,
+        {
+            "code": "budget_exhausted",
+            "detail": str(refused),
+            "budget": public() if callable(public) else {},
+        },
+    )
+
+
 async def _run_judge(prompt: str, blind: list[BlindResult]) -> dict:
     labeled = "\n\n".join(f"[{r.label}] {r.response}" for r in blind)
     text, _, _ = await _chat_completion(
@@ -310,15 +323,7 @@ async def compare(req: CompareRequest):
     answers = await asyncio.gather(*(_one_completion(m, req.prompt, sem) for m in req.models))
     refused = next((why for _, _, why in answers if why is not None), None)
     if refused is not None:
-        public = getattr(refused, "public", None)
-        raise HTTPException(
-            402,
-            {
-                "code": "budget_exhausted",
-                "detail": str(refused),
-                "budget": public() if callable(public) else {},
-            },
-        )
+        raise _budget_exhausted(refused)
     mapping = {label: model for label, model in zip(_LABELS, req.models, strict=False)}
     results = [
         BlindResult(label=label, response=text)
@@ -394,7 +399,14 @@ async def reveal(compare_id: str, req: RevealRequest):
         reason=reason,
     )
     if req.judge:
-        judge_data = await _run_judge(entry["prompt"], entry["results"])
+        from api.iqtisad import BudgetExhausted
+
+        try:
+            judge_data = await _run_judge(entry["prompt"], entry["results"])
+        except BudgetExhausted as refused:
+            # The round stays revealed (a vote sent with it counts); reveal it again
+            # without the judge to see the mapping.
+            raise _budget_exhausted(refused) from None
         out.judge = judge_data
         out.merged_answer = _merge_answer(judge_data)
     return out

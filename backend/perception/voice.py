@@ -16,8 +16,8 @@ logger = logging.getLogger("mizan.voice")
 
 def _may_pay() -> bool:
     """Only an administrator's request spends the server's speech keys: these calls
-    are billed per use outside Iqtisad, and any signed-in person can send audio
-    over the WebSocket."""
+    are billed per use outside Iqtisad. Anyone else's recording is heard by Sama'
+    (``perception/sama.py``) on MIZAN's own server, within their day's seconds."""
     from security.auth import request_has_role
 
     return bool(request_has_role("admin"))

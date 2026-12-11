@@ -6897,6 +6897,54 @@ async def _bab_hear(owner_id: str, session_id: str, audio: bytes, mime: str) -> 
     return str(heard.text)
 
 
+async def _hear_attached(user: TokenPayload, session_id: str, data: dict) -> dict:
+    """A recording attached in the chat by someone who is not an administrator, heard
+    by Sama' as the microphone's is: on this server, within their day's seconds. The
+    words are shown, never sent; the chat page shows ``batin`` as the reply."""
+    import base64
+    import binascii
+
+    from gateway import store as bab_store
+    from perception import sama
+
+    encoded = str(data.get("audio_base64") or "")
+    if len(encoded) > (sama.MAX_BYTES + 2) // 3 * 4:
+        words = "The recording was not heard: it is over 2 MB; send a shorter one."
+    elif not wali.check_rate_limit(f"stt:{user.user_id}")["allowed"]:
+        words = "The recording was not heard: too many recordings at once; wait a moment."
+    else:
+        try:
+            audio = base64.b64decode(encoded, validate=True)
+            heard = await sama.hear(
+                audio,
+                sama.kind_of(audio),
+                owner=user.user_id,
+                store=bab_store.store(),
+                earlier=await _earlier_words(session_id, user),
+            )
+            text = heard.text.strip()
+            words = (
+                f"Heard in your recording: {text}"
+                if text
+                else "No words were heard in your recording."
+            )
+        except (binascii.Error, ValueError) as exc:  # HearingError is a ValueError
+            reason = str(exc) if isinstance(exc, sama.HearingError) else "it could not be read"
+            words = f"The recording was not heard: {reason.rstrip('.')}."
+    if data.get("image_base64"):
+        words += " An image goes with an ordinary message: send it again on its own."
+    return {
+        "perception": {"sam": {}, "basar": {}, "fuad": {}, "nutq": None, "basirah": None},
+        "roots_identified": {},
+        "key_terms": [],
+        "zahir": "",
+        "batin": words,
+        "has_vision": False,
+        "has_audio": True,
+        "heard_by": "sama",
+    }
+
+
 @app.get("/api/bab/telegram")
 async def telegram_status(user: TokenPayload = Depends(require_auth)):
     """Whether MIZAN runs a Telegram bot, and whether your account is linked."""
@@ -12540,7 +12588,9 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str, token: str | 
                 continue
 
             msg_type = data.get("type", "chat")
-            if msg_type in {"task", "multimodal"} and not user.has_role("admin"):
+            # A recording attached in the chat is heard by Sama' for everyone (below).
+            recording = msg_type == "multimodal" and bool(data.get("audio_base64"))
+            if msg_type in {"task", "multimodal"} and not user.has_role("admin") and not recording:
                 await manager.send_required(
                     client_id, {"type": "error", "message": "Administrator role required"}
                 )
@@ -12926,6 +12976,18 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str, token: str | 
                 except HTTPException:
                     await manager.send_required(
                         client_id, {"type": "error", "message": "Session not found"}
+                    )
+                    continue
+                if not user.has_role("admin"):
+                    # The shared agent's perception and the paid speech services stay
+                    # administrators'; anyone else's recording is heard on this server.
+                    await manager.send_required(
+                        client_id,
+                        {
+                            "type": "perception_result",
+                            "session_id": session_id,
+                            "result": await _hear_attached(user, session_id, data),
+                        },
                     )
                     continue
                 text = data.get("content", "")

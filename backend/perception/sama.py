@@ -195,6 +195,23 @@ def _prompt(language: str, earlier: list[str]) -> str | None:
 # ── hearing ─────────────────────────────────────────────────────────────
 
 
+def kind_of(audio: bytes) -> str:
+    """The audio type its first bytes name, or "": for a recording that came with no
+    type (one attached in the chat), read from the file itself, not from the sender."""
+    head = audio[:16]
+    if head.startswith(b"\x1aE\xdf\xa3"):
+        return "audio/webm"
+    if head.startswith(b"OggS"):
+        return "audio/ogg"
+    if head.startswith(b"ID3") or (len(head) > 1 and head[0] == 0xFF and head[1] & 0xE0 == 0xE0):
+        return "audio/mpeg"
+    if head.startswith(b"RIFF") and head[8:12] == b"WAVE":
+        return "audio/wav"
+    if head[4:8] == b"ftyp":
+        return "audio/mp4"
+    return ""
+
+
 def check(audio: bytes, mime: str) -> None:
     kind = (mime or "").split(";", 1)[0].strip().lower()
     if kind not in AUDIO_TYPES:

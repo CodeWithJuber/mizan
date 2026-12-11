@@ -101,6 +101,12 @@ If the data directory cannot be written and a limit applies, no paid call runs (
 - `PUT /api/iqtisad/limits/{user_id}` (administrators): sets one user's limits.
 
 
+## Known limits
+
+- **Mem0 recall:** with `MEM0_ENABLED` and the `mem0ai` package (neither is on by default), every chat turn embeds its request with the server's OpenAI or OpenRouter key (`backend/memory/mem0_store.py`, recalled in `agents/base.py`). These embedding calls are not admitted or charged by Iqtisad, for anyone. Each costs a fraction of a cent; turn Mem0 off on a server where people who are not administrators must not spend the server's key at all.
+- **A Compare round with one refused model:** the other models' answers were already admitted and are charged, though the round is not kept ([compare.md](compare.md)). Nothing goes past a limit.
+- **A RunPod 429 or 5xx:** MIZAN cannot tell whether the job ran, so it is charged its whole bound (a 4xx other than 429 is given back). This charges a person too much, never too little.
+
 ## The built-in limit
 
 A person who is not an administrator and has no limit set by one may spend **$1 a day**
