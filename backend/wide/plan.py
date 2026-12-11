@@ -18,8 +18,9 @@ import math
 import os
 import re
 import unicodedata
-from collections.abc import Mapping
-from typing import Any
+from collections.abc import Iterator, Mapping, Sequence
+from decimal import Decimal
+from typing import Any, NamedTuple
 
 from jsonschema import Draft202012Validator
 
@@ -32,7 +33,10 @@ CONTEXT_CAP = 500  # characters of what a table or CSV row says about an item
 VALUE_CAP = 500
 SOURCE_CAP = 2000
 QUOTE_CAP = 1000
-QUOTE_KEPT = 300
+# A cell's evidence: the page's sentences around the helper's quote, at most this many
+# of them (a quote that crosses sentence ends), at most this many characters kept.
+SPAN_SENTENCES = 3
+SPAN_CAP = 1000
 DEFAULT_MAX_ITEMS = 100
 CSV_BYTES = 1024 * 1024
 BLOCK_CAP = 32_000
@@ -302,9 +306,201 @@ def folded(text: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", str(text or "")).casefold().split())
 
 
-def on_page(quote: str, page: str | None) -> bool:
-    """Whether the quoted sentence is in the text of the page the helper fetched."""
-    return bool(page) and folded(quote) in folded(page or "")
+def page_sentences(page: str) -> list[str]:
+    """A fetched page's text as its sentences, split as Ahl al-Dhikr splits a source:
+    after a sentence's end mark (Latin, Arabic, Urdu or Devanagari) and at a line break."""
+    from tadbir.ahl_dhikr import _SENTENCE
+
+    return [part.strip() for part in _SENTENCE.split(page or "") if part.strip()]
+
+
+def _spans(quote: str, sentences: list[str]) -> Iterator[tuple[int, int]]:
+    """Where the quote stands on the page: each run of one to ``SPAN_SENTENCES`` adjacent
+    sentences that holds it and could not be shorter (it starts in the first sentence
+    and ends in the last), one sentence first, in the page's order. A fragment is placed
+    in every sentence that holds it; a quote no such run holds is placed nowhere."""
+    said = folded(quote)
+    if not said:
+        return
+    plain = [folded(sentence) for sentence in sentences]
+    for width in range(1, SPAN_SENTENCES + 1):
+        for start in range(len(plain) - width + 1):
+            window = plain[start : start + width]
+            if said not in " ".join(window):
+                continue
+            if width > 1 and (said in " ".join(window[1:]) or said in " ".join(window[:-1])):
+                continue  # a shorter run holds it
+            yield start, start + width
+
+
+def _ascii_digits(text: str) -> str:
+    """Every decimal digit as its ASCII digit (Arabic-Indic, Devanagari, …), and the
+    Arabic decimal and thousands marks as "." and ","."""
+    return "".join(
+        str(unicodedata.decimal(char)) if char.isdecimal() else char for char in text
+    ).translate({0x066B: ".", 0x066C: ","})
+
+
+# A number as a page writes it: a sign only right before its digits, digits with
+# thousands and decimal marks, then a percent sign, a scale word or letter written on
+# it ("9.4B", "9.4bn") or a scale word after a space ("9.4 billion").
+_NUMBER = re.compile(r"(?<![\d.,])([-−]?)(\d[\d.,]*\d|\d)(?:\s?(%)|([^\W\d_]+)|\s+([^\W\d_]+))?")
+# Powers of ten a scale says. A lone letter counts only written on the number: "5 m" is
+# five metres, "5m" five million.
+_SCALES = {
+    "thousand": 3, "thousands": 3, "million": 6, "millions": 6, "mn": 6, "mio": 6,
+    "billion": 9, "billions": 9, "bn": 9, "trillion": 12, "trillions": 12, "tn": 12,
+    "lakh": 5, "lakhs": 5, "lac": 5, "lacs": 5, "crore": 7, "crores": 7, "cr": 7,
+}  # fmt: skip
+_LETTERS = {"k": 3, "m": 6, "b": 9, "t": 12}
+
+
+def numbers_written(sentence: str) -> list[Decimal]:
+    """Every number a sentence writes, each read once: thousands and decimal marks as
+    the Documents reader reads them (1,234.5 · 1.234,5 · Arabic-Indic digits), a scale
+    word or letter applied (9.4 billion = 9.4bn = $9.4B = 9,400,000,000), a percent as
+    written (12.5% is 12.5), a currency sign ignored, a minus only right before the
+    digits (the dash of 2010-2015 is none)."""
+    from documents.invoice import number
+
+    found: list[Decimal] = []
+    for sign, digits, _percent, attached, spaced in _NUMBER.findall(_ascii_digits(sentence)):
+        read = number(digits)
+        if read is None:
+            continue
+        power = (_SCALES | _LETTERS).get(attached.casefold()) if attached else None
+        if power is None and spaced:
+            power = _SCALES.get(spaced.casefold())
+        if power:
+            read = read.scaleb(power)
+        found.append(-read if sign else read)
+    return found
+
+
+def _years_months(sentence: str) -> set[tuple[int, int]]:
+    """Each (year, month) the sentence writes: a date, a month named before its year
+    ("June 2011"), or a year-month written with digits."""
+    from documents.invoice import _MONTHS, dates_in
+
+    text = _ascii_digits(sentence).casefold()
+    found = {(day.year, day.month) for day in dates_in(text)}
+    for name, year in re.findall(r"\b([a-z]{3,9})\.?,?\s+(\d{4})\b", text):
+        if name in _MONTHS:
+            found.add((int(year), _MONTHS[name]))
+    for year, month in re.findall(r"(?<!\d)(\d{4})[-/.](\d{1,2})(?![\d])", text):
+        found.add((int(year), int(month)))
+    return found
+
+
+def _date_in(value: str, sentence: str) -> bool:
+    """A date cell (YYYY, YYYY-MM or YYYY-MM-DD) as its sentence writes it."""
+    from datetime import date
+
+    from documents.invoice import dates_in
+
+    parts = [int(part) for part in value.split("-")]
+    text = _ascii_digits(sentence)
+    if len(parts) == 1:
+        return re.search(rf"(?<![\d.,]){parts[0]:04d}(?![\d])", text) is not None
+    if len(parts) == 2:
+        return (parts[0], parts[1]) in _years_months(text)
+    try:
+        wanted = date(parts[0], parts[1], parts[2])
+    except ValueError:
+        return False
+    return wanted in dates_in(text.casefold())
+
+
+def _words_in(value: str, sentence: str) -> bool:
+    """A text cell in its sentence's own words: the whole value, or every one of its
+    distinctive words (names, numbers, terms: Ahl al-Dhikr's measure)."""
+    from core.adaptive import tokenize
+    from tadbir import ahl_dhikr
+
+    if named_in(value, sentence):
+        return True
+    wanted = ahl_dhikr.distinctive(value)
+    present = set(tokenize(sentence))
+    return bool(wanted) and all(word in present for word in wanted)
+
+
+def _link_in(value: str, sentence: str) -> bool:
+    """A link cell its sentence writes, with or without its scheme, "www." and the last
+    "/"."""
+    plain = re.sub(r"^https?://(www\.)?", "", value.strip(), flags=re.IGNORECASE).rstrip("/")
+    return bool(plain) and named_in(plain, sentence)
+
+
+def in_sentence(value: Any, kind: str, sentence: str) -> bool:
+    """Whether the sentence holds the value, as a value of its column's type."""
+    if kind == "number":
+        return any(read == Decimal(str(value)) for read in numbers_written(sentence))
+    if kind == "date":
+        return _date_in(str(value), sentence)
+    if kind == "url":
+        return _link_in(str(value), sentence)
+    return _words_in(str(value), sentence)
+
+
+def _speaks_of(name: str, text: str) -> bool:
+    from tadbir import ahl_dhikr
+
+    return bool(name.strip()) and ahl_dhikr.about(name, text)
+
+
+def placed(quote: str, page: str | None) -> bool:
+    """Whether the quote stands anywhere on the page the helper fetched (``_spans``)."""
+    return bool(page) and next(_spans(quote, page_sentences(page or "")), None) is not None
+
+
+class Evidence(NamedTuple):
+    """Where MIZAN found a value: the page's own sentences, and whether they hold the
+    value in words (``"words"``) or only the helper's reading of them (``"reading"``)."""
+
+    quote: str
+    how: str
+
+
+def evidence(
+    value: Any,
+    kind: str,
+    quote: str,
+    page: str | None,
+    item: str,
+    others: Sequence[str] = (),
+) -> Evidence | None:
+    """MIZAN's own check of one cell: the page's whole sentence around the helper's
+    quote (or the shortest run of adjacent sentences across which it was quoted), never
+    the fragment it quoted; the value in that sentence; the sentence about the row's
+    item. None when there is no such sentence.
+
+    The sentence is about the item when it names it (Ahl al-Dhikr's ``about``: most of
+    the name's distinctive information), or when it follows a sentence that names it
+    and neither names another item of the table: "It is based in Dublin" after "Stripe
+    was founded…" is Stripe's, and that sentence is kept with it. A yes or no cannot be
+    read in words: it is the helper's reading of a sentence about the item."""
+    if not page or not item.strip():
+        return None
+    sentences = page_sentences(page)
+    rest = [name for name in others if name.strip() and folded(name) != folded(item)]
+    for start, end in _spans(quote, sentences):
+        span = " ".join(sentences[start:end])
+        if len(span) > SPAN_CAP:
+            continue
+        if kind != "yes-no" and not in_sentence(value, kind, span):
+            continue
+        if not _speaks_of(item, span):
+            before = sentences[start - 1] if start else ""
+            if (
+                not before
+                or len(before) + 1 + len(span) > SPAN_CAP
+                or not _speaks_of(item, before)
+                or any(_speaks_of(name, before) or _speaks_of(name, span) for name in rest)
+            ):
+                continue
+            span = f"{before} {span}"
+        return Evidence(span, "reading" if kind == "yes-no" else "words")
+    return None
 
 
 def scripture(text: str) -> bool:
@@ -329,16 +525,29 @@ def scripture(text: str) -> bool:
     return False
 
 
-def check_row(report: str, columns: list[dict], pages: Mapping[str, str]) -> dict:
-    """The helper's row, checked: ``{"cells", "found", "dropped"}``. Raises ``BadRow``
-    when the row does not match the columns. ``pages`` maps each link the helper really
-    fetched in this run to the text it got (``research.Opened.pages``). A cell is found
-    only when its quoted sentence is in that page's text; a value or quote that is (or
-    cites) the Quran or a hadith is never a helper's to give (``scripture``), a value
-    with no link or no quote reads "not found" (``no_source``), one whose quote is on no
-    page the helper fetched is not verified (``not_verified``), and one where Amanah
-    finds an instruction aimed at the AI is left out (``flagged``). Each cell that held
-    a value carries its Isnad grade: hasan when its page says it, da'if otherwise."""
+def check_row(
+    report: str,
+    columns: list[dict],
+    pages: Mapping[str, str],
+    *,
+    item: str = "",
+    others: Sequence[str] = (),
+) -> dict:
+    """The helper's row, checked by MIZAN: ``{"cells", "found", "dropped", "words",
+    "readings"}``. Raises ``BadRow`` when the row does not match the columns. ``pages``
+    maps each link the helper really fetched in this run to the text it got
+    (``research.Opened.pages``); ``item`` is the row's item and ``others`` the table's
+    other items (no item: nothing is verified).
+
+    The helper proposes; MIZAN decides (``evidence``). A cell is in its page's own words
+    (Isnad hasan) only when the page's whole sentence around the quote holds the value
+    and is about the item; that sentence, never the helper's fragment, is kept as the
+    quote. A yes or no is the helper's reading of such a sentence (da'if, note
+    ``reading``), shown with it but never counted as checked. A value or quote that is
+    (or cites) the Quran or a hadith is never a helper's to give (``scripture``), a
+    value with no link or no quote reads "not found" (``no_source``), one with no such
+    sentence is not verified (``not_verified``), and one where Amanah finds an
+    instruction aimed at the AI, in it or its sentence, is left out (``flagged``)."""
     from agents.research import normal
     from tadbir import amanah
 
@@ -347,7 +556,7 @@ def check_row(report: str, columns: list[dict], pages: Mapping[str, str]) -> dic
     if errors:
         raise BadRow(f"The row does not match the columns: {errors[0].message[:200]}")
     cells: dict[str, dict] = {}
-    found = dropped = 0
+    found = dropped = readings = 0
     for column in columns:
         given = row.get(column["key"]) or {}
         value = given.get("value")
@@ -356,28 +565,44 @@ def check_row(report: str, columns: list[dict], pages: Mapping[str, str]) -> dic
             continue
         source = str(given.get("source") or "").strip()
         quote = " ".join(str(given.get("quote") or "").split())
+        page = pages.get(normal(source)) if source else None
         note = None
+        kept: Evidence | None = None
         if scripture(str(value)) or scripture(quote):
             note = "scripture"
         elif not source or not quote:
             note = "no_source"
-        elif not on_page(quote, pages.get(normal(source))):
+        elif not placed(quote, page):
             note = "not_verified"
         elif any(amanah.neutralize(text)[1] for text in (str(value), quote)):
             note = "flagged"
-        if note:
-            cells[column["key"]] = {"value": None, "found": False, "note": note, "grade": "daif"}
+        elif (kept := evidence(value, column["type"], quote, page, item, others)) is None:
+            note = "not_verified"
+        elif scripture(kept.quote):
+            note = "scripture"
+        elif amanah.neutralize(kept.quote)[1]:
+            note = "flagged"
+        if note or kept is None:
+            cells[column["key"]] = {
+                "value": None, "found": False, "note": note or "not_verified", "grade": "daif",
+            }  # fmt: skip
             dropped += 1
             continue
-        cells[column["key"]] = {
-            "value": value,
-            "found": True,
-            "source": source,
-            "quote": quote[:QUOTE_KEPT],
-            "grade": "hasan",
-        }
+        cell = {"value": value, "found": True, "source": source, "quote": kept.quote}
+        if kept.how == "reading":
+            cell.update(grade="daif", note="reading")
+            readings += 1
+        else:
+            cell["grade"] = "hasan"
+        cells[column["key"]] = cell
         found += 1
-    return {"cells": cells, "found": found, "dropped": dropped}
+    return {
+        "cells": cells,
+        "found": found,
+        "dropped": dropped,
+        "words": found - readings,
+        "readings": readings,
+    }
 
 
 # ── the deen: never from the web ─────────────────────────────────────────

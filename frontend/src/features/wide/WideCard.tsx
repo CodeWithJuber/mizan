@@ -160,7 +160,7 @@ export function WideCard({ runId, onStarted, table = true }: { runId: string; on
       <div className="space-y-1">
         <h2 className="font-medium">Check the plan, then start</h2>
         <p className="text-sm text-muted-foreground">
-          One helper with a fresh start researches each item. A value is kept only with the page and the sentence it came from; anything else reads “not found”.
+          One helper with a fresh start researches each item. A value counts as checked only when MIZAN finds it in a sentence about the item on a page the helper opened; a yes or no is shown as the helper's reading; anything else reads “not verified” or “not found”.
         </p>
         <p className="line-clamp-3 text-sm">“{run.request}”</p>
         {deenWords(run) && <p className="rounded-lg border border-border bg-muted/50 p-2 text-sm">{deenWords(run)}</p>}

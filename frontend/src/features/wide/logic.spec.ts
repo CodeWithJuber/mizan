@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  EMPTY, active, arabic, canStop, cellText, columnsOut, deenWords, errorCode, errorDetail, errorText, estimateWords, finished,
-  foundWords, gradeWords, host, itemsFrom, link, missingWhy, retryable, retryExtra, runWords, tableReducer,
-  type Row, type Run, type Table,
+  EMPTY, active, arabic, canStop, cellCheck, cellText, checkWords, columnsOut, deenWords, errorCode, errorDetail, errorText,
+  estimateWords, finished, foundWords, gradeWords, host, itemsFrom, link, missingWhy, retryable, retryExtra, runWords,
+  tableReducer, type Row, type Run, type Table,
 } from "./logic";
 
 const counts = (over: Partial<Run["counts"]> = {}): Run["counts"] => ({ waiting: 0, working: 0, done: 0, failed: 0, skipped: 0, ...over });
@@ -145,6 +145,31 @@ describe("cells", () => {
     expect(gradeWords([{ name: "", grade: "Sahih" }])).toBe("Sahih");
     expect(gradeWords(undefined)).toBe("");
     expect(gradeWords([{ name: "x", grade: "" }])).toBe("");
+  });
+});
+
+describe("where a run's values stand (second review R1)", () => {
+  it("tells the page's own words, the helper's reading and what was not verified apart, as the server does", () => {
+    expect(checkWords(run({ checks: { words: 6, reading: 1, unverified: 2, sources: 0 } })))
+      .toBe("Of 9 values: 6 in their page's own words; 1 the helper's reading of its page, not checked; 2 not verified.");
+    expect(checkWords(run({ checks: { words: 4, reading: 0, unverified: 0, sources: 0 } }))).toBe("Of 4 values: 4 in their page's own words.");
+    expect(checkWords(run({ checks: { words: 0, reading: 0, unverified: 0, sources: 2 } })))
+      .toBe("2 quoted from MIZAN's own Quran and hadith sources.");
+    expect(checkWords(run({ checks: { words: 0, reading: 0, unverified: 0, sources: 0 } }))).toBe("");
+    expect(checkWords(run())).toBe("");
+  });
+
+  it("marks a yes or no as the helper's reading, never as checked", () => {
+    const reading = { value: false, found: true, source: "https://stripe.com/about", quote: "Stripe is a private company.", grade: "daif" as const, note: "reading" as const };
+    expect(cellCheck(reading)).toBe("The helper's reading of this sentence, not checked");
+    expect(cellText(reading, "yes-no")).toBe("No");
+    expect(cellCheck({ value: "Patrick Collison", found: true, quote: "…", grade: "hasan" })).toBe("In the page's own words");
+    expect(cellCheck({ value: "قُلْ هُوَ اللَّهُ أَحَدٌ", found: true, grade: "sahih", from_source: "quran" })).toBe("");
+    expect(cellCheck({ value: null, found: false, note: "not_verified", grade: "daif" })).toBe("");
+  });
+
+  it("says a value not verified is not in a sentence about the item", () => {
+    expect(missingWhy({ value: null, found: false, note: "not_verified" })).toMatch(/not on the page.*sentence about this item/);
   });
 });
 

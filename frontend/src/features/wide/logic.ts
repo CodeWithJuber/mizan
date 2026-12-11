@@ -24,10 +24,11 @@ export interface Column {
 /** Why a cell is empty: a helper's value no page backs (no_source, not_verified), a
  * flagged page, scripture a helper gave (never kept), or, in a table about the deen,
  * a ruling, a column left for the person's own sources, or a reference MIZAN's own
- * Quran and hadith source could not give. */
+ * Quran and hadith source could not give. On a shown cell, "reading": a yes or no that
+ * is the helper's reading of its sentence, never checked by MIZAN. */
 export type CellNote =
   | "no_source" | "flagged" | "not_verified" | "scripture"
-  | "ruling" | "deen" | "no_reference" | "too_long" | "not_in_source";
+  | "ruling" | "deen" | "no_reference" | "too_long" | "not_in_source" | "reading";
 
 /** Isnad's grades (tadbir/isnad.py). */
 export type Grade = "sahih" | "hasan" | "daif" | "mawdu";
@@ -105,6 +106,8 @@ export interface Run {
   /** Set when the table is about the deen: never looked up on the web. */
   deen?: Deen | null;
   grades?: Partial<Record<Grade, number>>;
+  /** Where the helpers' values stand (`store.CHECKS`). */
+  checks?: Partial<Record<"words" | "reading" | "unverified" | "sources", number>>;
 }
 
 export interface Table {
@@ -225,18 +228,45 @@ export function cellText(cell: Cell | undefined, type: ColumnType): string {
 const WHY: Record<CellNote, string> = {
   flagged: "Left out: the page held words aimed at the AI",
   no_source: "Left out: no page the helper opened backs it",
-  not_verified: "Not verified: the sentence the helper quoted is not on the page it opened",
+  not_verified: "Not verified: the value is not on the page the helper opened, in a sentence about this item",
   scripture: "Not verified: Quran and hadith text comes only from MIZAN's own Quran and hadith sources, never a helper",
   ruling: "A ruling: ask a qualified scholar",
   deen: "About the deen: MIZAN does not look it up on the web; use your own sources",
   no_reference: "The item names no ayah or hadith reference to quote",
   too_long: "Too long to quote here, and a part is never shown as the whole",
   not_in_source: "That reference is not in MIZAN's source",
+  reading: "The helper's reading of its page: MIZAN did not check it",
 };
 
 /** Why a cell is empty, in plain words (shown on hover and to screen readers). */
 export function missingWhy(cell: Cell | undefined): string {
   return (cell?.note && WHY[cell.note]) || "The helper found no page that says it";
+}
+
+/** Where a shown cell's value stands: in the page's own words (MIZAN found it in a
+ * sentence about the item), or the helper's reading of that sentence (a yes or no, not
+ * checked); "" for MIZAN's own Quran and hadith source or an empty cell. */
+export function cellCheck(cell: Cell | undefined): string {
+  if (!cell?.found || cell.from_source) return "";
+  if (cell.note === "reading") return "The helper's reading of this sentence, not checked";
+  return cell.grade === "hasan" ? "In the page's own words" : "";
+}
+
+/** Where the run's values stand, in the server's own words (`run._checked`). */
+export function checkWords(run: Pick<Run, "checks">): string {
+  const words = run.checks?.words ?? 0;
+  const reading = run.checks?.reading ?? 0;
+  const unverified = run.checks?.unverified ?? 0;
+  const sources = run.checks?.sources ?? 0;
+  const said: string[] = [];
+  if (words + reading + unverified) {
+    const parts = [`${words} in their page's own words`];
+    if (reading) parts.push(`${reading} the helper's reading of its page, not checked`);
+    if (unverified) parts.push(`${unverified} not verified`);
+    said.push(`Of ${words + reading + unverified} values: ${parts.join("; ")}.`);
+  }
+  if (sources) said.push(`${sources} quoted from MIZAN's own Quran and hadith sources.`);
+  return said.join(" ");
 }
 
 /** A link to show: only a web page (http or https), never another scheme. */

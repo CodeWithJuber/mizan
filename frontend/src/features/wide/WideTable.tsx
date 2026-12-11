@@ -12,8 +12,8 @@ import { confirmDialog } from "@/components/ui/confirm";
 import { addToast } from "../../components/Toast";
 import { exportCsv, getRun, retry, stop, WideError, type RunPage } from "./api";
 import {
-  EMPTY, active, arabic, canStop, cellText, finished, gradeWords, host, link, missingWhy, money, retryable, retryExtra,
-  rowTone, rowWords, runWords, tableReducer, type Cell, type Column, type Row,
+  EMPTY, active, arabic, canStop, cellCheck, cellText, checkWords, finished, gradeWords, host, link, missingWhy, money,
+  retryable, retryExtra, rowTone, rowWords, runWords, tableReducer, type Cell, type Column, type Row,
 } from "./logic";
 
 function CellView({ cell, column }: { cell: Cell | undefined; column: Column }) {
@@ -28,6 +28,7 @@ function CellView({ cell, column }: { cell: Cell | undefined; column: Column }) 
   const href = column.type === "url" ? link(text) : undefined;
   const source = link(cell.source);
   const graded = gradeWords(cell.grades);
+  const check = cellCheck(cell);
   return (
     <div className="space-y-0.5">
       {href
@@ -41,6 +42,9 @@ function CellView({ cell, column }: { cell: Cell | undefined; column: Column }) 
         </p>
       )}
       {graded && <p className="text-xs text-muted-foreground">Graded: {graded}</p>}
+      {check && (cell.note === "reading"
+        ? <p className="text-xs font-medium text-muted-foreground">{check}</p>
+        : <span className="sr-only">{check}</span>)}
       {source && (
         <a href={source} target="_blank" rel="noreferrer noopener"
           className="flex min-h-6 items-center text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground focus-ring">
@@ -187,6 +191,17 @@ export function WideTable({ runId }: { runId: string }) {
         </table>
         {table.rows.length === 0 && <p className="p-3 text-sm text-muted-foreground">This run has no rows.</p>}
       </div>
+      {checkWords(run) && (
+        <div className="space-y-1 text-xs text-muted-foreground">
+          <p className="text-sm text-foreground">{checkWords(run)}</p>
+          <p>
+            In the page's own words: MIZAN found the value in the page's own sentence about the item, on a page the helper
+            opened; that sentence is shown under it. The helper's reading: a yes or no the helper read from such a sentence;
+            the sentence is shown, but MIZAN did not check the answer. Not verified: no such sentence holds the value, so it
+            is left out.
+          </p>
+        </div>
+      )}
     </section>
   );
 }

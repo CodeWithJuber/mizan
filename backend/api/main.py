@@ -7595,6 +7595,13 @@ _WIDE_CSV_NOTES = {
     "ruling": "a ruling: ask a qualified scholar",
     "deen": "not looked up on the web",
 }
+# Each column's last field: where its value stands (second review R1).
+_WIDE_CSV_CHECKS = {
+    "words": "in the page's own words",
+    "reading": "the helper's reading of its page, not checked",
+    "source": "quoted from MIZAN's own Quran or hadith source",
+    "unverified": "not verified",
+}
 
 
 def _wide_csv(found: dict, rows: Any) -> str:
@@ -7613,7 +7620,8 @@ def _wide_csv(found: dict, rows: Any) -> str:
     columns = found["columns"]
     header = ["Item", "Status"]
     for column in columns:
-        header += [column["name"], f"{column['name']} source", f"{column['name']} quote"]
+        name = column["name"]
+        header += [name, f"{name} source", f"{name} quote", f"{name} check"]
     writer.writerow([safe(name) for name in header])
     for row in rows:
         line = [safe(row["name"]), row["status"]]
@@ -7621,19 +7629,23 @@ def _wide_csv(found: dict, rows: Any) -> str:
         for column in columns:
             cell = cells.get(column["key"])
             if not cells:
-                line += ["", "", ""]
+                line += ["", "", "", ""]
             elif cell and cell.get("found") and cell.get("from_source"):
                 # Quoted from MIZAN's own Quran or hadith source, by its reference.
                 line += [safe(cell["value"]), safe(cell.get("source") or cell.get("reference")
-                                                   or ""), safe(cell.get("reference") or "")]  # fmt: skip
+                                                   or ""), safe(cell.get("reference") or ""),
+                         _WIDE_CSV_CHECKS["source"]]  # fmt: skip
             elif cell and cell.get("found"):
+                how = "words" if cell.get("grade") == "hasan" else "reading"
                 line += [safe(cell["value"]), safe(cell.get("source") or ""),
-                         safe(cell.get("quote") or "")]  # fmt: skip
+                         safe(cell.get("quote") or ""), _WIDE_CSV_CHECKS[how]]  # fmt: skip
             elif cell and cell.get("note") in _WIDE_CSV_NOTES:
                 # Never exported as sourced: why it is empty, in words.
-                line += [_WIDE_CSV_NOTES[cell["note"]], "", ""]
+                checked = _WIDE_CSV_CHECKS["unverified"] if cell.get("grade") else ""
+                line += [_WIDE_CSV_NOTES[cell["note"]], "", "", checked]
             else:
-                line += ["not found", "", ""]
+                checked = _WIDE_CSV_CHECKS["unverified"] if cell and cell.get("grade") else ""
+                line += ["not found", "", "", checked]
         writer.writerow(line)
     return out.getvalue()
 

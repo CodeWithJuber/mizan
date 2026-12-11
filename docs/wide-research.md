@@ -111,25 +111,80 @@ a person is held).
   "source", "quote"}}}`. MIZAN checks it against a JSON schema built from the columns
   (`additionalProperties: false`, so a page cannot add a column). A row that does not
   match fails, with the reason in fixed words.
-- **A cell counts** only with a value, a link the helper itself fetched in this run, and
-  a quoted sentence that page's text holds (compared after NFKC, case folding and
-  whitespace folding; kept up to 300 characters). Its Isnad grade is **hasan**: its page
-  says it. Otherwise the value is not kept:
+- **The helper proposes, MIZAN decides** (`plan.evidence`). A cell needs a value, a link
+  the helper itself fetched in this run, and a quote. The quote only says where to look:
+  MIZAN splits the fetched page's text into its own sentences (Ahl al-Dhikr's split:
+  after `.`, `!`, `?`, `۔`, `؟`, `।` and at line breaks) and finds the quote in one
+  sentence, or across a run of at most 3 adjacent ones that it starts in the first of and
+  ends in the last of (compared after NFKC, case folding and whitespace folding). That
+  whole sentence (at most 1,000 characters), never the helper's fragment, is kept as the
+  cell's quote. A fragment such as one letter is found in many sentences: each is tried
+  in the page's order, and the first that passes the two checks below is kept. Then:
+  - **The value must be in that sentence**, as its column's type is written:
+    - text: the whole value (case and spacing folded, a whole-word match), or every one
+      of its distinctive words (Ahl al-Dhikr's measure: words carrying more information
+      than its average word, so names, numbers and terms, never "and" or "the");
+    - number: one of the numbers the sentence writes (`plan.numbers_written`), each
+      read once: thousands and decimal marks as the Documents reader reads them
+      (`9,400,000,000`, `1.234,5`, Arabic-Indic and Devanagari digits, `٫`), a scale
+      word after it or a scale word or letter written on it (thousand, million, mn,
+      mio, billion, bn, trillion, tn, lakh, lac, crore, cr; `k`, `m`, `b`, `t` only on
+      the digits: `9.4B` and `$9.4bn` are 9,400,000,000, `5 m` is five), a percent as
+      written (`12.5%` is 12.5), a currency sign or code ignored, a minus only right
+      before the digits (the dash of `2010-2015` is none). The digits without their
+      scale are not the number (`$9.4 billion` is never 9.4);
+    - date: a year among the sentence's numbers (`YYYY`); a year and month as a date,
+      a month named before its year ("June 2011") or written with digits (`YYYY-MM`);
+      a whole date as the Documents reader reads dates (`YYYY-MM-DD`: `15 March 2010`,
+      `March 15, 2010`, `2010-03-15`, `15/03/2010`);
+    - url: the link without its scheme, `www.` and last `/`, as a whole word.
+  - **The sentence must be about the row's item**: it names the item (Ahl al-Dhikr's
+    `about`: most of the name's distinctive information), or it follows a sentence that
+    names the item and neither of them names another item of the table. "It is based in
+    San Francisco" after "Plaid was founded by…" is Plaid's, and both sentences are kept
+    as the quote; after "Stripe and Ramp met in 2019" it is nobody's. A true sentence
+    about another company on the same page therefore never supports this row.
+
+  Such a value is **in its page's own words**: Isnad **hasan**. A **yes or no** cannot be
+  found in words: when its sentence is on the page and about the item, it is kept as
+  **the helper's reading** of that sentence (Isnad **da'if**, note `reading`), shown with
+  the sentence and the words "The helper's reading of this sentence, not checked", and
+  never counted as checked. (The NLI model Ahl al-Dhikr uses was not chosen for it: it is
+  not always loaded, a yes or no has no claim in anyone's words to read against the
+  sentence, and MIZAN writing one would make it MIZAN's claim.) Otherwise the value is not
+  kept:
   - no link or no quote: **not found** (`no_source`);
   - the value or the quote is, or cites, the Quran or a hadith (`plan.scripture`: a line
     that gives a Quran or hadith reference, a mark only the mushaf writes, or a stretch
     of four or more Arabic words in which Iqtibas finds a run of the Quran's words,
     altered or not; with the Quran's text not read yet, any such stretch): **not
     verified** (`scripture`). Scripture never comes from a helper or a page;
-  - a link the helper never fetched (a search only listed it), or a quote the page does
-    not hold: **not verified** (`not_verified`);
-  - Amanah finds an instruction aimed at the AI in it: left out (`flagged`).
+  - a link the helper never fetched (a search only listed it), a quote the page does not
+    hold, or no sentence around it that holds the value and is about the item: **not
+    verified** (`not_verified`). With no item to bind to, nothing is verified;
+  - the kept sentence is, or cites, the Quran or a hadith: **not verified**
+    (`scripture`);
+  - Amanah finds an instruction aimed at the AI in the value, the quote or the kept
+    sentence: left out (`flagged`).
 
   Each of these is graded **da'if** (the model's words only), shown so in the table and
   exported without a source.
+
+  What these checks cannot catch: a sentence that names two items of the table ("Unlike
+  Plaid, Stripe was founded in 2010") is about both, so it binds a value for either; an
+  item whose name is a common word ("Square") is named by every sentence holding that
+  word; a value in its sentence can still be the sentence's other number or name (a
+  sentence giving two founding years); a page whose text has no sentence ends (an
+  infobox flattened to one long line) holds no sentence of 1,000 characters or less, so
+  its values are not verified; numbers written with other scale words (`Mrd.`, `万`) are
+  not read; a value in another language than its page (a Hindi name on an English page)
+  is not found in its words.
 - **Never verified as a whole:** the run's answer carries Isnad counts of its cells
-  (`result.isnad`, `usage.isnad`: sahih, hasan, da'if), not `task_verified`, and its
-  sentence says how many values were checked against their page.
+  (`result.isnad`, `usage.isnad`: sahih, hasan, da'if), not `task_verified`. The run keeps
+  where its values stand (`run.checks`: `words`, `reading`, `unverified`, `sources`), and
+  its sentence says it: "Of 7 values: 6 in their page's own words; 1 the helper's reading
+  of its page, not checked." (and "N not verified", "N quoted from MIZAN's own Quran and
+  hadith sources" when there are any).
 
 ## The deen: never from the web
 
@@ -196,7 +251,10 @@ admission, not by counting afterwards:
 The page and the card show the rows live (refreshed every 2 seconds while the run
 works), each with its status: waiting, working, done, failed or skipped.
 
-- **Cells:** each found value links to its page, with the quoted sentence beside it; a
+- **Cells:** each found value links to its page, with the page's sentence MIZAN kept
+  beside it (a yes or no marked as the helper's reading, not checked); under the table,
+  the run's count of values in their page's own words, the helper's readings and those
+  not verified, with what each means; a
   value quoted from MIZAN's own Quran or hadith source shows its reference (and a
   hadith its grades, each with who graded it), Arabic text right to left in the Arabic
   face. Only an `http`/`https` link is ever made a link. An empty cell says why: not
@@ -210,16 +268,19 @@ works), each with its status: waiting, working, done, failed or skipped.
   not done are skipped, and Retry can try them later. A helper that had already
   answered keeps its row: the row is checked and written in a worker thread that
   finishes whatever Stop does, so no row is left working.
-- **CSV export:** `wide-research-<run>.csv`, with each column's value, its link and its
-  quote (for a value from MIZAN's own source, its link or reference twice). An empty
+- **CSV export:** `wide-research-<run>.csv`, with each column's value, its link, its
+  quote (for a value from MIZAN's own source, its link or reference twice) and a check:
+  "in the page's own words", "the helper's reading of its page, not checked", "quoted
+  from MIZAN's own Quran or hadith source" or "not verified". An empty
   cell is "not found", "not verified", "a ruling: ask a qualified scholar" or "not looked
   up on the web", never with a source. A cell or a header (a column's name) that would
   start a spreadsheet formula (`=`, `+`, `-`, `@`, a tab or a line break, also after
   leading spaces or in its full-width form such as `＝`) is written with a leading `'`.
 
 When the run ends (done, stopped, capped or failed), you are told once ("Wide research
-finished: 38 of 40 rows done; 2 failed (Retry tries them again). 101 of 112 values were
-checked against their page.") on your devices and linked channels. The notice opens the
+finished: 38 of 40 rows done; 2 failed (Retry tries them again). Of 112 values: 92 in
+their page's own words; 9 the helper's reading of its page, not checked; 11 not
+verified.") on your devices and linked channels. The notice opens the
 run.
 
 A run cut off by a restart or a time limit resumes: done rows stay, working rows wait

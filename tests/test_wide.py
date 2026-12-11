@@ -167,7 +167,7 @@ STRIPE = "https://stripe.example/about"
 def stripe_row(**changes):
     row = {
         "founders": cell(
-            "Patrick and John Collison", STRIPE, "Founded by Patrick and John Collison."
+            "Patrick and John Collison", STRIPE, "Stripe was founded by Patrick and John Collison."
         ),
         "funding": cell(9_400_000_000, STRIPE, "Stripe has raised $9.4B."),
         "public": cell(False, STRIPE, "Stripe is a private company."),
@@ -177,14 +177,18 @@ def stripe_row(**changes):
 
 
 STRIPE_PAGE = (
-    "Founded by Patrick and John Collison. Stripe has raised $9.4B. Stripe is a private company."
+    "Stripe was founded by Patrick and John Collison. Stripe has raised $9.4B. "
+    "Stripe is a private company."
 )
 
 
 def test_a_row_that_does_not_match_the_columns_is_rejected():
     columns = plan.check_columns(COLUMNS)
     opened = {research.normal(STRIPE): STRIPE_PAGE}
-    assert plan.check_row(report(stripe_row()), columns, opened)["found"] == 3
+    checked = plan.check_row(report(stripe_row()), columns, opened, item="Stripe")
+    assert checked["found"] == 3
+    # Founders and funding in their page's own words; a yes or no is the helper's reading.
+    assert checked["words"] == 2 and checked["readings"] == 1
     wrong = [
         stripe_row(public=cell("no", STRIPE, "private")),  # yes-no is true or false
         stripe_row(funding=cell("a lot", STRIPE, "raised")),  # a number
@@ -206,7 +210,9 @@ def test_a_cell_without_its_source_reads_not_found():
         funding=cell(9_400_000_000, "https://elsewhere.example/", "raised $9.4B"),  # never opened
         public=cell(False, STRIPE, None),  # no sentence quoted
     )
-    checked = plan.check_row(report(row), columns, {research.normal(STRIPE + "/"): STRIPE_PAGE})
+    checked = plan.check_row(
+        report(row), columns, {research.normal(STRIPE + "/"): STRIPE_PAGE}, item="Stripe"
+    )
     cells = checked["cells"]
     assert cells["founders"]["found"] and cells["founders"]["source"] == STRIPE
     assert cells["funding"] == {
@@ -247,7 +253,7 @@ def test_a_cell_is_found_only_when_its_quote_is_on_a_page_the_helper_fetched():
         funding=cell(9_400_000_000, STRIPE, "stripe has raised  $9.4b."),
         public=cell(False, STRIPE, "Stripe is a private company."),  # not on that page
     )
-    checked = plan.check_row(report(row), columns, opened.pages)
+    checked = plan.check_row(report(row), columns, opened.pages, item="Stripe")
     cells = checked["cells"]
     assert cells["founders"] == {
         "value": None, "found": False, "note": "not_verified", "grade": "daif",
@@ -258,6 +264,151 @@ def test_a_cell_is_found_only_when_its_quote_is_on_a_page_the_helper_fetched():
     assert cells["funding"]["found"] and cells["funding"]["grade"] == "hasan"
     assert cells["funding"]["value"] == 9_400_000_000
     assert checked["found"] == 1 and checked["dropped"] == 2
+
+
+# The second review's page (R1): a true page, and values a helper may pin to it.
+FOUNDED = "Stripe was founded in 2010 by Patrick and John Collison."
+RAISED = "The company has raised $9.4 billion."
+R1_PAGE = f"{FOUNDED} {RAISED} It is based in San Francisco."
+
+
+def bound(column: dict, given: dict, *, page: str = R1_PAGE, item: str = "Stripe", others=()):
+    """One cell of an item's row checked against one fetched page."""
+    columns = plan.check_columns([column])
+    checked = plan.check_row(
+        report({columns[0]["key"]: given}), columns, {research.normal(STRIPE): page},
+        item=item, others=others,
+    )  # fmt: skip
+    return checked["cells"][columns[0]["key"]]
+
+
+NOT_VERIFIED = {"value": None, "found": False, "note": "not_verified", "grade": "daif"}
+
+
+def test_a_value_counts_only_when_the_whole_sentence_around_its_quote_holds_it():
+    """Second review R1: the quote only places the evidence. MIZAN keeps the page's
+    whole sentence around it, and the value must be in that sentence: a true quote
+    beside an invented value, a number its sentence does not hold, or one letter
+    placed anywhere on the page is not verified."""
+    founders, funding = COLUMNS[0], COLUMNS[1]
+    assert bound(founders, cell("Elon Musk and Jeff Bezos", STRIPE, "Stripe")) == NOT_VERIFIED
+    assert bound(funding, cell(123456789, STRIPE, "the company")) == NOT_VERIFIED
+    assert bound(founders, cell("Anyone", STRIPE, "a")) == NOT_VERIFIED
+    # The value in the sentence, quoted by a fragment: the whole sentence is kept.
+    kept = bound(founders, cell("Patrick and John Collison", STRIPE, "John Collison"))
+    assert kept == {
+        "value": "Patrick and John Collison", "found": True, "source": STRIPE,
+        "quote": FOUNDED, "grade": "hasan",
+    }  # fmt: skip
+    # Its distinctive words, in another order, are the value in the page's words.
+    assert bound(founders, cell("John Collison, Patrick Collison", STRIPE, "Collison"))["found"]
+    # One word of the value the sentence does not hold is enough to refuse it.
+    assert bound(founders, cell("Patrick, John and Zainab Collison", STRIPE, FOUNDED)) == (
+        NOT_VERIFIED
+    )
+    # A quote placed in no sentence of the page, or across sentences far apart.
+    assert bound(founders, cell("Patrick Collison", STRIPE, "Collison. It is")) == NOT_VERIFIED
+    # A sentence of the right page that holds the value but is not about the item.
+    other = "Square was founded by Jack Dorsey. Stripe is a payments company."
+    assert bound(founders, cell("Jack Dorsey", STRIPE, "founded by"), page=other) == NOT_VERIFIED
+
+
+def test_a_number_is_bound_in_its_usual_written_forms_and_no_other():
+    funding = COLUMNS[1]
+    forms = {
+        "Stripe has raised $9.4 billion.": 9_400_000_000,
+        "Stripe has raised US$9.4bn so far.": 9_400_000_000,
+        "Stripe has raised $9.4B.": 9_400_000_000,
+        "Stripe has raised 9,400,000,000 dollars.": 9_400_000_000,
+        "Stripe has raised 9.400.000.000,00 €.": 9_400_000_000,
+        "Stripe has raised 1.234,5 million euros.": 1_234_500_000,
+        "Stripe has raised ₹50 crore in India.": 500_000_000,
+        "Stripe has raised 2.5 lakh rupees there.": 250_000,
+        "Stripe's margin is 12.5%.": 12.5,
+        "Stripe's margin fell by -3% this year.": -3,
+        "Stripe has raised ٩٫٤ billion dollars.": 9_400_000_000,
+        "Stripe has raised १२० million dollars.": 120_000_000,
+        "Stripe was founded in 2010.": 2010,
+    }
+    for sentence, value in forms.items():
+        got = bound(funding, cell(value, STRIPE, "Stripe"), page=sentence)
+        assert got["found"] and got["grade"] == "hasan" and got["quote"] == sentence, sentence
+    wrong = {
+        "Stripe has raised $9.4 million.": 9_400_000_000,  # another scale
+        "Stripe has raised $9.4 billion.": 9.4,  # the digits without their scale
+        "Stripe's tower is 5 m tall.": 5_000_000,  # a lone letter apart is no scale
+        "Stripe's margin is 12.5%.": 0.125,
+        "Stripe ran from 2010-2015.": -2015,  # a range's dash is no minus
+    }
+    for sentence, value in wrong.items():
+        assert bound(funding, cell(value, STRIPE, "Stripe"), page=sentence) == NOT_VERIFIED, (
+            sentence
+        )
+
+
+def test_a_date_or_link_is_bound_only_when_its_sentence_writes_it():
+    founded = {"name": "Founded", "type": "date", "description": "When it was founded"}
+    site = {"name": "Website", "type": "url", "description": "Its own site"}
+    page = (
+        "Stripe was founded on 15 March 2010 in Palo Alto. Stripe moved in June 2011. "
+        "Stripe's site is stripe.com and its blog is at https://stripe.com/blog/ today."
+    )
+    for value in ("2010", "2010-03", "2010-03-15", "2011-06"):
+        assert bound(founded, cell(value, STRIPE, "Stripe"), page=page)["found"], value
+    for value in ("2009", "2010-04", "2010-03-16", "2012"):
+        assert bound(founded, cell(value, STRIPE, "Stripe"), page=page) == NOT_VERIFIED, value
+    for value in ("https://stripe.com", "https://www.stripe.com/", "http://stripe.com/blog"):
+        assert bound(site, cell(value, STRIPE, "stripe.com"), page=page)["found"], value
+    assert bound(site, cell("https://stripe.example/", STRIPE, "Stripe"), page=page) == (
+        NOT_VERIFIED
+    )
+
+
+def test_a_yes_no_cell_is_the_helpers_reading_with_its_sentence_shown():
+    """A yes or no cannot be found in a page's words: it is kept as the helper's
+    reading (da'if, said so), with the whole sentence it read, never as checked."""
+    public = COLUMNS[2]
+    reading = bound(public, cell(False, STRIPE, "private"), page="Stripe is a private company.")
+    assert reading == {
+        "value": False, "found": True, "source": STRIPE, "quote": "Stripe is a private company.",
+        "grade": "daif", "note": "reading",
+    }  # fmt: skip
+    # Its sentence must still be on the page and about the item.
+    assert bound(public, cell(True, STRIPE, "listed"), page="Plaid is listed.") == NOT_VERIFIED
+    assert bound(public, cell(True, STRIPE, "a quote on no page")) == NOT_VERIFIED
+
+
+def test_a_sentence_about_another_item_of_the_table_does_not_support_this_row():
+    """The sentence must be about the row's item: it names it, or it follows a sentence
+    that names it and neither names another item of the table (a pronoun's subject)."""
+    city = {"name": "City", "type": "text", "description": "Where it is based"}
+    founders = COLUMNS[0]
+    page = (
+        "Stripe was founded by Patrick and John Collison. "
+        "Plaid was founded by Zach Perret and William Hockey. It is based in San Francisco."
+    )
+    table = {"others": ["Stripe", "Plaid", "Ramp"]}
+    # Plaid's founders are not Stripe's, though the page is the one fetched for Stripe.
+    assert bound(founders, cell("Zach Perret and William Hockey", STRIPE, "Zach Perret"),
+                 page=page, **table) == NOT_VERIFIED  # fmt: skip
+    assert bound(founders, cell("Zach Perret and William Hockey", STRIPE, "Zach Perret"),
+                 page=page, item="Plaid", **table)["found"]  # fmt: skip
+    # "It" after Plaid's sentence is Plaid: the sentence naming it is kept with it.
+    plaid = bound(city, cell("San Francisco", STRIPE, "It is based"), page=page, item="Plaid",
+                  **table)  # fmt: skip
+    assert plaid["found"] and plaid["quote"] == (
+        "Plaid was founded by Zach Perret and William Hockey. It is based in San Francisco."
+    )
+    assert bound(city, cell("San Francisco", STRIPE, "It is based"), page=page, **table) == (
+        NOT_VERIFIED
+    )
+    # A pronoun after a sentence naming two items of the table is nobody's.
+    both = "Stripe and Ramp met in 2019. It is based in Dublin."
+    assert bound(city, cell("Dublin", STRIPE, "Dublin"), page=both, **table) == NOT_VERIFIED
+    # With no item to bind to, nothing is verified.
+    assert bound(founders, cell("Patrick and John Collison", STRIPE, FOUNDED), item="") == (
+        NOT_VERIFIED
+    )
 
 
 def test_the_estimate_prices_the_run_and_refuses_more_than_the_money_left():
@@ -449,6 +600,38 @@ async def test_each_item_gets_its_own_helper_and_its_row_is_kept(data_dir):
     assert rows["Stripe"]["cells"]["funding"]["value"] == 9_400_000_000
     assert rows["Plaid"]["cells"]["public"] == {"value": None, "found": False}
     assert store.get(OWNER, made["id"])["state"] == "done"
+
+
+async def test_each_row_is_checked_against_its_own_item_and_the_run_counts_where_values_stand(
+    data_dir, monkeypatch
+):
+    """Second review R1, end to end: the check is given the row's item and the table's
+    other items, and the run's counts and summary tell apart the values in their page's
+    own words, the helper's readings and the values not verified."""
+    seen = []
+    real = plan.check_row
+
+    def spy(report_text, columns, pages, *, item="", others=()):
+        seen.append((item, sorted(others)))
+        return real(report_text, columns, pages, item=item, others=others)
+
+    monkeypatch.setattr(plan, "check_row", spy)
+    plaid = "https://plaid.example/about"
+    made = start(["Stripe", "Plaid"])
+    helpers = Helpers({
+        "Stripe": stripe_row(),
+        # An invented value beside a true sentence of its page.
+        "Plaid": {"founders": cell("Elon Musk", plaid, "Plaid was founded in 2013."),
+                  "funding": cell(100, plaid, "Plaid raised $100."), "public": cell(None)},
+    })  # fmt: skip
+    outcome = await work(helpers, made["id"])
+    assert sorted(seen) == [("Plaid", ["Stripe"]), ("Stripe", ["Plaid"])]
+    shown = store.get(OWNER, made["id"])
+    assert shown["checks"] == {"words": 3, "reading": 1, "unverified": 1, "sources": 0}
+    assert outcome["result"].endswith(
+        "Of 5 values: 3 in their page's own words; 1 the helper's reading of its page, "
+        "not checked; 1 not verified."
+    )
 
 
 async def test_the_parallel_cap_holds(data_dir, monkeypatch):
@@ -820,7 +1003,8 @@ def test_a_wide_run_in_hybrid_mode_gives_each_item_a_real_read_only_helper(data_
     # Review finding 2: never verified wholesale; each cell carries its own grade.
     assert "task_verified" not in outcome["usage"]
     assert outcome["usage"]["isnad"]["counts"] == {"sahih": 0, "hasan": 4, "daif": 0, "mawdu": 0}
-    assert "4 of 4 values were checked against their page" in outcome["result"]
+    # Second review R1: the summary says where each value stands.
+    assert "Of 4 values: 4 in their page's own words." in outcome["result"]
 
 
 # ── the deen: Quran and hadith text from the source, no ruling from the web ──
@@ -898,8 +1082,9 @@ def test_a_helpers_quran_or_hadith_text_is_never_kept_as_found(monkeypatch):
     words[3] = "الْعَلِيمُ"
     altered = " ".join(words[:10])
     tagline = "نحن نبني أفضل المنتجات المالية للعالم كله"
-    page = f"Our motto: {altered}. Our tagline: {tagline}. As Quran 2:255 says, He is near. " + (
-        STRIPE_PAGE
+    page = (
+        f"Stripe's motto: {altered}. Stripe's tagline: {tagline}. As Quran 2:255 says, Stripe "
+        f"is near. {STRIPE_PAGE}"
     )
     columns = plan.check_columns([
         {"name": "Motto", "type": "text", "description": "The company's motto"},
@@ -910,20 +1095,20 @@ def test_a_helpers_quran_or_hadith_text_is_never_kept_as_found(monkeypatch):
     row = {
         "motto": cell(altered, STRIPE, altered),
         "tagline": cell(tagline, STRIPE, tagline),
-        "belief": cell("He is near", STRIPE, "As Quran 2:255 says, He is near."),
+        "belief": cell("Stripe is near", STRIPE, "As Quran 2:255 says, Stripe is near."),
         "founders": stripe_row()["founders"],
     }
     pages = {research.normal(STRIPE): page}
     not_kept = {"value": None, "found": False, "note": "scripture", "grade": "daif"}
     # Without MIZAN's Quran text an Arabic passage cannot be read against it: not kept.
     monkeypatch.setattr(iqtibas, "_quotes", None)
-    cells = plan.check_row(report(row), columns, pages)["cells"]
+    cells = plan.check_row(report(row), columns, pages, item="Stripe")["cells"]
     assert cells["motto"] == not_kept and cells["tagline"] == not_kept
     assert cells["belief"] == not_kept and cells["founders"]["found"]
     # With it, the altered ayah is still not kept, and ordinary Arabic is.
     rows = [(surah, ayah, text) for (surah, ayah), text in EDITION.items()]
     monkeypatch.setattr(iqtibas, "_quotes", iqtibas.build({v: rows for v in fihris.EDITIONS}))
-    cells = plan.check_row(report(row), columns, pages)["cells"]
+    cells = plan.check_row(report(row), columns, pages, item="Stripe")["cells"]
     assert cells["motto"] == not_kept and cells["belief"] == not_kept
     assert cells["tagline"]["found"] and cells["tagline"]["value"] == tagline
 
@@ -1144,14 +1329,21 @@ def test_the_queued_run_works_as_its_owner_and_tells_them_when_done(api, monkeyp
     monkeypatch.setattr(main, "chat_agent_for", AsyncMock(return_value=helpers))
     outcome = asyncio.run(main._process_wide(task.payload))
     assert outcome["state"] == "done"
-    # Stripe's three cells and two of Plaid's and Ramp's each, all on their pages.
-    assert told == [(alice.id, "Wide research finished: 3 of 3 rows done. 7 of 7 values were "
-                     "checked against their page.", f"/research/wide?run={run_id}")]  # fmt: skip
+    # Stripe's three cells and two of Plaid's and Ramp's each, all on their pages; Stripe's
+    # yes or no is the helper's reading of its page, never counted as checked.
+    assert told == [(alice.id, "Wide research finished: 3 of 3 rows done. Of 7 values: 6 in "
+                     "their page's own words; 1 the helper's reading of its page, not checked.",
+                     f"/research/wide?run={run_id}")]  # fmt: skip
     csv_text = client.get(f"/api/wide/{run_id}/export.csv", headers=headers["alice"])
     assert csv_text.headers["content-type"].startswith("text/csv")
     lines = csv_text.text.splitlines()
-    assert lines[0].startswith("Item,Status,Founders,Founders source,Founders quote,Funding")
+    assert lines[0].startswith(
+        "Item,Status,Founders,Founders source,Founders quote,Founders check,Funding"
+    )
     assert lines[1].startswith("Stripe,done,Patrick and John Collison," + STRIPE)
+    assert lines[1].endswith(
+        'Stripe is a private company.,"the helper\'s reading of its page, not checked"'
+    )
     assert "not found" in lines[2]
 
 
@@ -1166,20 +1358,30 @@ def test_a_formula_in_a_cell_is_exported_as_text(api):
 
 
 def test_a_cell_not_verified_against_its_page_is_exported_without_a_source(api):
+    """Each column's last field says where its value stands (second review R1): in its
+    page's own words, the helper's reading, or not verified."""
     main, client, headers, alice, queue = api
-    columns = plan.check_columns(COLUMNS[:2])
+    columns = plan.check_columns(COLUMNS)
     checked = plan.check_row(
         report({
-            "founders": cell("The Collisons", STRIPE, "Founded by Patrick and John Collison."),
+            "founders": cell("Patrick and John Collison", STRIPE, "Patrick and John"),
             "funding": cell(5, STRIPE, "A sentence the page does not hold."),
+            "public": cell(False, STRIPE, "a private company"),
         }),
         columns,
         {research.normal(STRIPE): STRIPE_PAGE},
+        item="Stripe",
     )  # fmt: skip
     rows = [{"name": "Stripe", "status": "done", "cells": checked["cells"]}]
     line = next(csv_rows(main._wide_csv({"columns": columns}, rows)))
-    assert line[2:5] == ["The Collisons", STRIPE, "Founded by Patrick and John Collison."]
-    assert line[5:8] == ["not verified", "", ""]
+    assert line[2:6] == [
+        "Patrick and John Collison", STRIPE, "Stripe was founded by Patrick and John Collison.",
+        "in the page's own words",
+    ]  # fmt: skip
+    assert line[6:10] == ["not verified", "", "", "not verified"]
+    assert line[10:14] == [
+        "no", STRIPE, "Stripe is a private company.", "the helper's reading of its page, not checked"
+    ]  # fmt: skip
 
 
 def csv_rows(text: str):
@@ -1288,8 +1490,10 @@ def test_a_formula_in_a_column_name_or_after_a_space_is_exported_as_text(api):
 
     text = main._wide_csv({"columns": columns}, rows)
     header, first, second = csv_module.reader(io.StringIO(text))
-    assert header[2:5] == ["'=HYPERLINK(1)", "'=HYPERLINK(1) source", "'=HYPERLINK(1) quote"]
-    assert header[5] == "'@SUM(1)"
+    assert header[2:6] == [
+        "'=HYPERLINK(1)", "'=HYPERLINK(1) source", "'=HYPERLINK(1) quote", "'=HYPERLINK(1) check",
+    ]  # fmt: skip
+    assert header[6] == "'@SUM(1)" and header[9] == "'@SUM(1) check"
     assert first[0] == "' =1+1" and second[0] == "'＝1+1"
 
 

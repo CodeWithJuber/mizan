@@ -307,21 +307,30 @@ def retry_cost(run: dict, count: int, per_item: float) -> dict:
 
 
 def _checked(run: dict) -> str:
-    """How many of the cells were checked, and against what (Isnad's grades)."""
-    grades = run.get("grades") or {}
-    checked, unchecked = int(grades.get("hasan", 0)), int(grades.get("daif", 0))
-    quoted = int(grades.get("sahih", 0))
+    """Where the helpers' values stand (``store.checks``): in their page's own words
+    (MIZAN found the value in a sentence about the item), the helper's reading of its
+    page (a yes or no: not checked), or not verified; and how many were quoted from
+    MIZAN's own Quran and hadith sources."""
+    checks = run.get("checks") or {}
+    words, reading = int(checks.get("words", 0)), int(checks.get("reading", 0))
+    unverified, quoted = int(checks.get("unverified", 0)), int(checks.get("sources", 0))
     said = ""
-    if checked + unchecked:
-        said += f" {checked} of {checked + unchecked} values were checked against their page."
+    if words + reading + unverified:
+        parts = [f"{words} in their page's own words"]
+        if reading:
+            parts.append(f"{reading} the helper's reading of its page, not checked")
+        if unverified:
+            parts.append(f"{unverified} not verified")
+        said += f" Of {words + reading + unverified} values: {'; '.join(parts)}."
     if quoted:
         said += f" {quoted} quoted from MIZAN's own Quran and hadith sources."
     return said
 
 
 def summary(run: dict) -> str:
-    """For the person: how far the run got, how many of its values were checked against
-    their page, and for a ruling the referral to a scholar."""
+    """For the person: how far the run got, where its values stand (in their page's own
+    words, the helper's reading, not verified), and for a ruling the referral to a
+    scholar."""
     counts = run.get("counts") or {}
     done, total = counts.get("done", 0), run.get("total", 0)
     failed, skipped = counts.get("failed", 0), counts.get("skipped", 0)
@@ -395,7 +404,7 @@ def _why(result: Any) -> str:
 def _settle(
     owner: str,
     run_id: str,
-    idx: int,
+    item: dict,
     report: str,
     columns: list[dict],
     pages: dict[str, str],
@@ -404,9 +413,16 @@ def _settle(
 ) -> None:
     """A helper's answer checked and kept, in a worker thread: the check is CPU work kept
     off the event loop, and a Stop arriving meanwhile cannot leave the row working (the
-    thread finishes whatever happens to the coroutine that waits for it)."""
+    thread finishes whatever happens to the coroutine that waits for it). Each cell is
+    bound to a sentence about this row's item, never one about another item of the
+    table (``plan.evidence``)."""
+    idx = item["idx"]
+    others = [row["name"] for row in store.all_rows(owner, run_id)]
     try:
-        checked = plan.check_row(report, columns, pages)
+        checked = plan.check_row(
+            report, columns, pages, item=str(item["name"]),
+            others=[name for name in others if name != item["name"]],
+        )  # fmt: skip
     except plan.BadRow:
         # Not the schema's message: it quotes the value, a page's words.
         logger.info("[WIDE] item %s: the row did not match the columns", idx)
@@ -573,7 +589,7 @@ async def work(agent: Any, owner: str, run_id: str) -> dict:
         elif isinstance(result, dict) and result.get("status") == "done":
             report = str(result.get("report") or "")
             await asyncio.to_thread(
-                _settle, owner, run_id, item["idx"], report, columns, pages, model, cost
+                _settle, owner, run_id, item, report, columns, pages, model, cost
             )
             return
         else:

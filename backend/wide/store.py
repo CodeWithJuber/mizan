@@ -30,6 +30,7 @@ RUN_STATES = ("proposed", "queued", "running", "done", "stopped", "capped", "fai
 ITEM_STATES = ("waiting", "working", "done", "failed", "skipped")
 ACTIVE = ("queued", "running")
 GRADES = ("sahih", "hasan", "daif", "mawdu")  # Isnad's, as ``tadbir.isnad.GRADES``
+CHECKS = ("words", "reading", "unverified", "sources")  # where a run's values stand
 FINISHED = ("done", "stopped", "capped", "failed")
 REQUEST_CAP = 4000
 PAGE_MAX = 200
@@ -118,19 +119,33 @@ def _counts(conn: sqlite3.Connection, run_id: str) -> dict[str, int]:
     return found
 
 
-def _grades(conn: sqlite3.Connection, run_id: str) -> dict[str, int]:
+def _grades(conn: sqlite3.Connection, run_id: str) -> tuple[dict[str, int], dict[str, int]]:
     """How many of the run's cells carry each Isnad grade (sahih: quoted from MIZAN's
-    own Quran and hadith sources; hasan: its page says it; da'if: not checked)."""
+    own Quran and hadith sources; hasan: in its page's own words; da'if: not checked),
+    and where the helpers' values stand (``checks``): ``words`` (hasan), ``reading``
+    (a yes or no, the helper's reading of its page: da'if with note ``reading``),
+    ``unverified`` (the other da'if: no source, not verified, scripture, flagged) and
+    ``sources`` (sahih)."""
     found = dict.fromkeys(GRADES, 0)
-    for grade, count in conn.execute(
-        "SELECT json_extract(cell.value, '$.grade'), COUNT(*) FROM items, "
-        "json_each(items.cells) AS cell WHERE items.run_id = ? AND items.cells IS NOT NULL "
-        "GROUP BY 1",
+    checks = dict.fromkeys(CHECKS, 0)
+    for grade, note, count in conn.execute(
+        "SELECT json_extract(cell.value, '$.grade'), json_extract(cell.value, '$.note'), "
+        "COUNT(*) FROM items, json_each(items.cells) AS cell "
+        "WHERE items.run_id = ? AND items.cells IS NOT NULL GROUP BY 1, 2",
         (run_id,),
     ):
-        if grade in found:
-            found[grade] = int(count)
-    return found
+        if grade not in found:
+            continue
+        found[grade] += int(count)
+        if grade == "sahih":
+            checks["sources"] += int(count)
+        elif grade == "hasan":
+            checks["words"] += int(count)
+        elif note == "reading":
+            checks["reading"] += int(count)
+        else:
+            checks["unverified"] += int(count)
+    return found, checks
 
 
 def _public(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
@@ -141,7 +156,7 @@ def _public(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
     found["notified"] = bool(found["notified"])
     found["counts"] = _counts(conn, found["id"])
     found["total"] = sum(found["counts"].values())
-    found["grades"] = _grades(conn, found["id"])
+    found["grades"], found["checks"] = _grades(conn, found["id"])
     return found
 
 
