@@ -93,7 +93,8 @@ test("a chat's menu shares the chat it is on, preview first", async ({ page }) =
   // The header may show the same words as the chat's title: read the message itself.
   const asked = page.locator(".chat-message-container").getByText("Check the three invoices", { exact: true });
   await expect(asked).toBeVisible();
-  await page.getByRole("button", { name: "Chat options" }).click();
+  const options = page.getByRole("button", { name: "Chat options" });
+  await options.click();
   await page.getByRole("menuitem", { name: "Share chat" }).click();
 
   // No chat to pick: the dialog opens on this one, showing what the link would show.
@@ -107,8 +108,17 @@ test("a chat's menu shares the chat it is on, preview first", async ({ page }) =
   await expect(dialog.getByLabel("Your link")).toHaveValue(/\/s\/[A-Za-z0-9_-]{22}$/);
   await dialog.getByRole("button", { name: "Close" }).first().click();
   await expect(dialog).toHaveCount(0);
-  // Closing leaves the chat as it was.
+  // Closing leaves the chat as it was, and focus back on the menu's button (the item
+  // that opened the dialog is gone with its menu).
   await expect(asked).toBeVisible();
+  await expect(options).toBeFocused();
+  // Again, with the dialog already loaded, and closed from the keyboard.
+  await options.click();
+  await page.getByRole("menuitem", { name: "Share chat" }).click();
+  await expect(preview.getByRole("article", { name: "Question" })).toContainText("Check the three invoices");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(options).toBeFocused();
 });
 
 test("an answer's Share makes a link to that answer and its question only", async ({ page, browser }) => {
@@ -119,8 +129,13 @@ test("an answer's Share makes a link to that answer and its question only", asyn
   await box.press("Enter");
   await expect(page.getByRole("button", { name: "Send message" })).toBeVisible({ timeout: 20_000 });
   const chatId = new URL(page.url()).pathname.split("/").pop();
+  // Read back from history, as a person returning to the chat sees it: the answer's row
+  // has an id of its own, and the app knows it by the id it streamed under.
+  await page.reload();
+  await expect(page.getByText("Sabr and shukr are two halves of faith.")).toBeVisible();
 
-  await page.getByRole("button", { name: "Share this answer" }).last().click();
+  const opener = page.getByRole("button", { name: "Share this answer" }).last();
+  await opener.click();
   const dialog = page.getByRole("dialog", { name: "Share this answer by link" });
   const preview = dialog.getByRole("region", { name: "What the link shows" });
   await expect(preview.getByText("One answer", { exact: false })).toBeVisible();
@@ -136,6 +151,8 @@ test("an answer's Share makes a link to that answer and its question only", asyn
   expect(sent.message_id).toMatch(/^m-/);
   const link = await dialog.getByLabel("Your link").inputValue();
   await dialog.getByRole("button", { name: "Close" }).first().click();
+  await expect(dialog).toHaveCount(0);
+  await expect(opener).toBeFocused();
 
   // The stranger reads the question and the answer, nothing else of the chat.
   const reader = await browser.newContext({ viewport: page.viewportSize() ?? undefined });

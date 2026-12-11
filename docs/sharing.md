@@ -115,6 +115,12 @@ referrer), and a picture written into the text by address is never loaded (it re
 | `message` | `chat_id` + `message_id` | that answer and the question before it |
 | `file` | `chat_id` + `file_id` (an artifact of that chat) | the file's name and size, and a Download button |
 
+An answer's `message_id` is the id the app knows it by: the id it streamed under, which the
+saved row keeps as `metadata.message_id` (what history and `chat_complete` give). The row's own
+id also names it and wins if both match (`snapshot.build_message`, as Writing's from-chat reads
+it). Either is looked for only among that chat's messages, after the chat is checked to be
+yours, so the same stream id in another chat (yours or anyone's) is `404`.
+
 A file is sent only as a download (`Content-Disposition: attachment`, `text/plain` for text,
 `X-Content-Type-Options: nosniff`), so a shared page or script is never rendered on MIZAN's own
 address. Images keep their type.
@@ -254,7 +260,10 @@ curl -si "$MIZAN/api/public/share/<code>"   # no credential
   (`components/ChatMessage.tsx`, given by `features/chat/ChatThread.tsx` once the answer has
   its message id and nothing is streaming), which shares that answer and the question before it.
   Both load the dialog only when it opens (`features/share/LazyShareDialog.tsx`), so the chat's
-  bundle does not carry it.
+  bundle does not carry it; a load that fails says so in a small dialog of its own with Try
+  again (and reloads once when MIZAN was updated since the tab opened), never the route's error
+  page. Closing it puts focus back on what opened it: the chat's options button or the
+  answer's Share button.
 - **The public page** (`/s/<code>`): the title, "Shared snapshot taken on <date>", the messages
   with "Written with AI; it may contain mistakes." beside each answer's label and their steps,
   sources and checks folded under each answer, light and dark, phone first,
