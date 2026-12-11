@@ -210,6 +210,14 @@ _AFTER_LAST_DOT = re.compile(
     rf"|(?P<name>[^\W\d_](?:[^\W\d_]|[{_MARKS}]){{1,23}}(?![\w{_MARKS}]))",
     re.IGNORECASE,
 )
+# D-0252: letters of another script right after a top-level name (Chinese and Japanese
+# have no spaces: "evil.com" + "\u67e5\u770b"): the name is the longest ASCII name of the shape
+# of one, or the longest one on IANA's list, that a letter outside ASCII follows.
+_LATER_LETTER = re.compile(r"[^\x00-\x7f\W\d_]")
+_ASCII_NAME_BEFORE_LETTER = re.compile(
+    rf"[a-zA-Z]{{{tlds.LATIN_LETTERS[0]},{tlds.LATIN_LETTERS[1]}}}(?=[^\x00-\x7f\W\d_])"
+)
+_NAME_REACH = max(map(len, tlds.NAMES))
 _SCHEME_HERE = re.compile(r"[0-9+.-]*+([a-z][a-z0-9+.-]*+)://", re.IGNORECASE)
 _SCHEME_FROM_RUN_START = re.compile(
     r"(?<![a-z0-9+.-])[0-9+.-]*+([a-z][a-z0-9+.-]*+)://", re.IGNORECASE
@@ -254,6 +262,20 @@ _LABEL = re.compile(rf"[\w{_MARKS}-]+")
 _LATIN_NAME = re.compile(rf"[a-z]{{{tlds.LATIN_LETTERS[0]},{tlds.LATIN_LETTERS[1]}}}", re.ASCII)
 
 
+def _name_before_letters(text: str, at: int) -> int:
+    """Where a top-level name ends that begins at ``at`` and is followed at once by a
+    letter of another script (``evil.com`` + ``\u67e5\u770b``), or -1: an ASCII name of the
+    shape of one (2 to 18 letters), else the longest name on IANA's list; a combining
+    mark after the cut keeps the character whole, so it does not count. D-0252."""
+    found = _ASCII_NAME_BEFORE_LETTER.match(text, at)
+    if found:
+        return found.end()
+    for cut in range(min(len(text) - 1, at + _NAME_REACH), at + 1, -1):
+        if text[at:cut].casefold() in tlds.NAMES and _LATER_LETTER.match(text, cut):
+            return cut
+    return -1
+
+
 def _top_level(name: str, before: str) -> bool:
     """Whether ``name``, the last label after a wide full stop, is a top-level name:
     one of IANA's internationalised ones (:data:`tlds.NAMES`, a-label or u-label, any
@@ -282,6 +304,12 @@ def _host_dot(line: str, at: int, ends: dict[int, bool]) -> bool:
         return False
     following = line[label.end() : label.end() + 1]
     if following not in (".", ":") and _top_level(label.group(0), line[start:at]):
+        return True
+    # An ASCII name with a letter of another script right after it ("evil。com" + "\u67e5"):
+    # lower case after a word in another script, as above. A name on the list is not
+    # cut off a longer word here, since "\u3002" ends sentences ("\u3002\u4e2d\u56fd\u662f ...").
+    named = _ASCII_NAME_BEFORE_LETTER.match(line, at + 1)
+    if named and (named.group(0).islower() or line[start:at].isascii()):
         return True
     return _ends_in_address(line, label.end(), ends)
 
@@ -421,7 +449,11 @@ class _Links:
         text = self.text
         found = _AFTER_LAST_DOT.match(text, at)
         if found is None:
-            return -1
+            end = _name_before_letters(text, at)  # a run of more than 24 letters
+            if end < 0:
+                return -1
+            port = _PORT.match(text, end)
+            return port.end() if port else end
         end = found.end()
         if found.lastgroup == "name":
             word = found.group(0)
@@ -429,7 +461,9 @@ class _Links:
                 word.isascii() and tlds.LATIN_LETTERS[0] <= len(word) <= tlds.LATIN_LETTERS[1]
             )
             if not (ascii_name or word.casefold() in tlds.NAMES or _ADDRESS_NEXT.match(text, end)):
-                return -1
+                end = _name_before_letters(text, at)
+                if end < 0:
+                    return -1
         port = _PORT.match(text, end)
         return port.end() if port else end
 

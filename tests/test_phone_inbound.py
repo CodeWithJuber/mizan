@@ -502,7 +502,7 @@ def test_a_keyword_is_read_in_time_linear_in_the_text():
 
 def _reference_link() -> re.Pattern[str]:
     """The pattern the scan replaced (53118de to c608865), with the top-level name rule
-    of D-0250 written as a pattern: a name followed by a port, path, query or fragment
+    of D-0250 and D-0252 written as a pattern: a name followed by a port, path, query or fragment
     is any letters (as before), a bare one is a punycode name, an ASCII name of 2 to 18
     letters or one on IANA's list. Quadratic on long input, so only short texts."""
     from phone import tlds
@@ -511,11 +511,16 @@ def _reference_link() -> re.Pattern[str]:
     listed = "|".join(
         re.escape(name) for name in sorted((u for _, u in tlds.IDN), key=len, reverse=True)
     )
+    later = r"[^\x00-\x7f\W\d_]"
     top = (
         r"(?:xn--[a-z0-9-]+\b"
         rf"|[^\W\d_](?:[^\W\d_]|[{marks}]){{1,23}}(?![\w{marks}])(?=:\d|[/?#])"
         rf"|(?a:[a-z]){{2,18}}(?![\w{marks}])"
-        rf"|(?:{listed})(?![\w{marks}]))"
+        rf"|(?:{listed})(?![\w{marks}])"
+        # D-0252: letters of another script right after an ASCII name or one on the
+        # list ("evil.com" + "\u67e5\u770b") are not part of the name, as a phone reads it
+        rf"|(?a:[a-z]){{2,18}}(?={later})"
+        rf"|(?:{listed})(?={later}))"
     )
     return re.compile(
         r"<?(?:[a-z][a-z0-9+.-]*://\S*"
@@ -555,7 +560,7 @@ _PIECES = (
     *("\u3002", "\uff0e", "\uff61", "\uff41", "\u00e9", "\u0915", "\u093e", "\u0301"),
     *("\u0939\u0948", "\u0906\u092a", "\u092d\u093e\u0930\u0924", "\u4e2d\u56fd", "\u4f8b"),
     *("\u597d", "\u017f", "\u212a", "\u00df", "www.", "mailto:", "tel:", "http", "https://"),
-    *("abcdefghijklmnopqr", "abcdefghijklmnopqrs"),
+    *("abcdefghijklmnopqr", "abcdefghijklmnopqrs", "\u0627\u0644", "\u3092", "io", "uk"),
 )
 
 
@@ -588,6 +593,49 @@ def test_the_scan_gives_the_same_answer_as_the_pattern_it_replaced_on_short_text
 )
 def test_a_word_joined_by_a_dot_to_a_name_that_is_no_top_level_name_stays(answer):
     assert inbound.reply_text(answer, []) == answer
+
+
+@pytest.mark.parametrize(
+    ("answer", "left"),
+    [
+        # Letters of another script right after a host's last name (Chinese and Japanese
+        # are written with no spaces): the host loses its link up to the end of the name
+        # and the words after it stay.
+        ("\u8bf7\u8bbf\u95eeevil.com\u67e5\u770b", "\ufffd\u67e5\u770b"),
+        ("evil.com\u3092\u53c2\u7167", "\ufffd\u3092\u53c2\u7167"),
+        ("evil.com\u7684", "\ufffd\u7684"),
+        ("evil.com\u0627\u0644\u0627\u0646", "\ufffd\u0627\u0644\u0627\u0646"),
+        ("evil.io\u597d", "\ufffd\u597d"),
+        ("example.co.uk\u662f", "\ufffd\u662f"),
+        ("see evil.com\u7684 page", "see \ufffd\u7684 page"),  # English around it
+        ("\u4eca\u5929 evil.io\u597d\u3002", "\u4eca\u5929 \ufffd\u597d\u3002"),  # CJK
+        (
+            "\u0632\u064a\u0627\u0631\u0629 evil.com\u0627\u0644\u0627\u0646 \u0644\u0644\u062a\u0641\u0627\u0635\u064a\u0644",
+            "\u0632\u064a\u0627\u0631\u0629 \ufffd\u0627\u0644\u0627\u0646 \u0644\u0644\u062a\u0641\u0627\u0635\u064a\u0644",
+        ),  # Arabic
+        ("evil.com\u00e9", "\ufffd\u00e9"),
+        ("evil\u3002com\u67e5\u770b", "\ufffd\u67e5\u770b"),  # a wide stop joins them too
+        ("evil.\u4e2d\u56fd\u7684", "\ufffd\u7684"),  # a name on the list, then a word
+        ("evil.com" + "\u67e5" * 40, "\ufffd" + "\u67e5" * 40),  # a long run after it
+    ],
+)
+def test_a_host_directly_followed_by_letters_of_another_script_loses_its_link(answer, left):
+    assert inbound.without_links(answer, "\ufffd") == left
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "\u4f60\u597d.\u6211\u662f",  # 你好.我是
+        "\u4ed6\u53bb\u4e86\u3002\u4e2d\u56fd\u662f\u5927\u56fd",  # a sentence's end, then 中国
+        "\u597d\u7684\u3002\u5728\u7ebf\u8bfe\u7a0b",
+        "pi is 3.14 and v1.2.3 came out 12.12.2026",
+        "\u0939\u0948.\u0906\u092a \u0915\u0948\u0938\u0947",
+        "\u0627\u0644\u062c\u0648.\u0627\u0644\u064a\u0648\u0645",
+    ],
+)
+def test_a_sentence_in_another_script_joined_by_a_dot_still_stays(answer):
+    assert inbound.without_links(answer, "\ufffd") == answer
 
 
 @pytest.mark.parametrize(

@@ -207,6 +207,13 @@ sorted form fields with the auth token) and its `AccountSid` is the configured o
     of that shape (D-0251). So Hindi `है.आप` and `例子.未知` (two words joined by a
     dot, neither a top-level name) stay, while `है.आप/x`, `例子.未知:8080`,
     `उदाहरण.भारत` and `a.abcdefghijklmnopqr` go.
+  - Letters of another script right after the last name belong to the words that
+    follow, not to the host (Chinese and Japanese have no spaces): in
+    `请访问evil.com查看`, `evil.comを参照`, `evil.comالان`, `evil.io好` and
+    `example.co.uk是` the link goes up to the end of the name and the rest stays
+    (D-0252). The name is the ASCII letters before that letter (2 to 18, the shape
+    of a name; the 1,284 ASCII names are not kept), or else the longest name on the
+    list. A wide full stop gets the ASCII case only, since `。中国是…` is a sentence.
 
   So `evil。example/pay`, `EVIL。COM`, `例子。中国`, `例子。中国。` and
   `例子。テスト:8080/x` go. A sentence's end is left: `今天下雨。明天晴。`,
