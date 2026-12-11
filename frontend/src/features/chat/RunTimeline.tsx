@@ -14,8 +14,10 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { DiffView, type ApprovalDecision } from "../../components/AgentActivity";
 import {
-  type AgentActivity, type ApprovalRequest, type ApprovalScope, type ToolCall, approvalHeadline, latestNote, toolLabel,
+  type AgentActivity, type ApprovalRequest, type ApprovalScope, type ToolCall, approvalHeadline, approvalParts, latestNote,
+  toolLabel,
 } from "../../utils/agentActivity";
+import { useScrollStop } from "../../hooks/useScrollStop";
 import { OUTCOME_LABELS, type RunOutcome } from "./runOutcome";
 import { phaseLabel } from "../../utils/chatRecovery.ts";
 import type { ThinkingTrace } from "../../types/ruh";
@@ -49,7 +51,9 @@ function inputPreview(input: unknown): string {
   }
 }
 
-function ToolStep({ call }: { call: ToolCall }) {
+/** One step. `live`: the run still works; a step left running in a finished run was cut
+ *  off (a Stop, a lost connection) and no longer spins. */
+function ToolStep({ call, live }: { call: ToolCall; live: boolean }) {
   const [open, setOpen] = useState(false);
   const expandable = Boolean(call.diff || call.summary || call.input);
   return (
@@ -63,8 +67,10 @@ function ToolStep({ call }: { call: ToolCall }) {
           expandable && "hover:bg-muted",
         )}
       >
-        {call.status === "running" ? (
-          <LoaderCircle className="size-3.5 shrink-0 animate-spin text-brand" aria-label="running" />
+        {call.status === "running" && live ? (
+          <LoaderCircle className="size-3.5 shrink-0 animate-spin text-brand motion-reduce:animate-none" aria-label="running" />
+        ) : call.status === "running" ? (
+          <CircleSlash className="size-3.5 shrink-0 text-muted-foreground" aria-label="did not finish" />
         ) : call.status === "failed" ? (
           <X className="size-3.5 shrink-0 text-destructive" aria-label="failed" />
         ) : (
@@ -103,7 +109,23 @@ const WHERE: Record<NonNullable<ApprovalScope["where"]>["kind"], string> = {
   project: "In the project",
   host: "On",
   connector: "Through the connector",
+  server: "On the server itself",
 };
+
+/** The exact command, address or path, whole: wrapped, and scrolled in its box when long. */
+function ExactValue({ value }: { value: string }) {
+  const box = useScrollStop<HTMLPreElement>(value);
+  return (
+    <pre
+      ref={box}
+      role="group"
+      aria-label="Exactly what it would run or act on"
+      className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted p-2 font-mono text-xs text-foreground focus-ring"
+    >
+      {value}
+    </pre>
+  );
+}
 
 const UNDO: Record<NonNullable<ApprovalScope["undo"]>, string> = {
   checkpoint: "You can undo this: Rewind puts the project's files back.",
@@ -146,6 +168,7 @@ export function ApprovalPrompt({
   };
   const where = approval.scope?.where;
   const undo = approval.scope?.undo;
+  const asked = approvalParts(approval.tool, approval.input);
   return (
     // The alert is inside the list item: a list may only hold list items (axe "list").
     <li>
@@ -154,12 +177,15 @@ export function ApprovalPrompt({
           <ShieldAlert className="mt-0.5 size-4 shrink-0 text-brand" aria-hidden />
           <div className="min-w-0 flex-1">
             <p className="text-xs text-muted-foreground">MIZAN asks before it does this</p>
-            <p className="mt-0.5 break-words text-sm font-medium" title={approval.tool}>
-              {approvalHeadline(approval.tool, approval.input)}
-            </p>
+            <p className="mt-0.5 break-words text-sm font-medium" title={approval.tool}>{asked.title}</p>
+            {asked.exact && <ExactValue value={asked.exact} />}
             {(where || undo) && (
               <p className="mt-1 text-xs text-muted-foreground">
-                {where && <span className="font-medium text-foreground">{`${WHERE[where.kind]} ${where.name}`}</span>}
+                {where && (
+                  <span className="font-medium text-foreground">
+                    {where.name ? `${WHERE[where.kind]} ${where.name}` : WHERE[where.kind]}
+                  </span>
+                )}
                 {where && undo && " · "}
                 {undo && <span className={cn(undo === "none" && "font-medium text-foreground")}>{UNDO[undo]}</span>}
               </p>
@@ -247,6 +273,7 @@ const OUTCOME_ICONS: Record<RunOutcome, { icon: typeof Check; label: string; ton
   failed: { icon: X, label: "failed", tone: "text-destructive" },
   review: { icon: Eye, label: "needs review", tone: "text-brand" },
   incomplete: { icon: CircleDashed, label: "incomplete", tone: "text-muted-foreground" },
+  ended: { icon: CircleDashed, label: "ended", tone: "text-muted-foreground" },
 };
 
 interface Props {
@@ -255,7 +282,7 @@ interface Props {
   /** Present while the reply runs. */
   progress?: RunProgress | null;
   awaitingText?: boolean;
-  /** How a finished run ended (absent: an older answer, read as done). */
+  /** How a finished run ended (absent: not known, so no check mark is claimed). */
   outcome?: RunOutcome;
   onDecision?: (approvalId: string, decision: ApprovalDecision, reason?: string) => Promise<void> | void;
   onElicitation?: (id: string, action: ElicitationAction, content?: Record<string, unknown>) => Promise<void> | void;
@@ -265,7 +292,7 @@ interface Props {
   chatId?: string;
 }
 
-export function RunTimeline({ activity, trace, progress, awaitingText, outcome = "done", onDecision, onElicitation, onStop, chatId }: Props) {
+export function RunTimeline({ activity, trace, progress, awaitingText, outcome = "ended", onDecision, onElicitation, onStop, chatId }: Props) {
   const live = Boolean(progress);
   // Open while the run works, folded once it ends; a click decides after that.
   const [chosen, setChosen] = useState<boolean | null>(null);
@@ -409,7 +436,7 @@ export function RunTimeline({ activity, trace, progress, awaitingText, outcome =
           )}
           {tools.length > 0 && (
             <>
-              <ul className="space-y-0.5">{shown.map((call) => <ToolStep key={call.callId} call={call} />)}</ul>
+              <ul className="space-y-0.5">{shown.map((call) => <ToolStep key={call.callId} call={call} live={live} />)}</ul>
               {tools.length > RECENT_STEPS && (
                 <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => setShowAll((value) => !value)}>
                   {showAll ? `Show the last ${RECENT_STEPS}` : `Show all ${tools.length} steps`}

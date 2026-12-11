@@ -37,9 +37,11 @@ export interface ApprovalRequest {
 
 /** Where an asked-for action happens, and whether it can be taken back:
  *  checkpoint = Rewind puts the project's files back; files_only = the files come back
- *  but not what a command did outside them; none = it cannot be taken back. */
+ *  but not what a command did outside them; none = it cannot be taken back. A project,
+ *  web host or connector is named; "server" (an administrator's command run on the
+ *  server itself, not in a project) names nothing. */
 export interface ApprovalScope {
-  where?: { kind: "project" | "host" | "connector"; name: string };
+  where?: { kind: "project" | "host" | "connector"; name: string } | { kind: "server"; name?: undefined };
   undo?: "checkpoint" | "files_only" | "none";
 }
 
@@ -51,9 +53,11 @@ function parseScope(value: unknown): ApprovalScope | undefined {
   const item = value as Record<string, unknown>;
   const scope: ApprovalScope = {};
   const where = item.where as Record<string, unknown> | undefined;
-  if (where && typeof where === "object" && (WHERE_KINDS as readonly unknown[]).includes(where.kind)
+  if (where && typeof where === "object" && where.kind === "server") {
+    scope.where = { kind: "server" };
+  } else if (where && typeof where === "object" && (WHERE_KINDS as readonly unknown[]).includes(where.kind)
     && typeof where.name === "string" && where.name.trim()) {
-    scope.where = { kind: where.kind as NonNullable<ApprovalScope["where"]>["kind"], name: where.name.trim().slice(0, 200) };
+    scope.where = { kind: where.kind as (typeof WHERE_KINDS)[number], name: where.name.trim().slice(0, 200) };
   }
   if ((UNDO_KINDS as readonly unknown[]).includes(item.undo)) scope.undo = item.undo as ApprovalScope["undo"];
   return scope;
@@ -434,7 +438,9 @@ export function humanise(name: string): string {
   return words ? words[0].toUpperCase() + words.slice(1) : "";
 }
 
-const clip = (value: string, room = 72) => (value.length > room ? `${value.slice(0, room - 1)}…` : value);
+/** Characters of a detail a one-line label shows. */
+const LINE_ROOM = 72;
+const clip = (value: string, room = LINE_ROOM) => (value.length > room ? `${value.slice(0, room - 1)}…` : value);
 
 function detailOf(kind: Detail, input: Record<string, unknown>, path?: string): string {
   if (kind === "path") return text(input.path) || text(input.file) || path || "";
@@ -518,6 +524,33 @@ const IMPERATIVES: Record<string, readonly [string, Detail?]> = {
   delegate_task: ["Hand a part to another agent"],
   subtask: ["Hand a part to a helper"],
 };
+
+/** A card's title when the exact value is shown below it in a block of its own. */
+const BLOCK_TITLES: Partial<Record<Detail, (verb: string) => string>> = {
+  command: (verb) => (verb === "Run" ? "Run this command" : "Run this command on a server"),
+  url: (verb) => `${verb} this address`,
+  path: (verb) => `${verb} this file`,
+};
+
+/**
+ * What an approval card shows of the action it asks about: a title, and the exact
+ * command, address or path whole. A value that fits one line is part of the title
+ * ("Run npm test"); a longer one, or one of several lines, comes in a block of its own
+ * under "Run this command". What the person allows is never cut short (the one-line
+ * label of a decided action, approvalHeadline, may be).
+ */
+export function approvalParts(tool: string, input: unknown): { title: string; exact?: string } {
+  const fields = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+  const known = tool.startsWith("mcp__") ? undefined : IMPERATIVES[tool];
+  const kind = known?.[1];
+  if (!known || !kind) return { title: approvalHeadline(tool, input) };
+  const verb = known[0];
+  // The address as it will be contacted, scheme and all.
+  const value = kind === "url" ? text(fields.url) || text(fields.link) : detailOf(kind, fields);
+  if (!value.trim()) return { title: verb };
+  if (value.length <= LINE_ROOM && !value.includes("\n")) return { title: `${verb} ${value.trim()}` };
+  return { title: BLOCK_TITLES[kind]?.(verb) ?? verb, exact: value };
+}
 
 export function approvalHeadline(tool: string, input: unknown): string {
   const fields = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;

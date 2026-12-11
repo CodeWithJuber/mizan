@@ -1235,16 +1235,19 @@ class BaseAgent:
     @staticmethod
     def _approval_scope(tool_name: str, params: dict) -> dict:
         """Where the action acts and whether Rewind can take it back, for the approval
-        card: the bound project's name and whether a checkpoint was kept before this
-        message (security.approvals.approval_scope)."""
+        card: the server itself for an administrator's host command; else the bound
+        project's name and whether this run kept a checkpoint of it before its message
+        (security.approvals.approval_scope)."""
         from security import shell
-        from security.approvals import approval_scope
+        from security.approvals import ON_SERVER_FOR_ADMINS, approval_scope
 
+        if tool_name in ON_SERVER_FOR_ADMINS and request_has_role("admin"):
+            return cast(dict, approval_scope(tool_name, params, on_server=True))
         project: str | None = None
         checkpoint = False
         if tool_name.startswith("workspace_") or tool_name in shell.FREE_COMMAND_TOOLS:
             try:
-                from workspace.context import bound_workspace_id
+                from workspace.context import bound_workspace_id, turn_checkpoint
                 from workspace.store import WorkspaceStore
 
                 workspace_id = bound_workspace_id()
@@ -1254,7 +1257,7 @@ class BaseAgent:
                         (str(item["name"]) for item in store.list() if item["id"] == workspace_id),
                         None,
                     )
-                    checkpoint = bool(project) and bool(store.checkpoints(workspace_id))
+                    checkpoint = bool(project) and turn_checkpoint(workspace_id) is not None
             except Exception:  # noqa: BLE001 - the card then names no project
                 logger.debug("Approval scope: the project could not be read", exc_info=True)
                 project, checkpoint = None, False

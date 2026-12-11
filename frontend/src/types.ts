@@ -311,7 +311,7 @@ export interface MessageUsageMeta {
   finish_reason?: string;
   completion_status?: "abstained" | "unverified_answer" | "evidence_observed" | "incomplete"
     | "human_review_required" | "reviewed_memory" | "missing_receipt" | "empty_response" | "tool_request" | "failed"
-    | "verified_by_mizan";
+    | "verified_by_mizan" | "stopped";
   /** "mizan" when MIZAN's own orchestration (Tadbir) produced the answer. */
   orchestrator?: "mizan" | "language_model";
   /** What supports each claim of the answer (Isnad). */

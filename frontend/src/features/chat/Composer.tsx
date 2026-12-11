@@ -339,7 +339,9 @@ export function Composer() {
                   return;
                 }
               }
-              if (event.key === "Escape" && streaming) {
+              // Esc while an input method composes a word closes its suggestions, as Enter
+              // there picks one: neither stops nor sends.
+              if (event.key === "Escape" && streaming && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 actions.stopGeneration();
                 return;

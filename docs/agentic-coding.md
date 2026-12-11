@@ -291,21 +291,37 @@ The chat folds these into one block above the answer (`features/chat/RunTimeline
   line says **Waiting for your approval** (or answer) beside a still hand icon,
   never a spinner. A project the run made is a line of its own, **Created project
   todo-app · Open**, whose link opens the project beside this chat.
-- **An approval card** says what (the headline, the diff of an edit, **New file**),
-  where (`scope.where`: in the project *name*, on *host*, through the
-  connector *name*) and whether it can be undone (`scope.undo`: `checkpoint` = Rewind
-  puts it back; `files_only` = Rewind puts files back but not what a command did
-  elsewhere; `none` = MIZAN cannot take it back, e.g. a connector, a pull request,
-  an HTTP POST), with the exact parameters folded. **Allow**, **Always in this
-  chat**, **Deny** (one click; **Say why, with a Deny** folds a reason MIZAN reads)
-  and **Stop the run**. `scope` comes from `security/approvals.approval_scope`, read
-  from the bound project's name and whether it has a checkpoint.
+- **An approval card** says what, whole: the command, address or path the person
+  allows is never cut short ("Run npm test"; a longer or multi-line one sits in a
+  wrapped, scrollable block under **Run this command**), with the diff of an edit
+  and **New file**. It says where (`scope.where`: in the project *name*, on *host*,
+  through the connector *name*, or **On the server itself** for an administrator's
+  `bash`, `python_exec` or `write_file`, which run on the server and not in the bound
+  project) and whether it can be undone (`scope.undo`: `checkpoint` = Rewind puts it
+  back; `files_only` = Rewind puts files back but not what a command did elsewhere;
+  `none` = MIZAN cannot take it back, e.g. the server itself, a connector, a pull
+  request, an HTTP POST), with the exact parameters folded. **Allow**, **Always in
+  this chat**, **Deny** (one click; **Say why, with a Deny** folds a reason MIZAN
+  reads) and **Stop the run**. `scope` comes from `security/approvals.approval_scope`:
+  the bound project's name, and an undo only when this message's own checkpoint was
+  made (`workspace.context.turn_checkpoint`, bound by the chat turn and a background
+  job; an older checkpoint promises nothing). The host is read by `approvals.web_host`
+  as httpx, the client that sends the request, reads it, in ASCII
+  (`https://good.example@evil.example/` is `evil.example`; a name in other letters
+  shows as its `xn--` form).
 - **When the run ends** the block folds to one line that says how it ended:
-  **Done**, **Stopped by you**, **Interrupted**, **Failed**, **Needs your review** or
-  **Incomplete** (`features/chat/runOutcome.ts`), never a check mark for a run that
-  did not finish. A run stopped by the person says what it had already changed
-  ("It had already changed notes.md and run 1 command.") and offers **Rewind these
-  changes** to the turn's checkpoint.
+  **Done**, **Stopped by you**, **Interrupted**, **Failed**, **Needs your review**,
+  **Incomplete**, or **Ended** for a status the page does not know or none
+  (`features/chat/runOutcome.ts`), never a check mark for a run that did not finish.
+  A step still running when the run ended shows as not finished, not spinning. A run
+  stopped by the person says what it had already done (`features/chat/StopNote.tsx`):
+  the files it changed and commands it ran, sandbox commands included ("It had
+  already changed notes.md and run 1 command."); what it did outside the project's
+  files, which Rewind cannot undo (a request sent, a connector's tool, a pull
+  request, a project made); a command still running at the Stop ("A command was
+  still running when you stopped; it may have partly run."); a step that failed after
+  it started. **Nothing was changed** only when every step only read. **Rewind these
+  changes** goes back to the turn's checkpoint when files or commands were touched.
 - **The mode** is always shown as a chip by the composer, the default included. After
   a plan (mode `plan`) the person chooses how to carry it out: **Approve and
   auto-accept edits** (`auto_edits`), **Approve and ask before each change**
@@ -331,7 +347,7 @@ What a run never read (it finished first, or it was one of MIZAN's own recipes w
 model loop) is sent as the next message when it ends, so nothing is lost. The composer
 lists what waits ("1 message waits for this run") and each can be removed before it is
 sent; a hint under it says what Enter does while a run works, on a phone too. **Stop**
-(or Esc in the message box) stops the run. An inbox
+(or Esc in the message box, unless an input method is composing a word) stops the run. An inbox
 exists only while its chat's run is bound, per owner and chat: words never reach
 another person's run or another chat. At most 10 wait, 8,000 characters each, and
 each counts against the chat's message limit. In Slack, a person's words sent while

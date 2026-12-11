@@ -156,27 +156,58 @@ def tool_category(tool_name: str, read_only_hint: bool = False, params: dict | N
 # request sent, a page form submitted, a pull request, a connector's tool) it cannot.
 REWINDABLE = frozenset({"workspace_write", "workspace_edit"})
 SENT_OUT = frozenset({"http_post", "shahid_submit", "workspace_pull_request"})
+# An administrator's call of these runs on the server itself, never in a project
+# (agents/base.py ``_tool_bash`` and the host tools); everyone else's runs in their own
+# sandbox project.
+ON_SERVER_FOR_ADMINS = frozenset({"bash", "python_exec", "write_file", "read_file", "list_files"})
 SCOPE_NAME_CHARS = 100
 
 
+def web_host(url: object) -> str | None:
+    """The host a request to ``url`` contacts, read by httpx, the client ``http_get`` and
+    ``http_post`` send with (agents/base.py, connectors/net_guard.py): so the card cannot
+    name another host than the one contacted (``https://good.example@evil.example/`` is
+    evil.example). In ASCII, so a look-alike name in other letters shows as the name the
+    request uses (``xn--…``); lower case, a trailing dot dropped (the same host). None for
+    what is not an http(s) address."""
+    import httpx
+
+    if not isinstance(url, str):
+        return None
+    try:
+        parsed = httpx.URL(url)
+        host = parsed.raw_host.decode("ascii")
+    except (httpx.InvalidURL, UnicodeError, ValueError, TypeError):
+        return None
+    if parsed.scheme not in ("http", "https"):
+        return None
+    host = host.lower().removesuffix(".")
+    return host or None
+
+
 def approval_scope(
-    tool_name: str, params: dict | None, *, project: str | None = None, checkpoint: bool = False
+    tool_name: str,
+    params: dict | None,
+    *,
+    project: str | None = None,
+    checkpoint: bool = False,
+    on_server: bool = False,
 ) -> dict:
     """Where an action acts and whether it can be taken back, for the person deciding:
-    ``where`` (the project, a web host, a connector) and ``undo`` (``checkpoint``: Rewind
-    puts the files back; ``files_only``: the files, not what a command did outside them;
-    ``none``: MIZAN cannot take it back). ``project`` is the name of the project the run
-    works on, ``checkpoint`` whether one was kept before this message. A part MIZAN does
-    not know is left out rather than guessed."""
-    from urllib.parse import urlsplit
-
+    ``where`` (the project, a web host, a connector, the server itself) and ``undo``
+    (``checkpoint``: Rewind puts the files back; ``files_only``: the files, not what a
+    command did outside them; ``none``: MIZAN cannot take it back). ``project`` is the
+    name of the project the run works on, ``checkpoint`` whether this run kept one before
+    its message, ``on_server`` that the action runs on the server itself (an
+    administrator's command): then no project is named and nothing is promised. A part
+    MIZAN does not know is left out rather than guessed."""
     from security import shell
 
+    if on_server:
+        return {"where": {"kind": "server"}, "undo": "none"}
     args = params if isinstance(params, dict) else {}
     scope: dict = {}
-    url = args.get("url")
-    parts = urlsplit(url) if isinstance(url, str) else None
-    host = parts.hostname if parts and parts.scheme in ("http", "https") else None
+    host = web_host(args.get("url"))
     if tool_name.startswith("mcp__"):
         server = tool_name.split("__")[1] if tool_name.count("__") >= 2 else ""
         if server:

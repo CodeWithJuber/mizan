@@ -7,7 +7,18 @@ describe("runOutcome: how a run ended, from what the message holds", () => {
     expect(runOutcome({ meta: { completion_status: "evidence_observed" } })).toBe("done");
     expect(runOutcome({ meta: { completion_status: "verified_by_mizan" } })).toBe("done");
     expect(runOutcome({ meta: { completion_status: "unverified_answer" } })).toBe("done");
-    expect(runOutcome({})).toBe("done");
+    expect(runOutcome({ meta: { completion_status: "abstained" } })).toBe("done");
+    expect(runOutcome({ meta: { completion_status: "reviewed_memory" } })).toBe("done");
+  });
+
+  it("reads a stopped receipt as the person's stop", () => {
+    expect(runOutcome({ meta: { completion_status: "stopped" } })).toBe("stopped");
+  });
+
+  it("ends a run with no status, or one it does not know, neutrally: never Done", () => {
+    expect(runOutcome({})).toBe("ended");
+    expect(runOutcome({ meta: {} })).toBe("ended");
+    expect(runOutcome({ meta: { completion_status: "something_new" } as never })).toBe("ended");
   });
 
   it("names a stop the person asked for before anything the receipt says", () => {
@@ -30,7 +41,7 @@ describe("runOutcome: how a run ended, from what the message holds", () => {
   it("labels each ending in words", () => {
     expect(OUTCOME_LABELS).toEqual({
       done: "Done", stopped: "Stopped by you", interrupted: "Interrupted", failed: "Failed",
-      review: "Needs your review", incomplete: "Incomplete",
+      review: "Needs your review", incomplete: "Incomplete", ended: "Ended",
     });
   });
 });

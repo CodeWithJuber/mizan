@@ -30,7 +30,8 @@ import { PreviewableCode } from "../features/chat/CodePreview";
 import { MessageArtifacts } from "../features/chat/MessageArtifacts";
 import { SourcesAndChecks } from "../features/chat/SourcesAndChecks";
 import { RunTimeline } from "../features/chat/RunTimeline";
-import { changesMade, runOutcome } from "../features/chat/runOutcome";
+import { runOutcome } from "../features/chat/runOutcome";
+import { StopNote } from "../features/chat/StopNote";
 import type { ThinkingTrace } from "../types/ruh";
 // MORPH-FEAT: Arabic word tap-to-explore
 import { useMorphology } from "../hooks/useMorphology";
@@ -743,40 +744,6 @@ interface ChatMessageBubbleProps {
   onRegression?: (messageId: string) => void;
   /** A Deep research answer: keep it as a Writing document, with its sources and grades. */
   onSaveDocument?: (messageId: string) => void;
-}
-
-/** How a stopped or interrupted run left things: what it had already changed, and Rewind. */
-function StopNote({ msg, rewindPoint, onRewind }: {
-  msg: ChatMessageType;
-  rewindPoint?: NonNullable<ChatMessageType["checkpoint"]>;
-  onRewind?: (checkpoint: NonNullable<ChatMessageType["checkpoint"]>) => void;
-}) {
-  const { files, commands } = changesMade(msg.activity);
-  const ran = commands ? `run ${commands} command${commands === 1 ? "" : "s"}` : "";
-  return (
-    <div role="status" className="mt-2 space-y-1 text-sm text-muted-foreground">
-      <p>
-        {msg.stopped
-          ? `Stopped by you · ${msg.content.length ? "received text kept" : "no answer received"}`
-          : `Interrupted · ${msg.content.trim() ? "partial response saved" : "no answer received"}`}
-      </p>
-      {files.length > 0 ? (
-        <p>
-          It had already changed <span className="font-medium text-foreground">{files.join(", ")}</span>
-          {ran ? ` and ${ran}` : ""}.
-        </p>
-      ) : ran ? (
-        <p>It had already {ran}.</p>
-      ) : (msg.activity?.tools.length ?? 0) > 0 ? (
-        <p>Nothing was changed.</p>
-      ) : null}
-      {(files.length > 0 || commands > 0) && rewindPoint && onRewind && (
-        <Button size="sm" variant="outline" onClick={() => onRewind(rewindPoint)}>
-          <History /> Rewind these changes
-        </Button>
-      )}
-    </div>
-  );
 }
 
 export const ChatMessageBubble = memo(function ChatMessageBubble({

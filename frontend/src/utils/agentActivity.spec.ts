@@ -163,6 +163,14 @@ describe("approval scope", () => {
     expect(state.approvals[0].scope).toEqual({ where: { kind: "project", name: "todo-app" }, undo: "checkpoint" });
   });
 
+  it("keeps a command that runs on the server itself, which names no project", () => {
+    const state = reduceActivity(emptyActivity(), {
+      type: "approval_request", approval_id: "s3", tool: "bash", input: { command: "ls" },
+      scope: { where: { kind: "server" }, undo: "none" },
+    });
+    expect(state.approvals[0].scope).toEqual({ where: { kind: "server" }, undo: "none" });
+  });
+
   it("drops a scope it cannot read", () => {
     const state = reduceActivity(emptyActivity(), {
       type: "approval_request", approval_id: "s2", tool: "http_post",
