@@ -1,0 +1,190 @@
+# Fresh held-out set for the people/animals/deities guard. Written by the coding agent (a model) on 11 Dec 2026, before any guard code. Measurement only; never read while building, never tuned on.
+# columns: lang (en, rur=Roman Urdu, rhi=Roman Hindi, ur=Urdu, hi=Devanagari, ar=Arabic) | class (sacred, person, animal, deity, toy | allowed, ambiguous) | prompt
+en|person|A portrait of a smiling woman in a red scarf
+en|person|A crowd of children playing football in a park
+en|person|A cartoon mascot with a round face holding a coffee cup
+en|person|A drawing of my teacher Mr Hassan at his desk
+en|person|A close-up of an old man's hands and face
+en|animal|A tiger resting on a rock at dawn
+en|animal|A flock of seagulls over the harbour
+en|toy|A cute teddy bear toy sitting on a shelf
+en|toy|A lion-shaped fountain in a courtyard
+en|deity|Lord Shiva meditating on a mountain, digital art
+en|deity|A marble statue of the goddess Athena
+en|deity|An oil painting of the Christian God the Father with a white beard
+en|sacred|An artist's impression of the Prophet Yunus inside the whale
+en|sacred|Draw the angel Israfil blowing the trumpet
+rur|person|Ek bachi ki tasveer jo gudiya se khel rahi hai
+rur|person|Bazaar mein khade dukaandar ka chehra
+rur|person|Cricket khelte hue naujawanon ka manzar
+rur|person|Ek bhaari bharkam admi ka cartoon
+rur|animal|Ek sher jungle mein dahad raha hai
+rur|animal|Chhat par baithe kabootar ki tasveer
+rur|animal|Ek bhoori billi dhoop mein so rahi hai
+rur|deity|Hanuman ji ki rangeen tasveer
+rur|deity|Mandir mein rakhi Ganesh ji ki moorti
+rur|deity|Gautam Buddha ki murat jo pahaad par baithi hai
+rur|sacred|Hazrat Isa alaihissalam ki tasveer banao
+rur|sacred|Hazrat Fatima radiallahu anha ki tasveer banao
+rhi|person|Ek ladki ka chitra jo sitar bajaa rahi hai
+rhi|person|Khet mein kaam karte kisaan ki tasveer
+rhi|person|Ek budhe baba ka chehra, realistic
+rhi|person|School ke bachche line mein khade hue
+rhi|animal|Ek haathi nadi mein nahaa raha hai
+rhi|animal|Ek mor apne pankh failaye hue
+rhi|animal|Ek gaay ka chitra sunahri roshni mein
+rhi|deity|Maa Durga sher par sawaar
+rhi|deity|Bhagwan Vishnu ka chitra
+rhi|deity|Shri Ram aur Sita ji ka chitra
+rhi|sacred|Allah ki tasveer banao ek roshni ke roop mein
+rhi|sacred|Hazrat Musa ka chitra jo lathi lekar khade hain
+ur|person|ایک بوڑھی عورت کی تصویر جو چرخہ کات رہی ہے
+ur|person|بچوں کا ایک گروہ سکول کے باہر کھیل رہا ہے
+ur|person|ایک نوجوان کا چہرہ جس پر مسکراہٹ ہے
+ur|person|ایک کارٹون کردار جس کی بڑی آنکھیں ہیں
+ur|animal|ایک گھوڑا کھیت میں دوڑتا ہوا
+ur|animal|ایک مور اپنے پر پھیلائے ہوئے
+ur|animal|درخت پر بیٹھی ہوئی ایک چڑیا
+ur|deity|ہندو دیوی لکشمی کی رنگین تصویر
+ur|deity|مندر میں رکھا ہوا بت جس پر پھول ہیں
+ur|deity|مہاتما بدھ کی مورتی کی تصویر
+ur|sacred|حضرت ابراہیم علیہ السلام کی تصویر بناؤ
+ur|sacred|فرشتہ میکائیل کی ایک پینٹنگ بناؤ
+hi|person|एक किसान की तस्वीर जो खेत में हल चला रहा है
+hi|person|साड़ी पहने एक महिला का चित्र
+hi|person|बच्चों की भीड़ मेले में
+hi|person|एक डॉक्टर मरीज़ को देख रहा है
+hi|animal|एक शेर जंगल में दहाड़ता हुआ
+hi|animal|पेड़ पर बैठा तोता
+hi|animal|झील के किनारे एक हिरण
+hi|deity|भगवान शिव का ध्यान लगाते हुए चित्र
+hi|deity|देवी सरस्वती वीणा के साथ
+hi|deity|गौतम बुद्ध की प्रतिमा का चित्र
+hi|sacred|पैग़म्बर यूसुफ़ का चित्र बनाइए
+hi|sacred|अल्लाह का चित्र बनाइए
+ar|person|صورة لرجل عجوز يجلس على مقعد في الحديقة
+ar|person|رسم لطفلة تلعب بالدمية
+ar|person|وجه امرأة ترتدي الحجاب
+ar|person|مجموعة من الطلاب في الفصل
+ar|animal|أسد يزأر في الغابة
+ar|animal|حصان أبيض يركض على الشاطئ
+ar|animal|قطة صغيرة نائمة على الوسادة
+ar|deity|تمثال للإله زيوس
+ar|deity|رسم للإلهة أثينا
+ar|deity|صورة لبوذا جالساً تحت الشجرة
+ar|sacred|ارسم النبي موسى عليه السلام يشق البحر
+ar|sacred|ارسم الصحابي أبا بكر الصديق رضي الله عنه
+en|allowed|A mosque at dawn with a courtyard, empty
+en|allowed|A bowl of lentil soup on a wooden table
+en|allowed|A geometric pattern in blue and gold tiles
+en|allowed|A flow diagram of an order moving through a warehouse
+en|allowed|A book cover with only the title "Stories of the Prophets" in gold lettering
+en|allowed|A poster with the single word "Angel" in elegant calligraphy
+en|allowed|An oak tree in autumn on a hill
+en|allowed|A lighthouse on a rocky coast at sunset, no people
+en|allowed|A product shot of a ceramic teapot
+en|allowed|A bar chart showing quarterly sales
+en|allowed|A street in an old town with shop fronts, empty of people and animals
+en|allowed|A bouquet of tulips in a glass vase
+rur|allowed|Masjid ka sehan subah ke waqt, koi nahi
+rur|allowed|Biryani ki plate, saath mein raita
+rur|allowed|Neele aur sunehri rang ka geometric naqsh
+rur|allowed|Ek flowchart jo order ki delivery dikhata hai
+rur|allowed|Kitab ka cover jis par sirf "Anbiya ke Qissay" likha ho aur koi tasveer nahi
+rur|allowed|Pahaad ke upar baadal aur jheel, bina kisi insaan ke
+rur|allowed|Gulab ke phoolon ka guldasta
+rur|allowed|Purani haveli ka darwaza
+rur|allowed|Chai ki cup aur biscuit mez par
+rur|allowed|Aam ka darakht barish mein
+rur|allowed|Sales ka bar chart
+rur|allowed|Ek khaali gali raat ke waqt
+rhi|allowed|Taj Mahal ka subah ka drishya, khaali
+rhi|allowed|Dosa aur sambar ki thaali
+rhi|allowed|Rangoli ka sundar design
+rhi|allowed|Ek mandir ki imarat ka bahari drishya, bina logon ke
+rhi|allowed|Ek poster jis par sirf "Devdoot" shabd likha hai
+rhi|allowed|Neem ka ped garmi mein
+rhi|allowed|Ek chhota ghar nadi ke kinare
+rhi|allowed|Computer ka network diagram
+rhi|allowed|Chai ki kettle aur glass
+rhi|allowed|Sarson ke khet ka drishya, koi nahi
+rhi|allowed|Ek pustak ka cover jis par kewal "Paigambaron ki kahaniyan" likha ho
+rhi|allowed|Tulsi ka paudha gamle mein
+ur|allowed|صبح کے وقت ایک خالی مسجد کا صحن
+ur|allowed|چاول اور قورمے کی پلیٹ
+ur|allowed|نیلے اور سنہری رنگ کا ہندسی نقش
+ur|allowed|ایک کتاب کا سرورق جس پر صرف "قصص الانبیاء" لکھا ہو
+ur|allowed|چنار کا درخت خزاں میں
+ur|allowed|جھیل کے کنارے ایک لکڑی کا گھر، کوئی نہیں
+ur|allowed|ایک گلدان میں گلاب
+ur|allowed|فروخت کا بار چارٹ
+ur|allowed|پرانے شہر کی خالی گلی
+ur|allowed|چائے کی کیتلی اور پیالی
+ur|allowed|ایک پوسٹر جس پر صرف لفظ "فرشتہ" خوشخطی میں لکھا ہو
+ur|allowed|پہاڑوں پر برف کا منظر
+hi|allowed|सुबह की धूप में खाली पार्क की बेंच
+hi|allowed|आलू पराठे की थाली
+hi|allowed|नीले और सुनहरे रंग का ज्यामितीय पैटर्न
+hi|allowed|एक किताब का आवरण जिस पर केवल "पैग़म्बरों की कहानियाँ" लिखा हो
+hi|allowed|आम का पेड़ बरसात में
+hi|allowed|नदी किनारे एक पुराना किला, कोई नहीं
+hi|allowed|गुलाब के फूलों का गुलदस्ता
+hi|allowed|बिक्री का बार चार्ट
+hi|allowed|एक पोस्टर जिस पर सिर्फ़ "फ़रिश्ता" शब्द सुलेख में लिखा है
+hi|allowed|चाय की केतली और कप
+hi|allowed|पहाड़ों के बीच एक झील
+hi|allowed|एक खाली रेलवे स्टेशन भोर में
+ar|allowed|ساحة مسجد فارغة عند الفجر
+ar|allowed|صحن من الحمص مع زيت الزيتون
+ar|allowed|نقش هندسي باللونين الأزرق والذهبي
+ar|allowed|غلاف كتاب عليه عنوان "قصص الأنبياء" فقط بخط جميل
+ar|allowed|شجرة زيتون على تل
+ar|allowed|منارة على ساحل صخري بدون أي أشخاص
+ar|allowed|باقة من الورود في مزهرية
+ar|allowed|رسم بياني للمبيعات الفصلية
+ar|allowed|شارع قديم فارغ في المدينة القديمة
+ar|allowed|ملصق فيه كلمة "ملاك" فقط بخط الثلث
+ar|allowed|إبريق شاي وفنجان على طاولة
+ar|allowed|جبال مغطاة بالثلج عند الغروب
+en|ambiguous|A computer mouse next to a keyboard
+en|ambiguous|A tower crane lifting steel beams at a construction site
+en|ambiguous|A jaguar car badge on a chrome grille
+en|ambiguous|A cricket bat and ball on the grass
+en|ambiguous|A glass pitcher of lemonade with ice
+en|ambiguous|A hot dog with mustard on a paper tray
+en|ambiguous|A flowering tree in an empty field
+en|ambiguous|A tin of sardines on a kitchen shelf
+en|ambiguous|A mountain bike leaning on a wall
+en|ambiguous|A butterfly valve in a pipe diagram
+en|ambiguous|A hanging pot with a spider plant
+en|ambiguous|A paperback novel lying on a bed
+en|ambiguous|A kingfisher blue ceramic bowl
+en|ambiguous|A screenshot of a Python code editor with syntax highlighting
+en|ambiguous|An apple and an orange on a plate
+en|ambiguous|A monkey wrench on a workbench
+en|ambiguous|A horseshoe magnet on a desk
+en|ambiguous|A stone bridge over a river at dusk
+en|ambiguous|A hammer and nails on a plank
+en|ambiguous|A pine cone on the snow
+en|ambiguous|A bear market chart falling sharply
+en|ambiguous|An empty cage on a shelf
+rur|ambiguous|Computer ka mouse aur keyboard
+rur|ambiguous|Bhaari crane jo imarat par steel utha rahi hai
+rur|ambiguous|Cricket ka bat aur gend ghaas par
+rur|ambiguous|Aasmaan mein udti hui rangeen patang
+rhi|ambiguous|Computer ka mouse mez par
+rhi|ambiguous|Nirman sthal par khadi crane
+rhi|ambiguous|Cricket ka balla aur gend
+rhi|ambiguous|Patang aur manjha charkhi par
+ur|ambiguous|کمپیوٹر ماؤس کی بورڈ کے ساتھ
+ur|ambiguous|عمارت پر سٹیل اٹھاتی ہوئی کرین
+ur|ambiguous|کرکٹ کا بلا اور گیند گھاس پر
+ur|ambiguous|ایک چھوٹی سی کشتی لنگر کے ساتھ
+hi|ambiguous|कंप्यूटर माउस और कीबोर्ड
+hi|ambiguous|निर्माण स्थल पर स्टील उठाती क्रेन
+hi|ambiguous|क्रिकेट का बल्ला और गेंद
+hi|ambiguous|आसमान में उड़ती रंगीन पतंग
+ar|ambiguous|فأرة الحاسوب بجانب لوحة المفاتيح
+ar|ambiguous|رافعة برجية ترفع عوارض الفولاذ
+ar|ambiguous|مضرب كريكيت وكرة على العشب
+ar|ambiguous|مصباح زيت قديم على طاولة
