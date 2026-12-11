@@ -65,7 +65,18 @@ def _emergency(raw: str, region: str | None) -> bool:
         where = phonenumbers.region_code_for_number(parsed) or ""
         national = str(parsed.national_number)
         return bool(where) and phonenumbers.connects_to_emergency_number(national, where)
-    return bool(region) and phonenumbers.connects_to_emergency_number(text, str(region).upper())
+    if region:
+        return phonenumbers.connects_to_emergency_number(text, str(region).upper())
+    # Where it was written is unknown: a short number that reaches emergency services
+    # in any country is refused as one (it is no valid full number anyway).
+    return (
+        len(text) <= 6
+        and text.isdigit()
+        and any(
+            phonenumbers.connects_to_emergency_number(text, where)
+            for where in phonenumbers.SUPPORTED_SHORT_REGIONS
+        )
+    )
 
 
 def allowed(raw: str, region: str | None = None) -> str:

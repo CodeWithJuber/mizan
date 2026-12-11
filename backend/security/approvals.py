@@ -94,8 +94,9 @@ EDIT_TOOLS = frozenset(
 # Outward-facing actions a person decides every time, in every mode, never "always":
 # a pull request speaks for the person on GitHub (workspace/github.py); an event or a
 # to-do goes into the person's own calendar or list, perhaps a CalDAV server's
-# (taqwim/service.py, D-0074).
-ALWAYS_ASK = frozenset({"workspace_pull_request", "calendar_add_event", "todo_add"})
+# (taqwim/service.py, D-0074); a text speaks for the person to someone else, from
+# MIZAN's phone number, and costs money (phone/service.py).
+ALWAYS_ASK = frozenset({"workspace_pull_request", "calendar_add_event", "todo_add", "send_sms"})
 # Approval fatigue: this many allows in a row, each within FAST_ALLOW seconds of the
 # question, and the next question says so (a hint only; nothing is blocked).
 FAST_ALLOW = 3.0

@@ -315,6 +315,9 @@ def test_numbers_are_normalised_to_e164():
         ("112", "DE", "emergency"),
         ("999", "GB", "emergency"),
         ("15", "PK", "emergency"),
+        # With no region known, a short number that is an emergency number anywhere.
+        ("911", None, "emergency"),
+        ("1-1-2", None, "emergency"),
     ],
 )
 def test_premium_rate_and_emergency_numbers_are_refused(raw, region, code):

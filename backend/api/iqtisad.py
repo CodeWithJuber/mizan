@@ -747,6 +747,26 @@ def charge_fee(owner: str, usd: float, what: str, *, admin: bool = False) -> str
     model call, it is paid for only when the owner's limits leave room for it.
     Returns the fee's row id ("" with no ledger), for :func:`settle_fee`."""
     cost = max(0.0, float(usd))
+    store = _fee_room(owner, cost, what, admin=admin)
+    if store is None:
+        return ""
+    day, month, _ = periods(owner)
+    return store.record(owner, day, month, what, (0, 0), cost, "fee")
+
+
+def fee_fits(owner: str, usd: float, what: str, *, admin: bool = False) -> BudgetExhausted | None:
+    """Whether :func:`charge_fee` would admit this fee now (nothing recorded): the
+    refusal it would raise, or None. Lets a person be told before they are asked."""
+    try:
+        _fee_room(owner, max(0.0, float(usd)), what, admin=admin)
+    except BudgetExhausted as refusal:
+        return refusal
+    return None
+
+
+def _fee_room(owner: str, cost: float, what: str, *, admin: bool) -> Ledger | None:
+    """The ledger when the owner's limits leave room for ``cost``, None with no ledger
+    and no limits; raises ``BudgetExhausted`` otherwise."""
     limits = effective_limits(owner, admin=admin)
     day, month, renews = periods(owner)
     store = ledger()
@@ -756,7 +776,7 @@ def charge_fee(owner: str, usd: float, what: str, *, admin: bool = False) -> str
             raise BudgetExhausted(
                 period, limits[period], 0.0, renews[period], reason="unavailable", model=what
             )
-        return ""
+        return None
     with _INFLIGHT_LOCK:
         inflight = _INFLIGHT.get(owner, 0.0)
     for period, column in (("day", day), ("month", month)):
@@ -766,7 +786,7 @@ def charge_fee(owner: str, usd: float, what: str, *, admin: bool = False) -> str
         spent = store.spent(owner, period, column)
         if spent + inflight + cost > limit:
             raise BudgetExhausted(period, limit, spent, renews[period], model=what)
-    return store.record(owner, day, month, what, (0, 0), cost, "fee")
+    return store
 
 
 def settle_fee(owner: str, fee: str, usd: float) -> bool:

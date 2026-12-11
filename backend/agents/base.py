@@ -1207,8 +1207,15 @@ class BaseAgent:
 
     @staticmethod
     def _approval_preview(tool_name: str, params: dict) -> dict | None:
-        """The diff a project edit or write would make, or the files a pull request
-        would propose, shown before the person decides."""
+        """The diff a project edit or write would make, the files a pull request
+        would propose, or a text's number, words and price, shown before the person
+        decides."""
+        from phone import gate as phone_gate
+
+        if tool_name in phone_gate.TOOLS:
+            return phone_gate.preview(
+                current_user_id() or "", tool_name, params, admin=request_has_role("admin")
+            )
         if tool_name == "workspace_pull_request":
             try:
                 from workspace import github
@@ -1353,6 +1360,10 @@ class BaseAgent:
         from skills.builtin.taqwim_calendar import allows_user_calendar_tool
 
         if allows_user_calendar_tool(tool_name, self.skill_registry, native_tools=self.tools):
+            return True
+        from skills.builtin.phone import allows_user_phone_tool
+
+        if allows_user_phone_tool(tool_name, self.skill_registry, native_tools=self.tools):
             return True
         if tool_name.startswith("mcp__"):
             # Only the signed-in user's own connector tools, never another source.
@@ -3793,6 +3804,10 @@ class BaseAgent:
                     if rule == "allow"
                     else ""
                 )
+                if doubt and doubt not in reason:
+                    # What gives doubt (a text's number and words, a protected path) is
+                    # shown on the card whichever gate asked.
+                    reason = f"{reason} {doubt}".strip()
                 if approvals.deferred:
                     # No one is watching this run: keep the exact action for
                     # its owner to allow or deny later; never run it now.
@@ -3841,6 +3856,23 @@ class BaseAgent:
         if refusal is not None:
             return refusal, "", None
         reasons = [self._protected_reason(tool_name, params)]
+        from phone import gate as phone_gate
+
+        if tool_name in phone_gate.TOOLS:
+            # A text or a call: refused before anyone is asked when it may not go (who,
+            # STOP, the daily limit, money), else the card names the number, the words
+            # and the price. A held one the owner allowed was checked when it was held.
+            approvals = current_approvals()
+            refusal, card = phone_gate.check(
+                current_user_id() or "",
+                tool_name,
+                params,
+                granted=approvals is not None and approvals.was_granted(tool_name, params),
+                admin=request_has_role("admin"),
+            )
+            if refusal is not None:
+                return refusal, "", None
+            reasons.append(card)
         note = None
         from security import wara
 

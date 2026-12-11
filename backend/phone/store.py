@@ -271,6 +271,7 @@ def call_of(ref: str) -> tuple[str, str] | None:
 # ── the person's own file ────────────────────────────────────────────────
 
 _PRIVATE = """
+CREATE TABLE IF NOT EXISTS profile (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS contacts (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, name_key TEXT NOT NULL UNIQUE,
     number TEXT NOT NULL, created TEXT NOT NULL);
@@ -313,6 +314,28 @@ def _number(row: sqlite3.Row) -> dict[str, str]:
 
     number = _unseal(str(row["number"]))
     return {"number": number, "display": display(number)}
+
+
+# the name the person's texts and calls carry
+
+NAME_MAX = 60
+
+
+def name_get(owner: str) -> str:
+    with _private(owner) as conn:
+        row = conn.execute("SELECT value FROM profile WHERE key = 'name'").fetchone()
+    return str(row[0]) if row else ""
+
+
+def name_set(owner: str, name: str) -> str:
+    clean = " ".join(str(name).split())[:NAME_MAX]
+    with _private(owner) as conn:
+        conn.execute(
+            "INSERT INTO profile VALUES ('name', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (clean,),
+        )
+    return clean
 
 
 # contacts

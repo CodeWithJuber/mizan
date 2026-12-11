@@ -6521,12 +6521,102 @@ async def _phone(call: Callable[[], Any]) -> Any:
         ) from None
 
 
+class PhoneNameIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+
+
+class PhoneContactIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    number: str = Field(min_length=3, max_length=40)
+    region: str = Field(default="", max_length=2, pattern=r"^[A-Za-z]{0,2}$")
+
+
+def _phone_page(items: list[dict], total: int, limit: int, offset: int) -> dict[str, Any]:
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
 @app.get("/api/phone")
 async def phone_status(user: TokenPayload = Depends(require_auth)):
-    """Whether texts and calls are set up, your linked phone, today's count and prices."""
+    """Whether texts and calls are set up, your linked phone, the name your texts
+    carry, today's count and prices."""
+    from phone import service as phone
+    from phone import store as phone_store
+
+    def shown() -> dict[str, Any]:
+        found = phone.status(user.user_id)
+        return {
+            **found,
+            "name": phone_store.name_get(user.user_id),
+            "name_suggested": user.username,
+        }
+
+    return await _phone(lambda: asyncio.to_thread(shown))
+
+
+@app.patch("/api/phone")
+async def phone_name(body: PhoneNameIn, user: TokenPayload = Depends(require_auth)):
+    """Set the name your texts are signed with and your calls say they are for."""
+    from phone import store as phone_store
+
+    name = await _phone(lambda: asyncio.to_thread(phone_store.name_set, user.user_id, body.name))
+    if not name:
+        raise HTTPException(422, {"code": "invalid_name", "message": "Give a name to sign with"})
+    return {"name": name}
+
+
+@app.get("/api/phone/contacts")
+async def phone_contacts(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Your contacts: names you may say in a chat to text or call them."""
+    from phone import store as phone_store
+
+    items, total = await _phone(
+        lambda: asyncio.to_thread(phone_store.contacts, user.user_id, limit, offset)
+    )
+    return _phone_page(items, total, limit, offset)
+
+
+@app.post("/api/phone/contacts", status_code=201)
+async def phone_contact_add(body: PhoneContactIn, user: TokenPayload = Depends(require_auth)):
+    """Add a contact you typed (premium-rate and emergency numbers are refused)."""
     from phone import service as phone
 
-    return await _phone(lambda: asyncio.to_thread(phone.status, user.user_id))
+    return await _phone(
+        lambda: asyncio.to_thread(
+            phone.add_contact, user.user_id, body.name, body.number, body.region or None
+        )
+    )
+
+
+@app.delete("/api/phone/contacts/{contact_id}")
+async def phone_contact_remove(contact_id: str, user: TokenPayload = Depends(require_auth)):
+    """Remove one of your contacts."""
+    from phone import store as phone_store
+
+    removed = await _phone(
+        lambda: asyncio.to_thread(phone_store.contact_remove, user.user_id, contact_id[:64])
+    )
+    if not removed:
+        raise HTTPException(404, {"code": "not_found", "message": "No such contact"})
+    return {"removed": True}
+
+
+@app.get("/api/phone/texts")
+async def phone_texts(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Texts MIZAN sent for you (codes show no code), newest first, each with its cost."""
+    from phone import store as phone_store
+
+    items, total = await _phone(
+        lambda: asyncio.to_thread(phone_store.texts, user.user_id, limit, offset)
+    )
+    return _phone_page(items, total, limit, offset)
 
 
 @app.post("/api/phone/link")
