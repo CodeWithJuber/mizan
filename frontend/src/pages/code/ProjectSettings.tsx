@@ -17,6 +17,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { addToast } from "../../components/Toast";
 import { PERMISSION_LABELS } from "../../components/PermissionModeSwitch";
 import { useConnectorList } from "../../features/connectors/api";
+import { KnowledgeManager } from "../../features/context/KnowledgeManager";
 import {
   jsonBody, type Project, type ProjectDefaults, type ProjectRule, useProjects, useUpdateProject, workspaceApi,
   WorkspaceError,
@@ -390,6 +391,13 @@ export default function ProjectSettings() {
             <ProtectedPaths project={project} />
             <Connectors key={connectorsOff(project.rules ?? []).join(",")} project={project} />
             <Instructions project={project} />
+            <Section
+              id="settings-files"
+              title="Files for this project"
+              hint="PDF, Word, Markdown, CSV and text files MIZAN reads in chats on this project only, and cites. They go when the project does."
+            >
+              <KnowledgeManager scope={`project:${project.id}`} bare />
+            </Section>
             <Section id="settings-network" title="Network" hint="Where commands in the project's sandbox may connect.">
               <p className="text-sm text-muted-foreground">
                 The sandbox's allowed hosts are the same for every project and are set by the server's administrator.
