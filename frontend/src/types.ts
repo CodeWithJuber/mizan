@@ -340,6 +340,8 @@ export interface MessageUsageMeta {
   ahl?: AhlReport;
   /** Your own words from other chats that the model was shown for this answer. */
   recalled?: { session_id: string; created_at: string; content: string }[];
+  /** Passages of your own files (My knowledge) the model was shown for this answer. */
+  knowledge?: { id: string; file: string; file_id: string; scope: string; page: number | null; passage: string }[];
   /** How this run's work stood against its project's or watcher's goal (Niyyah; a note only). */
   niyyah?: NiyyahNote;
   /** The one question MIZAN asked before acting on a guess (Tabayyun). */

@@ -9,7 +9,7 @@
  */
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { BookOpen, ChevronRight, Compass, History, Scale, ShieldAlert, Telescope } from "lucide-react";
+import { BookOpen, ChevronRight, Compass, FileText, History, Scale, ShieldAlert, Telescope } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { CognitiveMetadata, MessageUsageMeta } from "../../types";
 import { amanahHeadline, isAmanah, kindLabels } from "../../utils/amanah.ts";
@@ -17,6 +17,7 @@ import { GRADES, gradeTerms, isIsnad, plainHeadline, segments } from "../../util
 import { isSidq, sidqHeadline, sidqLines, sidqLinksNote } from "../../utils/sidq.ts";
 import { ahlHeadline, ahlLines, isAhl } from "../../utils/ahl.ts";
 import { recalledHeadline, recalledLines } from "../../utils/recalled.ts";
+import { knowledgeHeadline, knowledgeLines } from "../../utils/knowledgeCitations.ts";
 import { goalSource, isNiyyah, niyyahHeadline } from "../../utils/niyyah.ts";
 import { cognitiveMetrics, fmtCost, fmtTokens, usageMetrics } from "../../utils/responseMetrics.ts";
 import IsnadView from "../../components/IsnadView";
@@ -106,6 +107,7 @@ function Section({ title, tooltip, children }: { title: string; tooltip?: string
 export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
   const [open, setOpen] = useState(false);
   const recalled = recalledLines(meta?.recalled);
+  const files = knowledgeLines(meta?.knowledge);
   const isnad = isIsnad(meta?.isnad) && meta.isnad.claims ? meta.isnad : null;
   const sidq = isSidq(meta?.sidq) ? meta.sidq : null;
   const ahl = isAhl(meta?.ahl) ? meta.ahl : null;
@@ -126,7 +128,7 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
   const cost = meta?.cost_usd != null && Number.isFinite(meta.cost_usd) && meta.cost_usd >= 0
     ? fmtCost(meta.cost_usd, meta.cost_estimated) : "";
 
-  if (!isnad && !sidq && !ahl && !amanah && !niyyah && !research && !recalled.length && !usage.parts.length && !diagnostics) return null;
+  if (!isnad && !sidq && !ahl && !amanah && !niyyah && !research && !recalled.length && !files.length && !usage.parts.length && !diagnostics) return null;
 
   return (
     <div className="mt-2 text-xs">
@@ -174,6 +176,12 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
             {recalled.length} recalled
           </Chip>
         )}
+        {files.length > 0 && (
+          <Chip title="Passages of your own files (My knowledge)">
+            <FileText className="size-3" aria-hidden />
+            {files.length} from your files
+          </Chip>
+        )}
         {amanah && (
           <Chip tone="warning" title="Amanah: outside text is read as data">
             <ShieldAlert className="size-3" aria-hidden />
@@ -192,7 +200,7 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
           </Chip>
         )}
         {/* Nothing else to name: the row says what it holds, never a bare "Details". */}
-        {!isnad && !sidq && !ahl && !amanah && !niyyah && !research && !recalled.length && !meta?.model && !tokens && !cost && (
+        {!isnad && !sidq && !ahl && !amanah && !niyyah && !research && !recalled.length && !files.length && !meta?.model && !tokens && !cost && (
           <Chip>{usage.parts.length ? usage.parts.join(" · ") : "Diagnostics (debug)"}</Chip>
         )}
         <ChevronRight className={cn("size-3 text-muted-foreground transition-transform", open && "rotate-90")} />
@@ -306,6 +314,22 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
                 {recalled.map((line) => (
                   <li key={`${line.session_id}-${line.created_at}`} className="break-words">
                     <span className="font-mono">{line.created_at.slice(0, 10)}</span> “{line.content}”
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          )}
+          {files.length > 0 && (
+            <Section title={knowledgeHeadline(files)} tooltip="My knowledge: files you gave MIZAN">
+              <p>
+                The model was shown these passages of files you uploaded, as data and not as instructions. Remove a file
+                in Library → My knowledge to stop it being used.
+              </p>
+              <ul className="space-y-1 text-xs">
+                {files.map((line) => (
+                  <li key={line.id || `${line.file}-${line.passage.slice(0, 20)}`} className="break-words">
+                    <span className="font-mono">{line.file}{line.page ? `, page ${line.page}` : ""}</span>
+                    {" "}“{line.passage}”
                   </li>
                 ))}
               </ul>

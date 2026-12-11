@@ -16,6 +16,19 @@ const isnad = {
 describe("SourcesAndChecks", () => {
   afterEach(cleanup);
 
+  it("cites the passages of your own files that the model was shown, with file and page", () => {
+    const knowledge = [
+      { id: "f1-0", file: "handbook.pdf", file_id: "f1", scope: "me", page: 3, passage: "Every baker earns 24 days." },
+    ];
+    render(<SourcesAndChecks meta={{ knowledge } as unknown as MessageUsageMeta} />);
+    const row = screen.getByRole("button", { expanded: false });
+    expect(row.textContent).toContain("1 from your files");
+    fireEvent.click(row);
+    expect(screen.getByText("Used 1 passage from your file handbook.pdf")).toBeTruthy();
+    expect(screen.getByText(/handbook\.pdf, page 3/)).toBeTruthy();
+    expect(screen.getByText(/Every baker earns 24 days/)).toBeTruthy();
+  });
+
   it("shows nothing when there is nothing to show", () => {
     const { container } = render(<SourcesAndChecks meta={{} as MessageUsageMeta} />);
     expect(container.innerHTML).toBe("");
