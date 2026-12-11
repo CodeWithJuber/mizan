@@ -250,18 +250,11 @@ async def refuse_written(spec: Written) -> None:
 
 # ── what an image prompt asks for ────────────────────────────────────────
 
+ASKED_MARK = "\u200b"  # marks a reason that is Fahm's reading, not the words
 _NOT_IN_IMAGES = (
     "MIZAN never puts Quran or hadith text into a generated image, where no one could "
     "check it against the source. Put the passage in a slide deck or a Writing document "
     "by its reference, and MIZAN inserts the words exactly."
-)
-_NOT_THE_DEEN = (
-    "MIZAN does not draw pictures about the deen: no scripture, and no picture of Allah, "
-    "the prophets (peace be upon them), the angels or the companions. This is broad on "
-    "purpose, so some harmless requests are refused too. Ask for the picture without "
-    "that subject (a geometric pattern, a building, a landscape, an object), and put a "
-    "passage in a slide deck or a Writing document by its reference, where MIZAN "
-    "inserts the words exactly."
 )
 # A Quran reference is read anywhere in a prompt when a word says it is one.
 _CUE = re.compile(
@@ -332,10 +325,10 @@ def _asked(text: str, found: Sources) -> str | None:
 
 
 def _image_reason(text: str, found: Sources, cutoffs: dict[str, float]) -> tuple[str, str] | None:
-    """(code, why) when the prompt part may not be drawn, else None. A passage the
-    words hold or name is said first; a prompt about the deen is said in those words
-    even when Fahm also reads it as asking for a passage (a mosque at prayer time is
-    not a request for an ayah), and either way it is not drawn."""
+    """(code, why) when the prompt part holds, names or asks for a passage, else None.
+    The ``deen`` facet no longer refuses a picture on its own (it refused every
+    ordinary Arabic prompt, docs/files.md): a sacred figure is the depiction guard's
+    and a person, animal or god is the reader's."""
     why = (
         _written(text.splitlines(), found, cutoffs)
         or _quoted([text], found, cutoffs)
@@ -343,13 +336,9 @@ def _image_reason(text: str, found: Sources, cutoffs: dict[str, float]) -> tuple
     )
     if why is not None:
         return "scripture_in_image", why
-    from tadbir import qasd
-
     asked = _asked(text, found)
-    if qasd.facet("deen", text):
-        return "deen_in_image", "MIZAN reads it as about the deen"
     if asked is not None:
-        return "scripture_in_image", asked
+        return "scripture_in_image", asked + ASKED_MARK
     return None
 
 
@@ -361,14 +350,19 @@ def _refuse_in_image(spec: Written, found: Sources) -> None:
         if reason is None:
             continue
         code, why = reason
-        tail = _NOT_IN_IMAGES if code == "scripture_in_image" else _NOT_THE_DEEN
-        raise SpecError(code, f"The {where} was refused: {why}. {tail}")
+        # Only Fahm's reading that it asks for a passage (not the words held or named)
+        # can be beaten by a sacred figure's reason (service.make_image).
+        guessed = why.endswith(ASKED_MARK)
+        error = SpecError(
+            code, f"The {where} was refused: {why.removesuffix(ASKED_MARK)}. {_NOT_IN_IMAGES}"
+        )
+        error.guessed = guessed  # type: ignore[attr-defined]
+        raise error
 
 
 async def refuse_in_image(spec: Written) -> None:
     """Raise ``SpecError("scripture_in_image")`` when an image prompt holds or names
-    a Quran or hadith passage or asks for one, ``SpecError("deen_in_image")`` when it
-    is about the deen, and ``SourceUnavailable("scripture_check_unavailable")`` when
+    a Quran or hadith passage or asks for one, and ``SourceUnavailable("scripture_check_unavailable")`` when
     the sources cannot be read."""
     found = await _checked()
     await asyncio.to_thread(_refuse_in_image, spec, found)

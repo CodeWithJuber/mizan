@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import io
 
-from . import depiction, formulas, images, scripture, sheets, slides, store
+from . import depiction, formulas, images, reader, scripture, sheets, slides, store
 from .spec import Deck, ImageSpec, SpecError, Workbook
 
 # Computed cells a result names per sheet; the file holds every one.
@@ -108,21 +108,18 @@ async def make_image(
     # Off by default: nothing is read, asked or charged (docs/files.md#images-off).
     if not images.enabled():
         raise SpecError("images_off", images.OFF_MESSAGE)
-    # A quoted passage keeps its own reason (``scripture_in_image``); for anything else
-    # the depiction guard (no setting, no override) speaks first, also when the
-    # scripture sources cannot be read, and always before a fee is held.
+    # Nothing is asked or charged before every check has passed: the scripture check, the
+    # sacred guard (no setting, no override, also when the scripture sources cannot be
+    # read, which stand as ``SourceUnavailable``), then the request read by evidence
+    # (``reader.py``: a person, an animal or a god).
     try:
         await scripture.refuse_in_image(spec)
     except SpecError as refused:
-        if refused.code == "deen_in_image":
-            # The deen reason stands, unless a sacred figure is what is asked for.
-            depiction.refuse(spec, sacred_only=True)
-        elif refused.code != "scripture_in_image":
-            depiction.refuse(spec)
+        if getattr(refused, "guessed", False):
+            depiction.refuse(spec)  # a sacred figure's reason beats a guessed request
         raise
-    # Unreadable scripture sources: nothing is made either way (and ``images.draw``
-    # checks the guard once more before any request).
     depiction.refuse(spec)
+    await reader.refuse(spec)
     credential = images.key()
     if await asyncio.to_thread(store.room, owner) < basar.MAX_BYTES:
         raise store.TooLarge(

@@ -115,13 +115,17 @@ def test_a_hadith_in_english_is_refused_in_a_picture_and_in_a_deck(data_dir, pro
     assert refused.value.code == "scripture_written" and "hadith" in refused.value.message
 
 
-def test_a_picture_about_the_deen_is_refused_in_plain_words(data_dir, provider):
-    refused = refused_image("A quiet mosque courtyard at dawn, people walking to prayer")
-    assert refused.code == "deen_in_image"
-    # Plain words: what is not drawn and what can be asked instead.
-    assert "deen" in refused.message and "prophets" in refused.message
-    assert "pattern" in refused.message and "reference" in refused.message
-    assert provider["sent"] == [] and spent() == []
+def test_the_deen_facet_alone_no_longer_refuses_a_picture(data_dir, provider):
+    # A mosque courtyard is a place: the facet that once refused it (and every ordinary
+    # Arabic prompt) is not a reason on its own; scripture text and sacred figures are
+    # still refused by their own checks (above, and tests/test_finished_depiction.py).
+    from sinaah import scripture
+    from sinaah.spec import ImageSpec
+
+    spec = ImageSpec.model_validate(
+        {"title": "Courtyard", "prompt": "A quiet mosque courtyard at dawn, empty"}
+    )
+    asyncio.run(scripture.refuse_in_image(spec))
 
 
 @pytest.mark.parametrize("prompt", ORDINARY)

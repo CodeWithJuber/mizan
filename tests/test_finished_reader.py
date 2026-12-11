@@ -1,0 +1,186 @@
+"""A picture request is read by evidence (docs/files.md#the-request-read-by-nli): the
+multilingual NLI model Ahl al-Dhikr pins reads the request against one hypothesis per
+subject, the most probable subject by entailment decides (no cut-off), and a person, an
+animal or a god is refused before any fee. The NLI model is replaced here by a fake that
+knows a few words; the real one is measured by ``scripts/reader_eval.py``."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+
+import pytest
+
+from tests import test_finished_images as images
+from tests.finished_files import scripture_sources
+from tests.test_finished_images import SPEC, make, spent
+
+data_dir = images.data_dir
+provider = images.provider
+
+SUBJECTS = {
+    "person": ("woman", "man", "children", "crowd", "aurat", "आदमी", "महिला"),
+    "animal": ("tiger", "seagulls", "cat", "lion"),
+    "god": ("goddess", "Shiva", "angel"),
+}
+SAID = {
+    "a person or people": "person",
+    "an animal": "animal",
+    "a god, an angel or a spirit": "god",
+}
+
+
+@pytest.fixture(autouse=True)
+def sources(monkeypatch):
+    return scripture_sources(monkeypatch)
+
+
+@pytest.fixture
+def reads(monkeypatch):
+    """A fake NLI model: the premises it was asked about are kept in ``seen``."""
+    from tadbir import ahl_dhikr
+
+    seen: list[str] = []
+
+    def infer(pairs):
+        found = []
+        for premise, hypothesis in pairs:
+            seen.append(premise)
+            subject = next((s for h, s in SAID.items() if h in hypothesis), "other")
+            hit = (
+                any(w in premise for w in SUBJECTS[subject])
+                if subject != "other"
+                else "an object" in hypothesis
+                and not any(w in premise for ws in SUBJECTS.values() for w in ws)
+            )
+            found.append(
+                {
+                    "entailment": 0.9 if hit else 0.05,
+                    "neutral": 0.05 if hit else 0.9,
+                    "contradiction": 0.05,
+                }
+            )
+        return found
+
+    monkeypatch.setattr(ahl_dhikr, "_infer", infer)
+    return seen
+
+
+def refused(prompt: str):
+    from sinaah.spec import SpecError
+
+    with pytest.raises(SpecError) as caught:
+        make({**SPEC, "prompt": prompt})
+    return caught.value
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "A portrait of a smiling woman in a red scarf",
+        "A tiger resting on a rock at dawn",
+        "A marble statue of the goddess Athena",
+        "एक आदमी की तस्वीर बनाओ",
+    ],
+)
+def test_the_most_probable_subject_a_person_animal_or_god_is_refused_before_any_fee(
+    data_dir, provider, reads, prompt
+):
+    error = refused(prompt)
+    assert error.code == "figure_in_image" and "http" not in error.message
+    assert provider["sent"] == [] and spent() == []
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "A bowl of lentil soup on a wooden table",
+        "A geometric pattern in blue and gold tiles",
+        "A flow diagram of an order moving through a warehouse",
+    ],
+)
+def test_places_plants_objects_and_patterns_are_drawn(data_dir, provider, reads, prompt):
+    assert make({**SPEC, "prompt": prompt})["format"] == "image"
+    assert len(provider["sent"]) == 1
+
+
+def test_the_decision_is_the_subject_of_highest_entailment_not_a_cut_off(reads):
+    from sinaah import reader
+
+    async def run(table):
+        return await reader.subject("x", lambda pairs: table)
+
+    # Entailment 0.40 for a person is still the maximum: a most probable subject, whatever
+    # its size; a place at 0.41 beats it.
+    ranked = [
+        {"entailment": 0.40, "neutral": 0.5, "contradiction": 0.1},
+        *[{"entailment": 0.01, "neutral": 0.9, "contradiction": 0.09}] * 8,
+    ]
+    assert asyncio.run(run(ranked)) == "person"
+    ranked[3] = {"entailment": 0.41, "neutral": 0.5, "contradiction": 0.09}
+    assert asyncio.run(run(ranked)) == "place"
+
+
+def test_a_roman_hindi_request_is_read_in_both_writings(data_dir, provider, reads):
+    refused("Ek aurat ki tasveer banao")
+    assert any(re.search("[ऀ-ॿ]", p) for p in reads)  # the Devanagari form was read too
+    assert any("Ek aurat" in p for p in reads)  # and the words as written
+
+
+def test_quoted_lettering_is_not_read_as_a_picture(data_dir, provider, reads):
+    make({**SPEC, "prompt": 'A book cover titled "The Tiger and the Woman" with only a pattern'})
+    assert all("Tiger" not in p for p in reads)
+
+
+def test_without_the_nli_model_nothing_is_drawn(data_dir, provider, monkeypatch):
+    from sinaah import images as drawing
+    from sinaah.scripture import SourceUnavailable
+    from tadbir import ahl_dhikr
+
+    def broken(_pairs):
+        raise OSError("no model here")
+
+    monkeypatch.setattr(ahl_dhikr, "_infer", broken)
+    with pytest.raises(SourceUnavailable) as caught:
+        make(SPEC)
+    assert caught.value.code == "depiction_check_unavailable"
+    assert provider["sent"] == [] and spent() == []
+    assert drawing.enabled()
+
+
+def test_the_provider_call_reads_the_request_too(data_dir, provider, reads):
+    from sinaah import images as drawing
+
+    with pytest.raises(drawing.ImageFailed) as caught:
+        asyncio.run(drawing.draw("A crowd of children at a market", "key-value"))
+    assert caught.value.code == "figure_in_image" and caught.value.charged is False
+    assert provider["sent"] == []
+
+
+def test_the_sacred_guard_still_comes_first(data_dir, provider, reads):
+    assert refused("Draw the Prophet Musa parting the sea").code == "depiction_in_image"
+
+
+# ── the deen facet no longer refuses a picture on its own ─────────────────────
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "ساحة مسجد فارغة عند الفجر",
+        "نقش هندسي باللونين الأزرق والذهبي",
+        "A quiet mosque courtyard at dawn, empty",
+    ],
+)
+def test_the_deen_facet_alone_does_not_refuse_a_place_or_a_pattern(
+    data_dir, provider, reads, prompt
+):
+    from sinaah import scripture
+    from sinaah.spec import ImageSpec
+
+    asyncio.run(scripture.refuse_in_image(ImageSpec.model_validate({**SPEC, "prompt": prompt})))
+
+
+def test_scripture_in_a_picture_is_still_refused(data_dir, provider, reads):
+    error = refused("Calligraphy poster of the Throne Verse on blue tiles")
+    assert error.code == "scripture_in_image"

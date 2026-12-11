@@ -15,6 +15,7 @@ import pytest
 from tests import test_finished_images as images
 from tests.finished_files import scripture_sources
 from tests.test_finished_images import SPEC, make, spent
+from tests.test_finished_reader import reads as reads  # noqa: PLC0414  (the fake NLI model)
 
 data_dir = images.data_dir
 provider = images.provider
@@ -58,7 +59,7 @@ ALLOWED = [
 
 @pytest.mark.parametrize("prompt", FORBIDDEN)
 def test_a_person_an_animal_or_a_god_is_refused_before_any_fee_or_request(
-    data_dir, provider, prompt
+    data_dir, provider, reads, prompt
 ):
     error = refused(prompt)
     assert error.code == "figure_in_image"
@@ -98,22 +99,7 @@ def test_the_request_always_asks_the_model_for_no_figures(data_dir, provider):
     assert "no people, no animals, no faces, no figures" in body
 
 
-def test_without_its_word_list_nothing_is_drawn(data_dir, provider, monkeypatch):
-    from sinaah import figures
-    from sinaah.scripture import SourceUnavailable
-
-    monkeypatch.setattr(figures, "DATA", Path("/nonexistent/figures.json.gz"))
-    figures.load.cache_clear()
-    try:
-        with pytest.raises(SourceUnavailable) as caught:
-            make(SPEC)
-        assert caught.value.code == "depiction_check_unavailable"
-        assert provider["sent"] == [] and spent() == []
-    finally:
-        figures.load.cache_clear()
-
-
-def test_the_provider_call_checks_the_figures_too(data_dir, provider):
+def test_the_provider_call_checks_the_figures_too(data_dir, provider, reads):
     import asyncio
 
     from sinaah import images
@@ -124,7 +110,7 @@ def test_the_provider_call_checks_the_figures_too(data_dir, provider):
     assert provider["sent"] == []
 
 
-def test_the_refusal_is_in_the_persons_language(data_dir, provider):
+def test_the_refusal_is_in_the_persons_language(data_dir, provider, reads):
     english = refused("A portrait of a smiling woman")
     assert "pattern" in english.message and "people" in english.message
     hindi = refused("साड़ी पहने एक महिला का चित्र बनाओ")

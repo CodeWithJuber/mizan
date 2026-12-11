@@ -276,12 +276,12 @@ async def draw(prompt: str, credential: str, drawing: str | None = None) -> Draw
     (checked by :func:`check_model`); its bytes as sent and its stated cost.
 
     The depiction guard runs here too, so no caller reaches the provider without it."""
-    from . import depiction
+    from . import depiction, reader
 
     if not enabled():
         raise ImageFailed("images_off", OFF_MESSAGE, charged=False)
     try:
-        refused = depiction.verdict(prompt)
+        refused = depiction.verdict(prompt) or await reader.verdict(prompt)
     except depiction.DepictionUnavailable as unready:
         raise ImageFailed(unready.code, unready.message, charged=False) from None
     if refused is not None:

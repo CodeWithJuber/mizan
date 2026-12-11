@@ -50,6 +50,22 @@ def data_dir(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     iqtisad._LEDGERS.clear()
     iqtisad._INFLIGHT.clear()
+    from tadbir import ahl_dhikr
+
+    # The NLI model that reads a request's subject (sinaah/reader.py), replaced by one
+    # that reads every request as an object; tests/test_finished_reader.py has its own.
+    monkeypatch.setattr(
+        ahl_dhikr,
+        "_infer",
+        lambda pairs: [
+            {
+                "entailment": 0.9 if "an object" in h else 0.01,
+                "neutral": 0.05,
+                "contradiction": 0.04,
+            }
+            for _p, h in pairs
+        ],
+    )
     return tmp_path
 
 

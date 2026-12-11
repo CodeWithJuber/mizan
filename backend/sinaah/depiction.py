@@ -415,28 +415,21 @@ def message(text: str) -> str:
 
 def verdict(text: str) -> tuple[str, str] | None:
     """(code, message) when ``text`` asks a picture of Allah, a prophet, an angel or a
-    companion (``depiction_in_image``) or of any person, animal or god
-    (``figure_in_image``); None otherwise. Raises :class:`DepictionUnavailable`."""
-    from . import figures
-
+    companion (``depiction_in_image``); None otherwise. A person, an animal or a god is
+    read by evidence in ``reader.py``. Raises :class:`DepictionUnavailable`."""
     found = check(text)
     if found is not None:
         logger.info("image refused: depiction (%s)", found.kind)
         return "depiction_in_image", message(text)
-    found = figures.check(text)
-    if found is not None:
-        logger.info("image refused: figure (%s)", found.kind)
-        return "figure_in_image", figures.message(text)
     return None
 
 
-def refuse(spec, *, sacred_only: bool = False) -> None:
-    """Raise ``SpecError`` (``depiction_in_image`` or ``figure_in_image``) when any text of
-    the image spec asks for a picture the guard does not make."""
+def refuse(spec) -> None:
+    """Raise ``SpecError`` (``depiction_in_image``) when any text of the image spec asks
+    for a picture of a sacred figure."""
     for _where, lines in spec.texts():
-        text = "\n".join(lines)
-        refused = verdict(text)
-        if refused is not None and not (sacred_only and refused[0] != "depiction_in_image"):
+        refused = verdict("\n".join(lines))
+        if refused is not None:
             raise SpecError(*refused)
 
 
