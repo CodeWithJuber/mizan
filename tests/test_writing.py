@@ -717,6 +717,69 @@ def test_an_answer_becomes_a_document_only_from_ones_own_chat(api):
     assert api.client.get("/api/writing", headers=api.headers["bob"]).json()["total"] == 0
 
 
+def test_an_answer_saved_as_a_document_keeps_the_sources_asked_and_the_checks():
+    """Any answer, not only Deep research: what Ahl al-Dhikr asked and what Sidq did
+    come with its words."""
+    from writing import chat as writing_chat
+
+    usage = {
+        "ahl": {
+            "checked": 3,
+            "supported": [
+                {
+                    "claim": "Makkah is in the Hejaz.",
+                    "verdict": "supported",
+                    "title": "Hejaz",
+                    "url": "https://en.wikipedia.org/wiki/Hejaz",
+                    "source": "wikipedia",
+                }
+            ],
+            "contradicted": [
+                {
+                    "claim": "Madinah is on the coast.",
+                    "verdict": "contradicted",
+                    "says": "Medina lies about 160 km inland from the Red Sea.",
+                    "title": "Medina",
+                    "url": "javascript:alert(1)",
+                    "source": "web",
+                }
+            ],
+            "unknown": 1,
+        },
+        "sidq": {
+            "mode": "strict",
+            "corrected": [{"kind": "arithmetic", "detail": "2 + 2 = 4 (not 5)"}],
+            "removed": [{"kind": "link", "detail": "https://gone.example/page"}],
+            "flagged": [],
+        },
+    }
+    messages = [
+        {"id": 1, "role": "user", "content": "Tell me about the Hejaz"},
+        {
+            "id": 2,
+            "role": "assistant",
+            "content": "Makkah is in the Hejaz.",
+            "metadata": {"usage": usage},
+        },
+    ]
+    title, markdown = writing_chat.document(messages, "2")
+    assert title == "Tell me about the Hejaz" and markdown.startswith("Makkah is in the Hejaz.")
+    assert "## Sources asked" in markdown
+    assert (
+        "Supported: Makkah is in the Hejaz. ([Hejaz](https://en.wikipedia.org/wiki/Hejaz))"
+        in markdown
+    )
+    assert "Says otherwise: Madinah is on the coast." in markdown
+    assert "Medina lies about 160 km inland" in markdown and "javascript:" not in markdown
+    assert "1 claim no source settled" in markdown
+    assert "## Checks" in markdown
+    assert "Corrected (arithmetic): 2 + 2 = 4 (not 5)" in markdown
+    assert "Removed (link): https://gone.example/page" in markdown
+    # An answer nothing checked gets no empty sections.
+    plain = [messages[0], {"id": 3, "role": "assistant", "content": "Salam."}]
+    assert writing_chat.document(plain, "3") == ("Tell me about the Hejaz", "Salam.")
+
+
 # ── nothing a person writes is logged ─────────────────────────────────────
 
 

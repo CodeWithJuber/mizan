@@ -916,7 +916,7 @@ async def morning_brief(store: Store, owner: str, now: datetime) -> str:
             for name, moment in times.items()
         ) + f" ({place.label})")  # fmt: skip
     else:
-        lines.append("- Set your city in Automations → Watchers to see them here.")
+        lines.append("- Set your city in Tasks → Watchers to see them here.")
 
     waited = store.notices(owner, "digest", limit=20)
     if waited:

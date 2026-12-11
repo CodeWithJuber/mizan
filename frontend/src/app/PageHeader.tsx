@@ -1,6 +1,6 @@
 /**
  * The title row of a page, with the mobile menu button and page actions.
- * Inside a section (Agents, Library, Automations) the section already shows
+ * Inside a section (Agents, Library, Tasks) the section already shows
  * the title and the menu button, so `sub` draws only the description and
  * actions.
  */

@@ -43,6 +43,7 @@ logger = logging.getLogger("mizan.mahw")
 # match means a copy survived.
 PIECE = 20
 MAX_PROBES = 400
+DOCUMENT_PROBES = 200  # pieces of a chat's erased documents, beside the messages' own
 
 _LOCKS: dict[str, asyncio.Lock] = {}
 
@@ -503,7 +504,8 @@ async def erase_chat(
         return await asyncio.to_thread(_finish_chat, private, owner, session_id, parts, left)
 
 
-def _image_shas(metadata_rows: Any) -> set[str]:
+def _attached(metadata_rows: Any, key: str = "images", field: str = "sha") -> set[str]:
+    """The ids of the files the messages carried: images by ``sha``, documents by ``id``."""
     found: set[str] = set()
     for raw in metadata_rows:
         try:
@@ -512,10 +514,18 @@ def _image_shas(metadata_rows: Any) -> set[str]:
             continue
         if not isinstance(metadata, dict):
             continue
-        for item in metadata.get("images") or []:
-            if isinstance(item, dict) and item.get("sha"):
-                found.add(str(item["sha"]))
+        for item in metadata.get(key) or []:
+            if isinstance(item, dict) and item.get(field):
+                found.add(str(item[field]))
     return found
+
+
+def _image_shas(metadata_rows: Any) -> set[str]:
+    return _attached(metadata_rows)
+
+
+def _document_ids(metadata_rows: Any) -> set[str]:
+    return _attached(metadata_rows, "documents", "id")
 
 
 def _forget_connector_switches(owner: str, session_id: str) -> int:
@@ -538,6 +548,7 @@ def _erase_chat_rows(
     )
     ids = [row[0] for row in messages]
     images = _image_shas(row[3] for row in messages)
+    documents = _document_ids(row[3] for row in messages)
     asked = [str(row[2] or "") for row in messages if row[1] == "user" and row[2]]
     texts = [str(row[2] or "") for row in messages if row[2]]
     summary = _select(
@@ -563,6 +574,24 @@ def _erase_chat_rows(
     from perception import basar
 
     removed["images"] = basar.erase(owner, [sha for sha in images if sha not in shown_elsewhere])
+    # Documents attached in this chat (Qira'ah): the kept text goes too, unless another
+    # of the owner's chats still carries the same file.
+    read_elsewhere = _document_ids(
+        row[0]
+        for row in _select(
+            chat_db,
+            "SELECT m.metadata FROM agent_messages m JOIN chat_sessions s "
+            "ON s.session_id = m.session_id WHERE s.owner_id = ? "
+            "AND m.metadata LIKE '%\"documents\"%'",
+            (owner,),
+        )
+    )
+    from perception import qiraah
+
+    erased = [sha for sha in documents if sha not in read_elsewhere]
+    # Their texts are looked for in the other stores too: a copy is a trace.
+    erased_texts = [doc.text for sha in erased if (doc := qiraah.load(owner, sha)) is not None]
+    removed["documents"] = qiraah.erase(owner, erased)
     removed["chat summary"] = _run(
         chat_db, "DELETE FROM session_summaries WHERE session_id = ?", (session_id,)
     )
@@ -756,6 +785,7 @@ def _erase_chat_rows(
     return {
         "removed": removed,
         "texts": texts,
+        "documents": erased_texts,
         "note_ids": note_ids,
         "kept": kept,
         "chat_db": chat_db,
@@ -781,7 +811,9 @@ def _finish_chat(private: Any, owner: str, session_id: str, parts: dict, vectors
     places = _owner_places(
         parts["chat_db"], private.db_path, parts["learner"], parts["debug"], owner, session_id
     )
-    probes = pieces(parts["texts"])
+    # A document's pieces have their own share, so a long file never crowds out the
+    # pieces of the messages.
+    probes = pieces(parts["texts"]) + pieces(parts["documents"], DOCUMENT_PROBES)
     checks, traces, where = _probe(places, probes, kept_text)
     from imtihan import ibrah
 

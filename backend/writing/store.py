@@ -177,17 +177,20 @@ def get(owner: str, doc_id: str) -> dict | None:
     return _run(owner, work, None)
 
 
-def listing(owner: str, *, limit: int = 50, offset: int = 0) -> dict:
-    """The person's documents, last changed first: id, title and when only."""
+def listing(owner: str, *, limit: int = 50, offset: int = 0, sources: bool = False) -> dict:
+    """The person's documents, last changed first: id, title and when only, and with
+    ``sources`` the chat answer each was saved from (Files links back to it)."""
     limit, offset = max(1, min(200, limit)), max(0, offset)
+    columns = "id, title, updated, source" if sources else "id, title, updated"
 
     def work(conn: sqlite3.Connection) -> dict:
         rows = conn.execute(
-            "SELECT id, title, updated FROM docs ORDER BY updated DESC LIMIT ? OFFSET ?",
+            f"SELECT {columns} FROM docs ORDER BY updated DESC LIMIT ? OFFSET ?",  # noqa: S608 - fixed columns
             (limit, offset),
         ).fetchall()
         (total,) = conn.execute("SELECT COUNT(*) FROM docs").fetchone()
-        return {"documents": [dict(row) for row in rows], "total": total}
+        found = [_public(row) if sources else dict(row) for row in rows]
+        return {"documents": found, "total": total}
 
     found = _run(owner, work, {"documents": [], "total": 0})
     return {**found, "limit": limit, "offset": offset}
