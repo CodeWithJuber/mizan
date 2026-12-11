@@ -1305,6 +1305,83 @@
       "apiKey": []
      }
     ]
+   },
+   "delete": {
+    "summary": "Follow Default Model",
+    "description": "An agent you own (administrators: any) gives up its own model and uses MIZAN's\ndefault model again, moving when the default changes. 400 when no default is ready.",
+    "operationId": "follow_default_model_api_agents__agent_id__model_delete",
+    "parameters": [
+     {
+      "name": "agent_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Agent Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
    }
   },
   "/api/tasks": {
@@ -1810,7 +1887,7 @@
    },
    "patch": {
     "summary": "Update Chat",
-    "description": "Name one of the user's chats (the chat list shows the title and searches it),\nor bind it to one of their projects so its messages work on that project.",
+    "description": "Name one of the user's chats (the chat list shows the title and searches it),\nbind it to one of their projects so its messages work on that project, or choose the\nagent that answers its messages that name none.",
     "operationId": "update_chat_api_chat__session_id__patch",
     "parameters": [
      {
@@ -1897,7 +1974,7 @@
    },
    "get": {
     "summary": "Get Chat History",
-    "description": "Newest ``limit`` messages; pass ``before=<message id>`` to page further back.\n``workspace_id`` is the project the chat is bound to (null when none).",
+    "description": "Newest ``limit`` messages; pass ``before=<message id>`` to page further back.\n``workspace_id`` is the project the chat is bound to and ``agent_id`` the agent that\nanswers it (null when none, or when that agent is gone or no longer yours).",
     "operationId": "get_chat_history_api_chat__session_id__get",
     "parameters": [
      {
@@ -7911,6 +7988,165 @@
     ]
    }
   },
+  "/api/bab/agents": {
+   "get": {
+    "summary": "App Agents",
+    "description": "The agent that answers you in each messaging app (none: your default agent).",
+    "operationId": "app_agents_api_bab_agents_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/bab/agents/{channel}": {
+   "put": {
+    "summary": "Set App Agent",
+    "description": "Choose the agent that answers you in one messaging app; null goes back to your\ndefault agent. Only an agent you may use (shared or your own) can be chosen. The\nchoice is kept under your own id only: no one else's request reads or changes it.",
+    "operationId": "set_app_agent_api_bab_agents__channel__put",
+    "parameters": [
+     {
+      "name": "channel",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Channel"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/AppAgentRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/bab/telegram": {
    "get": {
     "summary": "Telegram Status",
@@ -9362,6 +9598,97 @@
       "schema": {
        "type": "string",
        "title": "Watcher Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/muraqabah/watchers/{watcher_id}/runs": {
+   "get": {
+    "summary": "Watcher Runs",
+    "description": "One of your watchers' last firings, newest first: when, what came of it (a\nnotice, nothing to say, held for your approval, failed), the notice it left and\nwhat became of that notice, and a note when its agent was not the one chosen.",
+    "operationId": "watcher_runs_api_muraqabah_watchers__watcher_id__runs_get",
+    "parameters": [
+     {
+      "name": "watcher_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Watcher Id"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 10,
+       "minimum": 1,
+       "default": 10,
+       "title": "Limit"
       }
      },
      {
@@ -20299,6 +20626,549 @@
     "x-mizan-access": "public"
    }
   },
+  "/api/shares/preview": {
+   "post": {
+    "summary": "Preview Share",
+    "description": "What a link made now would show, exactly as a reader sees it. Nothing is kept.",
+    "operationId": "preview_share_api_shares_preview_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ShareCreate"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/shares": {
+   "post": {
+    "summary": "Create Share",
+    "description": "A new read-only link. ``code`` is returned this once and kept only as its\nSHA-256: a lost link is revoked and made again.",
+    "operationId": "create_share_api_shares_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ShareCreate"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "get": {
+    "summary": "List Shares",
+    "description": "Your links, newest first, with views and expiry; never their codes.",
+    "operationId": "list_shares_api_shares_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 100,
+       "minimum": 1,
+       "default": 20,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 0,
+       "default": 0,
+       "title": "Offset"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/shares/{share_id}": {
+   "patch": {
+    "summary": "Update Share",
+    "description": "A new snapshot of the same chat, answer or file for the same link, and/or a new\nexpiry counted from now. Another person's link is 404.",
+    "operationId": "update_share_api_shares__share_id__patch",
+    "parameters": [
+     {
+      "name": "share_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Share Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ShareUpdate"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "delete": {
+    "summary": "Revoke Share",
+    "description": "Turn a link off for good: its snapshot and code are deleted.",
+    "operationId": "revoke_share_api_shares__share_id__delete",
+    "parameters": [
+     {
+      "name": "share_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Share Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/public/share/{code}": {
+   "get": {
+    "summary": "Public Share",
+    "description": "A shared snapshot, read with no account. Each answered request counts one view.",
+    "operationId": "public_share_api_public_share__code__get",
+    "parameters": [
+     {
+      "name": "code",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Code"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "public"
+   }
+  },
+  "/api/public/share/{code}/images/{sha}": {
+   "get": {
+    "summary": "Public Share Image",
+    "description": "An image a shared snapshot shows, only through its code; no other image. A live\ncode's pictures have their own budget (``store.PictureBudget``), so a page of them\nloads whole; a wrong code counts against the address's public bucket.",
+    "operationId": "public_share_image_api_public_share__code__images__sha__get",
+    "parameters": [
+     {
+      "name": "code",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Code"
+      }
+     },
+     {
+      "name": "sha",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Sha"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "public"
+   }
+  },
+  "/api/public/share/{code}/file": {
+   "get": {
+    "summary": "Public Share File",
+    "description": "A shared file as a download with its name. Text is sent as plain text, so a\nshared page or script never runs on MIZAN's own address.",
+    "operationId": "public_share_file_api_public_share__code__file_get",
+    "parameters": [
+     {
+      "name": "code",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Code"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "public"
+   }
+  },
   "/api/sakk": {
    "get": {
     "summary": "Sakk Receipts",
@@ -20754,9 +21624,32 @@
   "/api/automation/jobs": {
    "get": {
     "summary": "List Jobs",
-    "description": "Your scheduled jobs (administrators: everyone's), each with its owner",
+    "description": "Your scheduled jobs (administrators: everyone's), each with its owner, a page at\na time (oldest first).",
     "operationId": "list_jobs_api_automation_jobs_get",
     "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 500,
+       "minimum": 1,
+       "default": 100,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 0,
+       "default": 0,
+       "title": "Offset"
+      }
+     },
      {
       "name": "authorization",
       "in": "header",
@@ -20810,7 +21703,7 @@
       }
      }
     },
-    "x-mizan-access": "admin",
+    "x-mizan-access": "user (more for admin)",
     "security": [
      {
       "bearer": []
@@ -20888,7 +21781,98 @@
       }
      }
     },
-    "x-mizan-access": "admin",
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/automation/jobs/{job_id}/runs": {
+   "get": {
+    "summary": "List Job Runs",
+    "description": "One of your jobs' last runs, newest first: when, how it ended (done, held,\nfailed), its chat, its run record and the agent that ran it (with a note when it\nwas not the one chosen).",
+    "operationId": "list_job_runs_api_automation_jobs__job_id__runs_get",
+    "parameters": [
+     {
+      "name": "job_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job Id"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 10,
+       "minimum": 1,
+       "default": 10,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
     "security": [
      {
       "bearer": []
@@ -20977,7 +21961,7 @@
       }
      }
     },
-    "x-mizan-access": "admin",
+    "x-mizan-access": "user",
     "security": [
      {
       "bearer": []
@@ -21054,7 +22038,7 @@
       }
      }
     },
-    "x-mizan-access": "admin",
+    "x-mizan-access": "user",
     "security": [
      {
       "bearer": []
@@ -21133,7 +22117,7 @@
       }
      }
     },
-    "x-mizan-access": "admin",
+    "x-mizan-access": "user",
     "security": [
      {
       "bearer": []
@@ -21210,7 +22194,7 @@
       }
      }
     },
-    "x-mizan-access": "admin",
+    "x-mizan-access": "user",
     "security": [
      {
       "bearer": []
@@ -21914,6 +22898,591 @@
      }
     },
     "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/skills/drafts": {
+   "post": {
+    "summary": "Create Skill Draft",
+    "description": "A draft skill from one of the caller's finished runs (its Katib record).",
+    "operationId": "create_skill_draft_api_skills_drafts_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SkillDraftFromRun"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SkillDraftOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "get": {
+    "summary": "List Skill Drafts",
+    "operationId": "list_skill_drafts_api_skills_drafts_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 100,
+       "minimum": 1,
+       "default": 20,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 10000,
+       "minimum": 0,
+       "default": 0,
+       "title": "Offset"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SkillDraftPage"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/skills/recordings": {
+   "post": {
+    "summary": "Record Skill",
+    "description": "A draft skill from browser steps the caller's paired device recorded: a field\nnames its parameter, never what was typed (a ``value`` is refused, 422).",
+    "operationId": "record_skill_api_skills_recordings_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Recording"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SkillDraftOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/skills/drafts/{draft_id}": {
+   "get": {
+    "summary": "Get Skill Draft",
+    "operationId": "get_skill_draft_api_skills_drafts__draft_id__get",
+    "parameters": [
+     {
+      "name": "draft_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Draft Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SkillDraftOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "patch": {
+    "summary": "Change Skill Draft",
+    "description": "The caller's edits: name, description, when to use it, inputs (rename, label,\nremove) and steps (remove; a step that changes something always asks first).",
+    "operationId": "change_skill_draft_api_skills_drafts__draft_id__patch",
+    "parameters": [
+     {
+      "name": "draft_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Draft Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SkillDraftChange"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SkillDraftOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "delete": {
+    "summary": "Delete Skill Draft",
+    "operationId": "delete_skill_draft_api_skills_drafts__draft_id__delete",
+    "parameters": [
+     {
+      "name": "draft_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Draft Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SkillDraftDeleted"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/skills/drafts/{draft_id}/save": {
+   "post": {
+    "summary": "Save Skill Draft",
+    "description": "Write the draft as the caller's skill. One Amanah finds an instruction in waits\nfor their Trust, as any such skill does.",
+    "operationId": "save_skill_draft_api_skills_drafts__draft_id__save_post",
+    "parameters": [
+     {
+      "name": "draft_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Draft Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SkillDraftSaved"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
     "security": [
      {
       "bearer": []
@@ -31791,6 +33360,11 @@
        }
       ],
       "title": "Shared"
+     },
+     "follow_default": {
+      "type": "boolean",
+      "title": "Follow Default",
+      "default": false
      }
     },
     "type": "object",
@@ -32338,6 +33912,24 @@
      "detail"
     ],
     "title": "Annotation"
+   },
+   "AppAgentRequest": {
+    "properties": {
+     "agent_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 100
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Agent Id"
+     }
+    },
+    "type": "object",
+    "title": "AppAgentRequest"
    },
    "ApprovalDecision": {
     "properties": {
@@ -32966,11 +34558,25 @@
       ],
       "title": "Workspace Id",
       "description": "The project this chat works on; null unbinds it."
+     },
+     "agent_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 100,
+        "minLength": 1
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Agent Id",
+      "description": "The agent that answers this chat (shared or your own); null: MIZAN's own."
      }
     },
     "type": "object",
     "title": "ChatUpdate",
-    "description": "Name a chat (``title``), bind it to one of the user's projects (``workspace_id``)\nor unbind it (``workspace_id: null``): at least one of the two."
+    "description": "Name a chat (``title``), bind it to one of the user's projects (``workspace_id``)\nor unbind it (``workspace_id: null``), or choose the agent that answers it\n(``agent_id``; null: MIZAN's own): at least one of these."
    },
    "CheckpointCreate": {
     "properties": {
@@ -35634,6 +37240,18 @@
        }
       ],
       "title": "Fresh Copy"
+     },
+     "tz": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 64
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Tz"
      }
     },
     "type": "object",
@@ -36916,6 +38534,112 @@
     ],
     "title": "RecordedCall"
    },
+   "RecordedClick": {
+    "properties": {
+     "do": {
+      "type": "string",
+      "const": "click",
+      "title": "Do"
+     },
+     "selector": {
+      "type": "string",
+      "maxLength": 300,
+      "minLength": 1,
+      "title": "Selector"
+     },
+     "label": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Label"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "do",
+     "selector",
+     "label"
+    ],
+    "title": "RecordedClick"
+   },
+   "RecordedFill": {
+    "properties": {
+     "do": {
+      "type": "string",
+      "const": "fill",
+      "title": "Do"
+     },
+     "selector": {
+      "type": "string",
+      "maxLength": 300,
+      "minLength": 1,
+      "title": "Selector"
+     },
+     "label": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Label"
+     },
+     "parameter": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,39}$",
+      "title": "Parameter"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "do",
+     "selector",
+     "label",
+     "parameter"
+    ],
+    "title": "RecordedFill"
+   },
+   "RecordedGoto": {
+    "properties": {
+     "do": {
+      "type": "string",
+      "const": "goto",
+      "title": "Do"
+     },
+     "url": {
+      "type": "string",
+      "pattern": "^https://[^\\s]{1,1990}$",
+      "title": "Url"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "do",
+     "url"
+    ],
+    "title": "RecordedGoto"
+   },
+   "RecordedPress": {
+    "properties": {
+     "do": {
+      "type": "string",
+      "const": "press",
+      "title": "Do"
+     },
+     "key": {
+      "type": "string",
+      "pattern": "^(Enter|Tab|Escape|ArrowDown|ArrowUp|Space|Backspace)$",
+      "title": "Key"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "do",
+     "key"
+    ],
+    "title": "RecordedPress"
+   },
    "RecordedSide": {
     "properties": {
      "status": {
@@ -36941,6 +38665,67 @@
      "tools"
     ],
     "title": "RecordedSide"
+   },
+   "Recording": {
+    "properties": {
+     "device_id": {
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._:-]+$",
+      "title": "Device Id"
+     },
+     "name": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 80
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "steps": {
+      "items": {
+       "oneOf": [
+        {
+         "$ref": "#/components/schemas/RecordedGoto"
+        },
+        {
+         "$ref": "#/components/schemas/RecordedClick"
+        },
+        {
+         "$ref": "#/components/schemas/RecordedFill"
+        },
+        {
+         "$ref": "#/components/schemas/RecordedPress"
+        }
+       ],
+       "discriminator": {
+        "propertyName": "do",
+        "mapping": {
+         "click": "#/components/schemas/RecordedClick",
+         "fill": "#/components/schemas/RecordedFill",
+         "goto": "#/components/schemas/RecordedGoto",
+         "press": "#/components/schemas/RecordedPress"
+        }
+       }
+      },
+      "type": "array",
+      "maxItems": 40,
+      "minItems": 1,
+      "title": "Steps"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "device_id",
+     "steps"
+    ],
+    "title": "Recording"
    },
    "RegisterRequest": {
     "properties": {
@@ -38124,6 +39909,18 @@
       "type": "boolean",
       "title": "Fresh Copy",
       "default": false
+     },
+     "tz": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 64
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Tz"
      }
     },
     "type": "object",
@@ -38281,6 +40078,107 @@
     ],
     "title": "SettingsUpdate"
    },
+   "ShareCreate": {
+    "properties": {
+     "chat_id": {
+      "type": "string",
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Chat Id"
+     },
+     "message_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 100,
+        "minLength": 1
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Message Id"
+     },
+     "file_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 100,
+        "minLength": 1
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "File Id"
+     },
+     "expires_in_days": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "enum": [
+         1,
+         7,
+         30
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Expires In Days",
+      "description": "The link stops opening after 1, 7 or 30 days; null: never.",
+      "default": 7
+     },
+     "title": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 120
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Title",
+      "description": "A name for the link."
+     }
+    },
+    "type": "object",
+    "required": [
+     "chat_id"
+    ],
+    "title": "ShareCreate",
+    "description": "A link to one of your chats, to one answer in it (``message_id``) or to one of\nits files (``file_id``): at most one of the two."
+   },
+   "ShareUpdate": {
+    "properties": {
+     "refresh": {
+      "type": "boolean",
+      "title": "Refresh",
+      "default": false
+     },
+     "expires_in_days": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "enum": [
+         1,
+         7,
+         30
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Expires In Days"
+     }
+    },
+    "type": "object",
+    "title": "ShareUpdate",
+    "description": "Take a new snapshot for the same link (``refresh``), set a new expiry counted\nfrom now (``expires_in_days``), or both."
+   },
    "ShuraRequest": {
     "properties": {
      "question": {
@@ -38301,6 +40199,320 @@
      "question"
     ],
     "title": "ShuraRequest"
+   },
+   "SkillDraftChange": {
+    "properties": {
+     "name": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 64
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "description": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 1024
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Description"
+     },
+     "when_to_use": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 500
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "When To Use"
+     },
+     "parameters": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/SkillDraftInputChange"
+        },
+        "type": "array",
+        "maxItems": 40
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Parameters"
+     },
+     "steps": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/SkillDraftStepChange"
+        },
+        "type": "array",
+        "maxItems": 100
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Steps"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "title": "SkillDraftChange"
+   },
+   "SkillDraftDeleted": {
+    "properties": {
+     "deleted": {
+      "type": "boolean",
+      "title": "Deleted"
+     }
+    },
+    "type": "object",
+    "required": [
+     "deleted"
+    ],
+    "title": "SkillDraftDeleted"
+   },
+   "SkillDraftFromRun": {
+    "properties": {
+     "run_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$",
+      "title": "Run Id"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "run_id"
+    ],
+    "title": "SkillDraftFromRun"
+   },
+   "SkillDraftInputChange": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "maxLength": 40,
+      "minLength": 1,
+      "title": "Name"
+     },
+     "rename": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 40
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Rename"
+     },
+     "label": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 80
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Label"
+     },
+     "remove": {
+      "type": "boolean",
+      "title": "Remove",
+      "default": false
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "name"
+    ],
+    "title": "SkillDraftInputChange"
+   },
+   "SkillDraftOut": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "description": {
+      "type": "string",
+      "title": "Description"
+     },
+     "when_to_use": {
+      "type": "string",
+      "title": "When To Use"
+     },
+     "source": {
+      "additionalProperties": true,
+      "type": "object",
+      "title": "Source"
+     },
+     "request": {
+      "type": "string",
+      "title": "Request"
+     },
+     "parameters": {
+      "items": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "type": "array",
+      "title": "Parameters"
+     },
+     "steps": {
+      "items": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "type": "array",
+      "title": "Steps"
+     },
+     "preview": {
+      "additionalProperties": true,
+      "type": "object",
+      "title": "Preview"
+     },
+     "findings": {
+      "items": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "type": "array",
+      "title": "Findings"
+     },
+     "created": {
+      "type": "number",
+      "title": "Created"
+     },
+     "updated": {
+      "type": "number",
+      "title": "Updated"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "description",
+     "when_to_use",
+     "source",
+     "request",
+     "parameters",
+     "steps",
+     "preview",
+     "findings",
+     "created",
+     "updated"
+    ],
+    "title": "SkillDraftOut"
+   },
+   "SkillDraftPage": {
+    "properties": {
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/SkillDraftOut"
+      },
+      "type": "array",
+      "title": "Items"
+     },
+     "total": {
+      "type": "integer",
+      "title": "Total"
+     },
+     "limit": {
+      "type": "integer",
+      "title": "Limit"
+     },
+     "offset": {
+      "type": "integer",
+      "title": "Offset"
+     }
+    },
+    "type": "object",
+    "required": [
+     "items",
+     "total",
+     "limit",
+     "offset"
+    ],
+    "title": "SkillDraftPage"
+   },
+   "SkillDraftSaved": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "digest": {
+      "type": "string",
+      "title": "Digest"
+     },
+     "held": {
+      "type": "boolean",
+      "title": "Held"
+     }
+    },
+    "type": "object",
+    "required": [
+     "name",
+     "digest",
+     "held"
+    ],
+    "title": "SkillDraftSaved"
+   },
+   "SkillDraftStepChange": {
+    "properties": {
+     "n": {
+      "type": "integer",
+      "maximum": 100.0,
+      "minimum": 1.0,
+      "title": "N"
+     },
+     "asks_first": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Asks First"
+     },
+     "remove": {
+      "type": "boolean",
+      "title": "Remove",
+      "default": false
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "n"
+    ],
+    "title": "SkillDraftStepChange"
    },
    "SkillExecuteRequest": {
     "properties": {

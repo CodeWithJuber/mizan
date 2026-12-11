@@ -54,6 +54,14 @@ test("the Tasks home groups runs by what they need and opens their chats", async
   await page.getByRole("link", { name: "Your tasks" }).click();
   await expect(page).toHaveURL(/\/tasks$/);
   await expect(page.getByRole("heading", { name: "Tasks", exact: true })).toBeVisible();
+  // The sidebar keeps its six places (DESIGN.md): Automations, which links here, stays lit.
+  // On a phone the sidebar is a closed sheet.
+  if (test.info().project.name === "desktop") {
+    await expect(page.locator('[data-sidebar="menu-button"]', { hasText: "Automations" })).toHaveAttribute(
+      "data-active",
+      "",
+    );
+  }
 
   const needsYou = page.getByRole("region", { name: /^Needs you/ });
   await expect(needsYou.getByRole("link")).toHaveCount(1);

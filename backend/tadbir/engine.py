@@ -354,6 +354,12 @@ class Tadbir:
                 if isinstance(outcome.facts, dict) and outcome.facts.get("workspace_id")
                 else {}
             ),
+            # A watcher made from the chat: the answer shows it as a card (Open, Pause).
+            **(
+                {"watcher": outcome.facts["card"]}
+                if isinstance(outcome.facts, dict) and outcome.facts.get("card")
+                else {}
+            ),
             "orchestration": {
                 "by": "mizan",
                 "mode": mode,
@@ -1649,6 +1655,8 @@ class Tadbir:
                 reason = str(created.get("error") or "the project could not be created")
                 return Outcome(phrase("project_failed", u.language, reason=reason), False, {})
             workspace_id = str(created["id"])
+            # A name already used came back with a number ("todo-app 2"): say that one.
+            name = str(created.get("name") or name)
             # The chat shows (and binds) the new project at once, not only at the end.
             await emit("workspace", {"workspace_id": workspace_id, "name": name, "created": True})
         for path, content in files.items():
@@ -2040,6 +2048,7 @@ class Tadbir:
                 reason = str(made.get("error") or "the project could not be created")
                 return Outcome(phrase("project_failed", u.language, reason=reason), False, {})
             workspace_id = str(made["id"])
+            name = str(made.get("name") or name)
             binding = workspace_context.bind_workspace(workspace_id)
             await emit("workspace", {"workspace_id": workspace_id, "name": name, "created": True})
             await self._step()
@@ -2949,12 +2958,14 @@ class Tadbir:
 
     async def _watch(self, task: str, u: fahm.Understanding) -> Outcome:
         """A standing request: MIZAN saves a watcher (Muraqabah) and says when it runs."""
-        from automation import muraqabah
+        from automation import muraqabah, qadr
         from security.auth import current_user_id
 
         owner = current_user_id()
-        if not owner or muraqabah.inside_watcher():
-            raise Defer  # a watcher's own task never creates watchers
+        if not owner or muraqabah.inside_watcher() or qadr.running_job():
+            # A watcher's or a scheduled job's own task never creates watchers: a task
+            # that reads like a schedule would otherwise make one on every run.
+            raise Defer
         from memory import stateless
 
         if stateless.evaluating():
@@ -2985,7 +2996,18 @@ class Tadbir:
             else "—"
         )  # fmt: skip
         text = phrase("watch_created", u.language, title=watcher["title"], when=watcher["when"], next=upcoming)  # fmt: skip
-        return Outcome(text, True, {"watcher": watcher["id"], "when": watcher["when"]}, tool_backed=False)  # fmt: skip
+        card = {
+            "id": watcher["id"],
+            "title": watcher["title"],
+            "does": muraqabah.does(watcher["task"]),
+            "when": watcher["when"],
+            "next": due,
+            "agent_id": watcher.get("agent_id"),  # none: the person's default agent runs it
+            "enabled": bool(watcher.get("enabled", True)),
+            "by_agent": muraqabah.by_agent(watcher),
+        }
+        facts = {"watcher": watcher["id"], "when": watcher["when"], "card": card}
+        return Outcome(text, True, facts, tool_backed=False)
 
     async def _salah(self, task: str, u: fahm.Understanding) -> Outcome:
         """Prayer times computed by MIZAN for the user's place (or a city named in the message)."""

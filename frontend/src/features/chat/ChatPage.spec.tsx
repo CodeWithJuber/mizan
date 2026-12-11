@@ -61,7 +61,7 @@ vi.mock("../../utils/authFetch", () => ({
   }),
 }));
 vi.mock("../../components/Toast", () => ({ addToast: vi.fn() }));
-// Not what this spec is about, and owned by other changes: the header and the composer.
+// Not what this spec is about (each has its own spec): the header and the composer.
 vi.mock("./ChatHeader", () => ({ ChatHeader: () => null }));
 vi.mock("./Composer", () => ({ Composer: () => null }));
 

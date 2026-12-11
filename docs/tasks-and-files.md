@@ -6,7 +6,9 @@ document** under any answer.
 
 ## The Tasks home (`/tasks`)
 
-Open it from **Your tasks** in the Automations header, or go to `/tasks`.
+Open it from **Your tasks** in the Automations header, or go to `/tasks`. It has no place of
+its own in the sidebar, which keeps its six places: Automations stays highlighted while it is
+open.
 
 - **The task box.** Type what MIZAN should do and press **Start** (or Ctrl/⌘ + Enter).
   A new chat opens and the task is sent as its first message, once. The task travels in
@@ -107,11 +109,11 @@ The document opens in Library → Writing and is listed in Library → Files.
 
 ## Not yet
 
-- Tasks has no entry in the sidebar or the command menu yet; reach it from Automations
-  or at `/tasks`.
 - Word, Excel and PowerPoint files, and scans (OCR).
 - A limit on a message's raw size in MIZAN itself. The 36 MB count runs once the request
   is parsed; until then the proxy in front of MIZAN bounds it, nginx's
   `client_max_body_size 50M` in `docker/nginx.conf` and `docker/nginx-nossl.conf`
   ([Basar, Limits](basar.md#limits)).
-- Making slides, spreadsheets or Word/PDF files, publishing a page, and share links.
+- Making slides, spreadsheets or Word/PDF files, and publishing a page.
+- Sharing a file from Library → Files. Share links ([Share links](sharing.md)) can share an
+  artifact of a chat, but nothing on the Files page starts one yet.

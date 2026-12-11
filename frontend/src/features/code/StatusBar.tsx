@@ -166,7 +166,7 @@ export function StatusBar({ projectId, project }: { projectId: string; project?:
         </span>
       </span>
 
-      <span className={cn("inline-flex h-7 items-center gap-1 px-2 text-xs", TONES[verified.tone])} title="ForgeKit verify of the project's current files">
+      <span className={cn("inline-flex h-7 items-center gap-1 px-2 text-xs", TONES[verified.tone])} title="Whether the project's own tests and checks passed on its files as they are now (ForgeKit verify)">
         <ShieldCheck className="size-3.5 shrink-0" aria-hidden />
         <span>{verified.text}</span>
       </span>

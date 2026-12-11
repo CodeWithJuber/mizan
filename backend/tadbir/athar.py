@@ -522,11 +522,18 @@ def render(steps: list[dict], results: list[Any]) -> str:
 
 
 async def replay(agent: Any, task: str, stream_callback: Any = None) -> dict | None:
-    """Answer a repeated request from a verified trace, or None (the agent runs)."""
+    """Answer a repeated request from a skill the person recorded and saved, else from
+    a verified trace, or None (the agent runs)."""
+    from agent_skills import replay as recorded
     from memory import stateless
     from security.auth import current_user_id
     from tadbir import khatimah, trace
 
+    # A recorded skill the person saved is their own decision, not learning: it runs
+    # whatever MIZAN_REPLAY says, asking before each change (docs/skill-recorder.md).
+    answered: dict | None = await recorded.run(agent, task, stream_callback)
+    if answered is not None:
+        return answered
     if not enabled() or stateless.active() or not stateless.learns() or not isinstance(task, str):
         return None
     owner = current_user_id() or ""

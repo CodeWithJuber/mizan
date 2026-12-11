@@ -23,6 +23,12 @@ export class ApiError extends Error {
 /** What went wrong, from the server's error envelope (`detail` + `error.message`). */
 export function apiErrorMessage(data: Record<string, unknown>): string {
   if (typeof data.detail === "string" && data.detail) return data.detail;
+  // A refusal with details ({message, …}, e.g. an agent import Amanah refused): its message.
+  const detail = data.detail;
+  if (detail && typeof detail === "object" && !Array.isArray(detail)) {
+    const message = (detail as { message?: unknown }).message;
+    if (typeof message === "string" && message) return message;
+  }
   // A validation error lists where and why: name the first few fields.
   if (Array.isArray(data.detail)) {
     const lines = data.detail.slice(0, 2).flatMap((item) => {

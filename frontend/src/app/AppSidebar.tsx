@@ -6,7 +6,7 @@ import { useDeferredValue, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
-  Bot, Code2, Ellipsis, Library, LoaderCircle, LogOut, MessageSquare, Monitor, Moon, PencilLine,
+  Bot, CircleDot, Code2, Ellipsis, Hand, Library, LogOut, MessageSquare, Monitor, Moon, PencilLine,
   Settings, SquarePen, Sun, Trash2, Workflow,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -29,17 +29,30 @@ import { useChatActions } from "../features/chat/ChatProvider";
 import { useChatSummary } from "../features/chat/liveStore";
 import { chatTitle, groupChats, useChatSessions, type ChatSessionRow } from "../features/chat/sessions";
 import { RenameDialog } from "../features/chat/RenameDialog";
+import { chatMarker, type LiveState, statusWord, useLiveRuns } from "../features/code/sessions";
 
 const PLACES = [
   { to: "/chat", label: "Chat", icon: MessageSquare, match: "/chat" },
   { to: "/code", label: "Code", icon: Code2, match: "/code" },
   { to: "/agents", label: "Agents", icon: Bot, match: "/agents" },
   { to: "/library/memory", label: "Library", icon: Library, match: "/library" },
-  { to: "/automations/watchers", label: "Automations", icon: Workflow, match: "/automations" },
+  // The Tasks home has no place of its own (six places, DESIGN.md): Automations links to it.
+  { to: "/automations/watchers", label: "Automations", icon: Workflow, match: "/automations", also: "/tasks" },
   { to: "/settings/account", label: "Settings", icon: Settings, match: "/settings" },
 ];
 
-function ChatItem({ row, active, running }: { row: ChatSessionRow; active: boolean; running: boolean }) {
+/** A chat's live run in words, with a still icon (status never pulses). */
+function RunMarker({ status }: { status: LiveState }) {
+  const Icon = status === "needs_you" ? Hand : CircleDot;
+  return (
+    <span className={`ml-auto flex shrink-0 items-center gap-1 text-xs ${status === "needs_you" ? "font-medium text-brand" : "text-muted-foreground"}`}>
+      <Icon className="size-3.5!" aria-hidden />
+      {statusWord(status)}
+    </span>
+  );
+}
+
+function ChatItem({ row, active, status }: { row: ChatSessionRow; active: boolean; status?: LiveState }) {
   const actions = useChatActions();
   const navigate = useNavigate();
   const { setOpenMobile } = useSidebar();
@@ -53,7 +66,7 @@ function ChatItem({ row, active, running }: { row: ChatSessionRow; active: boole
         title={title}
       >
         <span className="truncate">{title}</span>
-        {running && <LoaderCircle className="ml-auto size-3.5 shrink-0 animate-spin text-brand" aria-label="Answering" />}
+        {status && <RunMarker status={status} />}
       </SidebarMenuButton>
       <DropdownMenu>
         <DropdownMenuTrigger render={<SidebarMenuAction showOnHover aria-label={`Options for ${title}`} />}>
@@ -85,6 +98,7 @@ function ChatHistory() {
     useChatSessions(query);
   const current = useChatSummary((state) => state.sessionId);
   const streaming = useChatSummary((state) => state.streaming);
+  const live = useLiveRuns();
   const { pathname } = useLocation();
   const onChat = pathname.startsWith("/chat");
   const rows = data?.pages.flatMap((page) => page.sessions) ?? [];
@@ -117,14 +131,14 @@ function ChatHistory() {
         ) : (
           groups.map((group) => (
             <div key={group.label}>
-              <p className="px-2 pb-1 pt-2 text-[11px] font-medium text-muted-foreground">{group.label}</p>
+              <p className="px-2 pb-1 pt-2 text-xs font-medium text-muted-foreground">{group.label}</p>
               <SidebarMenu>
                 {group.rows.map((row) => (
                   <ChatItem
                     key={row.session_id}
                     row={row}
                     active={onChat && row.session_id === current}
-                    running={streaming && row.session_id === current}
+                    status={chatMarker(live, row.session_id, { current, streaming })}
                   />
                 ))}
               </SidebarMenu>
@@ -207,7 +221,7 @@ function AccountMenu() {
               <LogOut /> Sign out
             </DropdownMenuItem>
             {version && (
-              <p className="px-2 pb-1 pt-2 text-[11px] text-muted-foreground">MIZAN v{version}</p>
+              <p className="px-2 pb-1 pt-2 text-xs text-muted-foreground">MIZAN v{version}</p>
             )}
           </DropdownMenuContent>
         </DropdownMenu>
@@ -259,7 +273,7 @@ export function AppSidebar() {
                 <SidebarMenuItem key={place.to}>
                   <SidebarMenuButton
                     tooltip={place.label}
-                    isActive={pathname.startsWith(place.match)}
+                    isActive={pathname.startsWith(place.match) || (!!place.also && pathname.startsWith(place.also))}
                     render={<NavLink to={to} onClick={() => setOpenMobile(false)} />}
                   >
                     <place.icon />

@@ -48,6 +48,25 @@ def max_workspaces() -> int:
 
 # Checkpoints: manifests of {path: sha256} over shared content-addressed objects,
 # so an unchanged file costs nothing in a new checkpoint.
+MAX_NAME_CHARS = 100
+
+
+def unique_name(name: str, taken: Iterable[str]) -> str:
+    """``name``, or ``name 2``, ``name 3``… when a project of the person already has
+    it (case and surrounding spaces ignored): two runs that build "a todo app" make
+    two projects people can tell apart. The name is cut so the suffix still fits."""
+    used = {item.strip().casefold() for item in taken}
+    if name.strip().casefold() not in used:
+        return name
+    number = 2
+    while True:
+        suffix = f" {number}"
+        candidate = name[: MAX_NAME_CHARS - len(suffix)].rstrip() + suffix
+        if candidate.casefold() not in used:
+            return candidate
+        number += 1
+
+
 MAX_CHECKPOINTS = _limit("MIZAN_WORKSPACE_MAX_CHECKPOINTS", 30, 200)
 MAX_CHECKPOINT_BYTES = _limit(
     "MIZAN_WORKSPACE_MAX_CHECKPOINT_BYTES", 50 * 1024 * 1024, 1024 * 1024 * 1024
@@ -631,14 +650,17 @@ class WorkspaceStore:
                     "Code → Projects to create another.",
                 )
 
-    def create(self, name: str, *, reserved: bool = False) -> dict:
+    def create(self, name: str, *, reserved: bool = False, unique: bool = False) -> dict:
         """A new project. ``reserved`` is the one Scratch project MIZAN runs plain-chat
-        code in: it never counts against the user's project quota."""
-        if not name or len(name) > 100:
+        code in: it never counts against the user's project quota. ``unique`` (a project
+        an agent makes) takes ``name 2``, ``name 3``… when the name is already used."""
+        if not name or len(name) > MAX_NAME_CHARS:
             raise HTTPException(422, "Project name must be 1..100 characters")
         with _LOCK:
             if not reserved:
                 self.check_quota()
+            if unique:
+                name = unique_name(name, (item["name"] for item in self.list()))
             workspace_id = uuid.uuid4().hex
             path = self.root / workspace_id
             path.mkdir(mode=0o700)

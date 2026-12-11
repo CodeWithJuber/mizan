@@ -17,6 +17,7 @@ Deleting a chat, or forgetting a note, removes it from every place MIZAN keeps i
 | Language reader | A version of MIZAN's own language reader that learned the chat's reviewed words while resting is dropped, and the newest version that did not becomes the current one (weights cannot have one text subtracted; [Ruh reader](ruh-reader.md)) |
 | Debug mode | Saved comparison runs of the chat's requests |
 | AGI-test regression tasks (Ibrah) | Tasks an administrator made from the chat's answers (**Add to regression suite**), each of which names its chat and keeps the request it tests, in `$MIZAN_DATA_DIR/imtihan/ibrah.jsonl` and the hand-written `tasks/ibrah.jsonl` ([Ibrah from use](imtihan.md#ibrah-from-use)) |
+| Share links | Every link made from the chat is turned off and its snapshot deleted, so the link stops opening ([sharing.md](sharing.md)) |
 | Pathways (Masalik) | Rebuilt from the notes and task records you keep. A Hebbian update cannot be subtracted, so the network is rebuilt rather than edited. 5,000 records take under a second |
 
 A preference you set in the chat stays in your Daftar. It is a setting, not part of the conversation, and you can forget it there. It stops pointing to the deleted chat.
@@ -38,6 +39,7 @@ After erasing, Mahw cuts every erased text (messages, summary, notes) into 20-ch
 - debug runs
 - decisions and hand-off notes
 - the AGI test's regression tasks (Ibrah)
+- the snapshots of your other share links
 
 It also asks the vector store whether the erased notes' vectors are gone.
 
