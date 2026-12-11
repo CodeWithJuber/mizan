@@ -311,7 +311,8 @@ async def work(agent: Any, owner: str, run_id: str) -> dict:
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001 - one failed item never fails the run
-                    logger.warning("[WIDE] item %s failed: %s", item["idx"], exc)
+                    # The class only: its words may be a page's (an address, a phone).
+                    logger.warning("[WIDE] item %s failed: %s", item["idx"], type(exc).__name__)
                     result = {"status": "error", "error": str(exc)[:300]}
                 opened = set(seen)
         except asyncio.CancelledError:
@@ -334,14 +335,19 @@ async def work(agent: Any, owner: str, run_id: str) -> dict:
         elif isinstance(result, dict) and result.get("status") == "done":
             try:
                 checked = plan.check_row(str(result.get("report") or ""), columns, opened)
-            except plan.BadRow as exc:
-                logger.info("[WIDE] item %s: %s", item["idx"], exc)
+            except plan.BadRow:
+                # Not the schema's message: it quotes the value, a page's words.
+                logger.info("[WIDE] item %s: the row did not match the columns", item["idx"])
                 status, error = "failed", "The helper's row did not match the columns."
             else:
                 status, cells = "done", checked["cells"]
                 await asyncio.to_thread(learn, model, cost)
         else:
-            logger.info("[WIDE] item %s did not finish: %s", item["idx"], str(result)[:300])
+            given = result if isinstance(result, dict) else {}
+            logger.info(
+                "[WIDE] item %s did not finish: status=%s code=%s", item["idx"],
+                str(given.get("status"))[:20], str(given.get("error_code"))[:40],
+            )  # fmt: skip
             status, error = "failed", _why(result)
         await asyncio.to_thread(
             store.finish, owner, run_id, item["idx"], status, cells=cells, error=error, cost=cost

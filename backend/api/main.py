@@ -7387,7 +7387,7 @@ async def plan_wide_research(body: WidePlan, user: TokenPayload = Depends(requir
             model=model, estimate=estimate, cap=estimate["cap_usd"],
         )
     )  # fmt: skip
-    rows = await asyncio.to_thread(wide_store.rows, user.user_id, run["id"], 50, 0)
+    rows = await asyncio.to_thread(wide_store.rows, user.user_id, run["id"], wide_store.PAGE_MAX, 0)
     return {"run": run, "rows": rows, "estimate": estimate, "dropped": dropped,
             "found_by": found_by}  # fmt: skip
 
@@ -7439,7 +7439,7 @@ async def edit_wide_research(
         raise _wide_error(
             409, "wide_wrong_state", f"{exc}: only a proposed run is edited"
         ) from None
-    rows = await asyncio.to_thread(wide_store.rows, user.user_id, run_id, 50, 0)
+    rows = await asyncio.to_thread(wide_store.rows, user.user_id, run_id, wide_store.PAGE_MAX, 0)
     return {"run": run, "rows": rows, "estimate": estimate}
 
 
