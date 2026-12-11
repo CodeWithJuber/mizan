@@ -12,6 +12,11 @@ The intent, spec and plan are in `intent/2026-11-30-deep-research-team/`. The co
 `backend/agents/research.py`, which `BaseAgent.execute` calls when a chat turn carries
 `research`.
 
+To ask the same few questions of many items ("the founders and funding of these 40
+companies") and get a table back, use [Wide research](wide-research.md) instead. It
+uses the same read-only helpers, labels and opened-link check, one helper per item,
+and runs on the task queue.
+
 ## What happens in one run
 
 ```text

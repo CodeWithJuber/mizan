@@ -30,6 +30,15 @@ inside an agent run is counted for that run (`iqtisad.bind_run`: tokens, USD,
 calls; a run started inside it adds to the same count), which an agent's own
 `max_run_tokens` and `max_run_usd` settings are read against.
 
+A run's own cap can be held at admission too (`iqtisad.bind_cap(usd)`, an
+`Envelope`): every call admitted while it is bound counts against what is left of
+the cap, exactly as against a spending limit, and holds its worst case in the
+envelope until it is settled, under one lock, so calls running at once cannot pass
+the cap together. A call the cap refuses raises `BudgetExhausted` with reason
+`run_cap` and costs nothing. Caps nest: an inner cap and every outer one all apply.
+Wide research binds its run cap this way ([wide-research.md](wide-research.md#money)),
+and `iqtisad.bind_part` counts each of its rows apart within the run.
+
 ## Fixed-price actions
 
 A paid action that is not a model call, such as a WhatsApp template message

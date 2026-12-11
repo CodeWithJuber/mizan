@@ -6,7 +6,9 @@ groups (`backend/runtime_settings.py`) are:
 - Model: who directs the work (`MIZAN_ORCHESTRATION`, `hybrid` by default), the feature switches
   (debug mode, Ta'lim, Muhasaba, Truth Gate, Ahl al-Dhikr, Amanah, Muraqabah,
   Tajdid, Tadqiq and its audit rate, Athar's replay of verified runs), spending limits and Deep
-  research's cost cap per run (`DEEP_RESEARCH_MAX_COST_USD`, $0.50: [research.md](research.md)), Lisan's
+  research's cost cap per run (`DEEP_RESEARCH_MAX_COST_USD`, $0.50: [research.md](research.md)), Wide
+  research's cost cap per run (`MIZAN_WIDE_RUN_USD`, $2.00, never above what the person has left,
+  held at Iqtisad's admission of every helper's call: [wide-research.md](wide-research.md)), Lisan's
   models, provider and default model, chat effort and output limits, owned-model-only mode, projects
   per user, background tasks of the queue at once (`MIZAN_QUEUE_CONCURRENCY`, 1–8, default 3, read
   when MIZAN starts: [task-queue.md](task-queue.md)). `MIZAN_REPLAY` (`on` by default, `off` in tests) lets a request repeated in the same
@@ -47,7 +49,10 @@ groups (`backend/runtime_settings.py`) are:
 - Chat limits, including the tool schema window (`MIZAN_TOOL_CATALOG_LIMIT` 16,
   `MIZAN_TOOL_CATALOG_BYTES` 32768) and the sub-agents one run may have working at once
   (`MIZAN_SUBAGENTS_MAX`, 1–8, default 3: `subtask` and `delegate_task` together, and Deep
-  research's angles; read when a run starts, [agentic-coding.md](agentic-coding.md#sub-agents-and-hooks))
+  research's angles; read when a run starts, [agentic-coding.md](agentic-coding.md#sub-agents-and-hooks)),
+  and Wide research's items per run (`MIZAN_WIDE_MAX_ITEMS`, 1–100, default 100) and helpers
+  at once (`MIZAN_WIDE_PARALLEL`, 1–8, default 4, read when a run starts:
+  [wide-research.md](wide-research.md))
 - Learning & memory
 - NLP & hybrid
 - Connectors & coding: public URL, local MCP servers, private connector hosts,

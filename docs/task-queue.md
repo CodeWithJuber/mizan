@@ -58,6 +58,27 @@ checkpoint "Before a background job (queue)" first, so its changes can be undone
 - The task's result carries `project`: `{id, name, fresh_copy}`, plus `copied_from` for
   a copy.
 
+## Wide research
+
+A started wide research run ([wide-research.md](wide-research.md)) is one task on this
+queue, submitted by MIZAN when you press Start or Retry, not through
+`POST /api/queue/tasks`:
+
+- **Key:** `wide:<owner>:<run>:<generation>`. A double press queues it once, and Retry
+  makes a new generation, so tried-again rows are new work.
+- **Safe to retry** (`max_attempts` 5): a second attempt resumes the run. Rows already
+  done stay, and rows that were working wait again. A restart re-queues it the same
+  way.
+- **Time limit:** 10 minutes per round of helpers (`ceil(items / MIZAN_WIDE_PARALLEL)`
+  rounds) plus 5 minutes, at most 6 hours.
+- **As whom:** the run's owner, with their default agent, their consent choices and
+  their spending limits, under deferred approvals (nothing waits for a person; an
+  action that needs one is held). The helpers inside it work `MIZAN_WIDE_PARALLEL` at
+  once (default 4), within the one task slot.
+- **When it ends:** the owner is told once on their devices and linked channels.
+
+The Queue page links to Research → Wide research, where the run's table is followed.
+
 ## In code
 
 ```python
