@@ -73,6 +73,37 @@ ADDRESS_TOOLS: dict[str, tuple[str, ...]] = {
 # host's path (MoltBook's endpoint).
 NOT_REQUESTS: dict[str, tuple[str, ...]] = {"majlis_moltbook_send": ("endpoint",)}
 
+# Tools that run a command line or code: the addresses it names (a URL, or the host a
+# network client such as curl, wget, nc, ssh, scp or dig is given) are the call's own, read
+# as if the model had passed them as parameters. Code that builds an address from pieces is
+# not read (docs/amanah.md).
+COMMAND_PARAMS: dict[str, tuple[str, ...]] = {
+    "bash": ("command",),
+    "workspace_run": ("command",),
+    "workspace_sandbox": ("command",),
+    "git_operation": ("operation", "args"),
+    "python_exec": ("code",),
+    "ssh_exec": ("command",),
+    "ssh_exec_script": ("script",),
+}
+NET_CLIENTS = frozenset(
+    {
+        "curl", "wget", "http", "https", "httpie", "xh", "nc", "ncat", "netcat", "telnet", "ftp",
+        "sftp", "scp", "rsync", "ssh", "dig", "nslookup", "host", "ping", "git",
+    }
+)  # fmt: skip
+# Options of curl and wget whose next word is a value, never an address.
+VALUE_OPTIONS = frozenset(
+    {
+        "-o", "-O", "-H", "-d", "-X", "-u", "-A", "-e", "-b", "-c", "-T", "-F", "-w", "-P", "-a",
+        "-m", "-x", "-K", "-D", "-E", "-Y", "-y", "-z", "-r", "-C", "-t", "-l", "-I", "-U",
+        "--output", "--header", "--data", "--data-raw", "--data-binary", "--data-urlencode",
+        "--request", "--user", "--user-agent", "--referer", "--cookie", "--cookie-jar", "--form",
+        "--upload-file", "--post-data", "--post-file", "--directory-prefix", "--output-document",
+        "--proxy", "--max-time", "--connect-timeout", "--retry", "--limit-rate", "--cacert",
+    }
+)  # fmt: skip
+
 # What carries data out besides the address: a request body, a payload, form values,
 # model-chosen headers. Once a run has read outside text, a call with any of these set asks
 # in every mode whatever its address (a given address cannot vouch for what is sent to it).
@@ -305,8 +336,88 @@ def _strings(value: Any, limit: int = _MAX_STRINGS, budget: int = TOTAL_READ) ->
             stack.extend(item)
 
 
+_OTHER_SCHEMES = re.compile(r"\b(?:ssh|git|ftps?|sftp|wss?|tcp|udp|rsync)://", re.IGNORECASE)
+_SEPARATORS = re.compile(r"[|;&\n]+")
+_MAX_SEGMENTS = 200
+_MAX_TOKENS = 2_000
+
+
+def _host_like(token: str) -> str | None:
+    """The host a command-line word names (``host``, ``user@host``, ``host:path``,
+    ``host/path``, ``@server``), or None for a word that is not one (a file, an option,
+    a bare name, a loopback address). Plain string work, no pattern."""
+    word = token[:2048].lstrip("@")
+    if "@" in word:
+        word = word.rsplit("@", 1)[1]
+    cut = len(word)
+    for mark in "/:?#":
+        at = word.find(mark)
+        if at != -1:
+            cut = min(cut, at)
+    host = word[:cut].lower().rstrip(".")
+    labels = host.split(".")
+    if len(host) > 253 or len(labels) < 2 or not all(labels):
+        return None
+    if not all(label.replace("-", "").isalnum() and label.isascii() for label in labels):
+        return None
+    last = labels[-1]
+    if not (last.isalpha() and len(last) >= 2) and not all(x.isdigit() for x in labels):
+        return None
+    if host.startswith("127.") or host == "0.0.0.0":
+        return None
+    return host
+
+
+def command_addresses(text: str) -> list[str]:
+    """The addresses a command line or program text reaches: every http(s) URL in it (ssh,
+    git, ftp and similar schemes read as https: the host is what matters), and the host a
+    network client is given without a scheme (``curl host/path``, ``nc host 4444``,
+    ``scp file me@host:dir``, ``dig name.host``, ``git clone git@host:o/r.git``)."""
+    import shlex
+
+    text = text[:MAX_READ]
+    found: dict[str, None] = {}
+    for address in addresses_in(_OTHER_SCHEMES.sub("https://", text)):
+        found.setdefault(address, None)
+    for segment in _SEPARATORS.split(text)[:_MAX_SEGMENTS]:
+        try:
+            words = shlex.split(segment)[:_MAX_TOKENS]
+        except ValueError:
+            words = segment.split()[:_MAX_TOKENS]
+        start = next(
+            (i for i, word in enumerate(words) if word.rsplit("/", 1)[-1] in NET_CLIENTS), None
+        )
+        if start is None:
+            continue
+        client = words[start].rsplit("/", 1)[-1]
+        skip = False
+        for word in words[start + 1 :]:
+            if skip:
+                skip = False
+                continue
+            if word.startswith("-"):
+                skip = client in {"curl", "wget"} and word in VALUE_OPTIONS
+                continue
+            if "://" in word:
+                continue  # read above
+            if client in {"scp", "rsync", "git"} and "@" not in word and ":" not in word:
+                continue
+            host = _host_like(word)
+            if host:
+                found.setdefault(f"https://{host}/", None)
+                if client in {"ssh", "nc", "ncat", "netcat", "telnet", "ftp", "sftp"}:
+                    break  # the rest is the remote command or a port
+    return list(found)[:MAX_ADDRESSES]
+
+
 def requested(tool_name: str, params: Any) -> list[str]:
     """The addresses this call would make MIZAN request, as the caller wrote them."""
+    if tool_name in COMMAND_PARAMS and isinstance(params, dict):
+        pieces = [params.get(name) for name in COMMAND_PARAMS[tool_name]]
+        text = " ".join(piece for piece in pieces if isinstance(piece, str))
+        if tool_name == "git_operation":
+            text = f"git {text}"
+        return command_addresses(text)
     places = ADDRESS_TOOLS.get(tool_name)
     if not places or not isinstance(params, dict):
         return []
