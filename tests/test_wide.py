@@ -1158,11 +1158,12 @@ def test_a_helpers_quran_or_hadith_text_is_never_kept_as_found(monkeypatch):
     }
     pages = {research.normal(STRIPE): page}
     not_kept = {"value": None, "found": False, "note": "scripture", "grade": "daif"}
-    # Without MIZAN's Quran text an Arabic passage cannot be read against it: not kept.
+    # Without MIZAN's Quran text an Arabic passage cannot be read against it: the web
+    # path fails closed, and no helper's free text is kept (third review, B1).
     monkeypatch.setattr(iqtibas, "_quotes", None)
     cells = plan.check_row(report(row), columns, pages, item="Stripe")["cells"]
-    assert cells["motto"] == not_kept and cells["tagline"] == not_kept
-    assert cells["belief"] == not_kept and cells["founders"]["found"]
+    assert all(cells[key] == NOT_LOADED for key in ("motto", "tagline", "founders"))
+    assert cells["belief"] == not_kept  # its words cite the Quran: refused for that
     # With it, the altered ayah is still not kept, and ordinary Arabic is.
     rows = [(surah, ayah, text) for (surah, ayah), text in EDITION.items()]
     monkeypatch.setattr(iqtibas, "_quotes", iqtibas.build({v: rows for v in fihris.EDITIONS}))
@@ -1387,7 +1388,7 @@ def test_a_cell_in_a_column_read_as_quran_or_hadith_is_refused_whatever_the_inde
                            item="Stripe")["cells"]  # fmt: skip
     assert cells["relevant_ayah"] == {"value": None, "found": False, "note": "scripture",
                                       "grade": "daif"}  # fmt: skip
-    assert cells["founders"]["found"]
+    assert cells["founders"] == NOT_LOADED  # nothing tells wording apart: free text fails closed
 
 
 async def test_a_helper_wording_an_ayah_with_a_web_link_in_a_neutral_table_is_not_kept(
@@ -1434,6 +1435,7 @@ async def test_the_sources_that_tell_scripture_apart_are_read_before_the_helpers
     monkeypatch.setattr(hadith_index, "index", hadith)
     monkeypatch.setattr(iqtibas, "warm", quran_texts)
     monkeypatch.setattr(iqtibas, "_quotes", None)
+    monkeypatch.setattr(hadith_index, "_index", None)
     made = start(["Stripe"])
     helpers = Helpers()
     await work(helpers, made["id"])
@@ -1457,6 +1459,118 @@ async def test_a_table_the_sources_answer_reads_no_index_first(data_dir, monkeyp
     )  # fmt: skip
     store.start(OWNER, made["id"], cap=2.0, estimate={"estimate_usd": 0.0})
     await work(Helpers(), made["id"])
+
+
+# ── third review: the web path fails closed without the sources ─────────
+
+NOT_LOADED = {"value": None, "found": False, "note": "sources_not_loaded", "grade": "daif"}
+
+
+@pytest.fixture(autouse=True)
+def _sources_are_read(request):
+    """A web run keeps a helper's words only with MIZAN's Quran and hadith sources read,
+    so every test but the ones about their absence reads small fixtures of both."""
+    if "no_sources" not in request.fixturenames:
+        request.getfixturevalue("scripture_indexes")
+
+
+@pytest.fixture
+def no_sources(monkeypatch):
+    """Neither the Quran's texts nor the hadith index is read (a cold start, or an
+    operator who switched them off)."""
+    from tadbir import hadith_index, iqtibas
+
+    monkeypatch.setattr(iqtibas, "_quotes", None)
+    monkeypatch.setattr(hadith_index, "_index", None)
+
+
+UNLOADED = [  # (column, item, the helper's text): the reviewer's cases, wording an ayah or a hadith
+    ("Verse", "Opening line", "In the name of Allah, the Entirely Merciful, the Especially Merciful."),
+    ("Hadith", "Sincerity", "Actions are judged by intentions, and every person will get what they intended."),
+    ("Dua", "Morning", "Our Lord, give us good in this world and good in the Hereafter and protect us from the punishment of the Fire."),
+    ("Notes", "Intentions", "The Prophet said that intentions determine the value of every action."),
+    ("Notes", "Kursi", "Allah - there is no deity except Him, the Ever-Living, the Sustainer of existence."),
+    ("Notes", "Bismillah", "Bismillah ir rahman ir raheem means in the name of God the merciful"),
+    ("Founders", "Stripe", "Stripe was founded by Patrick and John Collison."),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("name", "item", "text"), UNLOADED)
+def test_without_the_sources_no_free_text_cell_is_kept(no_sources, name, item, text):
+    columns = plan.check_columns([{"name": name, "type": "text", "description": ""}])
+    key = columns[0]["key"]
+    row = {key: cell(text, "https://blog.example/post", text)}
+    page = {research.normal("https://blog.example/post"): f"{item} says: {text}"}
+    checked = plan.check_row(report(row), columns, page, item=item, others=["Other"])
+    assert checked["cells"][key] == NOT_LOADED
+    assert checked["found"] == 0 and checked["dropped"] == 1
+
+
+def test_without_the_sources_numbers_dates_and_links_are_still_kept(no_sources):
+    columns = plan.check_columns([
+        COLUMNS[1],
+        {"name": "Founded", "type": "date", "description": ""},
+        {"name": "Site", "type": "url", "description": ""},
+    ])  # fmt: skip
+    page = "Stripe has raised $9.4B. Stripe was founded in 2010. Stripe is at https://stripe.com."
+    row = {
+        "funding": cell(9_400_000_000, STRIPE, "Stripe has raised $9.4B."),
+        "founded": cell("2010", STRIPE, "Stripe was founded in 2010."),
+        "site": cell("https://stripe.com", STRIPE, "Stripe is at https://stripe.com."),
+    }
+    cells = plan.check_row(report(row), columns, {research.normal(STRIPE): page}, item="Stripe")[
+        "cells"
+    ]
+    assert all(cells[key]["found"] for key in ("funding", "founded", "site"))
+
+
+def test_the_sources_state_is_said_before_start(no_sources, monkeypatch):
+    said = plan.sources_status()
+    assert said["ready"] is False and plan.SOURCES_MISSING in said["message"]
+    monkeypatch.setenv("MIZAN_HADITH_INDEX", "off")
+    assert plan.SOURCES_MISSING in plan.sources_status()["message"]
+
+
+def test_the_sources_state_is_clear_when_both_are_read():
+    assert plan.sources_status() == {"ready": True, "message": ""}
+
+
+async def test_a_run_waits_once_for_the_sources_then_keeps_no_text_from_the_web(
+    data_dir, monkeypatch, no_sources
+):
+    """Both are asked for together under one bound; if either is still missing the
+    helpers run (a number is still worth finding) but no text cell is kept."""
+    import time
+
+    from tadbir import hadith_index, iqtibas
+
+    async def slow(*_args):
+        await asyncio.sleep(30)
+
+    monkeypatch.setenv("MIZAN_HADITH_INDEX", "on")
+    monkeypatch.setenv("MIZAN_IQTIBAS", "on")
+    monkeypatch.setattr(hadith_index, "index", slow)
+    monkeypatch.setattr(iqtibas, "warm", slow)
+    monkeypatch.setattr(run, "WARM_SECONDS", 0.3)
+    made = start(["Stripe"])
+    helpers = Helpers({"Stripe": stripe_row()})
+    began = time.monotonic()
+    await work(helpers, made["id"])
+    assert time.monotonic() - began < 0.55  # one bound for both, not one each
+    assert helpers.calls == [("subtask", "Stripe")]
+    [stored] = store.rows(OWNER, made["id"], 9, 0)
+    assert stored["cells"]["founders"] == NOT_LOADED
+    assert stored["cells"]["funding"]["found"] is True
+
+
+def test_the_run_the_card_shows_says_whether_the_sources_are_read(data_dir, no_sources):
+    made = store.create(
+        OWNER, chat_id="chat-1", request=NEUTRAL, items=person("Stripe"),
+        columns=plan.check_columns(COLUMNS), model="test-model",
+    )  # fmt: skip
+    assert made["sources"]["ready"] is False
+    assert plan.SOURCES_MISSING in made["sources"]["message"]
+    assert store.get(OWNER, made["id"])["sources"] == made["sources"]
 
 
 # ── storage and erasure ───────────────────────────────────────────────────

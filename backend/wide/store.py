@@ -149,10 +149,13 @@ def _grades(conn: sqlite3.Connection, run_id: str) -> tuple[dict[str, int], dict
 
 
 def _public(conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
+    from wide import plan
+
     found = dict(row)
     found["columns"] = json.loads(found["columns"] or "[]")
     found["estimate"] = json.loads(found["estimate"]) if found.get("estimate") else None
     found["deen"] = json.loads(found["deen"]) if found.get("deen") else None
+    found["sources"] = plan.sources_status()  # read now: what the card says before Start
     found["notified"] = bool(found["notified"])
     found["counts"] = _counts(conn, found["id"])
     found["total"] = sum(found["counts"].values())

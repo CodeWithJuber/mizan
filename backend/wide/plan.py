@@ -545,6 +545,39 @@ def scripture(text: str) -> bool:
     return False
 
 
+SOURCES_MISSING = (
+    "MIZAN's Quran and hadith sources are not loaded, so text from the web is not kept"
+)
+
+
+def sources_ready() -> bool:
+    """Whether MIZAN's own Quran texts (Iqtibas) and hadith index are read: only with
+    both can a helper's wording of an ayah or a hadith be told from ordinary speech
+    (``scripture``). Without them the web path fails closed (``check_row``)."""
+    from tadbir import hadith_index, iqtibas
+
+    return iqtibas.ready() is not None and hadith_index.ready() is not None
+
+
+def sources_status() -> dict:
+    """``{"ready", "message"}``: what the card says before Start about those sources."""
+    from tadbir import hadith_index, iqtibas
+
+    if sources_ready():
+        return {"ready": True, "message": ""}
+    if iqtibas.enabled() and hadith_index.enabled():
+        message = (
+            f"{SOURCES_MISSING.replace(' are not loaded,', ' are not loaded yet.')}. "
+            "The run reads them first; if it cannot, text columns stay empty and numbers, "
+            "dates and links are still found."
+        )
+    else:
+        message = (
+            f"{SOURCES_MISSING}: text columns stay empty; numbers, dates and links are still found."
+        )
+    return {"ready": False, "message": message}
+
+
 def check_row(
     report: str,
     columns: list[dict],
@@ -580,11 +613,20 @@ def check_row(
     # A column that asks for an ayah or a hadith never has a helper's cell: MIZAN's own
     # sources give it (``reading``); this holds when the indexes cannot tell wording.
     asked = {column["key"]: asks_for_scripture(column) for column in columns}
+    # Without both sources read no wording of an ayah or a hadith can be told from
+    # ordinary speech, so no helper's free text is kept (numbers, dates and links are).
+    ready = sources_ready()
     for column in columns:
         given = row.get(column["key"]) or {}
         value = given.get("value")
         if value is None or (isinstance(value, str) and not value.strip()):
             cells[column["key"]] = {"value": None, "found": False}
+            continue
+        if column["type"] == "text" and not ready and not asked[column["key"]]:
+            cells[column["key"]] = {
+                "value": None, "found": False, "note": "sources_not_loaded", "grade": "daif",
+            }  # fmt: skip
+            dropped += 1
             continue
         source = str(given.get("source") or "").strip()
         quote = " ".join(str(given.get("quote") or "").split())

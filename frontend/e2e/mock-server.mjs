@@ -1143,7 +1143,7 @@ const WIDE_COLUMNS = [
   { key: "funding", name: "Funding", type: "number", description: "Total raised, in USD" },
 ];
 // hold: working rows never finish (so Stop can be pressed while helpers work).
-const wideState = { runs: new Map(), left: null, hold: false, count: 0, clock: 0 };
+const wideState = { runs: new Map(), left: null, hold: false, sourcesMissing: false, count: 0, clock: 0 };
 const wideError = (res, status, code, message, extra = {}) => json(res, status, { detail: { code, message, ...extra }, error: { code, status, message } });
 const wideKey = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 40) || "column";
 
@@ -1174,7 +1174,10 @@ function wideRun(run) {
   const counts = { waiting: 0, working: 0, done: 0, failed: 0, skipped: 0 };
   for (const row of run.rows) counts[row.status] += 1;
   const { rows: _rows, ...shown } = run;
-  return { ...shown, counts, total: run.rows.length };
+  const sources = wideState.sourcesMissing
+    ? { ready: false, message: "MIZAN's Quran and hadith sources are not loaded, so text from the web is not kept" }
+    : { ready: true, message: "" };
+  return { ...shown, counts, total: run.rows.length, sources };
 }
 
 function wideRows(names, origin) {
@@ -1357,6 +1360,7 @@ const server = http.createServer(async (req, res) => {
     wideState.runs.clear();
     wideState.left = typeof body.left === "number" ? body.left : null;
     wideState.hold = body.hold === true;
+    wideState.sourcesMissing = body.sourcesMissing === true;
     return json(res, 200, { ok: true });
   }
   if (path === "/api/wide" || path.startsWith("/api/wide/")) return wideRoutes(req, res, url);

@@ -7592,6 +7592,7 @@ async def stop_wide_research(run_id: str, user: TokenPayload = Depends(require_a
 _WIDE_CSV_NOTES = {
     "not_verified": "not verified",
     "scripture": "not verified",  # a helper's Quran or hadith text is never kept
+    "sources_not_loaded": "not kept: MIZAN's Quran and hadith sources were not loaded",
     "ruling": "a ruling: ask a qualified scholar",
     "deen": "not looked up on the web",
 }

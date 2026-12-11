@@ -27,7 +27,7 @@ export interface Column {
  * Quran and hadith source could not give. On a shown cell, "reading": a yes or no that
  * is the helper's reading of its sentence, never checked by MIZAN. */
 export type CellNote =
-  | "no_source" | "flagged" | "not_verified" | "scripture"
+  | "no_source" | "flagged" | "not_verified" | "scripture" | "sources_not_loaded"
   | "ruling" | "deen" | "no_reference" | "too_long" | "not_in_source" | "reading";
 
 /** Isnad's grades (tadbir/isnad.py). */
@@ -105,6 +105,8 @@ export interface Run {
   total: number;
   /** Set when the table is about the deen: never looked up on the web. */
   deen?: Deen | null;
+  /** Whether MIZAN's Quran and hadith sources are read now: without them no helper text is kept. */
+  sources?: { ready: boolean; message: string };
   grades?: Partial<Record<Grade, number>>;
   /** Where the helpers' values stand (`store.CHECKS`). */
   checks?: Partial<Record<"words" | "reading" | "unverified" | "sources", number>>;
@@ -209,6 +211,7 @@ export function runWords(run: Pick<Run, "state" | "stopped_by">): string {
 const EMPTY_WORDS: Partial<Record<CellNote, string>> = {
   not_verified: "not verified",
   scripture: "not verified",
+  sources_not_loaded: "not kept: MIZAN's Quran and hadith sources were not loaded",
   ruling: "ask a qualified scholar",
   deen: "not looked up on the web",
 };
@@ -230,6 +233,7 @@ const WHY: Record<CellNote, string> = {
   no_source: "Left out: no page the helper opened backs it",
   not_verified: "Not verified: the value is not on the page the helper opened, in a sentence about this item",
   scripture: "Not verified: Quran and hadith text comes only from MIZAN's own Quran and hadith sources, never a helper",
+  sources_not_loaded: "Not kept: MIZAN's Quran and hadith sources are not loaded, so text from the web is not kept",
   ruling: "A ruling: ask a qualified scholar",
   deen: "About the deen: MIZAN does not look it up on the web; use your own sources",
   no_reference: "The item names no ayah or hadith reference to quote",
@@ -291,6 +295,11 @@ export function gradeWords(grades: HadithGrade[] | undefined): string {
     .filter((item) => item.grade.trim())
     .map((item) => (item.name.trim() ? `${item.grade.trim()} (${item.name.trim()})` : item.grade.trim()))
     .join("; ");
+}
+
+/** What is said before Start when MIZAN's Quran and hadith sources are not read ("" when they are). */
+export function sourcesWords(run: Pick<Run, "sources">): string {
+  return run.sources && !run.sources.ready ? run.sources.message : "";
 }
 
 /** The message said before Start of a table about the deen ("" for any other). */

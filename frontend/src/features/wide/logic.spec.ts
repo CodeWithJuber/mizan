@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  EMPTY, active, arabic, canStop, cellCheck, cellText, checkWords, columnsOut, deenWords, errorCode, errorDetail, errorText,
+  EMPTY, active, arabic, canStop, cellCheck, cellText, checkWords, columnsOut, deenWords, sourcesWords, errorCode, errorDetail, errorText,
   estimateWords, finished, foundWords, gradeWords, host, itemsFrom, link, missingWhy, retryable, retryExtra, runWords,
   tableReducer, type Row, type Run, type Table,
 } from "./logic";
@@ -193,6 +193,19 @@ describe("a table about the deen", () => {
     expect(deenWords(run({ state: "proposed", deen }))).toBe(deen.message);
     expect(deenWords(run({ state: "proposed", deen: null }))).toBe("");
     expect(deenWords(run({ state: "proposed" }))).toBe("");
+  });
+});
+
+describe("MIZAN's Quran and hadith sources", () => {
+  it("says before Start when they are not loaded, and nothing when they are", () => {
+    const message = "MIZAN's Quran and hadith sources are not loaded, so text from the web is not kept.";
+    expect(sourcesWords(run({ state: "proposed", sources: { ready: false, message } }))).toBe(message);
+    expect(sourcesWords(run({ state: "proposed", sources: { ready: true, message: "" } }))).toBe("");
+    expect(sourcesWords(run({ state: "proposed" }))).toBe("");
+  });
+  it("words an empty text cell that was not kept for that reason", () => {
+    expect(cellText({ value: null, found: false, note: "sources_not_loaded" }, "text")).toContain("not loaded");
+    expect(missingWhy({ value: null, found: false, note: "sources_not_loaded" })).toContain("not loaded");
   });
 });
 
