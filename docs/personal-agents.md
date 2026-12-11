@@ -150,6 +150,14 @@ step budget changes, whatever the stage (`tests/test_martaba.py` holds this).
 With none chosen, or when the chosen agent was deleted or is no longer theirs, Khalifah
 answers.
 
+An agent named for work done while the person is away (a watcher's `agent_id`, a
+scheduled job's `agent_id`, the agent chosen for a messaging app,
+`PUT /api/bab/agents/{channel}`) is checked twice: when it is saved (one the person may
+use, else 404) and at each run (`_chosen_agent` in `api/main.py`). Gone or no longer
+theirs by then, MIZAN's own agent does the work and says so in the notice, the job's
+answer or the reply ([automation.md](automation.md#schedules-for-everyone)). Naming none
+means the default agent.
+
 ## Starter agents
 
 Agents → **From a starter** offers eight plain starting points (`agents/starters.py`):

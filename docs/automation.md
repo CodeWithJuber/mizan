@@ -5,7 +5,7 @@ Qadr (`backend/automation/`) runs a task without anyone at the chat:
 - a **scheduled job** on a cron schedule (`qadr.py`);
 - a **webhook trigger** when another service calls MIZAN (`triggers.py`, signatures in `webhooks.py`).
 
-Both are on the Automations page and under `/api/automation/*`, which is for administrators. For per-person reminders, prayer-time and page-change watchers, see [Muraqabah](muraqabah.md).
+Both are on the Automations page and under `/api/automation/*`. Scheduled jobs are for everyone signed in, each person keeping their own ([Schedules for everyone](#schedules-for-everyone)); webhooks stay with administrators (`/api/automation/webhooks*`). For per-person reminders, prayer-time and page-change watchers, see [Muraqabah](muraqabah.md).
 
 ## Who a run acts for
 
@@ -15,7 +15,29 @@ Every job and every trigger records its **owner**: the signed-in person who made
 - no one is watching the run, so an action that needs a person is held for the owner, exactly as a watcher's is ([runs no one is watching](agentic-coding.md#runs-no-one-is-watching)). The owner decides it in `GET /api/chat/held` or from a linked channel;
 - a run with no owner, or whose owner's account is deleted or switched off, is refused (`No owner to act for` in the log). It never falls back to an administrator.
 
-The list routes show a person only their own jobs and webhooks, and an administrator everyone's. Changing or deleting someone else's answers 404.
+The list routes show a person only their own jobs and webhooks, and an administrator everyone's. Changing or deleting someone else's, or reading its runs or copies, answers 404.
+
+## Schedules for everyone
+
+Anyone signed in may keep scheduled jobs of their own (`/api/automation/jobs*`; before, the whole of `/api/automation` was for administrators).
+
+- **A limit per person.** One person keeps at most `MIZAN_AUTOMATION_MAX_JOBS` jobs (System settings, 1 to 500, default 20, read at each save). One more answers 409 `{"code": "job_limit", "message": "You have 20 scheduled jobs, the most one person may keep (20). Delete one you no longer need, then save this one."}` (the code is in `detail`, as for `project_claimed`). The limit counts the jobs a person owns, an administrator's included.
+- **A page at a time.** `GET /api/automation/jobs?limit=&offset=` (limit 1 to 500, default 100) answers `{jobs, total, limit, offset, max_jobs}`, oldest first.
+- **The agent it runs with.** A job may name an agent (`agent_id`): only one its owner may use (shared, or their own), checked when saved (404 otherwise) and again at each run. A job naming none runs with its owner's default agent ([personal agents](personal-agents.md#the-default-agent)). If the named agent was deleted or is no longer theirs by the time it runs, MIZAN's own agent runs it and the answer and the run say so: "The agent this was set to use is no longer one you may use, so MIZAN's own agent did it. Choose another agent to change that." (`_chosen_agent` in `api/main.py`, shared with watchers and the messaging apps.)
+- **Its own chat.** Each job keeps its runs in one chat of its owner's (`job_session`: `schedule-` and 16 hex characters of SHA-256 of owner and job): the task as the person's message, the answer as MIZAN's, with a line for actions waiting for approval and the note above when there is one. It is an ordinary chat: it shows in History, and deleting it erases it everywhere ([Mahw](mahw.md)); deleting the job keeps it.
+- **Its time zone.** A job keeps the time zone it was saved in (`tz`, an IANA name such as `Europe/London`; an unknown one answers 422), and its cron is read on that clock: `0 9 * * *` with `Europe/London` runs at 09:00 London time in winter and in summer (08:00 UTC after the clocks go forward). A job with no `tz` (every job saved before) is read in UTC, as before. `PATCH` changes it. The Automations page sends the browser's zone.
+- **Run history.** Each run is recorded when it ends: when (UTC), how it ended (`done`, `held` when an action waits for the owner, `failed` with the error), its chat, its run record ([Katib](oversight.md#katib-every-step-of-a-run-replayed-and-judged)), the agent that ran it and the note. The last 10 are kept per job, newest first, at `GET /api/automation/jobs/{id}/runs` (owner and administrators; anyone else 404), and go when the job is deleted.
+
+### On the Schedules page
+
+Automations → Schedules (`pages/AutomationPage.tsx`) shows the jobs a person may see, 100 at a time (**Show more** for the rest).
+
+- **How often, in words.** **+ Add Job** asks "How often?" with Repeat (Every day, Every week, Every hour), On (a weekday) and At (a time), and says the choice back with the zone and the next run: "Every Monday at 08:30, Europe/London time. Next run: Mon 14 Dec, 08:30." It writes the cron (`30 8 * * 1`) and sends the browser's zone as `tz`. The cron itself is only under **Advanced: the schedule as cron**, checked as it is typed; a cron the words cannot say ("0 9 * * 1-5") stays a custom schedule. The conversion (`features/automation/schedule.ts`) reads the cron on the job's own clock as the server does, so it holds across a change of the clocks (tested both ways around the March and October changes in London and New York).
+- **Each job in words.** A job's line says its schedule in words, with its zone when it is not the reader's ("Every day at 02:00 (UTC time)" for a job saved before jobs kept one), and "Done by" its agent or "your default agent".
+- **The agent by name.** "Agent that does it" lists the person's agents by name (shared ones and their own); none chosen is "Your default agent". A choice no longer theirs shows as such.
+- **Runs.** Each job's **Runs** opens its last runs: when, how it ended in words (Done, Waiting for you, Failed), the agent and note, **Open chat** (the job's chat) and **Run record** (Settings → Oversight).
+- **The limit.** The form says how many jobs one person may keep; one more is refused with the server's words.
+- **Webhooks** (the tab and **+ Add Webhook**) show only to administrators.
 
 ## On a coding project
 
@@ -50,21 +72,22 @@ Copies made before copies named their job (D-0080) count only when this job is y
 
 ## Kept across restarts
 
-Jobs and triggers are kept in `$MIZAN_DATA_DIR/automation.db` (SQLite, tables `jobs` and `triggers`, each with an `owner_id` column; `jobs` also keeps `workspace_id` and `fresh_copy`, added to an older file when it is opened) and loaded at startup. A trigger's secret is sealed with the same data key as connector secrets (`connectors.key` or `MIZAN_CONNECTORS_KEY`), so back the key up with the data volume.
+Jobs and triggers are kept in `$MIZAN_DATA_DIR/automation.db` (SQLite, tables `jobs` and `triggers`, each with an `owner_id` column; `jobs` also keeps `workspace_id`, `fresh_copy` and `tz`, added to an older file when it is opened; `job_runs` keeps each job's last 10 runs) and loaded at startup. A trigger's secret is sealed with the same data key as connector secrets (`connectors.key` or `MIZAN_CONNECTORS_KEY`), so back the key up with the data volume.
 
 | Loaded row | What happens |
 |---|---|
 | No `owner_id` (made before jobs had owners) | Switched off, with a note. An administrator who saves it again (`PATCH` with `{"enabled": true}`) becomes its owner. |
 | A signed trigger whose secret no key opens | Switched off, with a note. It is never treated as unsigned: restore the old key, or make the webhook again. |
-| The data directory cannot be written | Jobs and triggers are kept in memory until the next restart, and one warning says so. Chats and the rest of MIZAN are unaffected. |
+| The data directory cannot be written | Jobs, triggers and run history are kept in memory until the next restart, and one warning says so. Chats and the rest of MIZAN are unaffected. |
 
 ## Routes
 
 | Route | What it does |
 |---|---|
-| `GET /api/automation/jobs` | Your jobs (administrators: everyone's), with `owner_id`, `enabled`, `note`, `next_run` |
-| `POST /api/automation/jobs` | `name`, `cron` (5 fields; an invalid one answers 422), `task`, optional `agent_id`, optional `workspace_id` (one of your projects) and `fresh_copy` ([on a coding project](#on-a-coding-project)) |
-| `PATCH /api/automation/jobs/{id}` | Any of `name`, `cron`, `task`, `agent_id`, `enabled`, and, by the job's owner only, `workspace_id` (`null` takes it off) and `fresh_copy` ([Changing a job's project](#changing-a-jobs-project)) |
+| `GET /api/automation/jobs` | Your jobs (administrators: everyone's), with `owner_id`, `enabled`, `note`, `next_run`, `tz`; `limit`, `offset`; answers `{jobs, total, limit, offset, max_jobs}` |
+| `POST /api/automation/jobs` | `name`, `cron` (5 fields; an invalid one answers 422), `task`, optional `agent_id` (one you may use), optional `tz`, optional `workspace_id` (one of your projects) and `fresh_copy` ([on a coding project](#on-a-coding-project)); 409 `job_limit` over the limit |
+| `GET /api/automation/jobs/{id}/runs` | The job's last 10 runs, newest first: `at`, `outcome`, `detail`, `chat_id`, `run_record`, `agent`, `note` |
+| `PATCH /api/automation/jobs/{id}` | Any of `name`, `cron`, `task`, `agent_id`, `tz`, `enabled`, and, by the job's owner only, `workspace_id` (`null` takes it off) and `fresh_copy` ([Changing a job's project](#changing-a-jobs-project)) |
 | `DELETE /api/automation/jobs/{id}` | Remove it |
 | `GET /api/automation/jobs/{id}/copies` | The copies a fresh-copy job's runs made, newest first, and the one kept ([old copies](#deleting-a-jobs-old-copies)); owner only |
 | `DELETE /api/automation/jobs/{id}/copies` | Delete all but the newest; `{deleted, kept, busy, failed}`; owner only |

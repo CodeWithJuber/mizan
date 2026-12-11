@@ -4,7 +4,7 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-439 routes in 76 areas.
+443 routes in 76 areas.
 
 Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [calendar](#calendar) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [inbox](#inbox) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [todos](#todos) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [writing](#writing) · [yaqin](#yaqin)
 
@@ -88,12 +88,13 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 
 | Method | Path | Who | What it does |
 |---|---|---|---|
-| GET | `/api/automation/jobs` | admin | Your scheduled jobs (administrators: everyone's), each with its owner |
-| POST | `/api/automation/jobs` | admin | Create a scheduled job; it runs as you, and what needs you is held for you. On one of your projects (``workspace_id``), checked now and at each run, or on a fresh copy of it each run (``fresh_copy``, counted against your project quota). |
-| DELETE | `/api/automation/jobs/{job_id}` | admin | Remove one of your scheduled jobs |
-| PATCH | `/api/automation/jobs/{job_id}` | admin | Change or pause one of your jobs. An administrator saving a job that has no owner (made before jobs had owners) becomes its owner. Its project (or a fresh copy of it) is changed only by the job's owner, checked as when the job is saved. |
-| DELETE | `/api/automation/jobs/{job_id}/copies` | admin | Delete every copy one of your jobs made except the newest, as the Code page deletes a project (its sandbox session stopped first). A copy a run is working in is skipped (``busy``); running it again deletes nothing more. |
-| GET | `/api/automation/jobs/{job_id}/copies` | admin | The projects one of your fresh-copy jobs made, newest first, and the one that "Delete old copies" keeps (the newest). |
+| GET | `/api/automation/jobs` | user | Your scheduled jobs (administrators: everyone's), each with its owner, a page at a time (oldest first). |
+| POST | `/api/automation/jobs` | user | Create a scheduled job; it runs as you, and what needs you is held for you. On one of your projects (``workspace_id``), checked now and at each run, or on a fresh copy of it each run (``fresh_copy``, counted against your project quota). |
+| DELETE | `/api/automation/jobs/{job_id}` | user | Remove one of your scheduled jobs |
+| PATCH | `/api/automation/jobs/{job_id}` | user | Change or pause one of your jobs. An administrator saving a job that has no owner (made before jobs had owners) becomes its owner. Its project (or a fresh copy of it) is changed only by the job's owner, checked as when the job is saved. |
+| DELETE | `/api/automation/jobs/{job_id}/copies` | user | Delete every copy one of your jobs made except the newest, as the Code page deletes a project (its sandbox session stopped first). A copy a run is working in is skipped (``busy``); running it again deletes nothing more. |
+| GET | `/api/automation/jobs/{job_id}/copies` | user | The projects one of your fresh-copy jobs made, newest first, and the one that "Delete old copies" keeps (the newest). |
+| GET | `/api/automation/jobs/{job_id}/runs` | user | One of your jobs' last runs, newest first: when, how it ended (done, held, failed), its chat, its run record and the agent that ran it (with a note when it was not the one chosen). |
 | GET | `/api/automation/webhooks` | admin | Your webhook triggers (administrators: everyone's); secrets are masked |
 | POST | `/api/automation/webhooks` | admin | Create a webhook trigger that runs as you. With a secret (yours, or `signed: true` for a new one) it is called at /api/public/webhooks/{id} and accepts only calls signed with it; the secret is in this answer only. |
 | DELETE | `/api/automation/webhooks/{webhook_id}` | admin | Remove one of your webhooks |
@@ -113,6 +114,8 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 
 | Method | Path | Who | What it does |
 |---|---|---|---|
+| GET | `/api/bab/agents` | user | The agent that answers you in each messaging app (none: your default agent). |
+| PUT | `/api/bab/agents/{channel}` | user | Choose the agent that answers you in one messaging app; null goes back to your default agent. Only an agent you may use (shared or your own) can be chosen. |
 | GET | `/api/bab/email` | user | Whether MIZAN reads its own mailbox, its address, and whether your address is linked. |
 | DELETE | `/api/bab/email/link` | user | Email unlink |
 | POST | `/api/bab/email/link` | user | A one-time code (10 minutes): mail "link <code>" to MIZAN from your own address. |
@@ -470,6 +473,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | DELETE | `/api/muraqabah/watchers/{watcher_id}` | user | Delete watcher |
 | PATCH | `/api/muraqabah/watchers/{watcher_id}` | user | Update watcher |
 | POST | `/api/muraqabah/watchers/{watcher_id}/run` | user | Run a watcher now; its notice is judged like any other (salah, attention). |
+| GET | `/api/muraqabah/watchers/{watcher_id}/runs` | user | One of your watchers' last firings, newest first: when, what came of it (a notice, nothing to say, held for your approval, failed), the notice it left and what became of that notice, and a note when its agent was not the one chosen. |
 
 ## nafs
 

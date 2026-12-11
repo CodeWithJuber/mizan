@@ -19,14 +19,36 @@ A watcher pairs a trigger with a task.
 | Task | What runs |
 |---|---|
 | `ayah_of_the_day` | MIZAN's own: the next ayah of the Quran in order (one a day, the whole Quran over 6,236 days), verbatim from its Quran source, with the Hijri and Gregorian date. No model call. |
+| `morning_brief` | MIZAN's own [morning brief](#the-morning-brief): today's calendar, open to-dos, prayer times and the notices held overnight. No model call. |
 | `remind:<text>` | The reminder text. No model call. |
-| anything else | A request run through the user's own agent (the watcher's `agent_id` when it names one, else their default agent: [personal agents](personal-agents.md#the-default-agent)) and its gates, so Quran, hadith, dates and calculations come from MIZAN's recipes. No one is watching the run, so an action that needs a person is held for the owner, and the notice says what waits ([agentic coding](agentic-coding.md#runs-no-one-is-watching)). |
+| anything else | A request run through the user's own agent (the watcher's `agent_id` when it names one and the user may still use it, else MIZAN's own with a note saying so; their default agent when it names none: [personal agents](personal-agents.md#the-default-agent)) and its gates, so Quran, hadith, dates and calculations come from MIZAN's recipes. No one is watching the run, so an action that needs a person is held for the owner, and the notice says what waits ([agentic coding](agentic-coding.md#runs-no-one-is-watching)). |
 
 Notices go to the user's own **Muraqabah** chat, and also to their devices (Web Push), linked Telegram and linked WhatsApp ([Bab](bab.md)).
 
 A watcher's task can never create another watcher, so a watcher cannot multiply. A user has at most 30 watchers.
 
 A `once` reminder is removed as it fires, in the same transaction that writes its notice: it no longer keeps its title (a to-do's title, an email's subject) or a place among the 30. Its notice carries the reminder's own priority, so a notice held during salah is still delivered as `always`. Spent reminders an earlier version kept are removed when the store opens. A reminder that fails to fire still leaves a notice, its own words with a line saying it could not be run as usual, so a missed reminder is never silent. Each posted chat message names its watcher (`watcher_id` in its metadata, beside `notice_id`).
+
+Each firing of a recurring watcher is recorded: when, what came of it (`notice`, `quiet` when it had nothing to say, `held` when an action waits for approval, `failed`), the notice it left and what became of that notice (delivered, held during salah, in the digest), and the note when its agent was not the one chosen. The last 10 are kept per watcher (`runs` in `muraqabah.db`), go with the watcher, and are read at `GET /api/muraqabah/watchers/{id}/runs` (`{runs, session_id}`, the Muraqabah chat the notices are in; anyone else's watcher answers 404). A `once` reminder keeps none: it is gone as it fires.
+
+## The morning brief
+
+A built-in task (`morning_brief`, `muraqabah.morning_brief`) put together by MIZAN with no model call, in the user's local time:
+
+- **Today**: up to 12 of the day's events from their [calendar](calendar.md), each with its local time or "All day", or "Nothing on your calendar today.";
+- **To-dos**: up to 10 open to-dos with their due dates, or "No open to-dos.";
+- **Prayer times** for their place, or how to set one;
+- **While you were away**: up to 20 notices waiting for the evening digest, which the brief delivers and so takes out of the digest.
+
+A part that cannot be read says so in its place ("Your calendar could not be read just now.", "Your to-dos could not be read just now.") and the rest still comes. The brief is a notice like any other: due during salah, it waits until the window ends. Made from the chat ("every morning at 7 send me today's to-dos and prayer times") or on the Watchers page ("Morning brief: today's calendar, to-dos and prayer times" under What to do, with "Every day at a time").
+
+## On the Watchers page
+
+Automations → Watchers (`pages/WatchersPage.tsx`):
+
+- **The agent by name.** "Ask MIZAN each time" offers "Agent that does it" (the person's agents by name; none is "Your default agent"). A watcher an agent runs says "Done by" it and has **Change agent** (`PATCH … {agent_id}`, `""` back to the default agent); the brief, the ayah, a reminder and a page check name none.
+- **Runs.** A recurring watcher's **Runs** opens its last firings: when, what came of it in words (Sent a notice, Nothing to say, Waiting for you, Failed), what became of its notice ("Its notice: in tonight's digest") and **Open chat** (the Muraqabah chat) when it left one.
+- **Picked from a card.** `?watcher=<id>` scrolls to that watcher, marks it and moves focus to it.
 
 `muraqabah.db` is written with SQLite's `secure_delete`, so a removed watcher's title and a removed notice's text are overwritten, not left in the file's free pages (as the calendar and the Inbox do).
 
@@ -46,8 +68,12 @@ Fahm recognises standing requests without a model:
 | "15 minutes before Maghrib remind me to break my fast with dates" | 15 min before Maghrib · reminder |
 | "every day at 8:30 pm remind me to read Surah Al-Mulk" | 20:30 daily · reminder |
 | "har shaam 7 baje mujhe Hijri date bhejo" | 19:00 daily · "Hijri date" (MIZAN's calendar recipe) |
+| "every morning at 7 send me today's to-dos and prayer times" | 07:00 daily · morning brief |
+| "every evening at 7 send me the news" | 19:00 daily · "the news" through the user's agent |
 
-With no number of minutes, "after" a prayer means 20 minutes after and "before" means 30 minutes before. Other wording is mapped by Lisan to a `watch` step. MIZAN validates the trigger and refuses a task that is itself a schedule.
+With no number of minutes, "after" a prayer means 20 minutes after and "before" means 30 minutes before. A clock time with no am or pm ("at 7") is read by the part of the day the message names: evening or night (shaam, raat) adds 12 hours, morning (subah) or nothing keeps it. A task naming to-dos, the agenda, the calendar or a brief becomes the morning brief, as "ayat" becomes the ayah of the day.
+
+When the chat makes a watcher, the answer carries a card of it (`usage.watcher`: `id`, `title`, `does`, `when`, `next`, `agent_id`, `enabled`, and `by_agent`, false when MIZAN does the task itself: the brief, the ayah, a reminder, a page check, `muraqabah.by_agent`) with **Open** (the Watchers page at `?watcher=<id>`, that watcher scrolled to and marked) and **Pause** (`PATCH … {enabled: false}`; the card then says "Paused. Resume it on the Watchers page."). The card names the agent that runs it, "Your default agent" when none is chosen, and "None: MIZAN does it itself, with no model" when no agent runs it (`features/chat/WatcherCard.tsx`). Other wording is mapped by Lisan to a `watch` step. MIZAN validates the trigger and refuses a task that is itself a schedule.
 
 If the message names a city that MIZAN knows ("… Karachi"), that city becomes the user's place.
 
@@ -109,6 +135,7 @@ All routes act on the signed-in user's own watchers.
 | `POST /api/muraqabah/watchers` | `title`, `trigger`, `task`, `priority` (`judge` or `always`), `agent_id`, `goal` |
 | `PATCH` / `DELETE /api/muraqabah/watchers/{id}` | Change (`goal` included), pause or remove |
 | `POST /api/muraqabah/watchers/{id}/run` | Run now; the notice is judged like any other |
+| `GET /api/muraqabah/watchers/{id}/runs` | Its last 10 firings, newest first, and the Muraqabah chat's id |
 | `GET /api/muraqabah/notices` | Recent notices and their status |
 | `POST /api/muraqabah/notices/{id}/feedback` | `{"useful": true\|false}` |
 

@@ -231,6 +231,18 @@ _EVERY = re.compile(
     re.IGNORECASE,
 )
 _CLOCK = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.|baje)\b", re.IGNORECASE)
+# "every morning at 7", "every day at 18:30": a clock time with no am/pm, read by the
+# part of the day the request names (only with a repeat such as "every morning").
+_AT_CLOCK = re.compile(
+    r"\bat\s+(\d{1,2})(?::(\d{2}))?\b(?!\s*(?:%|min|mins|minute|minutes|mint|minat|[.,:]\d))",
+    re.IGNORECASE,
+)
+_MORNING = re.compile(r"\b(?:subah|subha|morning)\b", re.IGNORECASE)
+# A standing request for the day's own things: MIZAN's morning brief answers it.
+_BRIEF_WORD = re.compile(
+    r"\b(?:to-?dos?|todo\s+list|agenda|calendar|morning\s+brief(?:ing)?|daily\s+brief(?:ing)?)\b",
+    re.IGNORECASE,
+)
 _OFFSET = re.compile(r"\b(\d{1,3})\s*(?:min|mins|minute|minutes|mint|minat)\b", re.IGNORECASE)
 _AYAH_WORD = re.compile(r"\b(?:ayat|ayah|aayat|verse)\b|آیت|آية|आयत", re.IGNORECASE)
 _REMINDER = re.compile(
@@ -270,6 +282,16 @@ def _trigger(message: str) -> dict | None:
         if hour > 23 or minute > 59:
             return None
         return {"kind": "daily", "time": f"{hour:02d}:{minute:02d}"}
+    bare = _AT_CLOCK.search(message)
+    if bare and _EVERY.search(message):
+        hour, minute = int(bare.group(1)), int(bare.group(2) or 0)
+        # No am/pm: the evening or night it names makes 7 into 19:00; a morning, or no
+        # part of the day, keeps the hour as written (24-hour time).
+        if hour < 12 and _EVENING.search(message) and not _MORNING.search(message):
+            hour += 12
+        if hour > 23 or minute > 59:
+            return None
+        return {"kind": "daily", "time": f"{hour:02d}:{minute:02d}"}
     return None
 
 
@@ -280,6 +302,9 @@ def watch_request(message: str) -> dict | None:
         return None
     if _AYAH_WORD.search(message) and quran.parse_reference(message) is None:
         return {"trigger": trigger, "task": "ayah_of_the_day", "title": "Ayah of the day"}
+    if _BRIEF_WORD.search(message) and not _REMINDER.search(message):
+        # Muraqabah's own brief: the calendar, to-dos, prayer times, what waited overnight.
+        return {"trigger": trigger, "task": "morning_brief", "title": "Morning brief"}
     reminder = _REMINDER.search(message)
     if reminder:
         what = _bare((reminder.group(1) or reminder.group(2) or "").strip(" .!?"))
@@ -299,6 +324,7 @@ def watch_request(message: str) -> dict | None:
 def _bare(text: str) -> str:
     """The thing asked for, without its schedule and filler words."""
     text = _RELATIVE.sub(" ", _CLOCK.sub(" ", _EVERY.sub(" ", _OFFSET.sub(" ", text))))
+    text = _AT_CLOCK.sub(" ", text)
     text = re.sub(r"\s+", " ", text).strip(" ,.!?")
     for _ in range(3):
         text = _FILLER.sub("", text).strip(" ,.!?")

@@ -9,7 +9,8 @@ groups (`backend/runtime_settings.py`) are:
   research's cost cap per run (`DEEP_RESEARCH_MAX_COST_USD`, $0.50: [research.md](research.md)), Lisan's
   models, provider and default model, chat effort and output limits, owned-model-only mode, projects
   per user, background tasks of the queue at once (`MIZAN_QUEUE_CONCURRENCY`, 1–8, default 3, read
-  when MIZAN starts: [task-queue.md](task-queue.md)). `MIZAN_REPLAY` (`on` by default, `off` in tests) lets a request repeated in the same
+  when MIZAN starts: [task-queue.md](task-queue.md)), scheduled jobs per person
+  (`MIZAN_AUTOMATION_MAX_JOBS`, 1–500, default 20, read at each save: [automation.md](automation.md)). `MIZAN_REPLAY` (`on` by default, `off` in tests) lets a request repeated in the same
   form be answered by running the tool steps of earlier verified runs again, with no model call,
   only when every argument has a known source and the evidence clears its bar; an irreversible
   step is never replayed ([automatic-learning.md](automatic-learning.md#athar-replay-of-verified-runs))

@@ -11,6 +11,7 @@ Secured with Wali Guardian, Izn Permissions, and Input Validation
 import asyncio
 import contextlib
 import functools
+import hashlib
 import json
 import logging
 import os
@@ -23,7 +24,7 @@ from contextlib import asynccontextmanager, nullcontext
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 from ag_ui.core import RunAgentInput as AguiRunInput
 from fastapi import (
@@ -688,7 +689,8 @@ _ADMIN_PREFIXES = (
     "/api/owned/export",
     "/api/owned/research",
     "/api/owned/learning",
-    "/api/automation",
+    # Schedules (/api/automation/jobs) are everyone's own; webhooks stay with administrators.
+    "/api/automation/webhooks",
     "/api/channels",
     "/api/gateway",
     "/api/doctor",
@@ -1152,6 +1154,14 @@ class ShuraRequest(BaseModel):
     context: dict = {}
 
 
+def _checked_zone(value: str | None) -> str | None:
+    from automation.qadr import valid_zone
+
+    if value and not valid_zone(value):
+        raise ValueError("Unknown time zone (use an IANA name such as Europe/London)")
+    return value or None
+
+
 class ScheduleJobRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
     cron: str = Field(..., min_length=1, max_length=100)
@@ -1161,6 +1171,14 @@ class ScheduleJobRequest(BaseModel):
     # run; fresh_copy: each run works on a new copy of it (docs/automation.md).
     workspace_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     fresh_copy: bool = False
+    # Your time zone: the cron is read on your clock, so 09:00 stays 09:00 when the
+    # clocks change (none: UTC).
+    tz: str | None = Field(default=None, max_length=64)
+
+    @field_validator("tz")
+    @classmethod
+    def _known_zone(cls, value: str | None) -> str | None:
+        return _checked_zone(value)
 
 
 class JobUpdateRequest(BaseModel):
@@ -1173,6 +1191,12 @@ class JobUpdateRequest(BaseModel):
     # off (read from the fields sent, so null is a change, not "left out").
     workspace_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     fresh_copy: bool | None = None
+    tz: str | None = Field(default=None, max_length=64)
+
+    @field_validator("tz")
+    @classmethod
+    def _known_zone(cls, value: str | None) -> str | None:
+        return _checked_zone(value)
 
 
 class WebhookCreateRequest(BaseModel):
@@ -5659,12 +5683,15 @@ async def _run_unattended(
     workspace_id: str | None = None,
     fresh_copy: bool = False,
     job_id: str | None = None,
+    session_id: str | None = None,
 ) -> dict:
     """A run no one is watching (a schedule, a trigger, the queue): it acts as its
     owner, through that owner's own agent and gates, and every action that needs
     a person is held for them instead of run. With ``workspace_id`` it works on that
     project of the owner's (or a fresh copy of it), bound as a chat turn binds one;
-    a project that is gone, not theirs or busy raises ``jobs.ProjectUnavailable``."""
+    a project that is gone, not theirs or busy raises ``jobs.ProjectUnavailable``.
+    With ``session_id`` (a scheduled job's own chat) it runs in that chat, and what it
+    holds names it."""
     from security import approvals
     from workspace import jobs
 
@@ -5674,30 +5701,61 @@ async def _run_unattended(
         return {"error": "No owner to act for"}
     own = await chat_agent_for(user, agent)
     binding = bind_principal(user)
+    chat = {"session_id": session_id} if session_id else None
+
+    async def run() -> dict:
+        return cast(dict, await (own.execute(task, chat) if chat else own.execute(task)))
+
     try:
         with (
-            approvals.unattended(user.user_id, f"unattended:{origin}", origin),
+            approvals.unattended(user.user_id, session_id or f"unattended:{origin}", origin),
             await owner_consent(user.user_id),
         ):
             if not workspace_id:
-                return cast(dict, await own.execute(task))
+                return await run()
             async with jobs.bound(
                 user.user_id, workspace_id, fresh_copy, origin, job_id=job_id
             ) as project:
-                result = cast(dict, await own.execute(task))
+                result = await run()
             return {**result, "project": project}
     finally:
         reset_principal(binding)
 
 
+AGENT_GONE_NOTE = (
+    "The agent this was set to use is no longer one you may use, so MIZAN's own agent "
+    "did it. Choose another agent to change that."
+)
+
+
+async def _chosen_agent(owner_id: str | None, agent_id: str | None) -> tuple[Any, str | None]:
+    """The agent a run made for someone who is not there uses (a schedule, a watcher, a
+    messaging app), and a note when it is not the one chosen. The agent it names, while
+    its owner may still use it (shared or their own); MIZAN's own agent, with a note,
+    once that agent is gone or no longer theirs; their default agent when it names none.
+    A run with no owner gets the named agent back, and is refused where it runs."""
+    if not agent_id:
+        return (await _default_agent_for(owner_id or "")), None
+    chosen = active_agents.get(agent_id)
+    principal = _unattended_principal(owner_id)
+    if chosen is not None and (principal is None or _agent_visible(principal, chosen)):
+        return chosen, None
+    return _tadbir_coordinator(), AGENT_GONE_NOTE
+
+
 async def _automation_run(
     task: str, agent_id: str | None, owner_id: str | None, origin: str, **project
 ):
-    """A scheduled job's or a webhook trigger's run, as its owner (on its project)."""
-    aid = agent_id or (choose_agent_for_task(task) if active_agents else None)
-    if aid and aid in active_agents:
-        return await _run_unattended(active_agents[aid], task, owner_id, origin, **project)
-    return {"error": "No agent available"}
+    """A webhook trigger's run (and any job's), as its owner (on its project)."""
+    template, _note = await _chosen_agent(owner_id, agent_id)
+    if template is None:
+        return {"error": "No agent available"}
+    return await _run_unattended(template, task, owner_id, origin, **project)
+
+
+def job_session(owner_id: str, job_id: str) -> str:
+    """The chat a scheduled job's runs are kept in: one per job, its owner's."""
+    return "schedule-" + hashlib.sha256(f"{owner_id}:{job_id}".encode()).hexdigest()[:16]
 
 
 async def _scheduled_run(
@@ -5709,10 +5767,56 @@ async def _scheduled_run(
     fresh_copy: bool = False,
     job_id: str | None = None,
 ):
-    return await _automation_run(
-        task, agent_id, owner_id, "schedule",
-        workspace_id=workspace_id, fresh_copy=fresh_copy, job_id=job_id,
-    )  # fmt: skip
+    """A scheduled job's run, as its owner, with the agent it names (checked again
+    now). Run by Qadr, it is kept in the job's own chat (the task as the person's
+    message, the answer as MIZAN's) and returns what the run history records."""
+    from automation.qadr import running_job
+    from security.approvals import collecting_held
+
+    template, note = await _chosen_agent(owner_id, agent_id)
+    if template is None:
+        return {"error": "No agent available"}
+    job = running_job()
+    chat = (
+        job_session(owner_id, job) if owner_id and job and _unattended_principal(owner_id) else None
+    )
+    if chat and owner_id:
+        await memory.authorize_session(chat, owner_id, create=True)
+        await memory.save_message(chat, "user", task, metadata={"schedule": job})
+    try:
+        with collecting_held() as found:
+            result = await _run_unattended(
+                template, task, owner_id, "schedule", session_id=chat,
+                workspace_id=workspace_id, fresh_copy=fresh_copy, job_id=job_id,
+            )  # fmt: skip
+            held = list(found)
+    except Exception as exc:
+        if chat and owner_id:
+            await memory.save_message(
+                chat, "assistant", f"This run could not finish: {exc}",
+                metadata={"schedule": job, "status": "error"},
+            )  # fmt: skip
+        raise
+    if chat and owner_id:
+        failed = bool(result.get("error"))
+        text = str(result.get("result") or result.get("response") or result.get("error") or "")
+        if held:
+            waiting = ", ".join(sorted({str(item.get("tool")) for item in held}))
+            text = (f"{text}\n\n" if text else "") + f"_Waiting for your approval: {waiting}._"
+        if note:
+            text = (f"{text}\n\n" if text else "") + f"_{note}_"
+        await memory.save_message(
+            chat, "assistant", text or "—",
+            metadata={"schedule": job, "status": "error" if failed else "complete",
+                      **({"held": held} if held else {}), "usage": result.get("usage") or {}},
+        )  # fmt: skip
+    return {
+        **result,
+        "chat_id": chat,
+        "agent_name": getattr(template, "name", None),
+        "agent_note": note,
+        **({"held": held} if held else {}),
+    }
 
 
 async def _triggered_run(task: str, agent_id: str | None, owner_id: str | None):
@@ -5742,13 +5846,11 @@ async def _watcher_task(owner_id: str, task: str) -> str:
     from security import approvals
 
     user = _owner_token(owner_id)
-    # The watcher's own agent when it names one the owner may use, else their default.
-    chosen = active_agents.get(muraqabah.current_watcher_agent() or "")
-    template = (
-        chosen
-        if chosen is not None and user is not None and _agent_visible(user, chosen)
-        else await _default_agent_for(owner_id)
-    )
+    # The watcher's own agent while the owner may use it (else MIZAN's own, with a
+    # note in its run history); their default agent when it names none.
+    template, note = await _chosen_agent(owner_id, muraqabah.current_watcher_agent())
+    if note:
+        muraqabah.note_run(note)
     if user is None or template is None:
         return ""
 
@@ -5857,8 +5959,9 @@ async def _bab_turn(
     from tadbir import waqt
 
     user = _owner_token(owner_id)
-    # The person's default agent answers their channels (Khalifah when they chose none).
-    template = await _default_agent_for(owner_id)
+    # The agent chosen for this app answers it (Connected apps); none chosen: the
+    # person's default agent (Khalifah when they chose none either).
+    template, agent_note = await _agent_for_app(owner_id, channel)
     if user is None or template is None:
         return "MIZAN cannot answer right now: no agent is running.", []
     if live is not None and not _chat_messages.check(f"user:{owner_id}"):
@@ -5922,6 +6025,7 @@ async def _bab_turn(
         for note in (
             (usage.get("sidq") or {}).get("note"),
             (usage.get("ahl") or {}).get("referral"),
+            agent_note,
         ):
             if note:
                 reply = f"{reply}\n\n_{note}_"
@@ -6263,6 +6367,67 @@ async def _bab_hear(owner_id: str, session_id: str, audio: bytes, mime: str) -> 
     except sama.HearingError as exc:
         raise ValueError(str(exc)) from exc
     return str(heard.text)
+
+
+BAB_APPS = ("telegram", "slack", "email", "whatsapp")
+
+
+def _channel_agent_key(channel: str, user_id: str) -> str:
+    return f"channel_agent:{channel}:{user_id}"
+
+
+async def _agent_for_app(owner_id: str, channel: str) -> tuple[Any, str | None]:
+    """The agent that answers this person in a messaging app: the one they chose for
+    it (Settings → Connected apps) while they may still use it, else MIZAN's own with
+    a note; none chosen: their default agent."""
+    chosen = ""
+    if channel in BAB_APPS:
+        try:
+            chosen = await memory.get_preference(_channel_agent_key(channel, owner_id))
+        except Exception:  # noqa: BLE001 - a preference read must not stop a reply
+            chosen = ""
+    return await _chosen_agent(owner_id, chosen or None)
+
+
+class AppAgentRequest(BaseModel):
+    # One of your agents (shared or your own); null: your default agent answers.
+    agent_id: str | None = Field(None, max_length=100)
+
+
+async def _app_agent_view(user: TokenPayload, channel: str) -> dict:
+    try:
+        chosen = await memory.get_preference(_channel_agent_key(channel, user.user_id))
+    except Exception:  # noqa: BLE001
+        chosen = ""
+    agent = active_agents.get(chosen) if chosen else None
+    usable = agent is not None and _agent_visible(user, agent)
+    return {
+        "channel": channel,
+        "agent_id": chosen or None,
+        "agent_name": getattr(agent, "name", None) if usable else None,
+        # A choice that no longer stands: MIZAN's own agent answers until it is changed.
+        "note": AGENT_GONE_NOTE if chosen and not usable else None,
+    }
+
+
+@app.get("/api/bab/agents")
+async def app_agents(user: TokenPayload = Depends(require_auth)):
+    """The agent that answers you in each messaging app (none: your default agent)."""
+    return {"agents": {channel: await _app_agent_view(user, channel) for channel in BAB_APPS}}
+
+
+@app.put("/api/bab/agents/{channel}")
+async def set_app_agent(
+    channel: str, req: AppAgentRequest, user: TokenPayload = Depends(require_auth)
+):
+    """Choose the agent that answers you in one messaging app; null goes back to your
+    default agent. Only an agent you may use (shared or your own) can be chosen."""
+    if channel not in BAB_APPS:
+        raise HTTPException(404, "No such messaging app")
+    if req.agent_id:
+        _visible_agent(user, req.agent_id)
+    await memory.set_preference(_channel_agent_key(channel, user.user_id), req.agent_id or "")
+    return await _app_agent_view(user, channel)
 
 
 @app.get("/api/bab/telegram")
@@ -6654,6 +6819,24 @@ async def run_watcher(watcher_id: str, user: TokenPayload = Depends(require_auth
     await muraqabah.fire(store, watcher, now, _watcher_task, _watcher_page)
     counts = await muraqabah.deliver_waiting(store, now, _watcher_deliver)
     return {"ran": watcher_id, **counts}
+
+
+@app.get("/api/muraqabah/watchers/{watcher_id}/runs")
+async def watcher_runs(
+    watcher_id: str,
+    user: TokenPayload = Depends(require_auth),
+    limit: Annotated[int, Query(ge=1, le=10)] = 10,
+):
+    """One of your watchers' last firings, newest first: when, what came of it (a
+    notice, nothing to say, held for your approval, failed), the notice it left and
+    what became of that notice, and a note when its agent was not the one chosen."""
+    store = _muraqabah_store()
+    if store.watcher(user.user_id, watcher_id) is None:
+        raise HTTPException(404, "No such watcher")
+    return {
+        "runs": store.runs(user.user_id, watcher_id, limit),
+        "session_id": muraqabah_session(user.user_id),
+    }
 
 
 @app.get("/api/muraqabah/notices")
@@ -10304,12 +10487,46 @@ async def _webhook_body(request: Request) -> bytes:
     return b"".join(chunks)
 
 
+def max_jobs() -> int:
+    """Scheduled jobs one person may keep (``MIZAN_AUTOMATION_MAX_JOBS``, 1-500, default
+    20), read on each save so an administrator's change applies without a restart."""
+    try:
+        value = int(os.getenv("MIZAN_AUTOMATION_MAX_JOBS", "") or 20)
+    except ValueError:
+        value = 20
+    return max(1, min(value, 500))
+
+
 @app.get("/api/automation/jobs")
-async def list_jobs(user: TokenPayload = Depends(require_auth)):
-    """Your scheduled jobs (administrators: everyone's), each with its owner"""
+async def list_jobs(
+    user: TokenPayload = Depends(require_auth),
+    # Annotated keeps the defaults plain ints, so the route is still callable directly.
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+):
+    """Your scheduled jobs (administrators: everyone's), each with its owner, a page at
+    a time (oldest first)."""
+    visible = [job for job in scheduler.list_jobs() if _automation_visible(user, job["owner_id"])]
     return {
-        "jobs": [job for job in scheduler.list_jobs() if _automation_visible(user, job["owner_id"])]
+        "jobs": visible[offset : offset + limit],
+        "total": len(visible),
+        "limit": limit,
+        "offset": offset,
+        "max_jobs": max_jobs(),
     }
+
+
+@app.get("/api/automation/jobs/{job_id}/runs")
+async def list_job_runs(
+    job_id: str,
+    user: TokenPayload = Depends(require_auth),
+    limit: Annotated[int, Query(ge=1, le=10)] = 10,
+):
+    """One of your jobs' last runs, newest first: when, how it ended (done, held,
+    failed), its chat, its run record and the agent that ran it (with a note when it
+    was not the one chosen)."""
+    _owned_job(user, job_id)
+    return {"runs": scheduler.runs(job_id, limit)}
 
 
 @app.post("/api/automation/jobs")
@@ -10322,6 +10539,17 @@ async def create_job(req: ScheduleJobRequest, user: TokenPayload = Depends(requi
     _checked_cron(req.cron)
     if req.agent_id:
         _visible_agent(user, req.agent_id)
+    limit = max_jobs()
+    kept = sum(1 for job in scheduler.list_jobs() if job.get("owner_id") == user.user_id)
+    if kept >= limit:
+        raise HTTPException(
+            409,
+            {
+                "code": "job_limit",
+                "message": f"You have {kept} scheduled jobs, the most one person may keep "
+                f"({limit}). Delete one you no longer need, then save this one.",
+            },
+        )
     jobs.check_saved(user.user_id, req.workspace_id, req.fresh_copy)
     job = await scheduler.add_job(
         req.name,
@@ -10331,6 +10559,7 @@ async def create_job(req: ScheduleJobRequest, user: TokenPayload = Depends(requi
         owner_id=user.user_id,
         workspace_id=req.workspace_id,
         fresh_copy=req.fresh_copy,
+        tz=req.tz,
     )
     wali.audit.log("job_created", {"name": req.name, "cron": req.cron, "owner": user.user_id})
     return job.to_dict()

@@ -7911,6 +7911,165 @@
     ]
    }
   },
+  "/api/bab/agents": {
+   "get": {
+    "summary": "App Agents",
+    "description": "The agent that answers you in each messaging app (none: your default agent).",
+    "operationId": "app_agents_api_bab_agents_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/bab/agents/{channel}": {
+   "put": {
+    "summary": "Set App Agent",
+    "description": "Choose the agent that answers you in one messaging app; null goes back to your\ndefault agent. Only an agent you may use (shared or your own) can be chosen.",
+    "operationId": "set_app_agent_api_bab_agents__channel__put",
+    "parameters": [
+     {
+      "name": "channel",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Channel"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/AppAgentRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/bab/telegram": {
    "get": {
     "summary": "Telegram Status",
@@ -9362,6 +9521,97 @@
       "schema": {
        "type": "string",
        "title": "Watcher Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/muraqabah/watchers/{watcher_id}/runs": {
+   "get": {
+    "summary": "Watcher Runs",
+    "description": "One of your watchers' last firings, newest first: when, what came of it (a\nnotice, nothing to say, held for your approval, failed), the notice it left and\nwhat became of that notice, and a note when its agent was not the one chosen.",
+    "operationId": "watcher_runs_api_muraqabah_watchers__watcher_id__runs_get",
+    "parameters": [
+     {
+      "name": "watcher_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Watcher Id"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 10,
+       "minimum": 1,
+       "default": 10,
+       "title": "Limit"
       }
      },
      {
@@ -20660,9 +20910,32 @@
   "/api/automation/jobs": {
    "get": {
     "summary": "List Jobs",
-    "description": "Your scheduled jobs (administrators: everyone's), each with its owner",
+    "description": "Your scheduled jobs (administrators: everyone's), each with its owner, a page at\na time (oldest first).",
     "operationId": "list_jobs_api_automation_jobs_get",
     "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 500,
+       "minimum": 1,
+       "default": 100,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 0,
+       "default": 0,
+       "title": "Offset"
+      }
+     },
      {
       "name": "authorization",
       "in": "header",
@@ -20716,7 +20989,7 @@
       }
      }
     },
-    "x-mizan-access": "admin",
+    "x-mizan-access": "user",
     "security": [
      {
       "bearer": []
@@ -20794,7 +21067,98 @@
       }
      }
     },
-    "x-mizan-access": "admin",
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/automation/jobs/{job_id}/runs": {
+   "get": {
+    "summary": "List Job Runs",
+    "description": "One of your jobs' last runs, newest first: when, how it ended (done, held,\nfailed), its chat, its run record and the agent that ran it (with a note when it\nwas not the one chosen).",
+    "operationId": "list_job_runs_api_automation_jobs__job_id__runs_get",
+    "parameters": [
+     {
+      "name": "job_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job Id"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 10,
+       "minimum": 1,
+       "default": 10,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
     "security": [
      {
       "bearer": []
@@ -20883,7 +21247,7 @@
       }
      }
     },
-    "x-mizan-access": "admin",
+    "x-mizan-access": "user",
     "security": [
      {
       "bearer": []
@@ -20960,7 +21324,7 @@
       }
      }
     },
-    "x-mizan-access": "admin",
+    "x-mizan-access": "user",
     "security": [
      {
       "bearer": []
@@ -21039,7 +21403,7 @@
       }
      }
     },
-    "x-mizan-access": "admin",
+    "x-mizan-access": "user",
     "security": [
      {
       "bearer": []
@@ -21116,7 +21480,7 @@
       }
      }
     },
-    "x-mizan-access": "admin",
+    "x-mizan-access": "user",
     "security": [
      {
       "bearer": []
@@ -32245,6 +32609,24 @@
     ],
     "title": "Annotation"
    },
+   "AppAgentRequest": {
+    "properties": {
+     "agent_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 100
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Agent Id"
+     }
+    },
+    "type": "object",
+    "title": "AppAgentRequest"
+   },
    "ApprovalDecision": {
     "properties": {
      "decision": {
@@ -35517,6 +35899,18 @@
        }
       ],
       "title": "Fresh Copy"
+     },
+     "tz": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 64
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Tz"
      }
     },
     "type": "object",
@@ -38007,6 +38401,18 @@
       "type": "boolean",
       "title": "Fresh Copy",
       "default": false
+     },
+     "tz": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 64
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Tz"
      }
     },
     "type": "object",

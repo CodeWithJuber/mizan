@@ -232,6 +232,10 @@ SETTINGS: tuple[Setting, ...] = (
             "instructions aimed at the AI. evidence adds a model trained on licensed "
             "prompt-injection datasets to the patterns; rules uses the patterns alone.",
             "evidence", ("evidence", "rules")),
+    Setting("MIZAN_AUTOMATION_MAX_JOBS", "Model", "Scheduled jobs per person", "int",
+            "How many scheduled jobs (Automations → Schedules) each person may keep. Each "
+            "runs as its owner, under their spending limit.",
+            "20", minimum=1, maximum=500),
     Setting("MIZAN_MURAQABAH", "Model", "Watchers (Muraqabah)", "choice",
             "Each user's watchers run on schedule (daily, around prayers, on Hijri days, or "
             "when a page changes), quiet during salah, within a daily attention budget.",
