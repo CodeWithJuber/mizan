@@ -14,7 +14,7 @@ import { Input } from "@/components/ui/input";
 import { addToast } from "../components/Toast";
 import { config } from "../config";
 import { authFetch } from "../utils/authFetch";
-import { shareApi, type Share } from "../features/share/api";
+import { ShareError, shareApi, type Share } from "../features/share/api";
 import { EXPIRY_CHOICES, expiryDays, expiryWords, kindWords, viewsWords } from "../features/share/logic";
 import { SHARES_KEY, ShareDialog } from "../features/share/ShareDialog";
 
@@ -120,7 +120,23 @@ function ShareRow({ share, onChanged }: { share: Share; onChanged: () => void })
       confirmLabel: "Turn off",
       destructive: true,
     });
-    if (ok) await run(() => shareApi.revoke(share.id), "Link turned off", "The link was not turned off");
+    if (!ok) return;
+    setBusy(true);
+    try {
+      await shareApi.revoke(share.id);
+      addToast({ type: "success", title: "Link turned off" });
+    } catch (exc) {
+      // A link is turned off before its receipt is written, so this refusal still means off.
+      const off = exc instanceof ShareError && exc.code === "receipt_failed";
+      addToast({
+        type: off ? "warning" : "error",
+        title: off ? "Link turned off" : "The link was not turned off",
+        description: exc instanceof Error ? exc.message : "Network error",
+      });
+    } finally {
+      setBusy(false);
+      onChanged();
+    }
   };
   return (
     <li className="space-y-2 py-3">

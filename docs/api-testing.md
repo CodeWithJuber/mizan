@@ -175,7 +175,7 @@ curl $MIZAN/api/debug/compare -H "Authorization: Bearer $TOKEN" -H 'Content-Type
 | `GET /api/iqtisad` | Your spending and limits |
 | `GET /api/voice`, `POST /api/voice/transcribe` | Speech to text on MIZAN's server (multipart `file`) |
 | `GET /api/media/{sha}` | One of your own chat images |
-| `GET`/`POST /api/shares`, `PATCH`/`DELETE /api/shares/{id}`, `POST /api/shares/preview` | Your share links: list, make (the code is returned once), update the snapshot or expiry, turn off ([sharing.md](sharing.md)) |
+| `GET`/`POST /api/shares`, `PATCH`/`DELETE /api/shares/{id}`, `POST /api/shares/preview` | Your share links: list, make (the code is returned once), update the snapshot or expiry, turn off; `503 receipt_failed` when its Sakk receipt could not be written (no link made, nothing changed, or the link already off) ([sharing.md](sharing.md)) |
 
 ## Public routes (no sign-in)
 

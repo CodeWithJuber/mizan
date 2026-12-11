@@ -218,7 +218,11 @@ def test_the_code_is_kept_only_as_its_sha256(api):
 def test_public_answers_carry_noindex_no_referrer_and_no_store(api):
     seed(api, "chat-1", QUESTION, "An answer.")
     code = share(api, "chat-1")["code"]
-    for response in (opened(api, code), opened(api, "x" * 22)):
+    answers = [opened(api, code), opened(api, "x" * 22)]
+    while answers[-1].status_code != 429 and len(answers) < 200:
+        answers.append(opened(api, code))  # a refusal for too many requests carries them too
+    assert answers[-1].status_code == 429
+    for response in answers:
         assert response.headers["x-robots-tag"] == "noindex, nofollow"
         assert response.headers["referrer-policy"] == "no-referrer"
         assert response.headers["cache-control"] == "no-store"
@@ -546,3 +550,228 @@ def test_access_logs_keep_the_path_but_never_the_code():
             found.filter(record)
         assert code not in record.getMessage() and "[code]" in record.getMessage()
     assert store.hide_codes("/api/public/reliability") == "/api/public/reliability"
+
+
+# ── review fixes: capability links, receipts, size, honesty, pictures ────
+
+
+def _capability(kind: str) -> tuple[str, str]:
+    """(secret code, path) of each route whose path is a capability, built at run time."""
+    if kind == "preview":
+        cap = secrets.token_hex(48)  # 96 hex: workspace/session_client.capability
+        return cap, f"/api/workspaces/preview/{cap}/5173/"
+    code = secrets.token_urlsafe(16)
+    return code, {
+        "share page": f"/s/{code}",
+        "share api": f"/api/public/share/{code}",
+        "panel page": f"/panel/{code}",
+        "panel api": f"/api/public/panel/{code}",
+    }[kind]
+
+
+CAPABILITY_KINDS = ("preview", "share page", "share api", "panel page", "panel api")
+
+
+@pytest.mark.parametrize("kind", CAPABILITY_KINDS)
+def test_a_capability_link_in_shared_words_is_masked_everywhere(api, kind):
+    code, path = _capability(kind)
+    url = "https://mizan.example" + path
+    usage = {"research": {"sources": [{"title": f"Notes at {path}", "url": url}]}}
+    seed(
+        api,
+        "chat-1",
+        f"Open {url} for me",
+        f"It runs at [your page]({url}); the bare path is {path}.",
+        {"usage": usage},
+    )
+    view = opened(api, share(api, "chat-1")["code"]).json()
+    assert code not in json.dumps(view)
+    question, answer = view["messages"]
+    assert "[redacted:link_code]" in view["title"]
+    assert "[redacted:link_code]" in question["text"]
+    assert answer["text"].count("[redacted:link_code]") == 2  # the link target and the path
+    assert "[redacted:link_code]" in answer["sources"][0]["title"]
+    assert "[redacted:link_code]" in answer["sources"][0]["url"]
+
+
+def test_access_logs_mask_every_capability_link():
+    from sharing import store
+
+    for kind in CAPABILITY_KINDS:
+        code, path = _capability(kind)
+        hidden = store.hide_codes(f'"GET {path} HTTP/1.1" 200')
+        assert code not in hidden and "[code]" in hidden
+    assert store.hide_codes("/s/about") == "/s/about"  # a short page name is not a code
+
+
+def test_no_receipt_no_live_link(api, monkeypatch):
+    from security import sakk
+
+    seed(api, "chat-1", QUESTION, "An answer.")
+    kept = share(api, "chat-1", expires_in_days=7)
+    before = api.client.get("/api/shares", headers=api.mine).json()["shares"]
+
+    def broken(*args, **kwargs):
+        raise OSError("the receipt chain cannot be written")
+
+    monkeypatch.setattr(sakk, "record", broken)
+    refused = api.client.post("/api/shares", json={"chat_id": "chat-1"}, headers=api.mine)
+    assert refused.status_code == 503
+    assert refused.json()["detail"]["code"] == "receipt_failed"
+    assert "code" not in refused.json()
+    assert api.client.get("/api/shares", headers=api.mine).json()["shares"] == before
+    with sqlite3.connect(api.data / "shares.db") as index:
+        assert index.execute("SELECT COUNT(*) FROM codes").fetchone()[0] == 1  # only the kept one
+    # An update without its receipt changes nothing.
+    asyncio.run(api.chat.save_message("chat-1", "user", "A later question"))
+    changed = api.client.patch(
+        f"/api/shares/{kept['share']['id']}",
+        json={"refresh": True, "expires_in_days": None},
+        headers=api.mine,
+    )
+    assert changed.status_code == 503 and changed.json()["detail"]["code"] == "receipt_failed"
+    assert api.client.get("/api/shares", headers=api.mine).json()["shares"] == before
+    assert len(opened(api, kept["code"]).json()["messages"]) == 2
+    # Turning off errs on the safe side: the link is off, and the answer says the receipt is not.
+    off = api.client.delete(f"/api/shares/{kept['share']['id']}", headers=api.mine)
+    assert off.status_code == 503 and off.json()["detail"]["code"] == "receipt_failed"
+    assert "turned off" in off.json()["detail"]["message"]
+    assert opened(api, kept["code"]).status_code == 404
+    assert api.client.get("/api/shares", headers=api.mine).json()["shares"] == []
+
+
+def _heavy_usage(n: int = 10) -> dict:
+    """Checks that repeat an answer's words at length: ~65 KB of JSON for n = 10."""
+    return {
+        "isnad": {
+            "ledger": [
+                {"text": "c" * 2000, "grade": "daif", "support": ["s" * 300] * 5} for _ in range(n)
+            ],
+            "counts": {"daif": n},
+            "claims": n,
+        },
+        "ahl": {
+            "checked": n,
+            "supported": [
+                {
+                    "claim": "k" * 1000,
+                    "says": "y" * 1000,
+                    "title": "t" * 200,
+                    "url": "https://w.example/a",
+                }
+                for _ in range(n)
+            ],
+        },
+        "sidq": {"corrected": [{"kind": "arithmetic", "detail": "d" * 600}] * n},
+    }
+
+
+def test_the_whole_public_answer_is_bounded_with_its_checks(monkeypatch):
+    from sharing import snapshot
+
+    monkeypatch.setattr(snapshot, "MAX_BYTES", 120_000)
+
+    def size(built: dict) -> int:
+        view = snapshot.public_view({**built, "taken": datetime.now(UTC).isoformat()})
+        return len(json.dumps(view, ensure_ascii=False).encode())
+
+    messages: list[dict] = []
+    for index in range(10):
+        messages.append({"id": f"q{index}", "role": "user", "content": f"Question {index}"})
+        messages.append(
+            {
+                "id": f"a{index}",
+                "role": "assistant",
+                "content": "Short.",
+                "metadata": {"usage": _heavy_usage()},
+            }
+        )
+    chat = snapshot.build_chat(messages, lambda run: [])
+    assert size(chat) <= 120_000 and chat["omitted"] > 0
+    assert chat["messages"][-1]["isnad"]["ledger"]  # the newest answer keeps its checks
+    # One answer larger than the bound on its own is cut, and says so.
+    huge = [
+        {"id": "q", "role": "user", "content": "Write it all out"},
+        {
+            "id": "a",
+            "role": "assistant",
+            "content": "word " * 60_000,
+            "metadata": {"usage": _heavy_usage()},
+        },
+    ]
+    alone = snapshot.build_chat(huge, lambda run: [])
+    assert size(alone) <= 120_000 and alone["messages"][-1]["cut"] is True
+    assert "isnad" not in alone["messages"][-1]  # its checks go before its words
+    answer = snapshot.build_message(huge, "a", lambda run: [])
+    assert answer is not None and size(answer) <= 120_000
+    question, cut = answer["messages"]
+    assert question["text"] == "Write it all out" and "cut" not in question
+    assert cut["cut"] is True and cut["text"].startswith("word word")
+
+
+def test_the_preview_says_how_many_values_were_hidden(api):
+    from api import artifacts
+
+    token = _token()
+    _, path = _capability("preview")
+    seed(api, "chat-1", QUESTION, f"Your key is {token} and your page is {path}")
+    preview = api.client.post("/api/shares/preview", json={"chat_id": "chat-1"}, headers=api.mine)
+    assert preview.status_code == 200 and preview.json()["hidden"] == 2
+    assert "hidden" not in opened(api, share(api, "chat-1")["code"]).json()  # for the owner only
+    seed(api, "chat-2", QUESTION, "Nothing secret here.")
+    clean = api.client.post("/api/shares/preview", json={"chat_id": "chat-2"}, headers=api.mine)
+    assert clean.json()["hidden"] == 0
+    made_file = artifacts.create_artifact(
+        user_id=api.amina.id,
+        session_id="chat-2",
+        title="config",
+        kind="code",
+        content=f"KEY = '{token}'\n",
+    )
+    file_preview = api.client.post(
+        "/api/shares/preview",
+        json={"chat_id": "chat-2", "file_id": made_file["id"]},
+        headers=api.mine,
+    )
+    assert file_preview.json()["hidden"] == 1
+
+
+def test_a_snapshot_s_own_pictures_load_past_the_public_bucket(api):
+    from perception import basar
+
+    pictures = []
+    for _ in range(70):
+        data = b"\x89PNG " + secrets.token_bytes(12)
+        image = basar.Image(hashlib.sha256(data).hexdigest(), "image/png", 1, 1, data)
+        basar.store(api.amina.id, image)
+        pictures.append(image)
+    asyncio.run(api.chat.authorize_session("chat-1", api.amina.id, create=True))
+    for start in range(0, 70, 7):
+        group = pictures[start : start + 7]
+        asyncio.run(
+            api.chat.save_message(
+                "chat-1", "user", "And these?", metadata={"images": [p.meta() for p in group]}
+            )
+        )
+        asyncio.run(api.chat.save_message("chat-1", "assistant", "Lamps."))
+    made = share(api, "chat-1")
+    base = f"/api/public/share/{made['code']}/images"
+    assert [api.client.get(f"{base}/{p.sha}").status_code for p in pictures] == [200] * 70
+    # The link's own budget is bounded: a reader who keeps asking is told to wait.
+    again = [api.client.get(f"{base}/{pictures[0].sha}") for _ in range(200)]
+    limited = next(response for response in again if response.status_code == 429)
+    assert int(limited.headers["retry-after"]) >= 1
+    assert limited.headers["referrer-policy"] == "no-referrer"
+    # A wrong code still counts against the address's public budget.
+    wrong = [
+        api.client.get(f"/api/public/share/{'B' * 22}/images/{pictures[0].sha}").status_code
+        for _ in range(70)
+    ]
+    assert wrong[0] == 404 and 429 in wrong
+
+
+def test_a_stateless_chat_can_be_shared_by_its_owner(api):
+    # Sharing is the person's own act, not something MIZAN learns or keeps for itself.
+    seed(api, "chat-1", QUESTION, "An answer.", {"stateless": True})
+    made = share(api, "chat-1")
+    assert opened(api, made["code"]).json()["messages"][1]["text"] == "An answer."

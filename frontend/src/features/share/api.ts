@@ -58,6 +58,8 @@ export interface SharedMessage {
   isnad?: unknown;
   sidq?: unknown;
   ahl?: unknown;
+  /** Longer than a shared link holds: its end and its checks are left out. */
+  cut?: boolean;
 }
 
 /** What a reader of the link sees. */
@@ -69,6 +71,8 @@ export interface SharedView {
   messages?: SharedMessage[];
   omitted?: number;
   file?: { name: string; kind: string; size: number };
+  /** The preview only (never the public page): values hidden in this copy. */
+  hidden?: number;
 }
 
 export interface ShareTarget {

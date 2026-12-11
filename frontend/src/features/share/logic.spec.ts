@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { shareError } from "./api";
 import {
-  expiryDays, expiryWords, kindWords, shareCode, shareUrl, sizeWords, stepLine, takenWords, viewsWords, webLink,
+  expiryDays, expiryWords, hiddenWords, kindWords, shareCode, shareUrl, sizeWords, stepLine, takenWords, viewsWords,
+  webLink,
 } from "./logic";
 
 // Built at run time: 22 characters of the code alphabet, not a real code.
@@ -77,5 +78,18 @@ describe("shareError", () => {
     expect(error.message).toBe("This chat has no messages yet");
     expect(shareError(404, { detail: "No link with that id", error: { code: "not_found" } }).code).toBe("not_found");
     expect(shareError(502, null).message).toBe("Request failed (502)");
+  });
+});
+
+describe("hiddenWords", () => {
+  it("says how many values the copy hides, and nothing when none", () => {
+    expect(hiddenWords(0)).toBe("");
+    expect(hiddenWords(undefined)).toBe("");
+    expect(hiddenWords(1)).toBe(
+      "1 value that looks like a key, a code or a private link is hidden in this copy: it reads [redacted…].",
+    );
+    expect(hiddenWords(3)).toBe(
+      "3 values that look like keys, codes or private links are hidden in this copy: they read [redacted…].",
+    );
   });
 });

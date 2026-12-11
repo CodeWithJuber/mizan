@@ -6,7 +6,10 @@ its sources, its Isnad grades, the Truth Gate's corrections (Sidq) and what MIZA
 sources said (Ahl al-Dhikr). Everything else an answer carries (tool inputs and
 results, the model's usage and prompts, memory recalled from other chats, Amanah's
 findings, hidden reasoning) is left out because nothing here reads it. Every string
-passes through Satr before it is kept, so a key or token in an answer is covered.
+passes through Satr before it is kept, so a key or token in an answer is covered, and
+every capability link (a dev-server preview, another share link, a panel invite:
+``security/capability_links.py``) loses its code. A builder counts what it hid
+(``hidden``), so the person is told before the link is made.
 
 Satr changes no Arabic: a Quran or hadith passage stays exactly as the chat stored
 it (it came from the source), and no model ever sees a snapshot.
@@ -17,14 +20,21 @@ here that returns ``{"kind", "title", ...}`` and a branch in the public view.
 
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
-from security import satr
+from security import capability_links, satr
 
 KINDS = ("chat", "message", "file")
 MAX_MESSAGES = 500  # the latest ones of a long chat; the rest are counted as omitted
-MAX_CHARS = 1_000_000  # all the text a chat snapshot holds
+# The whole public answer (UTF-8 JSON): words, steps, sources and checks together, since
+# Isnad, Ahl and Sidq repeat the answer's words.
+MAX_BYTES = 1_000_000
+_ROOM = 4_000  # what the public view adds around the messages (title, kind, time taken)
 MAX_STEPS = 30
 MAX_ITEMS = 50  # claims, sources, corrections per answer
 TITLE_CHARS = 120
@@ -76,9 +86,32 @@ _QUIET = {
 }
 
 
+_hidden: ContextVar[list[int] | None] = ContextVar("share_hidden", default=None)
+
+
+@contextmanager
+def _counting() -> Iterator[list[int]]:
+    """Counts the values ``_text`` hides while it is open."""
+    tally = [0]
+    token = _hidden.set(tally)
+    try:
+        yield tally
+    finally:
+        _hidden.reset(token)
+
+
 def _text(value: Any, limit: int = 0) -> str:
-    text = str(satr.cover_text(str(value or "")))
+    masked, links = capability_links.mask(str(value or ""))
+    text = str(satr.cover_text(masked))
+    tally = _hidden.get()
+    if tally is not None:
+        before = len(satr.MARKER.findall(masked))
+        tally[0] += links + max(0, len(satr.MARKER.findall(text)) - before)
     return text[:limit] if limit else text
+
+
+def _size(value: Any) -> int:
+    return len(json.dumps(value, ensure_ascii=False).encode())
 
 
 def _dict(value: Any) -> dict:
@@ -278,24 +311,62 @@ def title_from(messages: list[dict], given: str = "") -> str:
     return "Shared chat"
 
 
+_FOLDED = ("steps", "sources", "isnad", "sidq", "ahl")
+
+
+def _fit(view: dict, budget: int) -> dict | None:
+    """One message cut to ``budget`` bytes: its steps, sources and checks go first, then
+    the end of its words; ``cut`` says so. None when not even its start fits."""
+    bare = {key: value for key, value in view.items() if key not in _FOLDED}
+    bare["cut"] = True
+    text = bare["text"]
+    bare["text"] = ""
+    if _size(bare) > budget:
+        return None
+    low, high = 0, len(text)
+    while low < high:  # the longest start of the words that fits
+        middle = (low + high + 1) // 2
+        bare["text"] = text[:middle]
+        if _size(bare) <= budget:
+            low = middle
+        else:
+            high = middle - 1
+    bare["text"] = text[:low]
+    return bare
+
+
+def _viewed(message: dict, steps_for) -> tuple[dict, int]:
+    """(view, values hidden in it)."""
+    with _counting() as tally:
+        view = message_view(message, steps_for(run_of(message)))
+    return view, tally[0]
+
+
 def build_chat(messages: list[dict], steps_for, title: str = "") -> dict:
-    """The whole chat as it is now: the latest messages up to the limits."""
+    """The whole chat as it is now: the latest messages that fit the limits."""
     candidates = [message for message in messages if shown(message)]
     kept: list[dict] = []
-    chars = 0
+    hidden = 0
+    budget = MAX_BYTES - _ROOM
     for message in reversed(candidates[-MAX_MESSAGES:]):
-        view = message_view(message, steps_for(run_of(message)))
-        chars += len(view["text"])
-        if chars > MAX_CHARS and kept:
-            break
+        view, found = _viewed(message, steps_for)
+        size = _size(view) + 2  # the separator between messages
+        if size > budget:
+            fitted = None if kept else _fit(view, budget)
+            if fitted is None:
+                break
+            view, size = fitted, _size(fitted) + 2
+        budget -= size
+        hidden += found
         kept.append(view)
     kept.reverse()
-    return {
-        "kind": "chat",
-        "title": title_from(candidates, title),
-        "messages": kept,
-        "omitted": len(candidates) - len(kept),
-    }
+    omitted = len(candidates) - len(kept)
+    with _counting() as tally:
+        named = title_from(candidates, title)
+    # A title made from the first question repeats words already counted in it.
+    if title.strip() or omitted:
+        hidden += tally[0]
+    return {"kind": "chat", "title": named, "messages": kept, "omitted": omitted, "hidden": hidden}
 
 
 def build_message(messages: list[dict], message_id: str, steps_for, title: str = "") -> dict | None:
@@ -316,14 +387,26 @@ def build_message(messages: list[dict], message_id: str, steps_for, title: str =
         (message for message in reversed(messages[:position]) if message.get("role") == "user"),
         None,
     )
+    budget = MAX_BYTES - _ROOM
+    views: list[dict] = []
+    hidden = 0
     if question is not None and shown(question):
         chosen.insert(0, question)
-    return {
-        "kind": "message",
-        "title": title_from(chosen, title),
-        "messages": [message_view(message, steps_for(run_of(message))) for message in chosen],
-        "omitted": 0,
-    }
+        asked, hidden = _viewed(question, steps_for)
+        if _size(asked) > budget // 4:  # the question keeps at most a quarter
+            asked = _fit(asked, budget // 4) or {"role": "user", "text": "", "at": "", "cut": True}
+        views.append(asked)
+        budget -= _size(asked) + 2
+    answer, found = _viewed(messages[position], steps_for)
+    if _size(answer) > budget:
+        answer = _fit(answer, budget) or answer  # a bare answer fits three quarters
+    views.append(answer)
+    hidden += found
+    with _counting() as tally:
+        named = title_from(chosen, title)
+    if title.strip():  # else it repeats the question's first line, counted there
+        hidden += tally[0]
+    return {"kind": "message", "title": named, "messages": views, "omitted": 0, "hidden": hidden}
 
 
 _EXTENSIONS = {"html": ".html", "markdown": ".md", "code": ".txt"}
@@ -348,17 +431,22 @@ def build_file(artifact: dict) -> dict:
     """A file of the chat (an artifact, its current version) and its name."""
     kind = str(artifact.get("kind") or "code")
     content = str(artifact.get("content") or "")
-    if kind != "image":
-        content = _text(content)
+    with _counting() as tally:
+        if kind != "image":
+            content = _text(content)
+        title = _text(artifact.get("title") or "file", TITLE_CHARS)
+        language = _text(artifact.get("language"), 50) or None
     return {
         "kind": "file",
-        "title": _text(artifact.get("title") or "file", TITLE_CHARS),
+        "title": title,
         "file": {
+            # The name repeats the title, counted above.
             "name": file_name(str(artifact.get("title") or ""), kind, content),
             "kind": kind,
-            "language": _text(artifact.get("language"), 50) or None,
+            "language": language,
             "content": content,
         },
+        "hidden": tally[0],
     }
 
 

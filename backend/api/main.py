@@ -10256,8 +10256,13 @@ async def _share_snapshot(
     return ("message", str(message_id), found) if message_id else ("chat", "", found)
 
 
+class _NoReceipt(Exception):
+    """A share's Sakk receipt could not be written."""
+
+
 async def _share_receipt(owner: str, kind: str, row: dict, display: str) -> None:
-    """A Sakk receipt naming the share and its chat by keyed digests only."""
+    """A Sakk receipt naming the share and its chat by keyed digests only. No receipt,
+    no live link: a failure raises, and the caller undoes or refuses the change."""
     from security import sakk
 
     def write() -> None:
@@ -10272,8 +10277,13 @@ async def _share_receipt(owner: str, kind: str, row: dict, display: str) -> None
 
     try:
         await asyncio.to_thread(write)
-    except Exception:  # noqa: BLE001 - the link stands; the missing receipt is logged
-        logger.warning("[SHARE] %s receipt not written", kind)
+    except Exception as exc:
+        logger.warning("[SHARE] %s receipt not written: %s", kind, type(exc).__name__)
+        raise _NoReceipt from exc
+
+
+def _receipt_failed(message: str) -> HTTPException:
+    return HTTPException(503, {"code": "receipt_failed", "message": message})
 
 
 @app.post("/api/shares/preview")
@@ -10284,7 +10294,9 @@ async def preview_share(req: ShareCreate, user: TokenPayload = Depends(require_a
     _, _, built = await _share_snapshot(
         user, req.chat_id, req.message_id, req.file_id, req.title or ""
     )
-    return share_snapshot.public_view({**built, "taken": datetime.now(UTC).isoformat()})
+    view = share_snapshot.public_view({**built, "taken": datetime.now(UTC).isoformat()})
+    # For the person only: how many values Satr and the capability-link mask hid.
+    return {**view, "hidden": int(built.get("hidden") or 0)}
 
 
 @app.post("/api/shares", status_code=201)
@@ -10314,7 +10326,13 @@ async def create_share(req: ShareCreate, user: TokenPayload = Depends(require_au
                 "message": f"You keep {share_store.MAX_SHARES} links; revoke one first",
             },
         ) from None
-    await _share_receipt(user.user_id, "share", row, f"{kind} shared by link")
+    try:
+        await _share_receipt(user.user_id, "share", row, f"{kind} shared by link")
+    except _NoReceipt:
+        await asyncio.to_thread(share_store.revoke, user.user_id, row["id"])
+        raise _receipt_failed(
+            "The link was not made: its receipt could not be written. Try again later."
+        ) from None
     return {"share": row, "code": code, "path": f"/s/{code}"}
 
 
@@ -10345,13 +10363,28 @@ async def update_share(share_id: str, req: ShareUpdate, user: TokenPayload = Dep
         _, _, built = await _share_snapshot(
             user, current["chat_id"], current["message_id"], current["file_id"], current["title"]
         )
-    days = req.expires_in_days if "expires_in_days" in req.model_fields_set else share_store.KEEP
+    expires = (
+        share_store.expiry(req.expires_in_days)
+        if "expires_in_days" in req.model_fields_set
+        else share_store.KEEP
+    )
+    # The receipt comes first: a change no receipt records is never made.
+    try:
+        await _share_receipt(
+            user.user_id,
+            "share_update",
+            {**current, "expires": current["expires"] if expires is share_store.KEEP else expires},
+            "shared link updated",
+        )
+    except _NoReceipt:
+        raise _receipt_failed(
+            "The link was not changed: its receipt could not be written. Try again later."
+        ) from None
     row = await asyncio.to_thread(
-        share_store.update, user.user_id, current["id"], snapshot=built, days=days
+        share_store.update, user.user_id, current["id"], snapshot=built, expires=expires
     )
     if row is None:
         raise HTTPException(404, "No link with that id")
-    await _share_receipt(user.user_id, "share_update", row, "shared link updated")
     return row
 
 
@@ -10360,21 +10393,25 @@ async def revoke_share(share_id: str, user: TokenPayload = Depends(require_auth)
     """Turn a link off for good: its snapshot and code are deleted."""
     from sharing import store as share_store
 
+    # Off first, then the receipt: a missing receipt must never keep a link open.
     row = await asyncio.to_thread(share_store.revoke, user.user_id, share_id[:64])
     if row is None:
         raise HTTPException(404, "No link with that id")
-    await _share_receipt(user.user_id, "share_revoke", row, "shared link revoked")
+    try:
+        await _share_receipt(user.user_id, "share_revoke", row, "shared link revoked")
+    except _NoReceipt:
+        raise _receipt_failed(
+            "The link is turned off, but its receipt could not be written."
+        ) from None
     return {"revoked": row["id"]}
 
 
-async def _shared(
-    code: str, request: Request, *, count: bool = False, scope: str = "public"
-) -> tuple[str, dict]:
+async def _shared(code: str, request: Request, *, count: bool = False) -> tuple[str, dict]:
     """(owner, snapshot) a live code opens. Expired, revoked and unknown codes are the
     same 404, so a reader cannot tell which."""
     from sharing import store as share_store
 
-    _open_rate_limit(request, scope, _SHARE_HEADERS)
+    _open_rate_limit(request, "public", _SHARE_HEADERS)
     found: tuple[str, dict] | None = await asyncio.to_thread(share_store.opened, code, count=count)
     if found is None:
         raise HTTPException(404, "This link is not valid or was turned off", headers=_SHARE_HEADERS)
@@ -10392,11 +10429,25 @@ async def public_share(code: str, request: Request):
 
 @app.get("/api/public/share/{code}/images/{sha}")
 async def public_share_image(code: str, sha: str, request: Request):
-    """An image a shared snapshot shows, only through its code; no other image."""
-    from sharing import snapshot as share_snapshot
+    """An image a shared snapshot shows, only through its code; no other image. A live
+    code's pictures have their own budget (``store.PictureBudget``), so a page of them
+    loads whole; a wrong code counts against the address's public bucket."""
+    from sharing import store as share_store
 
-    owner, snapshot = await _shared(code, request, scope="public-image")
-    image = basar.load(owner, sha) if sha in share_snapshot.images_in(snapshot) else None
+    found = await asyncio.to_thread(share_store.pictures, code)
+    if found is None:
+        _open_rate_limit(request, "public", _SHARE_HEADERS)
+        raise HTTPException(404, "This link is not valid or was turned off", headers=_SHARE_HEADERS)
+    owner, shown = found
+    client = request.client.host if request.client else "unknown"
+    wait = share_store.picture_budget.take(share_store.digest(code), client, len(shown))
+    if wait:
+        raise HTTPException(
+            429,
+            "Too many requests; try again in a minute",
+            headers={**_SHARE_HEADERS, "Retry-After": str(wait)},
+        )
+    image = await asyncio.to_thread(basar.load, owner, sha) if sha in shown else None
     if image is None:
         raise HTTPException(404, "Image not found", headers=_SHARE_HEADERS)
     return Response(

@@ -1170,7 +1170,7 @@ async function shareRoutes(req, res, path, method, signedIn) {
   if (path === "/api/shares/preview" && method === "POST") {
     const snapshot = shareSnapshot(body.chat_id);
     if (!snapshot) return json(res, 404, { detail: "No such chat" });
-    return json(res, 200, { ...snapshot, taken: shareNow() });
+    return json(res, 200, { ...snapshot, taken: shareNow(), hidden: 0 });
   }
   if (path === "/api/shares" && method === "POST") {
     const snapshot = shareSnapshot(body.chat_id);

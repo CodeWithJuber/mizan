@@ -75,3 +75,12 @@ export function takenWords(iso: string | null | undefined): string {
 export function webLink(url: string | undefined): string | undefined {
   return url && /^https?:\/\//i.test(url) ? url : undefined;
 }
+
+/** What the share dialog says when the copy hides values (Satr, and the codes of private
+ * links such as a dev-server preview); "" when it hides none. */
+export function hiddenWords(count: number | undefined): string {
+  if (!count) return "";
+  return count === 1
+    ? "1 value that looks like a key, a code or a private link is hidden in this copy: it reads [redacted…]."
+    : `${count} values that look like keys, codes or private links are hidden in this copy: they read [redacted…].`;
+}

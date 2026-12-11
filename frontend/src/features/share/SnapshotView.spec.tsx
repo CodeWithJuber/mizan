@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { SnapshotMessages } from "./SnapshotView";
 import type { SharedMessage, SharedView } from "./api";
 
@@ -50,6 +50,22 @@ describe("SnapshotMessages", () => {
     expect(document.querySelector('a[href^="javascript"]')).toBeNull();
     // Without an image address the question's picture is named, not fetched.
     expect(document.querySelectorAll("img")).toHaveLength(0);
+  });
+
+  it("says beside each answer that it was written with AI and may contain mistakes", () => {
+    render(<SnapshotMessages view={view("The fund opens in May.")} />);
+    const answer = screen.getByRole("article", { name: "Answer" });
+    expect(within(answer).getByText("Answer from MIZAN")).toBeTruthy();
+    expect(within(answer).getByText("Written with AI; it may contain mistakes.")).toBeTruthy();
+    const question = screen.getByRole("article", { name: "Question" });
+    expect(within(question).queryByText(/Written with AI/)).toBeNull();
+  });
+
+  it("says when a message was too long for a shared link and was cut", () => {
+    render(<SnapshotMessages view={view("The start of a long answer", { cut: true })} />);
+    expect(
+      screen.getByText("This message is longer than a shared link holds: its end and its checks are not in this copy."),
+    ).toBeTruthy();
   });
 
   it("says how many earlier messages are left out", () => {

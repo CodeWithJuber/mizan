@@ -133,9 +133,14 @@ export function SnapshotMessages({
           aria-label={message.role === "user" ? "Question" : "Answer"}
           className={message.role === "user" ? "rounded-xl bg-muted px-3 py-2" : "px-1"}
         >
-          <p className="mb-1 text-xs font-medium text-muted-foreground">
-            {message.role === "user" ? "Question" : "Answer from MIZAN"}
-          </p>
+          {message.role === "user" ? (
+            <p className="mb-1 text-xs font-medium text-muted-foreground">Question</p>
+          ) : (
+            <p className="mb-1 flex flex-wrap gap-x-2 text-xs text-muted-foreground">
+              <span className="font-medium">Answer from MIZAN</span>
+              <span>Written with AI; it may contain mistakes.</span>
+            </p>
+          )}
           {message.images?.length ? (
             <div className="mb-2 flex flex-wrap gap-2">
               {message.images.map((image) =>
@@ -157,6 +162,11 @@ export function SnapshotMessages({
             </div>
           ) : null}
           {message.text ? <Markdown content={message.text} components={parts} /> : null}
+          {message.cut ? (
+            <p className="mt-1 text-xs text-muted-foreground">
+              This message is longer than a shared link holds: its end and its checks are not in this copy.
+            </p>
+          ) : null}
           {message.role === "assistant" && <Checks message={message} />}
         </article>
       ))}

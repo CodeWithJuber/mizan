@@ -15,7 +15,7 @@ import { Input } from "@/components/ui/input";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { addToast } from "../../components/Toast";
 import { shareApi, type Made, type ShareTarget } from "./api";
-import { EXPIRY_CHOICES, expiryDays, kindWords, shareUrl, sizeWords } from "./logic";
+import { EXPIRY_CHOICES, expiryDays, hiddenWords, kindWords, shareUrl, sizeWords } from "./logic";
 import { SnapshotMessages } from "./SnapshotView";
 
 export const SHARES_KEY = ["shares"] as const;
@@ -118,6 +118,9 @@ function ShareBody({ target, onClose }: { target: ShareTarget; onClose: () => vo
               </div>
             )}
           </section>
+          {view && hiddenWords(view.hidden) && (
+            <p className="text-sm text-muted-foreground">{hiddenWords(view.hidden)}</p>
+          )}
 
           <div className="space-y-2">
             <p id={expiryLabel} className="text-sm font-medium">The link stops opening after</p>

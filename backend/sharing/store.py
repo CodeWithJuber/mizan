@@ -20,22 +20,27 @@ import hashlib
 import json
 import logging
 import os
-import re
 import secrets
 import sqlite3
 import threading
+import time
 import uuid
+from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from security import capability_links
+from sharing.snapshot import images_in
+
 CODE_CHARS = 22  # secrets.token_urlsafe(16): 128 random bits
 EXPIRY_DAYS = (1, 7, 30)
-MAX_SHARES = 200  # links one person keeps; each holds a snapshot of up to ~1 MB of text
+MAX_SHARES = 200  # links one person keeps; each holds a snapshot of up to ~1 MB
 KEEP = object()  # an update that leaves the expiry as it is
+PICTURE_WINDOW = 60.0  # seconds
+PICTURE_CAP = 500  # pictures one address may fetch through one link in a window
 _lock = threading.Lock()
-_CODE_IN_PATH = re.compile(r"(/api/public/share/|/s/)[A-Za-z0-9_-]{22}")
 
 
 class Full(Exception):
@@ -43,12 +48,13 @@ class Full(Exception):
 
 
 def hide_codes(text: str) -> str:
-    """A path with its share code replaced, for anything written to a log."""
-    return _CODE_IN_PATH.sub(r"\1[code]", text)
+    """A path with its code replaced, for anything written to a log: a share link's,
+    and every other capability link's (``security/capability_links.py``)."""
+    return str(capability_links.mask(text, capability_links.LOG_MARK)[0])
 
 
 class CodeFilter(logging.Filter):
-    """Access logs keep a share link's path, never its code: the code is the link."""
+    """Access logs keep a capability link's path, never its code: the code is the link."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.msg, str):
@@ -128,7 +134,7 @@ def _private(owner: str, *, create: bool = True) -> Iterator[sqlite3.Connection 
                 id TEXT PRIMARY KEY, kind TEXT NOT NULL, chat_id TEXT NOT NULL,
                 ref TEXT NOT NULL DEFAULT '', title TEXT NOT NULL, created TEXT NOT NULL,
                 updated TEXT NOT NULL, expires TEXT, views INTEGER NOT NULL DEFAULT 0,
-                snapshot TEXT NOT NULL)"""
+                snapshot TEXT NOT NULL, pictures TEXT NOT NULL DEFAULT '[]')"""
         )
         with conn:
             yield conn
@@ -156,6 +162,12 @@ def _row(row: sqlite3.Row) -> dict:
     }
 
 
+def _pictures(snapshot: dict) -> str:
+    """The image ids a snapshot shows, kept beside it so a picture request reads a short
+    list, never the whole snapshot."""
+    return json.dumps(sorted(images_in(snapshot)))
+
+
 def create(
     owner: str, *, kind: str, chat_id: str, ref: str, snapshot: dict, days: int | None
 ) -> tuple[dict, str]:
@@ -169,7 +181,7 @@ def create(
             raise Full
         conn.execute(
             "INSERT INTO shares (id, kind, chat_id, ref, title, created, updated, expires, "
-            "snapshot) VALUES (?,?,?,?,?,?,?,?,?)",
+            "snapshot, pictures) VALUES (?,?,?,?,?,?,?,?,?,?)",
             (
                 share_id,
                 kind,
@@ -180,6 +192,7 @@ def create(
                 now,
                 expiry(days),
                 json.dumps(snapshot, ensure_ascii=False),
+                _pictures(snapshot),
             ),
         )
         index.execute("INSERT INTO codes VALUES (?,?,?)", (digest(code), share_id, owner))
@@ -208,23 +221,24 @@ def get(owner: str, share_id: str) -> dict | None:
     return {**_row(row), "snapshot": json.loads(row["snapshot"])} if row else None
 
 
-def update(owner: str, share_id: str, *, snapshot: dict | None = None, days=KEEP) -> dict | None:
-    """A new snapshot and/or expiry (counted from now) for the same link."""
+def update(owner: str, share_id: str, *, snapshot: dict | None = None, expires=KEEP) -> dict | None:
+    """A new snapshot and/or expiry (the moment, from :func:`expiry`) for the same link."""
     with _lock, _private(owner, create=False) as conn:
         if conn is None:
             return None
         if snapshot is not None:
             conn.execute(
-                "UPDATE shares SET snapshot = ?, title = ?, updated = ? WHERE id = ?",
+                "UPDATE shares SET snapshot = ?, pictures = ?, title = ?, updated = ? WHERE id = ?",
                 (
                     json.dumps(snapshot, ensure_ascii=False),
+                    _pictures(snapshot),
                     str(snapshot.get("title") or ""),
                     _now().isoformat(),
                     share_id,
                 ),
             )
-        if days is not KEEP:
-            conn.execute("UPDATE shares SET expires = ? WHERE id = ?", (expiry(days), share_id))
+        if expires is not KEEP:
+            conn.execute("UPDATE shares SET expires = ? WHERE id = ?", (expires, share_id))
         row = conn.execute("SELECT * FROM shares WHERE id = ?", (share_id,)).fetchone()
     return _row(row) if row else None
 
@@ -242,17 +256,23 @@ def revoke(owner: str, share_id: str) -> dict | None:
     return _row(row)
 
 
-def opened(code: str, *, count: bool) -> tuple[str, dict] | None:
-    """(owner, snapshot) of the live share a code opens, or None; ``count`` adds a view."""
+def _opens(code: str) -> tuple[str, str] | None:
+    """(share id, owner) a well-formed code is kept for, or None."""
     if not well_formed(code):
         return None
     with _index() as index:
         found = index.execute(
             "SELECT share_id, owner_id FROM codes WHERE digest = ?", (digest(code),)
         ).fetchone()
+    return (str(found[0]), str(found[1])) if found else None
+
+
+def opened(code: str, *, count: bool) -> tuple[str, dict] | None:
+    """(owner, snapshot) of the live share a code opens, or None; ``count`` adds a view."""
+    found = _opens(code)
     if found is None:
         return None
-    share_id, owner = str(found[0]), str(found[1])
+    share_id, owner = found
     with _lock, _private(owner, create=False) as conn:
         if conn is None:
             return None
@@ -265,6 +285,56 @@ def opened(code: str, *, count: bool) -> tuple[str, dict] | None:
             conn.execute("UPDATE shares SET views = views + 1 WHERE id = ?", (share_id,))
     snapshot = json.loads(row["snapshot"])
     return owner, {**snapshot, "taken": row["updated"], "expires": row["expires"]}
+
+
+def pictures(code: str) -> tuple[str, frozenset[str]] | None:
+    """(owner, image ids) of the live share a code opens, or None: what a picture request
+    needs, read without the snapshot."""
+    found = _opens(code)
+    if found is None:
+        return None
+    share_id, owner = found
+    with _private(owner, create=False) as conn:
+        if conn is None:
+            return None
+        row = conn.execute(
+            "SELECT expires, pictures FROM shares WHERE id = ?", (share_id,)
+        ).fetchone()
+    if row is None or _expired(row["expires"]):
+        return None
+    return owner, frozenset(json.loads(row["pictures"]))
+
+
+class PictureBudget:
+    """Each link's pictures have a budget of their own per reader address, sized by how
+    many the snapshot shows: the page and a reload within a minute, never more than
+    PICTURE_CAP. A snapshot's pictures so never compete with the public bucket every
+    open route shares, and one link cannot be used to fetch without bound."""
+
+    def __init__(self, keys: int = 10_000) -> None:
+        self._keys = keys
+        self._used: OrderedDict[str, tuple[float, int]] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def take(self, code_digest: str, client: str, shown: int, now: float | None = None) -> int:
+        """0 when one more picture may be sent, else the seconds until it may."""
+        moment = time.monotonic() if now is None else now
+        limit = min(2 * shown + 10, PICTURE_CAP)
+        key = f"{code_digest}:{client}"
+        with self._lock:
+            start, used = self._used.get(key, (moment, 0))
+            if moment - start >= PICTURE_WINDOW:
+                start, used = moment, 0
+            if used >= limit:
+                return max(1, int(PICTURE_WINDOW - (moment - start)) + 1)
+            self._used[key] = (start, used + 1)
+            self._used.move_to_end(key)
+            while len(self._used) > self._keys:
+                self._used.popitem(last=False)
+        return 0
+
+
+picture_budget = PictureBudget()
 
 
 def forget_chat(owner: str, chat_id: str) -> int:

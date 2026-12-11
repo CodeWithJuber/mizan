@@ -9,8 +9,8 @@ Code: `backend/sharing/` (`store.py` keeps links, `snapshot.py` builds what a li
 the `/api/shares*` and `/api/public/share/*` routes in `backend/api/main.py`, and in the web
 app `features/share/` (the dialog and the snapshot view), `pages/SharedLinksPage.tsx`
 (Library → Shared links, `/library/shared`) and `pages/SharePage.tsx` (the public page at
-`/s/<code>`, rendered by `main.tsx` outside the app). Decisions D-0087 to D-0092 in
-`.forge/decisions.md`.
+`/s/<code>`, rendered by `main.tsx` outside the app). Decisions D-0087 to D-0091 and D-0093 to
+D-0097 in `.forge/decisions.md` (D-0093 replaces D-0092).
 
 ## What a link shows, and what it never shows
 
@@ -30,6 +30,17 @@ Rules that hold for every snapshot:
 
 - **Satr first.** Every string passes through Satr (`security/satr.py`) before it is kept, so
   a key or a token that appeared in an answer is shown as `[redacted:<kind>]`.
+- **Private links masked.** A link whose path is itself the access (a project's running dev
+  server `/api/workspaces/preview/<code>/<port>/`, another share link `/s/<code>`, a panel
+  invite `/panel/<code>`, and their API forms) is shown as `[redacted:link_code]` wherever it
+  appears: message text, a Markdown link's target, titles, source titles and source
+  addresses. Satr never reads a link's path, so these routes are listed once in
+  `security/capability_links.py`; a new route that carries a code in its path is added there in
+  the same change, and the access-log filter reads the same list.
+- **Told before sharing.** The preview counts what Satr and the link mask hid in the
+  snapshot (`hidden`), and the dialog says so before **Create link** ("2 values that look like
+  keys, codes or private links are hidden in this copy"). The public page never sees the
+  count.
 - **Scripture as stored.** Quran and hadith passages are kept exactly as the chat stored them
   (they came from the source); Satr changes no Arabic, and no model ever reads or rewrites a
   snapshot.
@@ -37,9 +48,15 @@ Rules that hold for every snapshot:
   `replay`): the tool's name is turned into words (`snapshot.step_words`), bookkeeping tools
   (to-dos, skill reads, compaction) are left out, and every connector tool reads "Used a
   connected app".
-- **Bounded.** A chat snapshot keeps its latest 500 messages and at most 1,000,000 characters
-  of text; earlier ones are counted ("12 earlier message(s) are not in this snapshot."). Each
-  answer keeps at most 30 steps and 50 claims, sources or corrections.
+- **Bounded.** The whole public answer, the checks under each answer included, is at most
+  1,000,000 bytes of JSON (`snapshot.MAX_BYTES`). A chat snapshot keeps its latest 500 messages
+  that fit; earlier ones are counted ("12 earlier message(s) are not in this snapshot."). When
+  the newest message alone is too large, its text is cut, its steps and checks are left out,
+  and it is marked `cut` ("its end and its checks are not in this copy"); a one-answer link
+  keeps the question first (up to a quarter of the room) and cuts the answer. Each answer keeps
+  at most 30 steps and 50 claims, sources or corrections.
+- **Written with AI, said plainly.** Beside "Answer from MIZAN" the public page reads "Written
+  with AI; it may contain mistakes."
 
 On the public page, the answer's Markdown is shown with two limits: a link is a link only when
 it is an `http(s)` address (opened with `rel="noopener noreferrer nofollow ugc"` and no
@@ -89,14 +106,18 @@ A link is `https://<your MIZAN>/s/<code>`. The code is 22 characters of
 - **One 404 for everything.** An unknown, expired or turned-off code gets the same 404 with the
   same words, so a reader cannot tell which.
 - **Not in logs.** The server's access log keeps the path with the code masked
-  (`/s/[code]`, `/api/public/share/[code]`, `sharing.store.CodeFilter` on `uvicorn.access`).
+  (`/s/[code]`, `/api/public/share/[code]`, and the same for every route in
+  `security/capability_links.py`; `sharing.store.CodeFilter` on `uvicorn.access`). The
+  repository's nginx configs do the same (below).
 - **Not passed on.** Every public response carries `Referrer-Policy: no-referrer`,
   `X-Robots-Tag: noindex, nofollow` and `Cache-Control: no-store`; the public page sets the
   same referrer and robots rules in its `<meta>` tags, so a link followed from a snapshot does
   not carry the code to another site and search engines do not index it.
-- **Rate-limited.** The public routes are Wali-limited per address (the snapshot and its images
-  in separate buckets, so a page with pictures is not cut short), answered `429` with
-  `Retry-After`.
+- **Rate-limited.** The public routes are Wali-limited per address, answered `429` with
+  `Retry-After`. A snapshot's own pictures have a budget of their own, so a page with many
+  pictures loads whole: per link and address, twice the pictures it shows plus 10 a minute, at
+  most 500 (`store.PictureBudget`). A code that opens nothing counts against the public bucket,
+  so the picture route is no way to guess codes.
 
 ## Expiry, views, update and turning off
 
@@ -112,27 +133,48 @@ A link is `https://<your MIZAN>/s/<code>`. The code is 22 characters of
 
 Each make, update and turn-off is a Sakk receipt (`share`, `share_update`, `share_revoke`): the
 link's id and chat as keyed digests, the kind and the expiry, never the code or any words
-([sakk.md](sakk.md)).
+([sakk.md](sakk.md)). No receipt, no live link:
 
-## Deleting a chat or an account
+- **Make:** when the receipt cannot be written, the new link is removed at once and the answer
+  is `503 receipt_failed` ("The link was not made"); nothing opens.
+- **Update:** the receipt is written first; when it cannot be, nothing changes (`503`).
+- **Turn off:** the link is turned off first, then the receipt is written; when it cannot be,
+  the answer is `503 receipt_failed` saying the link is off, and Library → Shared links shows
+  "Link turned off" with that message. Off without a receipt is the safe side.
 
-- **Mahw:** deleting a chat turns off every link made from it and deletes their snapshots
+## What changes a link after it is made
+
+A link is a frozen copy. Only three things change it: the owner updates it, turns it off, or
+deletes the chat it was made from.
+
+- **Stateless chats can be shared.** A chat sent with `stateless: true` keeps nothing for
+  learning or recall; sharing it is the person's own act, done by hand from the dialog, so it
+  is allowed like any other chat.
+- **A watcher's notices.** Erasing a watcher takes the notices it posted out of the person's
+  Muraqabah chat (`Dhikr.forget_notice_messages`). A link made from that chat before keeps the
+  copy it took; Update snapshot or Turn off changes it.
+- **Deleting the chat (Mahw)** removes every link made from it, a whole-chat, one-answer or
+  file link alike: the snapshot (overwritten, `secure_delete`) and the code's entry in
+  `shares.db`, so the link answers the same 404 as a code never made
   (`sharing.store.forget_chat`; the receipt lists them under "shared links"). Mahw's check then
-  searches the snapshots left for the erased words, and a copy is reported as a trace
-  ([mahw.md](mahw.md)).
-- **Account deletion:** `sharing.store.erase_owner(owner)` deletes every link and the person's
-  `shares.sqlite3`; the account-deletion path calls it.
+  searches the person's other snapshots for the erased words, and a copy (an answer pasted into
+  another chat that was shared) is reported as a trace, not deleted ([mahw.md](mahw.md)).
+
+## Deleting an account
+
+`sharing.store.erase_owner(owner)` deletes every link and the person's `shares.sqlite3`; the
+account-deletion path calls it.
 
 ## API
 
 | Route | Who | What |
 |---|---|---|
-| `POST /api/shares/preview` | signed in | what a link to `{chat_id, message_id?, file_id?}` would show, nothing kept |
-| `POST /api/shares` | signed in | make a link: `{chat_id, message_id?, file_id?, expires_in_days: 1 \| 7 \| 30 \| null, title?}` → `201 {share, code, path}`; `message_id` and `file_id` together is `422`; a chat with nothing to show is `422 nothing_to_share` |
+| `POST /api/shares/preview` | signed in | what a link to `{chat_id, message_id?, file_id?}` would show, plus `hidden` (how many values were masked), nothing kept |
+| `POST /api/shares` | signed in | make a link: `{chat_id, message_id?, file_id?, expires_in_days: 1 \| 7 \| 30 \| null, title?}` → `201 {share, code, path}`; `message_id` and `file_id` together is `422`; a chat with nothing to show is `422 nothing_to_share`; no receipt is `503 receipt_failed` and no link |
 | `GET /api/shares?limit=&offset=` | signed in | your links, newest first: `{shares, total, limit, offset}`, never a code or a snapshot |
-| `PATCH /api/shares/{id}` | owner | `{refresh: true}` takes a new snapshot; `{expires_in_days}` sets a new expiry from now |
-| `DELETE /api/shares/{id}` | owner | turn the link off → `{revoked: id}` |
-| `GET /api/public/share/{code}` | anyone | the snapshot (`kind`, `title`, `taken`, `messages` or `file`, `omitted`), one view counted |
+| `PATCH /api/shares/{id}` | owner | `{refresh: true}` takes a new snapshot; `{expires_in_days}` sets a new expiry from now; no receipt is `503 receipt_failed` and nothing changed |
+| `DELETE /api/shares/{id}` | owner | turn the link off → `{revoked: id}`; no receipt is `503 receipt_failed`, the link already off |
+| `GET /api/public/share/{code}` | anyone | the snapshot (`kind`, `title`, `taken`, `messages` or `file`, `omitted`; a message too large for the bound carries `cut`), one view counted |
 | `GET /api/public/share/{code}/images/{sha}` | anyone | an image the snapshot shows, and no other |
 | `GET /api/public/share/{code}/file` | anyone | a file snapshot as a download |
 
@@ -151,16 +193,35 @@ curl -si "$MIZAN/api/public/share/<code>"   # no credential
 - **Library → Shared links** (`/library/shared`): every link with its kind, views, when it was
   made or updated and when it stops opening; Update snapshot, New expiry and Turn off on each;
   **New link** chooses one of your chats to share.
-- **The dialog** (`features/share/ShareDialog.tsx`) shows exactly what the link will show, the
-  expiry choice, and after **Create link** the link with Copy, once. It takes
+- **The dialog** (`features/share/ShareDialog.tsx`) shows exactly what the link will show, how
+  many values were hidden in it, the expiry choice, and after **Create link** the link with
+  Copy, once. It takes
   `target={{chatId, messageId?, fileId?}}`, so a chat's menu or an answer's actions open it the
   same way.
 - **The public page** (`/s/<code>`): the title, "Shared snapshot taken on <date>", the messages
-  with their steps, sources and checks folded under each answer, light and dark, phone first,
+  with "Written with AI; it may contain mistakes." beside each answer's label and their steps,
+  sources and checks folded under each answer, light and dark, phone first,
   right to left where the text is, no app around it and only a "Made with MIZAN" link.
 
 ## Behind a reverse proxy
 
-MIZAN masks the code in its own access log. A proxy in front of it keeps its own log: on
-nginx, turn the access log off for `/s/` and `/api/public/share/` (or log a masked path), and
-do not cache those paths.
+The repository's nginx configs (`docker/nginx.conf`, `docker/nginx-nossl.conf`) keep the code
+out of their access log and send the page's headers from the server:
+
+- **Masked log.** A `map` on `$request_uri` rewrites `/s/`, `/panel/`, `/api/public/share/`,
+  `/api/public/panel/` and `/api/workspaces/preview/` paths to `<route>[code]<rest>`, and each
+  `server` writes its access log in the `mizan_masked` format (no referrer). A query string is
+  kept as it was.
+- **`/s/` headers.** `location /s/` adds `X-Robots-Tag: noindex, nofollow`,
+  `Referrer-Policy: no-referrer` and `Cache-Control: no-store` (the frontend's own
+  `Cache-Control` hidden) beside the site's usual headers. The API's public share routes get
+  the same three headers from MIZAN itself.
+- **The frontend's nginx** (`frontend/nginx-spa.conf`) answers `/s/<code>` and `/panel/<code>`
+  with `index.html`, `no-store` and no access log.
+
+Checked with nginx 1.24 (`nginx -t` on both configs, then requests to every route: the access
+log held `/s/[code]` and the rest masked, `/s/` answered with the three headers). nginx's error
+log is not masked: when a request fails (the backend is down), its error line still names the
+request. Keep that log short-lived, as with any log that may name a person's request. A proxy
+of your own in front of MIZAN keeps its own log: mask or turn off the same paths there, and
+do not cache them.
