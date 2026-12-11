@@ -10,30 +10,41 @@ import { Download, RotateCcw, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { confirmDialog } from "@/components/ui/confirm";
 import { addToast } from "../../components/Toast";
-import { exportCsv, getRun, retry, stop, type RunPage } from "./api";
+import { exportCsv, getRun, retry, stop, WideError, type RunPage } from "./api";
 import {
-  EMPTY, active, canStop, cellText, finished, host, missingWhy, money, retryable, rowTone, rowWords, runWords,
-  tableReducer, type Cell, type Column, type Row,
+  EMPTY, active, arabic, canStop, cellText, finished, gradeWords, host, link, missingWhy, money, retryable, retryExtra,
+  rowTone, rowWords, runWords, tableReducer, type Cell, type Column, type Row,
 } from "./logic";
 
 function CellView({ cell, column }: { cell: Cell | undefined; column: Column }) {
   if (!cell?.found) {
     return (
       <span className="text-muted-foreground" title={missingWhy(cell)}>
-        not found<span className="sr-only">: {missingWhy(cell)}</span>
+        {cellText(cell, column.type)}<span className="sr-only">: {missingWhy(cell)}</span>
       </span>
     );
   }
   const text = cellText(cell, column.type);
+  const href = column.type === "url" ? link(text) : undefined;
+  const source = link(cell.source);
+  const graded = gradeWords(cell.grades);
   return (
     <div className="space-y-0.5">
-      {column.type === "url" && /^https?:\/\//.test(text)
-        ? <a href={text} target="_blank" rel="noreferrer noopener" className="break-all text-brand underline-offset-4 hover:underline focus-ring">{text}</a>
-        : <span className="break-words">{text}</span>}
-      {cell.source && (
-        <a href={cell.source} target="_blank" rel="noreferrer noopener"
+      {href
+        ? <a href={href} target="_blank" rel="noreferrer noopener" className="break-all text-brand underline-offset-4 hover:underline focus-ring">{text}</a>
+        : arabic(text)
+          ? <p dir="rtl" className="font-arabic text-base leading-loose break-words">{text}</p>
+          : <span className="break-words">{text}</span>}
+      {cell.reference && (
+        <p className="text-xs text-muted-foreground">
+          {cell.reference}<span className="sr-only"> (quoted from MIZAN's own {cell.from_source === "hadith" ? "hadith" : "Quran"} source)</span>
+        </p>
+      )}
+      {graded && <p className="text-xs text-muted-foreground">Graded: {graded}</p>}
+      {source && (
+        <a href={source} target="_blank" rel="noreferrer noopener"
           className="flex min-h-6 items-center text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground focus-ring">
-          {host(cell.source)}<span className="sr-only"> (the page this value came from)</span>
+          {host(source)}<span className="sr-only"> (the page this value came from)</span>
         </a>
       )}
       {cell.quote && <p className="line-clamp-2 text-xs text-muted-foreground">“{cell.quote}”</p>}
@@ -87,10 +98,11 @@ export function WideTable({ runId }: { runId: string }) {
     );
   }
 
-  const act = async (what: string, call: () => Promise<{ run: RunPage["run"] }>) => {
+  const act = async (what: string, call: () => Promise<{ run: RunPage["run"] } | null>) => {
     setWorking(true);
     try {
       const answer = await call();
+      if (!answer) return;
       dispatch({ type: "run", run: answer.run });
       await queryClient.invalidateQueries({ queryKey: ["wide", runId] });
       void queryClient.invalidateQueries({ queryKey: ["wide", "list"] });
@@ -98,6 +110,18 @@ export function WideTable({ runId }: { runId: string }) {
       addToast({ type: "error", title: `${what} did not work`, description: error instanceof Error ? error.message : "Network error" });
     } finally {
       setWorking(false);
+    }
+  };
+  // Retry spends from the run's own cap; beyond it the server names the extra, and only
+  // the person's yes to that figure sends it.
+  const retryRows = async () => {
+    try {
+      return await retry(runId);
+    } catch (error) {
+      const extra = error instanceof WideError ? retryExtra(error.detail) : null;
+      if (extra === null || !(error instanceof Error)) throw error;
+      const yes = await confirmDialog({ title: "Allow more for this run?", description: error.message, confirmLabel: `Allow ${money(extra)} more` });
+      return yes ? retry(runId, extra) : null;
     }
   };
   const again = retryable(run);
@@ -130,7 +154,7 @@ export function WideTable({ runId }: { runId: string }) {
           </Button>
         )}
         {again > 0 && (
-          <Button size="sm" variant="outline" disabled={working} onClick={() => void act("Trying again", () => retry(runId))}>
+          <Button size="sm" variant="outline" disabled={working} onClick={() => void act("Trying again", retryRows)}>
             <RotateCcw className="size-4" aria-hidden /> Retry {again} row{again === 1 ? "" : "s"}
           </Button>
         )}

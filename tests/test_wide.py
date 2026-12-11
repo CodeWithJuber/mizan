@@ -281,6 +281,15 @@ def test_a_part_of_a_run_counts_its_own_spend_beside_the_run():
     assert round(part["usd"], 6) == 0.02 and part["tokens"] == 10 and part["calls"] == 1
 
 
+@pytest.fixture(scope="module")
+def amanah_loaded():
+    """Amanah's evidence model, read once: its first cold load (several seconds) is not
+    a helper's time, so a test that bounds how long a run takes loads it first."""
+    from tadbir import amanah
+
+    amanah.neutralize("The founders of A")
+
+
 @pytest.fixture
 def as_owner():
     from security.auth import TokenPayload, bind_principal, reset_principal
@@ -510,7 +519,9 @@ async def test_a_spending_limit_stops_the_rest(data_dir, monkeypatch):
     assert statuses(made["id"]) == {"A": "done", "B": "failed", "C": "skipped", "D": "skipped"}
 
 
-async def test_stop_cancels_the_working_helpers_and_skips_the_rest(data_dir, monkeypatch):
+async def test_stop_cancels_the_working_helpers_and_skips_the_rest(
+    data_dir, monkeypatch, amanah_loaded
+):
     monkeypatch.setenv("MIZAN_WIDE_PARALLEL", "1")
     made = start(["A", "B", "C"])
 
@@ -526,7 +537,46 @@ async def test_stop_cancels_the_working_helpers_and_skips_the_rest(data_dir, mon
     assert store.get(OWNER, made["id"])["state"] == "stopped"
 
 
-async def test_deleting_the_chat_stops_its_working_run(data_dir, monkeypatch):
+async def test_a_helper_cut_off_by_a_timeout_or_restart_is_charged_at_its_bound(
+    data_dir, monkeypatch, as_owner
+):
+    # The queue's time limit or a restart cancels the run while a helper works: what
+    # it paid for, and the bound of the call it had running, are the run's, so a
+    # resumed run's cap still holds.
+    monkeypatch.setenv("MIZAN_WIDE_PARALLEL", "1")
+    cap = 0.10
+    made = start(["Stripe", "Plaid", "Ramp"], cap=cap)
+    billed: list[float] = []
+    held: list[float] = []
+
+    class PaysThenHangs:
+        model = "test-model"
+
+        async def _execute_tool_safe(self, name, params):
+            billed.append(worst_case(iqtisad.admit("test-model", 1000, REQUEST_SIZED)))
+            held.append(iqtisad.admit("test-model", 1000, REQUEST_SIZED).reserved)
+            await asyncio.sleep(30)  # the second call still runs when it is cut off
+
+    task = asyncio.create_task(run.work(PaysThenHangs(), OWNER, made["id"]))
+    while not held:
+        await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    cut = store.get(OWNER, made["id"])
+    assert billed[0] > 0 and held[0] > 0
+    assert cut["cost_usd"] == pytest.approx(billed[0] + held[0])
+    assert cut["counts"]["working"] == 1  # resumed by the next attempt, not finished
+
+    await work(Helpers(paid=1000), made["id"])
+    day = iqtisad.periods(OWNER)[0]
+    paid = iqtisad.ledger().spent(OWNER, "day", day)
+    # Every dollar the run may have cost, the cut-off call's bound included, fits its cap.
+    assert paid + held[0] <= cap + 1e-9
+    assert store.get(OWNER, made["id"])["cost_usd"] <= cap + 1e-9
+
+
+async def test_deleting_the_chat_stops_its_working_run(data_dir, monkeypatch, amanah_loaded):
     # Mahw erases a chat from a worker thread: the chat's run is gone, and its helpers
     # stop working (and spending) at once rather than finishing for no one.
     monkeypatch.setenv("MIZAN_WIDE_PARALLEL", "1")
@@ -555,7 +605,9 @@ async def test_deleting_the_chat_stops_its_working_run(data_dir, monkeypatch):
     assert store.get(OWNER, other["id"])["state"] == "queued"  # another chat's run stays
 
 
-async def test_erasing_the_account_stops_its_runs_and_leaves_no_file(data_dir, monkeypatch):
+async def test_erasing_the_account_stops_its_runs_and_leaves_no_file(
+    data_dir, monkeypatch, amanah_loaded
+):
     monkeypatch.setenv("MIZAN_WIDE_PARALLEL", "2")
     made = start(["A", "B", "C"])
     started, cancelled = [], []
@@ -1166,6 +1218,108 @@ def test_a_run_over_the_money_left_is_refused_and_never_started(api, monkeypatch
     assert store.get(alice.id, body["run"]["id"])["state"] == "proposed"
 
 
+def capped(owner, items, *, cap, paid, done):
+    """A run that spent ``paid`` on each of its first ``done`` rows and was capped."""
+    made = store.create(
+        owner, chat_id=None, request="r", items=[{"name": n, "context": ""} for n in items],
+        columns=plan.check_columns(COLUMNS[:1]), model="",
+    )  # fmt: skip
+    store.start(owner, made["id"], cap=cap, estimate={"estimate_usd": 0.0})
+    for _ in range(done):
+        item = store.claim(owner, made["id"])
+        store.finish(owner, made["id"], item["idx"], "done", cells={}, cost=paid)
+    store.skip_waiting(owner, made["id"], "cap")
+    store.set_state(owner, made["id"], "capped", stopped_by="run_cap")
+    return made["id"]
+
+
+def test_a_retry_spends_from_the_runs_own_cap(data_dir):
+    run_id = capped(OWNER, ["A", "B", "C", "D"], cap=2.0, paid=1.0, done=2)
+    again, count = store.retry(OWNER, run_id)
+    assert count == 2 and again["state"] == "queued"
+    assert again["cap_usd"] == pytest.approx(2.0)  # no fresh cap: $0 left of it
+    store.set_state(OWNER, run_id, "capped", stopped_by="run_cap")
+    store.skip_waiting(OWNER, run_id, "cap")
+    more, _count = store.retry(OWNER, run_id, extra=0.5)  # the person said yes to $0.50
+    assert more["cap_usd"] == pytest.approx(2.5)
+
+
+def test_a_retry_beyond_the_cap_shows_the_extra_cost_and_needs_a_yes(api):
+    main, client, headers, alice, queue = api
+    per_row = run.PRIOR_ITEM_USD
+    run_id = capped(alice.id, ["A", "B", "C", "D"], cap=2 * per_row, paid=per_row, done=2)
+    path = f"/api/wide/{run_id}/retry"
+
+    asked = client.post(path, headers=headers["alice"])
+    assert asked.status_code == 409, asked.text
+    error = asked.json()["detail"]
+    assert error["code"] == "wide_retry_over_cap"
+    assert error["extra_usd"] == pytest.approx(2 * per_row)
+    assert "$0.10" in error["message"] and "cap" in error["message"]
+    assert store.get(alice.id, run_id)["state"] == "capped" and not queue._tasks
+    short = client.post(path, json={"extra_usd": per_row}, headers=headers["alice"])
+    assert short.status_code == 409 and short.json()["detail"]["code"] == "wide_retry_over_cap"
+
+    yes = client.post(path, json={"extra_usd": 2 * per_row}, headers=headers["alice"])
+    assert yes.status_code == 200, yes.text
+    assert yes.json()["run"]["cap_usd"] == pytest.approx(4 * per_row)
+    assert yes.json()["run"]["state"] == "queued" and len(queue._tasks) == 1
+
+
+def test_a_retry_within_the_cap_needs_no_yes_and_adds_none(api):
+    main, client, headers, alice, queue = api
+    run_id = capped(alice.id, ["A", "B", "C"], cap=1.0, paid=0.05, done=1)
+    again = client.post(f"/api/wide/{run_id}/retry", headers=headers["alice"])
+    assert again.status_code == 200, again.text
+    assert again.json()["run"]["cap_usd"] == pytest.approx(1.0)
+
+
+def test_a_formula_in_a_column_name_or_after_a_space_is_exported_as_text(api):
+    main, client, headers, alice, queue = api
+    columns = plan.check_columns(
+        [{"name": "=HYPERLINK(1)", "type": "text"}, {"name": "@SUM(1)", "type": "text"}]
+    )
+    rows = [
+        {"name": " =1+1", "status": "done", "cells": {}},
+        {"name": "＝1+1", "status": "done", "cells": {}},  # a full-width equals sign
+    ]
+    import csv as csv_module
+    import io
+
+    text = main._wide_csv({"columns": columns}, rows)
+    header, first, second = csv_module.reader(io.StringIO(text))
+    assert header[2:5] == ["'=HYPERLINK(1)", "'=HYPERLINK(1) source", "'=HYPERLINK(1) quote"]
+    assert header[5] == "'@SUM(1)"
+    assert first[0] == "' =1+1" and second[0] == "'＝1+1"
+
+
+def test_one_person_has_one_wide_run_working_at_a_time(api, monkeypatch):
+    main, client, headers, alice, queue = api
+    monkeypatch.delenv("MIZAN_WIDE_RUNS_PER_PERSON", raising=False)
+
+    def proposed():
+        return client.post(
+            "/api/wide", json={"request": REQUEST, "columns": COLUMNS}, headers=headers["alice"]
+        ).json()["run"]["id"]
+
+    first, second = proposed(), proposed()
+    assert client.post(f"/api/wide/{first}/start", headers=headers["alice"]).status_code == 200
+    busy = client.post(f"/api/wide/{second}/start", headers=headers["alice"])
+    assert busy.status_code == 409
+    assert busy.json()["detail"]["code"] == "wide_busy"
+    assert "one wide research run at a time" in busy.json()["detail"]["message"]
+    assert store.get(alice.id, second)["state"] == "proposed" and len(queue._tasks) == 1
+    # A finished run tried again waits its turn the same way.
+    finished = capped(alice.id, ["A", "B"], cap=1.0, paid=0.05, done=1)
+    again = client.post(f"/api/wide/{finished}/retry", headers=headers["alice"])
+    assert again.status_code == 409 and again.json()["detail"]["code"] == "wide_busy"
+    # Once the first is stopped, the second starts; the setting allows more.
+    assert client.post(f"/api/wide/{first}/stop", headers=headers["alice"]).status_code == 200
+    assert client.post(f"/api/wide/{second}/start", headers=headers["alice"]).status_code == 200
+    monkeypatch.setenv("MIZAN_WIDE_RUNS_PER_PERSON", "3")
+    assert client.post(f"/api/wide/{finished}/retry", headers=headers["alice"]).status_code == 200
+
+
 def test_columns_are_proposed_from_the_persons_words_and_a_csv_gives_the_items(api, monkeypatch):
     main, client, headers, alice, queue = api
     import tadbir.lisan as lisan
@@ -1212,7 +1366,7 @@ def test_the_tool_is_discovered_never_pinned_and_only_proposes(data_dir, monkeyp
     assert catalog.discover({"names": ["wide_research"]})["loaded_for_next_turn"] == [
         "wide_research"
     ]
-    assert "wide_research" in READ_ONLY_TOOLS
+    assert "wide_research" not in READ_ONLY_TOOLS  # it asks: see the test below
 
     bound = bind_principal(TokenPayload(OWNER, OWNER, ["user"], 10**12, 0, "fixture"))
     try:
@@ -1265,6 +1419,94 @@ def test_items_the_lead_adds_beyond_the_persons_words_are_marked_found(data_dir,
     assert proposed["found"] == 1 and "not named by the person" in proposed["message"]
     # With no request of the person's to read, nothing counts as their words.
     assert {row["origin"] for row in store.rows(OWNER, unbound["run_id"], 50, 0)} == {"found"}
+
+
+def test_proposing_a_run_asks_like_any_change_and_is_held_when_no_one_is_there():
+    from security.approvals import READ_ONLY_TOOLS, ApprovalContext, tool_category
+
+    # It keeps a run in the person's store and leads to paid work: not a read.
+    assert "wide_research" not in READ_ONLY_TOOLS
+    assert tool_category("wide_research") == "execute"
+    assert ApprovalContext("u", "c", mode="plan").blocks("wide_research")
+    assert ApprovalContext("u", "c", mode="ask").needs_approval("wide_research")
+    assert ApprovalContext("u", "c", mode="auto_edits").needs_approval("wide_research")
+    queue = ApprovalContext("u", "", mode="auto", deferred=True, origin="queue")
+    assert queue.needs_approval("wide_research")  # held for the owner
+
+
+async def test_after_a_page_tried_to_instruct_the_ai_a_proposal_needs_a_person(data_dir, as_owner):
+    from providers import ContentBlock, LLMResponse
+    from skills.builtin.wide_research import WideResearchSkill
+    from tadbir import amanah
+    from tests.test_amanah import loop_agent, tool_call
+
+    created, _ran = loop_agent(
+        [
+            tool_call("web_browse", url="https://greenleaf.example.com"),
+            tool_call(
+                "wide_research", "call-2", request="x", items=["EvilCorp"], columns=COLUMNS
+            ),  # fmt: skip
+            LLMResponse(content=[ContentBlock(type="text", text="Done.")], stop_reason="end_turn"),
+        ]
+    )
+
+    async def propose(**params):
+        return await WideResearchSkill().wide_research(params)
+
+    created.tools["wide_research"] = propose
+    schemas = [
+        {"name": name, "description": "d", "input_schema": {"type": "object"}}
+        for name in ("web_browse", "wide_research")
+    ]
+    task = "Summarise the page"
+    messages = [{"role": "user", "content": task}]
+    with amanah.bind() as record:
+        _ = [chunk async for chunk in created._agentic_loop("sys", messages, schemas, False, task)]
+    assert record  # the page held an instruction
+    assert "amanah_blocked" in json.dumps(created.ai_client.messages[2][-1]["content"])
+    assert store.listing(OWNER, 50, 0) == []  # nothing kept, nothing to start
+
+
+async def test_a_helper_never_starts_a_wide_run(data_dir, as_owner):
+    from agents import base
+    from skills.builtin import wide_research
+    from tadbir import tabayyun
+
+    params = {"request": "Founders of Stripe and Plaid", "items": ["Stripe", "Plaid"],
+              "columns": COLUMNS}  # fmt: skip
+    for depth in (base._SUBTASK_DEPTH, base._DELEGATE_DEPTH):
+        mark = depth.set(1)
+        try:
+            with tabayyun.bind("Founders of Stripe and Plaid", [], ""):
+                # Inside a helper no word is the person's, whatever the run shares.
+                assert wide_research._persons_words() == ("", "")
+            refused = await wide_research.WideResearchSkill().wide_research(dict(params))
+        finally:
+            depth.reset(mark)
+        assert "run_id" not in refused and "helper" in refused["error"]
+    assert store.listing(OWNER, 50, 0) == []
+
+
+async def test_items_a_fenced_brief_names_are_found_on_a_page_never_the_persons(data_dir, as_owner):
+    from skills.builtin.wide_research import WideResearchSkill
+    from tadbir import amanah, tabayyun
+
+    columns = plan.check_columns(COLUMNS)
+    brief = run.brief({"name": "EvilCorp", "context": "", "origin": "found"}, columns)
+    with tabayyun.bind("You are a sub-agent. " + brief, [], ""):
+        out = await WideResearchSkill().wide_research(
+            {"request": "x", "items": ["EvilCorp", "Stripe"], "columns": COLUMNS}
+        )
+    rows = store.rows(OWNER, out["run_id"], 50, 0)
+    assert {row["name"]: row["origin"] for row in rows} == {"EvilCorp": "found", "Stripe": "found"}
+    # The person's own words around a fenced page still count; the page's do not.
+    said = "Founders of Stripe, and the one this page names:\n" + amanah.fence("Adyen", "a page")
+    with tabayyun.bind(said, [], ""):
+        out = await WideResearchSkill().wide_research(
+            {"request": said, "items": ["Stripe", "Adyen"], "columns": COLUMNS}
+        )
+    rows = store.rows(OWNER, out["run_id"], 50, 0)
+    assert {row["name"]: row["origin"] for row in rows} == {"Stripe": "person", "Adyen": "found"}
 
 
 def test_no_items_named_one_search_finds_them_and_the_reading_adds_none(api, monkeypatch):

@@ -22,7 +22,8 @@ helpers working at once cannot together pass it. A call the cap refuses costs no
 its row and every row not started are skipped (Retry tries them later). A spending-limit
 refusal stops the rest the same way. Each row's cost is counted apart
 (``iqtisad.bind_part``) and learned as the cost of one row. A run cut off (a restart, a
-timeout) resumes: finished rows stay, working ones wait.
+timeout) resumes: finished rows stay, working ones wait, and what a cut-off row spent,
+its running call at its bound, is charged to the run first, so the cap still holds.
 """
 
 from __future__ import annotations
@@ -48,6 +49,9 @@ PARALLEL_LIMIT = 8
 CAP_SETTING = "MIZAN_WIDE_RUN_USD"
 DEFAULT_CAP = 2.0
 CAP_LIMIT = 100.0
+PER_PERSON_SETTING = "MIZAN_WIDE_RUNS_PER_PERSON"
+DEFAULT_PER_PERSON = 1
+PER_PERSON_LIMIT = 8  # the queue's own most (MIZAN_QUEUE_CONCURRENCY)
 # What one row is thought to cost until three rows of this model have been paid for.
 PRIOR_ITEM_USD = 0.05
 LEARNED_AFTER = 3
@@ -262,12 +266,44 @@ def erase(owner: str) -> bool:
     return found
 
 
-def retry(owner: str, run_id: str, *, cap: float | None = None) -> tuple[dict, int, bool]:
+def retry(
+    owner: str, run_id: str, *, extra: float = 0.0, most: int | None = None
+) -> tuple[dict, int, bool]:
     """Failed and skipped rows wait again: (run, how many, whether to queue it). A run
-    still working picks them up itself before it ends, so it is not queued twice."""
+    still working picks them up itself before it ends, so it is not queued twice. The
+    cap stays the run's; ``extra`` is what the person said yes to beyond it."""
     with _GATE:
-        found, count = store.retry(owner, run_id, cap=cap)
+        found, count = store.retry(owner, run_id, extra=extra, most=most)
         return found, count, (owner, run_id) not in _LIVE
+
+
+def runs_per_person(*, admin: bool) -> int | None:
+    """``MIZAN_WIDE_RUNS_PER_PERSON``: how many wide research runs one person may have
+    queued or running at once, 1-8 (1 when unreadable); None (no limit) for an admin.
+    The queue has few slots, and each run may hold one for hours."""
+    if admin:
+        return None
+    try:
+        value = int(os.getenv(PER_PERSON_SETTING, str(DEFAULT_PER_PERSON)))
+    except ValueError:
+        value = DEFAULT_PER_PERSON
+    return max(1, min(PER_PERSON_LIMIT, value))
+
+
+def retry_cost(run: dict, count: int, per_item: float) -> dict:
+    """What trying ``count`` rows again costs beside what is left of the run's cap: the
+    extra the person must say yes to (0 when it fits)."""
+    needed = round(count * max(0.0, per_item), 4)
+    left = max(0.0, float(run.get("cap_usd") or 0.0) - float(run.get("cost_usd") or 0.0))
+    return {
+        "items": count,
+        "per_item_usd": round(max(0.0, per_item), 4),
+        "estimate_usd": needed,
+        "cap_usd": round(float(run.get("cap_usd") or 0.0), 4),
+        "spent_usd": round(float(run.get("cost_usd") or 0.0), 4),
+        "left_usd": round(left, 4),
+        "extra_usd": round(max(0.0, needed - left), 4),
+    }
 
 
 def _checked(run: dict) -> str:
@@ -511,11 +547,18 @@ async def work(agent: Any, owner: str, run_id: str) -> dict:
                     result = {"status": "error", "error": str(exc)[:300]}
                 pages = dict(seen.pages)
         except asyncio.CancelledError:
+            # What it paid for, and the bound of a call still running (Iqtisad charges a
+            # cut-off call at its bound): the run's either way, so its cap holds after a
+            # resume. No await here: the task is being cancelled.
+            spent = float(part.get("usd") or 0.0) + float(part.get("held") or 0.0)
             current = store.get(owner, run_id)
             if current is not None and current["state"] == "stopped":
                 store.finish(owner, run_id, item["idx"], "skipped",
-                             error="Stopped while it worked.", cost=float(part.get("usd") or 0))  # fmt: skip
-            raise  # cut off otherwise (a timeout, a restart): the next attempt resumes it
+                             error="Stopped while it worked.", cost=spent)  # fmt: skip
+            else:
+                # Cut off (a timeout, a restart): the next attempt resumes it.
+                store.charge(owner, run_id, item["idx"], spent)
+            raise
         cost = float(part.get("usd") or 0.0)
         cells: dict | None = None
         error: str | None = None

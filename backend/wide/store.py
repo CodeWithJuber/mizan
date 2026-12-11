@@ -42,6 +42,14 @@ class WrongState(ValueError):
     """The run is not in a state that allows this (editing a started run, …)."""
 
 
+class Busy(ValueError):
+    """The person already has as many runs working as they may (``runs_per_person``)."""
+
+    def __init__(self, working: int):
+        super().__init__(f"{working} wide research runs are working")
+        self.working = working
+
+
 def _folder(owner: str, *, create: bool = True) -> Path:
     root = Path(os.getenv("MIZAN_DATA_DIR", "/data/mizan")) / "private"
     folder = root / hashlib.sha256(owner.encode()).hexdigest()
@@ -288,10 +296,24 @@ def edit(
         return _public(conn, _run(conn, run_id))  # type: ignore[arg-type]
 
 
-def start(owner: str, run_id: str, *, cap: float, estimate: dict) -> dict:
-    """The person pressed Start: proposed → queued, with the cap fixed now."""
+def _room(conn: sqlite3.Connection, run_id: str, most: int | None) -> None:
+    """``Busy`` when the person already has ``most`` other runs queued or running (read
+    and changed under one lock, so two presses cannot both pass)."""
+    if most is None:
+        return
+    working = conn.execute(
+        "SELECT COUNT(*) FROM runs WHERE state IN (?, ?) AND id != ?", (*ACTIVE, run_id)
+    ).fetchone()[0]
+    if working >= most:
+        raise Busy(working)
+
+
+def start(owner: str, run_id: str, *, cap: float, estimate: dict, most: int | None = None) -> dict:
+    """The person pressed Start: proposed → queued, with the cap fixed now. ``most``:
+    how many runs of theirs may work at once (``Busy`` beyond it)."""
     with _lock, _connect(owner) as conn:
         _need(conn, run_id, "proposed")
+        _room(conn, run_id, most)
         conn.execute(
             "UPDATE runs SET state = 'queued', cap_usd = ?, estimate = ?, "
             "generation = generation + 1, updated = ? WHERE id = ?",
@@ -350,6 +372,25 @@ def finish(
         conn.execute(
             "UPDATE runs SET cost_usd = cost_usd + ?, updated = ? WHERE id = ?",
             (max(0.0, cost), now, run_id),
+        )
+
+
+def charge(owner: str, run_id: str, idx: int, cost: float) -> None:
+    """What a cut-off item spent (a timeout, a restart), added to it and to the run while
+    it stays working: the next attempt resumes it, and the run's cap still holds."""
+    if cost <= 0:
+        return
+    now = time.time()
+    with _kept(owner) as conn:
+        if conn is None:
+            return
+        conn.execute(
+            "UPDATE items SET cost_usd = cost_usd + ?, updated = ? WHERE run_id = ? AND idx = ?",
+            (cost, now, run_id, idx),
+        )
+        conn.execute(
+            "UPDATE runs SET cost_usd = cost_usd + ?, updated = ? WHERE id = ?",
+            (cost, now, run_id),
         )
 
 
@@ -424,12 +465,17 @@ def stop(owner: str, run_id: str) -> dict:
         return _public(conn, _run(conn, run_id))  # type: ignore[arg-type]
 
 
-def retry(owner: str, run_id: str, *, cap: float | None = None) -> tuple[dict, int]:
+def retry(
+    owner: str, run_id: str, *, extra: float = 0.0, most: int | None = None
+) -> tuple[dict, int]:
     """Failed and skipped items wait again and a finished run is queued once more (a new
-    generation, so the queue takes it as new work), allowed ``cap`` more than it has
-    spent: (run, how many wait again). Nothing to try again is ``WrongState``."""
+    generation, so the queue takes it as new work): (run, how many wait again). The cap
+    is the run's, retries included; ``extra`` is what the person said yes to beyond it.
+    Nothing to try again is ``WrongState``; ``most`` other runs working is ``Busy``."""
     with _lock, _connect(owner) as conn:
         row = _need(conn, run_id, *ACTIVE, *FINISHED)
+        if row["state"] in FINISHED:
+            _room(conn, run_id, most)
         now = time.time()
         count = conn.execute(
             "UPDATE items SET status = 'waiting', error = NULL, updated = ? WHERE run_id = ? "
@@ -444,9 +490,9 @@ def retry(owner: str, run_id: str, *, cap: float | None = None) -> tuple[dict, i
                 "notified = 0, generation = generation + 1, updated = ? WHERE id = ?",
                 (now, run_id),
             )
-        if cap is not None:
+        if extra > 0:
             conn.execute(
-                "UPDATE runs SET cap_usd = cost_usd + ? WHERE id = ?", (max(0.0, cap), run_id)
+                "UPDATE runs SET cap_usd = cap_usd + ? WHERE id = ?", (float(extra), run_id)
             )
         return _public(conn, _run(conn, run_id)), count  # type: ignore[arg-type]
 

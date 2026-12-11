@@ -117,8 +117,10 @@ _PART: ContextVar[dict | None] = ContextVar("iqtisad_part", default=None)
 
 @contextmanager
 def bind_part() -> Iterator[dict]:
-    """Count what the paid calls inside this block use, as well as the run's count."""
-    spend = {"tokens": 0, "usd": 0.0, "calls": 0}
+    """Count what the paid calls inside this block use, as well as the run's count;
+    ``held`` is what its calls still running have reserved (their bound), so a block cut
+    off mid-call can be charged ``usd + held``."""
+    spend = {"tokens": 0, "usd": 0.0, "calls": 0, "held": 0.0}
     mark = _PART.set(spend)
     try:
         yield spend
@@ -602,6 +604,7 @@ class Ticket:
     cache_write: float = 1.0
     settled: bool = field(default=False)
     caps: tuple[Envelope, ...] = ()
+    part: dict | None = None  # the bound part (``bind_part``) holding this reservation
 
     def _release(self, cost: float = 0.0) -> None:
         if self.caps:
@@ -610,6 +613,8 @@ class Ticket:
                 for envelope in self.caps:
                     envelope.reserved = max(0.0, envelope.reserved - self.reserved)
                     envelope.spent += max(0.0, cost)
+                if self.part is not None:
+                    self.part["held"] = max(0.0, self.part.get("held", 0.0) - self.reserved)
         if self.reserved:
             with _INFLIGHT_LOCK:
                 left = _INFLIGHT.get(self.owner, 0.0) - self.reserved
@@ -824,6 +829,10 @@ def _reserve(
     ticket.caps = caps
     for envelope in caps:
         envelope.reserved += ticket.reserved
+    part = _PART.get()
+    if part is not None and caps:
+        ticket.part = part
+        part["held"] = part.get("held", 0.0) + ticket.reserved
     with _INFLIGHT_LOCK:
         _INFLIGHT[owner] = _INFLIGHT.get(owner, 0.0) + ticket.reserved
 

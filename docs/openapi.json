@@ -10790,7 +10790,7 @@
   "/api/wide/{run_id}/start": {
    "post": {
     "summary": "Start Wide Research",
-    "description": "Start a proposed run on the task queue; refused, with the numbers, when its\nestimate is more than the money you have left.",
+    "description": "Start a proposed run on the task queue; refused, with the numbers, when its\nestimate is more than the money you have left, and while you have as many runs\nworking as you may (``MIZAN_WIDE_RUNS_PER_PERSON``, 409 ``wide_busy``).",
     "operationId": "start_wide_research_api_wide__run_id__start_post",
     "parameters": [
      {
@@ -10869,7 +10869,7 @@
   "/api/wide/{run_id}/retry": {
    "post": {
     "summary": "Retry Wide Research",
-    "description": "Try the failed and skipped rows again; finished rows stay as they are.",
+    "description": "Try the failed and skipped rows again; finished rows stay as they are. They spend\nfrom the run's own cap: beyond what is left of it, 409 ``wide_retry_over_cap`` shows\nthe extra cost, and only a retry carrying that ``extra_usd`` raises the cap by it.",
     "operationId": "retry_wide_research_api_wide__run_id__retry_post",
     "parameters": [
      {
@@ -10914,6 +10914,23 @@
       }
      }
     ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "anyOf": [
+         {
+          "$ref": "#/components/schemas/WideRetry"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "title": "Body"
+       }
+      }
+     }
+    },
     "responses": {
      "200": {
       "description": "Successful Response",
@@ -40752,6 +40769,25 @@
      "request"
     ],
     "title": "WidePlan"
+   },
+   "WideRetry": {
+    "properties": {
+     "extra_usd": {
+      "anyOf": [
+       {
+        "type": "number",
+        "maximum": 100.0,
+        "minimum": 0.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Extra Usd"
+     }
+    },
+    "type": "object",
+    "title": "WideRetry"
    },
    "WorkspaceCreate": {
     "properties": {

@@ -7121,6 +7121,21 @@ class WideEdit(BaseModel):
     columns: list[WideColumn] | None = Field(None, max_length=50)
 
 
+class WideRetry(BaseModel):
+    # What the person said yes to beyond the run's cap, after a 409 wide_retry_over_cap.
+    extra_usd: float | None = Field(None, ge=0, le=100)
+
+
+def _wide_busy(most: int) -> HTTPException:
+    runs = "one wide research run" if most == 1 else f"{most} wide research runs"
+    return _wide_error(
+        409, "wide_busy",
+        f"You may have {runs} at a time working, and you have: wait for it to finish or "
+        "stop it, then try again.",
+        most=most,
+    )  # fmt: skip
+
+
 _WIDE_COLUMNS_SYSTEM = (
     "A person wants a table: one row per item, researched on the web. From their request "
     "alone, propose the columns. Reply with JSON only: "
@@ -7449,7 +7464,9 @@ async def edit_wide_research(
 @app.post("/api/wide/{run_id}/start")
 async def start_wide_research(run_id: str, user: TokenPayload = Depends(require_auth)):
     """Start a proposed run on the task queue; refused, with the numbers, when its
-    estimate is more than the money you have left."""
+    estimate is more than the money you have left, and while you have as many runs
+    working as you may (``MIZAN_WIDE_RUNS_PER_PERSON``, 409 ``wide_busy``)."""
+    from wide import run as wide_run
     from wide import store as wide_store
 
     _wide_limited(user)
@@ -7483,14 +7500,17 @@ async def start_wide_research(run_id: str, user: TokenPayload = Depends(require_
             "Settings → Spending",
             estimate=estimate,
         )  # fmt: skip
+    most = wide_run.runs_per_person(admin="admin" in user.roles)
     try:
         run = await asyncio.to_thread(
             lambda: wide_store.start(
-                user.user_id, run_id, cap=estimate["cap_usd"], estimate=estimate
+                user.user_id, run_id, cap=estimate["cap_usd"], estimate=estimate, most=most
             )
         )
     except wide_store.WrongState as exc:
         raise _wide_error(409, "wide_wrong_state", str(exc)) from None
+    except wide_store.Busy:
+        raise _wide_busy(most or 1) from None
     try:
         await _queue_wide(user.user_id, run)
     except Exception:
@@ -7504,8 +7524,12 @@ async def start_wide_research(run_id: str, user: TokenPayload = Depends(require_
 
 
 @app.post("/api/wide/{run_id}/retry")
-async def retry_wide_research(run_id: str, user: TokenPayload = Depends(require_auth)):
-    """Try the failed and skipped rows again; finished rows stay as they are."""
+async def retry_wide_research(
+    run_id: str, body: WideRetry | None = None, user: TokenPayload = Depends(require_auth)
+):
+    """Try the failed and skipped rows again; finished rows stay as they are. They spend
+    from the run's own cap: beyond what is left of it, 409 ``wide_retry_over_cap`` shows
+    the extra cost, and only a retry carrying that ``extra_usd`` raises the cap by it."""
     from wide import run as wide_run
     from wide import store as wide_store
 
@@ -7514,18 +7538,35 @@ async def retry_wide_research(run_id: str, user: TokenPayload = Depends(require_
     count = found["counts"]["failed"] + found["counts"]["skipped"]
     if found["state"] == "proposed" or not count:
         raise _wide_error(409, "wide_wrong_state", "No failed or skipped rows to try again")
-    estimate = await _wide_price(user, count, found["model"])
-    if estimate["refused"]:
+    per_item = 0.0  # a table about the deen is quoted from MIZAN's own sources: free
+    if not found.get("deen"):
+        estimate = await _wide_price(user, count, found["model"])
+        if estimate["refused"]:
+            raise _wide_error(
+                402, "wide_over_budget",
+                f"Trying {count} rows again would cost about ${estimate['estimate_usd']:.2f} "
+                f"and you have ${estimate['remaining_usd']:.2f} left",
+                estimate=estimate,
+            )  # fmt: skip
+        per_item = float(estimate["per_item_usd"])
+    cost = wide_run.retry_cost(found, count, per_item)
+    extra = cost["extra_usd"]
+    given = body.extra_usd if body is not None else None
+    if extra > 0 and (given is None or given + 1e-9 < extra):
         raise _wide_error(
-            402, "wide_over_budget",
-            f"Trying {count} rows again would cost about ${estimate['estimate_usd']:.2f} and "
-            f"you have ${estimate['remaining_usd']:.2f} left",
-            estimate=estimate,
+            409, "wide_retry_over_cap",
+            f"Trying {count} rows again costs about ${cost['estimate_usd']:.2f}, and "
+            f"${cost['left_usd']:.2f} is left of this run's ${cost['cap_usd']:.2f} cap: "
+            f"allow ${extra:.2f} more to try them.",
+            extra_usd=extra, retry=cost,
         )  # fmt: skip
+    most = wide_run.runs_per_person(admin="admin" in user.roles)
     try:
-        run, _count, queue = wide_run.retry(user.user_id, run_id, cap=estimate["cap_usd"])
+        run, _count, queue = wide_run.retry(user.user_id, run_id, extra=extra, most=most)
     except wide_store.WrongState as exc:
         raise _wide_error(409, "wide_wrong_state", str(exc)) from None
+    except wide_store.Busy:
+        raise _wide_busy(most or 1) from None
     if queue:
         await _queue_wide(user.user_id, run)
     return {"run": run, "again": count}
@@ -7562,8 +7603,10 @@ def _wide_csv(found: dict, rows: Any) -> str:
 
     def safe(value: Any) -> str:
         text = "yes" if value is True else "no" if value is False else str(value)
-        # A spreadsheet runs a cell that starts with one of these as a formula.
-        return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+        # A spreadsheet runs a cell that starts with one of these as a formula, also
+        # after leading spaces and in its full-width form (＝, ＋, －, ＠).
+        first = unicodedata.normalize("NFKC", text.lstrip(" \u3000")[:1])
+        return "'" + text if first in ("=", "+", "-", "@", "\t", "\r", "\n") else text
 
     out = io.StringIO()
     writer = csv_module.writer(out)
@@ -7571,7 +7614,7 @@ def _wide_csv(found: dict, rows: Any) -> str:
     header = ["Item", "Status"]
     for column in columns:
         header += [column["name"], f"{column['name']} source", f"{column['name']} quote"]
-    writer.writerow(header)
+    writer.writerow([safe(name) for name in header])
     for row in rows:
         line = [safe(row["name"]), row["status"]]
         cells = row.get("cells") or {}

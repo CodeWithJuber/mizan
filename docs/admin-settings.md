@@ -8,7 +8,8 @@ groups (`backend/runtime_settings.py`) are:
   Tajdid, Tadqiq and its audit rate, Athar's replay of verified runs), spending limits and Deep
   research's cost cap per run (`DEEP_RESEARCH_MAX_COST_USD`, $0.50: [research.md](research.md)), Wide
   research's cost cap per run (`MIZAN_WIDE_RUN_USD`, $2.00, never above what the person has left,
-  held at Iqtisad's admission of every helper's call: [wide-research.md](wide-research.md)), Lisan's
+  held at Iqtisad's admission of every helper's call, retries included: more needs the person's
+  yes: [wide-research.md](wide-research.md)), Lisan's
   models, provider and default model, chat effort and output limits, owned-model-only mode, projects
   per user, background tasks of the queue at once (`MIZAN_QUEUE_CONCURRENCY`, 1–8, default 3, read
   when MIZAN starts: [task-queue.md](task-queue.md)). `MIZAN_REPLAY` (`on` by default, `off` in tests) lets a request repeated in the same
@@ -50,8 +51,10 @@ groups (`backend/runtime_settings.py`) are:
   `MIZAN_TOOL_CATALOG_BYTES` 32768) and the sub-agents one run may have working at once
   (`MIZAN_SUBAGENTS_MAX`, 1–8, default 3: `subtask` and `delegate_task` together, and Deep
   research's angles; read when a run starts, [agentic-coding.md](agentic-coding.md#sub-agents-and-hooks)),
-  and Wide research's items per run (`MIZAN_WIDE_MAX_ITEMS`, 1–100, default 100) and helpers
-  at once (`MIZAN_WIDE_PARALLEL`, 1–8, default 4, read when a run starts:
+  and Wide research's items per run (`MIZAN_WIDE_MAX_ITEMS`, 1–100, default 100), helpers
+  at once (`MIZAN_WIDE_PARALLEL`, 1–8, default 4, read when a run starts) and runs one
+  person (not an administrator) may have queued or working at once
+  (`MIZAN_WIDE_RUNS_PER_PERSON`, 1–8, default 1; a further Start or Retry is 409 `wide_busy`:
   [wide-research.md](wide-research.md))
 - Learning & memory
 - NLP & hybrid

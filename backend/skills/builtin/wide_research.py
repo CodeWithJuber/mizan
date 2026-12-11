@@ -6,7 +6,9 @@ request, the items and the columns. MIZAN checks them (``wide/plan.py``), prices
 run and keeps it as *proposed* in the person's own store, bound to this chat. Nothing
 runs: the person sees the items, the columns and the estimate on the card or at
 ``/research/wide`` and presses Start. Found through ``mizan_discover_tools``; open to
-every signed-in person (it acts only on their own store).
+every signed-in person (it acts only on their own store). It is not a read: it writes
+to that store and leads to paid work, so it asks per the chat's permission mode, is
+held when no one is there, and asks after an Amanah finding; a helper never calls it.
 """
 
 from __future__ import annotations
@@ -38,21 +40,35 @@ def allows_user_wide_tool(tool_name: str, registry, *, native_tools: dict | None
     )
 
 
+def _own(text: str) -> str:
+    """The person's own words of a message: outside text Amanah fenced into it (a page,
+    a payload, an item a search found) is not theirs."""
+    from tadbir import amanah
+
+    for region in amanah.pasted(text):
+        if region.startswith("<<untrusted "):
+            text = text.replace(region, " ")
+    return text
+
+
 def _persons_words() -> tuple[str, str]:
     """(this request's message, every word the person wrote in this chat): their own
-    messages and answers to MIZAN's questions, never MIZAN's or a tool's words. Empty
-    when no request of the person's is bound."""
+    messages and answers to MIZAN's questions, never MIZAN's, a tool's or a page's
+    words. Empty when no request of the person's is bound, and inside a helper, whose
+    task is another agent's brief."""
+    from agents.base import in_sub_agent
     from tadbir import tabayyun
 
     inquiry = tabayyun.current()
-    if inquiry is None:
+    if inquiry is None or in_sub_agent():
         return "", ""
     said = [
-        str(turn.get("content") or "")
+        _own(str(turn.get("content") or ""))
         for turn in inquiry.history
         if isinstance(turn, dict) and turn.get("role") == "user"
     ]
-    return inquiry.task, "\n".join([*said, inquiry.task, *inquiry.answers])
+    task = _own(inquiry.task)
+    return task, "\n".join([*said, task, *map(_own, inquiry.answers)])
 
 
 class WideResearchSkill(SkillBase):
@@ -78,6 +94,7 @@ class WideResearchSkill(SkillBase):
 
     async def wide_research(self, params: dict) -> dict:
         """Check, price and keep the proposal; it runs only when the person presses Start."""
+        from agents.base import in_sub_agent
         from wide import plan, store
         from wide import run as wide_run
         from workspace.context import current_chat_session
@@ -85,6 +102,10 @@ class WideResearchSkill(SkillBase):
         owner = current_user_id() or ""
         if not owner:
             return {"error": "Authentication required"}
+        if in_sub_agent():
+            # A helper reads pages: a run started from one would be a page's choice.
+            return {"error": "A helper cannot propose a wide research run: only the "
+                    "person's own chat can"}  # fmt: skip
         request = str(params.get("request") or "").strip()[: store.REQUEST_CAP]
         if not request:
             return {"error": "Give the person's request in request"}

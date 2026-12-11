@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  EMPTY, active, canStop, cellText, columnsOut, errorCode, errorText, estimateWords, finished, foundWords, host, itemsFrom,
-  missingWhy, retryable, runWords, tableReducer, type Row, type Run, type Table,
+  EMPTY, active, arabic, canStop, cellText, columnsOut, deenWords, errorCode, errorDetail, errorText, estimateWords, finished,
+  foundWords, gradeWords, host, itemsFrom, link, missingWhy, retryable, retryExtra, runWords, tableReducer,
+  type Row, type Run, type Table,
 } from "./logic";
 
 const counts = (over: Partial<Run["counts"]> = {}): Run["counts"] => ({ waiting: 0, working: 0, done: 0, failed: 0, skipped: 0, ...over });
@@ -103,6 +104,70 @@ describe("cells", () => {
     expect(host("https://www.stripe.com/about")).toBe("stripe.com");
     expect(host("not a link")).toBe("not a link");
     expect(host(undefined)).toBe("");
+  });
+
+  it("says 'not verified' for a quote no page backs or a helper's scripture, never 'not found'", () => {
+    expect(cellText({ value: null, found: false, note: "not_verified", grade: "daif" }, "text")).toBe("not verified");
+    expect(cellText({ value: null, found: false, note: "scripture", grade: "daif" }, "text")).toBe("not verified");
+    expect(missingWhy({ value: null, found: false, note: "not_verified" })).toMatch(/not on the page/);
+    expect(missingWhy({ value: null, found: false, note: "scripture" })).toMatch(/MIZAN's own Quran and hadith sources/);
+  });
+
+  it("sends a ruling to a scholar and leaves the deen to the person's own sources", () => {
+    expect(cellText({ value: null, found: false, note: "ruling" }, "text")).toBe("ask a qualified scholar");
+    expect(cellText({ value: null, found: false, note: "deen" }, "text")).toBe("not looked up on the web");
+    expect(missingWhy({ value: null, found: false, note: "ruling" })).toMatch(/qualified scholar/);
+    expect(missingWhy({ value: null, found: false, note: "no_reference" })).toMatch(/names no ayah or hadith/);
+    expect(missingWhy({ value: null, found: false, note: "too_long" })).toMatch(/never shown as the whole/);
+    expect(missingWhy({ value: null, found: false, note: "not_in_source" })).toMatch(/not in MIZAN's source/);
+  });
+
+  it("links only to web pages", () => {
+    expect(link("https://stripe.com/about")).toBe("https://stripe.com/about");
+    expect(link("http://example.org/a")).toBe("http://example.org/a");
+    expect(link("javascript:alert(1)")).toBeUndefined();
+    expect(link(" JavaScript:alert(1)")).toBeUndefined();
+    expect(link("data:text/html,hi")).toBeUndefined();
+    expect(link("/relative")).toBeUndefined();
+    expect(link("")).toBeUndefined();
+    expect(link(undefined)).toBeUndefined();
+  });
+
+  it("knows Arabic text so it is set right to left in the Arabic face", () => {
+    expect(arabic("بِسْمِ ٱللَّهِ ٱلرَّحْمَٰنِ ٱلرَّحِيمِ")).toBe(true);
+    expect(arabic("In the name of Allah")).toBe(false);
+    expect(arabic(42)).toBe(false);
+  });
+
+  it("names a hadith's grades with who graded it", () => {
+    expect(gradeWords([{ name: "Al-Albani", grade: "Sahih" }, { name: "Zubair Ali Zai", grade: "Hasan" }]))
+      .toBe("Sahih (Al-Albani); Hasan (Zubair Ali Zai)");
+    expect(gradeWords([{ name: "", grade: "Sahih" }])).toBe("Sahih");
+    expect(gradeWords(undefined)).toBe("");
+    expect(gradeWords([{ name: "x", grade: "" }])).toBe("");
+  });
+});
+
+describe("retry beyond the cap", () => {
+  it("reads the extra money a retry needs from the server's answer", () => {
+    const body = { detail: { code: "wide_retry_over_cap", message: "Trying 3 rows again costs about $0.30", extra_usd: 0.2 } };
+    expect(errorDetail(body)).toMatchObject({ extra_usd: 0.2 });
+    expect(retryExtra(errorDetail(body))).toBe(0.2);
+    expect(retryExtra({ code: "wide_retry_over_cap", extra_usd: 0 })).toBeNull();
+    expect(retryExtra({ code: "wide_retry_over_cap", extra_usd: -1 })).toBeNull();
+    expect(retryExtra({ code: "wide_retry_over_cap", extra_usd: "0.2" })).toBeNull();
+    expect(retryExtra({ code: "wide_busy", extra_usd: 0.2 })).toBeNull();
+    expect(retryExtra(null)).toBeNull();
+    expect(errorDetail({ detail: "Not found" })).toBeNull();
+  });
+});
+
+describe("a table about the deen", () => {
+  it("says before Start that it is not looked up on the web", () => {
+    const deen = { kind: "deen" as const, columns: { text: "text" as const }, message: "This table is about the deen, so MIZAN does not look it up on Wikipedia or the web." };
+    expect(deenWords(run({ state: "proposed", deen }))).toBe(deen.message);
+    expect(deenWords(run({ state: "proposed", deen: null }))).toBe("");
+    expect(deenWords(run({ state: "proposed" }))).toBe("");
   });
 });
 

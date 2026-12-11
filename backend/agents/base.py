@@ -524,6 +524,14 @@ _SUBTASK_STEPS: ContextVar[int] = ContextVar("mizan_subtask_steps", default=0)
 # A delegated agent's run (the delegate_task tool): it neither delegates again nor starts
 # sub-agents, as its own run would take them from a fresh pool of its own.
 _DELEGATE_DEPTH: ContextVar[int] = ContextVar("mizan_delegate_depth", default=0)
+
+
+def in_sub_agent() -> bool:
+    """Whether this run is a helper's (a ``subtask`` or ``delegate_task`` child): its
+    task is another agent's brief, never the person's own words."""
+    return _SUBTASK_DEPTH.get() >= 1 or _DELEGATE_DEPTH.get() >= 1
+
+
 # The one call the subtask tool is about to make: (the run's base agent, the child's
 # task). That agent is already on the run stack, so execute() would read its own
 # sub-agent as a delegation cycle; it lets exactly this entry through, once.

@@ -21,12 +21,39 @@ export interface Column {
   description: string;
 }
 
+/** Why a cell is empty: a helper's value no page backs (no_source, not_verified), a
+ * flagged page, scripture a helper gave (never kept), or, in a table about the deen,
+ * a ruling, a column left for the person's own sources, or a reference MIZAN's own
+ * Quran and hadith source could not give. */
+export type CellNote =
+  | "no_source" | "flagged" | "not_verified" | "scripture"
+  | "ruling" | "deen" | "no_reference" | "too_long" | "not_in_source";
+
+/** Isnad's grades (tadbir/isnad.py). */
+export type Grade = "sahih" | "hasan" | "daif" | "mawdu";
+
+export interface HadithGrade {
+  name: string;
+  grade: string;
+}
+
 export interface Cell {
   value: unknown;
   found: boolean;
   source?: string;
   quote?: string;
-  note?: "no_source" | "flagged";
+  note?: CellNote;
+  grade?: Grade;
+  /** An ayah's or hadith's reference, when the cell was quoted from MIZAN's own source. */
+  reference?: string;
+  from_source?: "quran" | "hadith";
+  grades?: HadithGrade[];
+}
+
+export interface Deen {
+  kind: "deen" | "ruling";
+  columns: Record<string, "text" | "ruling" | "deen">;
+  message: string;
 }
 
 /** Where an item came from: the person's own words, their file, or outside text (a search). */
@@ -75,6 +102,9 @@ export interface Run {
   updated: number;
   counts: Record<RowStatus, number>;
   total: number;
+  /** Set when the table is about the deen: never looked up on the web. */
+  deen?: Deen | null;
+  grades?: Partial<Record<Grade, number>>;
 }
 
 export interface Table {
@@ -172,19 +202,70 @@ export function runWords(run: Pick<Run, "state" | "stopped_by">): string {
   }
 }
 
-/** A cell as the table shows it: "not found" unless it came with a link and a sentence. */
+/** An empty cell's word: the same words as the CSV export (`_WIDE_CSV_NOTES`). */
+const EMPTY_WORDS: Partial<Record<CellNote, string>> = {
+  not_verified: "not verified",
+  scripture: "not verified",
+  ruling: "ask a qualified scholar",
+  deen: "not looked up on the web",
+};
+
+/** A cell as the table shows it: "not found" unless it came with a link and a sentence
+ * (or from MIZAN's own Quran and hadith source); "not verified" when a helper gave a
+ * value its page does not say. */
 export function cellText(cell: Cell | undefined, type: ColumnType): string {
-  if (!cell || !cell.found || cell.value === null || cell.value === undefined) return "not found";
+  if (!cell || !cell.found || cell.value === null || cell.value === undefined) {
+    return (cell?.note && EMPTY_WORDS[cell.note]) || "not found";
+  }
   if (type === "yes-no" || typeof cell.value === "boolean") return cell.value ? "Yes" : "No";
   if (type === "number" && typeof cell.value === "number") return cell.value.toLocaleString("en-US");
   return String(cell.value);
 }
 
+const WHY: Record<CellNote, string> = {
+  flagged: "Left out: the page held words aimed at the AI",
+  no_source: "Left out: no page the helper opened backs it",
+  not_verified: "Not verified: the sentence the helper quoted is not on the page it opened",
+  scripture: "Not verified: Quran and hadith text comes only from MIZAN's own Quran and hadith sources, never a helper",
+  ruling: "A ruling: ask a qualified scholar",
+  deen: "About the deen: MIZAN does not look it up on the web; use your own sources",
+  no_reference: "The item names no ayah or hadith reference to quote",
+  too_long: "Too long to quote here, and a part is never shown as the whole",
+  not_in_source: "That reference is not in MIZAN's source",
+};
+
 /** Why a cell is empty, in plain words (shown on hover and to screen readers). */
 export function missingWhy(cell: Cell | undefined): string {
-  if (cell?.note === "flagged") return "Left out: the page held words aimed at the AI";
-  if (cell?.note === "no_source") return "Left out: no page the helper opened backs it";
-  return "The helper found no page that says it";
+  return (cell?.note && WHY[cell.note]) || "The helper found no page that says it";
+}
+
+/** A link to show: only a web page (http or https), never another scheme. */
+export function link(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? url.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Text in Arabic script, set right to left in the Arabic face. */
+export function arabic(value: unknown): boolean {
+  return typeof value === "string" && /[؀-ۿݐ-ݿࢠ-ࣿﭐ-﷿ﹰ-﻿]/.test(value);
+}
+
+/** A hadith's grades as its source gives them, each with who graded it. */
+export function gradeWords(grades: HadithGrade[] | undefined): string {
+  return (grades ?? [])
+    .filter((item) => item.grade.trim())
+    .map((item) => (item.name.trim() ? `${item.grade.trim()} (${item.name.trim()})` : item.grade.trim()))
+    .join("; ");
+}
+
+/** The message said before Start of a table about the deen ("" for any other). */
+export function deenWords(run: Pick<Run, "deen">): string {
+  return run.deen?.message ?? "";
 }
 
 /** A link's host, to show a source briefly; the link itself if it is not one. */
@@ -254,4 +335,18 @@ export function errorCode(body: unknown): string | null {
     return (detail as { code: string }).code;
   }
   return null;
+}
+
+/** A failed request's detail object (its code, message and figures), else null. */
+export function errorDetail(body: unknown): Record<string, unknown> | null {
+  const detail = (body as { detail?: unknown } | null)?.detail;
+  return detail && typeof detail === "object" && !Array.isArray(detail) ? (detail as Record<string, unknown>) : null;
+}
+
+/** The extra money a retry beyond the run's cap needs (409 `wide_retry_over_cap`), else
+ * null: the person says yes to exactly this figure, and the server adds no more. */
+export function retryExtra(detail: Record<string, unknown> | null): number | null {
+  if (detail?.code !== "wide_retry_over_cap") return null;
+  const extra = detail.extra_usd;
+  return typeof extra === "number" && Number.isFinite(extra) && extra > 0 ? extra : null;
 }

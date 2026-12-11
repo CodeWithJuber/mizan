@@ -82,6 +82,12 @@ The card shows the items, the columns and the cost:
 - **Start is refused** (402 `wide_over_budget`) when the estimate is more than the money
   you have left. The message names both numbers ("This run would cost about $0.15 and
   you have $0.10 left"), and nothing is queued.
+- **One run at a time:** a person (not an administrator) may have
+  `MIZAN_WIDE_RUNS_PER_PERSON` (1) runs queued or working at once, since each holds one of
+  the queue's few slots for up to hours. A further Start or Retry of a finished run is
+  refused (409 `wide_busy`, "You may have one wide research run at a time working, and you
+  have: wait for it to finish or stop it, then try again."). The check and the start are
+  one step under the store's lock, so two presses cannot both pass.
 
 ## Run: one helper per item
 
@@ -175,6 +181,15 @@ admission, not by counting afterwards:
   row says so.
 - A failed or refused row costs nothing more. Each row's cost is counted on its own
   (`iqtisad.bind_part`) and learned as the cost of one row.
+- A helper cut off by the queue's time limit or a restart is charged to the run before
+  it ends: what it paid for, and the reservation of a call it still had running (its
+  bound, as Iqtisad charges any cut-off call; the part counts it as `held` until the call
+  settles). The resumed run's cap is what is left after that charge.
+- **Retries spend from the same cap.** Retry prices the rows it tries again; when that is
+  more than what is left of the run's cap, it is refused (409 `wide_retry_over_cap`) with
+  the numbers ("Trying 2 rows again costs about $0.10, and $0.00 is left of this run's
+  $0.10 cap: allow $0.10 more to try them."), and only a retry carrying that `extra_usd`
+  raises the cap by it: the table asks you first, naming that figure.
 
 ## The table
 
@@ -182,11 +197,15 @@ The page and the card show the rows live (refreshed every 2 seconds while the ru
 works), each with its status: waiting, working, done, failed or skipped.
 
 - **Cells:** each found value links to its page, with the quoted sentence beside it; a
-  value quoted from MIZAN's own Quran or hadith source shows its reference. An empty
-  cell says why: not found, not verified, a ruling for a scholar, or not looked up on
-  the web.
+  value quoted from MIZAN's own Quran or hadith source shows its reference (and a
+  hadith its grades, each with who graded it), Arabic text right to left in the Arabic
+  face. Only an `http`/`https` link is ever made a link. An empty cell says why: not
+  found, not verified, a ruling for a scholar, or not looked up on the web (the reason
+  in full on hover and for screen readers). A table about the deen says so on the plan
+  card before Start (`run.deen.message`).
 - **Retry** tries the failed and skipped rows again; done rows stay. It is priced and
-  refused like Start, and a new cap is set from what you have left.
+  refused like Start, and it spends from the run's own cap: beyond it, the card shows the
+  extra cost and asks (a confirm naming the figure) before it allows that much more.
 - **Stop** (with a confirm) starts no waiting row and cancels the working helpers. Rows
   not done are skipped, and Retry can try them later. A helper that had already
   answered keeps its row: the row is checked and written in a worker thread that
@@ -194,16 +213,17 @@ works), each with its status: waiting, working, done, failed or skipped.
 - **CSV export:** `wide-research-<run>.csv`, with each column's value, its link and its
   quote (for a value from MIZAN's own source, its link or reference twice). An empty
   cell is "not found", "not verified", "a ruling: ask a qualified scholar" or "not looked
-  up on the web", never with a source. A cell that would start a spreadsheet formula
-  (`=`, `+`, `-`, `@`) is written with a leading `'`.
+  up on the web", never with a source. A cell or a header (a column's name) that would
+  start a spreadsheet formula (`=`, `+`, `-`, `@`, a tab or a line break, also after
+  leading spaces or in its full-width form such as `＝`) is written with a leading `'`.
 
 When the run ends (done, stopped, capped or failed), you are told once ("Wide research
 finished: 38 of 40 rows done; 2 failed (Retry tries them again). 101 of 112 values were
 checked against their page.") on your devices and linked channels. The notice opens the
 run.
 
-A run cut off by a restart or a time limit resumes: done rows stay, and working rows
-wait again.
+A run cut off by a restart or a time limit resumes: done rows stay, working rows wait
+again, and what they spent before the cut is already the run's (see **Money**).
 
 ## Where it is kept
 
@@ -219,7 +239,10 @@ wait again.
 - **Logs:** a failed row is logged by its number only, with a fixed reason, the error's
   class, or the helper's status and error code. Its report, its error text and its
   values are never logged: they are a page's words and may hold an address or a phone
-  number. The row itself shows the reason in fixed words.
+  number. The row itself shows the reason in fixed words. Known limit: Deep research,
+  which Wide research's helpers share their machinery with, still logs the first 300
+  characters of an angle that did not finish (`agents/research.py`, as before), so its
+  log may hold a page's words; Wide research's own rows never go through that line.
 
 ## The API
 
@@ -232,8 +255,8 @@ run answers 404 `wide_not_found`. Errors use the usual envelope with a `code`.
 | `GET /api/wide` | Your runs, newest first (`limit` ≤ 100, `offset`) |
 | `GET /api/wide/{id}` | One run and a page of its rows (`limit` ≤ 200, `offset`) |
 | `PATCH /api/wide/{id}` | Change a proposed run's `items` or `columns`; the estimate is redone. 409 `wide_wrong_state` once started |
-| `POST /api/wide/{id}/start` | Start it. 402 `wide_over_budget` (with `estimate`), 422 `wide_no_columns`, 409 `wide_wrong_state`, 409 `wide_deen` (about the deen, no text column) |
-| `POST /api/wide/{id}/retry` | Try failed and skipped rows again. 402 `wide_over_budget`, 409 when none |
+| `POST /api/wide/{id}/start` | Start it. 402 `wide_over_budget` (with `estimate`), 422 `wide_no_columns`, 409 `wide_wrong_state`, 409 `wide_deen` (about the deen, no text column), 409 `wide_busy` (as many runs working as you may) |
+| `POST /api/wide/{id}/retry` | Try failed and skipped rows again, `{extra_usd?}`. 402 `wide_over_budget`, 409 when none, 409 `wide_retry_over_cap` (with `extra_usd` and `retry`: the cost beyond what is left of the cap; send that `extra_usd` to allow it), 409 `wide_busy` |
 | `POST /api/wide/{id}/stop` | Stop a queued or running run |
 | `GET /api/wide/{id}/export.csv` | The table as CSV |
 
@@ -242,8 +265,14 @@ cannot be read, nothing is priced or started (503 `wide_unavailable`).
 
 **The tool:** `wide_research` (`{request, items, columns}`) is found through
 `mizan_discover_tools` and never pinned into an ordinary chat. It only proposes a run in
-your own store, bound to the chat, and starts nothing, so it does not ask for approval
-(`approvals.READ_ONLY_TOOLS`): you start the run yourself. The answer's usage lists
+your own store, bound to the chat, and starts nothing: you start the run yourself. It is
+still not a read, since it writes to your store and leads to paid work: it asks per the
+chat's permission mode (refused in plan mode), is held for you when no one is there, and
+asks after Amanah found an instruction in what the run read, like any change the model
+chooses. A helper (a `subtask` or `delegate_task` sub-agent) can never call it, and the
+items it names count as yours only where your own words name them: text Amanah fenced
+into a message (a page, a payload, a brief) is not yours, and inside a helper nothing is.
+The answer's usage lists
 the runs its `wide_research` calls proposed (`wide_runs`, each once, only ids the tool
 itself returned) and is saved with the answer, so the chat can show each run's card
 under it, also when the chat is opened again.
@@ -254,6 +283,7 @@ under it, also when the chat is opened again.
 |---|---|---|---|
 | `MIZAN_WIDE_MAX_ITEMS` | Chat limits | 100 | 1–100 |
 | `MIZAN_WIDE_PARALLEL` | Chat limits | 4 | 1–8 |
+| `MIZAN_WIDE_RUNS_PER_PERSON` | Chat limits | 1 (administrators: no limit) | 1–8 |
 | `MIZAN_WIDE_RUN_USD` | Model | $2.00 | $0–100 |
 
 ## How it was checked
@@ -265,7 +295,16 @@ under it, also when the chat is opened again.
   file is made again), another person's run (404), the CSV, the fenced
   brief, a run in hybrid mode with real read-only helpers, and the deen: ayah text from
   the source or nothing, a helper's altered ayah never kept, a ruling question that
-  starts no helper and no search, a deen table in hybrid mode.
-- `frontend/src/features/wide/logic.spec.ts`: the table's reducer and the card's words.
+  starts no helper and no search, a deen table in hybrid mode. After the first review:
+  the tool asks like any change and is held after an Amanah finding, a helper never
+  proposes a run and a fenced brief's items are never the person's, a cut-off helper
+  charged at its bound so a resumed run keeps its cap, a retry spending from the run's
+  own cap and asking for more, formula-escaped headers, one run at a time per person;
+  the timed tests load Amanah's evidence model first (a fixture), since its cold load is
+  not a helper's time.
+- `frontend/src/features/wide/logic.spec.ts`: the table's reducer and the card's words;
+  after the first review, each empty cell's words (not verified, a ruling, not looked up
+  on the web), links only to web pages, Arabic text, hadith grades, the extra a retry
+  beyond the cap needs, and the deen message before Start.
 - `frontend/e2e/wide.spec.ts`: plan, edit the columns, Start, the live table, Retry, CSV
   export, the refusal over budget, found items and Stop, on desktop and phone, with axe.

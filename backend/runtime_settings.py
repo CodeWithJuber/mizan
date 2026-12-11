@@ -439,8 +439,13 @@ SETTINGS: tuple[Setting, ...] = (
             "by its own read-only helper. Read when a run starts.", "4", (), 1, 8),
     Setting("MIZAN_WIDE_RUN_USD", "Model", "Wide research: cost cap per run (USD)", "float",
             "Once one wide research run has spent this much, no further row starts and the "
-            "rest are skipped (Retry tries them later). Never above what the person has left "
+            "rest are skipped. Retries spend from the same cap: beyond it, the person is "
+            "shown the extra cost and must say yes. Never above what the person has left "
             "of their own spending limits.", "2.00", minimum=0, maximum=100),
+    Setting("MIZAN_WIDE_RUNS_PER_PERSON", "Chat limits", "Wide research: runs per person",
+            "int", "How many wide research runs one person (not an administrator) may have "
+            "queued or working at once; a further Start or Retry is refused until one "
+            "ends. Each run holds a queue slot for up to hours.", "1", (), 1, 8),
     # ── Learning & memory ──
     Setting("MIZAN_OWNED_LEARNING_AUTORUN", "Learning & memory", "Automatic own-model training",
             "bool", "Train when a human-approved bundle appears; never uses raw chats.", "true",

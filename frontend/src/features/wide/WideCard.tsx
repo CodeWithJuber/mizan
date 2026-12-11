@@ -15,7 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { edit, getRun, start, WideError, type RunPage } from "./api";
 import {
-  COLUMN_TYPES, active, columnsOut, estimateWords, finished, foundWords, itemsFrom, money, runWords,
+  COLUMN_TYPES, active, columnsOut, deenWords, estimateWords, finished, foundWords, itemsFrom, money, runWords,
   type Column, type ColumnType, type Run,
 } from "./logic";
 
@@ -163,6 +163,7 @@ export function WideCard({ runId, onStarted, table = true }: { runId: string; on
           One helper with a fresh start researches each item. A value is kept only with the page and the sentence it came from; anything else reads “not found”.
         </p>
         <p className="line-clamp-3 text-sm">“{run.request}”</p>
+        {deenWords(run) && <p className="rounded-lg border border-border bg-muted/50 p-2 text-sm">{deenWords(run)}</p>}
       </div>
 
       <div className="space-y-2">

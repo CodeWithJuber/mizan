@@ -770,8 +770,8 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | GET | `/api/wide/{run_id}` | user | One run of yours and a page of its rows; each found cell with its link and sentence. |
 | PATCH | `/api/wide/{run_id}` | user | Change a proposed run's items or columns before Start; the estimate is redone. |
 | GET | `/api/wide/{run_id}/export.csv` | user | The run's table as CSV: each column's value, its link and its quoted sentence. |
-| POST | `/api/wide/{run_id}/retry` | user | Try the failed and skipped rows again; finished rows stay as they are. |
-| POST | `/api/wide/{run_id}/start` | user | Start a proposed run on the task queue; refused, with the numbers, when its estimate is more than the money you have left. |
+| POST | `/api/wide/{run_id}/retry` | user | Try the failed and skipped rows again; finished rows stay as they are. They spend from the run's own cap: beyond what is left of it, 409 ``wide_retry_over_cap`` shows the extra cost, and only a retry carrying that ``extra_usd`` raises the cap by it. |
+| POST | `/api/wide/{run_id}/start` | user | Start a proposed run on the task queue; refused, with the numbers, when its estimate is more than the money you have left, and while you have as many runs working as you may (``MIZAN_WIDE_RUNS_PER_PERSON``, 409 ``wide_busy``). |
 | POST | `/api/wide/{run_id}/stop` | user | Stop a run: no waiting row starts and the working helpers are cancelled. |
 
 ## workspaces

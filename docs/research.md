@@ -93,7 +93,7 @@ words with no tools, so it cannot read a report by reference.
 - **Spending limit reached:**
   - before the run could start, it ends with `error_code: budget_exhausted` (see Settings → Spending);
   - during the run, no further angle starts and the lead answers from what it has (`research.stopped: "budget"`). If nothing came back, the run ends with `budget_exhausted`.
-- **Why an angle failed:** shown in fixed words (out of time, the spending limit, could not finish). The raw error goes to the server log only.
+- **Why an angle failed:** shown in fixed words (out of time, the spending limit, could not finish). The raw error goes to the server log only. Known limit: an angle that did not finish is logged with the first 300 characters of its result (`[RESEARCH] … did not finish`), which may hold a page's words; Wide research logs only its row's number, status and error code.
 
 ## The answer's `research` object
 
