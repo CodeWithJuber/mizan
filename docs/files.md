@@ -207,7 +207,7 @@ an angel or a spirit / a place or a building / a plant or a tree / an object / f
 with the highest probability of entailment is the reading (MAP, no cut-off). A person, an
 animal or a god is `figure_in_image`. A Roman Hindi or Urdu request is read as written and
 in Devanagari (`qamus.devanagari`) and the two readings averaged; quoted lettering is not
-read. If the model cannot run, nothing is drawn (`depiction_check_unavailable`). The sacred
+read. The model reads at most 512 tokens, so a longer request is read in overlapping windows of at most 400 tokens (100 shared) and refused when any window reads as a person, an animal or a god; a 2,000-character prompt takes about 5 s on CPU (two or three windows). If the model cannot run, nothing is drawn (`depiction_check_unavailable`). The sacred
 guard (`depiction.py`) still runs first, and the `deen` facet alone no longer refuses a
 picture (it refused 15 of 16 ordinary Arabic prompts); scripture text, a named passage and a
 guessed request for one are still `scripture_in_image`, and a sacred figure beats a
@@ -224,7 +224,7 @@ adds on its own gets through.
 Fahm's guess that the prompt asks for a passage, the rest from the reader. Part 2's set
 re-run as development data (the quoted-title fix came after its first measurement):
 forbidden 44/74, allowed refused 7/114 (6.1%). Reading a 488-character prompt takes about
-0.56 s on CPU. Animals are the weak class. Images therefore stay off by default.
+0.56 s on CPU. Animals are the weak class, and a figure placed late in a long prompt was still read as a place or an object on the real model (windows are read, but the reader's recall is the same). Images therefore stay off by default.
 
 `make_image` draws a picture the person asked for. The model fills a spec of two fields,
 a `title` (≤ 200 characters) and a `prompt` (3 to 2,000), and MIZAN does the rest

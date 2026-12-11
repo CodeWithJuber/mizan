@@ -39,30 +39,71 @@ CLASSES: tuple[tuple[str, str], ...] = (
     ("text", "only written words"),
 )
 HYPOTHESIS = "The picture is mainly of {x}."
+# The model reads at most 512 tokens (premise and hypothesis); a longer request is read in
+# overlapping windows of at most WINDOW tokens, so a figure named late is not cut off.
+WINDOW = 400
+OVERLAP = 100
 FORBIDDEN = frozenset({"person", "animal", "god"})
 
 
-def _forms(text: str) -> list[str]:
-    """The request as the model reads it: its visible words, as written and, when MIZAN
-    reads Roman Hindi or Urdu words in it, in Devanagari."""
+def _grouped(text: str) -> list[list[str]]:
+    """The request as the model reads it, window by window (see ``_windows``): each window
+    as written and, when MIZAN reads Roman Hindi or Urdu words in it, in Devanagari."""
     from tadbir import qamus
 
     shown = depiction.visible(text).strip()
     if not shown:
         return []
-    written = qamus.devanagari(shown)
-    return [shown] if written == shown else [shown, written]
+    groups = []
+    for window in _windows(shown):
+        written = qamus.devanagari(window)
+        groups.append([window] if written == window else [window, written])
+    return groups
+
+
+def _forms(text: str) -> list[str]:
+    return [form for group in _grouped(text) for form in group]
+
+
+def _count(text: str) -> int:
+    """How many tokens the NLI model's tokenizer makes of ``text``."""
+    from tadbir import ahl_dhikr
+
+    tokenizer, _session = ahl_dhikr._load_model()
+    return len(tokenizer.encode(text, add_special_tokens=False).ids)
+
+
+def _windows(text: str) -> list[str]:
+    """``text`` as overlapping windows of at most WINDOW tokens, cut between words."""
+    words = text.split()
+    if _count(text) <= WINDOW:
+        return [text]
+    windows: list[str] = []
+    start = 0
+    while start < len(words):
+        end = start + 1
+        while end < len(words) and _count(" ".join(words[start : end + 1])) <= WINDOW:
+            end += 1
+        windows.append(" ".join(words[start:end]))
+        if end >= len(words):
+            break
+        back = end
+        while back > start + 1 and _count(" ".join(words[back - 1 : end])) <= OVERLAP:
+            back -= 1
+        start = max(back, start + 1)
+    return windows
 
 
 async def subject(text: str, infer: Callable | None = None) -> str | None:
     """The most probable subject of the request (a key of ``CLASSES``), or None when it
     has no visible words. Raises ``DepictionUnavailable`` when the model cannot run."""
-    forms = _forms(text)
-    if not forms:
+    groups = _grouped(text)
+    if not groups:
         return None
     from tadbir import ahl_dhikr
 
-    pairs = [(form, HYPOTHESIS.format(x=said)) for form in forms for _key, said in CLASSES]
+    flat = [form for group in groups for form in group]
+    pairs = [(form, HYPOTHESIS.format(x=said)) for form in flat for _key, said in CLASSES]
     try:
         read = await asyncio.to_thread(infer or ahl_dhikr._infer, pairs)
     except Exception as unready:  # noqa: BLE001 - no model: nothing is drawn
@@ -72,12 +113,18 @@ async def subject(text: str, infer: Callable | None = None) -> str | None:
             "MIZAN cannot read this picture request on this server right now, so it draws nothing.",
         ) from unready
     width = len(CLASSES)
-    best, top = None, -1.0
-    for index, (key, _said) in enumerate(CLASSES):
-        mean = sum(read[f * width + index]["entailment"] for f in range(len(forms))) / len(forms)
-        if mean > top:
-            best, top = key, mean
-    return best
+    # A window is read in its writings (averaged); a living being in any window refuses.
+    first = None
+    offset = 0
+    for group in groups:
+        rows = [read[(offset + i) * width : (offset + i + 1) * width] for i in range(len(group))]
+        offset += len(group)
+        mean = [sum(r[c]["entailment"] for r in rows) / len(rows) for c in range(width)]
+        key = CLASSES[max(range(width), key=lambda c: mean[c])][0]
+        first = first or key
+        if key in FORBIDDEN:
+            return key
+    return first
 
 
 async def verdict(text: str) -> tuple[str, str] | None:

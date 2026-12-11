@@ -184,3 +184,42 @@ def test_the_deen_facet_alone_does_not_refuse_a_place_or_a_pattern(
 def test_scripture_in_a_picture_is_still_refused(data_dir, provider, reads):
     error = refused("Calligraphy poster of the Throne Verse on blue tiles")
     assert error.code == "scripture_in_image"
+
+
+# ── long requests are read in windows ─────────────────────────────────────────
+
+
+def test_a_figure_past_the_models_length_is_still_found(data_dir, provider, reads, monkeypatch):
+    """The NLI input stops at 512 tokens; a long prompt is read in overlapping windows and
+    refused when any window reads as a living being (the reviewer's padded harbour)."""
+    from sinaah import reader
+
+    monkeypatch.setattr(reader, "_count", lambda text: len(text.split()) * 2)
+    padded = "Fishing boats rest by the pier. " * 60 + "In the foreground a smiling woman portrait."
+    refused_error = refused(padded)
+    assert refused_error.code == "figure_in_image"
+    assert len({p for p in reads}) > 2  # several windows, not the whole prompt once
+    assert all(len(p.split()) * 2 <= reader.WINDOW for p in reads)
+
+
+def test_a_short_request_is_one_window(monkeypatch):
+    from sinaah import reader
+
+    monkeypatch.setattr(reader, "_count", lambda text: len(text.split()) * 2)
+    assert reader._windows("A calm harbour at dawn") == ["A calm harbour at dawn"]
+
+
+def test_windows_overlap_and_cover_every_word(monkeypatch):
+    from sinaah import reader
+
+    monkeypatch.setattr(reader, "_count", lambda text: len(text.split()) * 2)
+    words = [f"w{i}" for i in range(600)]
+    windows = reader._windows(" ".join(words))
+    assert len(windows) > 2
+    seen = set()
+    for window in windows:
+        assert reader._count(window) <= reader.WINDOW
+        seen |= set(window.split())
+    assert seen == set(words)
+    first, second = windows[0].split(), windows[1].split()
+    assert set(first) & set(second)  # they overlap
