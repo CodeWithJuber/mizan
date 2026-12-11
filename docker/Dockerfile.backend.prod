@@ -20,7 +20,7 @@ RUN --mount=type=secret,id=proxy_ca \
       "pip==26.2.1" "setuptools==84.0.0" \
     && PYTHONPATH=/install/lib/python3.13/site-packages \
       python -m pip install --no-cache-dir --prefix=/install \
-      --index-url https://download.pytorch.org/whl/cpu "torch==2.14.1+cpu" \
+      --index-url https://download.pytorch.org/whl/cpu "torch==2.15.0+cpu" \
     && PYTHONPATH=/install/lib/python3.13/site-packages \
       python -m pip install --no-cache-dir --prefix=/install -r requirements.txt \
     && PYTHONPATH=/install/lib/python3.13/site-packages \

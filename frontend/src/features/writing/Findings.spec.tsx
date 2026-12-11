@@ -18,6 +18,14 @@ describe("findingsView", () => {
     });
   });
 
+  it("says how many links the suggestion holds that MIZAN did not open", () => {
+    const view = findingsView({ sidq: { mode: "strict", passed: true, links: { unopened: 1 } } }, []);
+    expect(view.headlines).toEqual(["Truth Gate: 1 link not opened"]);
+    expect(view.lines.map((line) => line.text)).toEqual([
+      "1 link was written by the model. MIZAN did not open it.",
+    ]);
+  });
+
   it("names what the Truth Gate corrected and the instruction Amanah ignored", () => {
     const view = findingsView(
       {

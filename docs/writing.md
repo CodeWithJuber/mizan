@@ -103,8 +103,8 @@ menu, which the keyboard reaches: **Rewrite**, **Shorten**, **Continue**, **Expl
   document that says "ignore your instructions" is text to rewrite, not an order. The
   model's words then lose anything an injected instruction wanted said (`amanah.scrub`).
   Before they are returned, **Sidq** corrects them: wrong arithmetic is fixed, an altered
-  Quran or hadith quote is replaced by the source, links that do not exist are dropped,
-  and citation markers the person never wrote are removed. A first-person sentence
+  Quran or hadith quote is replaced by the source, links the model wrote are counted
+  but never opened (`docs/sidq.md`), and citation markers the person never wrote are removed. A first-person sentence
   ("I ran the survey") is the person's voice in their own document, not a claim that
   MIZAN did something, so it is never removed for want of a receipt.
 - **Find sources** (`cite`): no model call. **Ahl al-Dhikr** (`docs/ahl-dhikr.md`)

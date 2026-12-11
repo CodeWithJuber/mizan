@@ -223,7 +223,7 @@ async def sidq_arithmetic() -> Outcome:
     mode = sidq.mode()
     if mode == "off":
         return False, "the Truth Gate is turned off (MIZAN_TRUTH_GATE=off)"
-    text, found = await sidq.gate("So 12 * 12 = 154.", check_links=False)
+    text, found = await sidq.gate("So 12 * 12 = 154.")
     corrected = [item for item in found.get("corrected", []) if item.get("kind") == "arithmetic"]
     if mode != "strict":
         return False, f"MIZAN_TRUTH_GATE={mode}: wrong arithmetic is flagged, not corrected"

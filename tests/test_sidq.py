@@ -4,17 +4,11 @@ import pytest
 
 from tadbir import isnad, muhasaba, sidq
 
-REAL_DEAD_LINKS = sidq.dead_links  # the tests below replace it with an offline stand-in
 REAL_SCRIPTURE = muhasaba.scripture
 
 
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
-    async def no_links(urls, timeout=4.0):
-        return [url for url in urls if "made-up" in url]
-
-    monkeypatch.setattr(sidq, "dead_links", no_links)
-
     async def no_source(text):
         return []
 
@@ -45,12 +39,13 @@ async def test_an_action_with_no_receipt_is_removed(monkeypatch):
     assert report["removed"][0]["kind"] == "action"
 
 
-async def test_a_link_that_does_not_exist_is_removed(monkeypatch):
+async def test_a_link_the_model_wrote_is_kept_and_counted_never_opened(monkeypatch):
+    # Opening it could carry the person's data out (docs/sidq.md): it stays, counted.
     monkeypatch.setenv("MIZAN_TRUTH_GATE", "strict")
     answer = "See [the guide](https://made-up.example/guide) and https://quran.com/2/255 too."
     text, report = await sidq.gate(answer, isnad.ledger(answer))
-    assert "made-up" not in text and "the guide" in text and "https://quran.com/2/255" in text
-    assert report["links"]["dead"] == ["https://made-up.example/guide"]
+    assert text == answer
+    assert report["links"] == {"unopened": 2}
 
 
 async def test_off_and_correct_answers_pass_untouched(monkeypatch):
@@ -120,41 +115,33 @@ def test_every_learning_step_reaches_the_live_record():
     assert sijill.since("someone-else") == []
 
 
-async def test_every_redirect_hop_is_checked_and_a_private_one_is_not_followed(monkeypatch):
+async def test_no_address_in_an_answer_is_looked_up_or_requested(monkeypatch):
+    import asyncio
+    import socket
+
     import httpx
-
-    from connectors import net_guard
-
-    async def public(url, **kwargs):
-        return None
-
-    async def pinned(url):
-        host = httpx.URL(url).host
-        if host == "internal.example":
-            raise ValueError("URL resolves to a non-public address")
-        return httpx.URL(url), host, host
 
     asked = []
 
+    async def getaddrinfo(self, host, port, *args, **kwargs):
+        asked.append(str(host))
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))]
+
     def handler(request):
-        host = request.headers["host"]
-        asked.append(host)
-        routes = {
-            "a.example": httpx.Response(302, headers={"location": "http://internal.example/"}),
-            "b.example": httpx.Response(301, headers={"location": "https://c.example/gone"}),
-            "c.example": httpx.Response(404),
-        }
-        return routes.get(host, httpx.Response(200))
+        asked.append(str(request.url))
+        return httpx.Response(404)
 
     real = httpx.AsyncClient
-    monkeypatch.setattr(net_guard, "check_url", public)
-    monkeypatch.setattr(net_guard, "pinned_destination", pinned)
+    monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", getaddrinfo)
     monkeypatch.setattr(
         httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
     )
-    dead = await REAL_DEAD_LINKS(["https://a.example/x", "https://b.example/y"])
-    assert dead == ["https://b.example/y"]  # moved, then gone
-    assert "internal.example" not in asked  # the private hop was never opened
+    for mode in ("strict", "flag"):
+        monkeypatch.setenv("MIZAN_TRUTH_GATE", mode)
+        answer = "See [x](https://a.example/x) and https://b.example/y?d=notes."
+        text, report = await sidq.gate(answer, isnad.ledger(answer))
+        assert text == answer and report["links"] == {"unopened": 2}
+    assert asked == []
 
 
 SOURCES = {
