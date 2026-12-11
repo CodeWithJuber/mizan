@@ -16,6 +16,7 @@ from urllib.parse import quote
 
 import nh3
 from markdown_it import MarkdownIt
+from markdown_it.token import Token
 
 TAGS = {
     "a", "b", "blockquote", "br", "code", "del", "em", "h1", "h2", "h3", "h4", "h5", "h6",
@@ -72,6 +73,11 @@ def clean(markup: str) -> str:
 def render(markdown: str) -> str:
     """A document's body as sanitised HTML."""
     return clean(_markdown.render(markdown or ""))
+
+
+def tokens(markdown: str) -> list[Token]:
+    """A document's Markdown as markdown-it reads it (the .docx writer walks these)."""
+    return _markdown.parse(markdown or "")
 
 
 def html(title: str, markdown: str) -> str:

@@ -5,7 +5,8 @@ import AxeBuilder from "@axe-core/playwright";
 // Finished files against the mock API (docs/files.md): a person asks for a slide deck,
 // the answer carries a card naming what was made, and each of its forms downloads under
 // the name the server gives, with the person's own credentials. The card comes back
-// with the chat after a reload.
+// with the chat after a reload. A Writing document downloads as Word and as PDF from
+// its Export menu.
 
 const TITLE = "Patience in the Quran";
 
@@ -57,4 +58,34 @@ test("a slide deck asked for in chat downloads as PowerPoint and as a web page",
   // The saved answer names the file, so the card is there again after a reload.
   await page.reload();
   await expect(page.getByRole("button", { name: `Download ${TITLE} as PowerPoint (.pptx)` })).toBeVisible({ timeout: 20_000 });
+});
+
+test("a Writing document downloads as Word and as PDF from its Export menu", async ({ page }) => {
+  await signIn(page);
+  const token = (await page.evaluate(() => localStorage.getItem("mizan_token"))) ?? "";
+  await page.request.post("/api/e2e/writing/reset", { headers: { Authorization: `Bearer ${token}` } });
+  await page.goto(`/library/writing/${"w".repeat(31)}1`);
+  await expect(page.getByRole("heading", { name: "Field notes", level: 1 })).toBeVisible();
+
+  for (const [item, name, magic] of [
+    ["Word (.docx)", "Field notes.docx", "PK"],
+    ["PDF (.pdf)", "Field notes.pdf", "%PDF-"],
+  ] as const) {
+    await page.getByRole("button", { name: "Export" }).click();
+    const menu = page.getByRole("menu");
+    await expect(menu.getByRole("menuitem")).toHaveText([
+      "Markdown (.md)",
+      "Web page, cleaned (.html)",
+      "Word (.docx)",
+      "PDF (.pdf)",
+    ]);
+    const scan = await new AxeBuilder({ page }).include("[role=menu]").analyze();
+    expect(serious(scan.violations)).toEqual([]);
+    const downloading = page.waitForEvent("download");
+    await menu.getByRole("menuitem", { name: item }).click();
+    const download = await downloading;
+    expect(download.suggestedFilename()).toBe(name);
+    const bytes = await readFile((await download.path()) ?? "");
+    expect(bytes.subarray(0, magic.length).toString("latin1")).toBe(magic);
+  }
 });

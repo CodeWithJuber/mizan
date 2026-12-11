@@ -40,6 +40,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN python -m pip uninstall -y pip setuptools
 COPY --from=builder /install /usr/local
 RUN python -c "import torch; from importlib.metadata import version; assert torch.version.cuda is None; assert version('pip') == '26.2.1'; assert version('setuptools') == '84.0.0'"
+# Writing's PDFs are laid out with the fonts inside PyMuPDF (no system font is
+# installed): Arabic and Urdu need its Noto Naskh Arabic and Noto Nastaliq Urdu.
+RUN python -c "import docx, pymupdf; assert pymupdf.Font(script=6).name.startswith('Noto Naskh Arabic'); assert pymupdf.Font(script=6, language='ur').name.startswith('Noto Nastaliq Urdu')"
 
 # Backend code, packaged NLP (mizan.nlp), and Ruh model weights/code.
 # Build context is the repo root (see docker-compose.prod.yml).

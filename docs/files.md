@@ -1,8 +1,8 @@
 # Finished files (Sina'ah - صناعة)
 
 A person asks for a file and gets a real one to download: a slide deck or a
-spreadsheet now; a Word or PDF document, an image and a hosted site are the later steps
-of this work. `backend/sinaah/`, the `make_slides` and `make_spreadsheet` tools, the
+spreadsheet made in the chat, or one of their Writing documents as Word or PDF (see
+below); an image and a hosted site are the later steps of this work. `backend/sinaah/`, the `make_slides` and `make_spreadsheet` tools, the
 `/api/files/*` routes in `backend/api/main.py`, and the card under the answer
 (`frontend/src/features/files/FileCard.tsx`).
 
@@ -118,6 +118,16 @@ with openpyxl (`sinaah/sheets.py`):
 The sandbox image (`docker/Dockerfile.workspace-runtime`) pins pandas 3.1.2 and openpyxl
 3.1.5 (with et-xmlfile 2.0.0) and checks their versions when built, so a person's own
 code can read and write tables and `.xlsx` files there too.
+
+## Documents: Word and PDF from Writing
+
+A person's own document in Writing downloads as `.docx` or `.pdf` from the editor's
+Export menu (`GET /api/writing/{id}/export?format=docx|pdf`). The document is theirs, so
+nothing is checked for scripture: an ayah they inserted with **Insert an ayah** is the
+source's text, and the `.docx` keeps it to the code point. Arabic and Urdu read right to
+left in both forms, and both are made in a bounded process of their own. How each is
+made, its limits and its error codes are in `docs/writing.md` (Export). These downloads
+are not kept as files: each export is made fresh from the document as it is.
 
 ## Where files are kept
 

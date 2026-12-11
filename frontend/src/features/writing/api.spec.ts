@@ -41,6 +41,11 @@ describe("downloadName", () => {
     expect(downloadName(null, "  ", "md")).toBe("document.md");
     expect(downloadName("attachment; filename*=UTF-8''%E0%A4%A", "My notes", "md")).toBe("My notes.md");
   });
+
+  it("names a Word or PDF export after the title when the server gives no name", () => {
+    expect(downloadName(null, "Plan", "docx")).toBe("Plan.docx");
+    expect(downloadName('attachment; filename="Plan.pdf"', "x", "pdf")).toBe("Plan.pdf");
+  });
 });
 
 describe("hasResearch", () => {

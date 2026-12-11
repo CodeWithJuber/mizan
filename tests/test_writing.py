@@ -430,7 +430,7 @@ def test_export_gives_the_markdown_as_stored_and_safe_html(api):
     assert as_html.headers["content-disposition"].startswith("attachment;")
     assert as_html.headers["x-content-type-options"] == "nosniff"
     assert_safe(as_html.text)
-    assert api.client.get(f"{url}?format=pdf", headers=alice).status_code == 422
+    assert api.client.get(f"{url}?format=exe", headers=alice).status_code == 422
 
 
 def test_an_unwritable_store_is_503_and_keeps_nothing(api, monkeypatch):

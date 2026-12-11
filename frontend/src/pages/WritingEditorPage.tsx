@@ -16,7 +16,7 @@ import { confirmDialog } from "@/components/ui/confirm";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { addToast } from "../components/Toast";
-import { exportDocument, writingApi, WritingError, type WritingAction, type WritingDoc, type WritingVersion } from "../features/writing/api";
+import { exportDocument, writingApi, WritingError, type ExportFormat, type WritingAction, type WritingDoc, type WritingVersion } from "../features/writing/api";
 import { Autosave, statusWords, type SaveState } from "../features/writing/autosave";
 import { AyahDialog } from "../features/writing/AyahDialog";
 import { EditorToolbar } from "../features/writing/EditorToolbar";
@@ -216,7 +216,7 @@ function DocumentEditor({ doc }: { doc: WritingDoc }) {
     }
   };
 
-  const download = async (format: "md" | "html") => {
+  const download = async (format: ExportFormat) => {
     await autosave.flush();
     try {
       await exportDocument(doc.id, format, titleRef.current);
@@ -264,6 +264,8 @@ function DocumentEditor({ doc }: { doc: WritingDoc }) {
             <DropdownMenuContent className="w-56">
               <DropdownMenuItem onClick={() => void download("md")}>Markdown (.md)</DropdownMenuItem>
               <DropdownMenuItem onClick={() => void download("html")}>Web page, cleaned (.html)</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => void download("docx")}>Word (.docx)</DropdownMenuItem>
+              <DropdownMenuItem onClick={() => void download("pdf")}>PDF (.pdf)</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
           <Button variant="destructive" size="sm" onClick={() => void remove()}>

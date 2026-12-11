@@ -66,8 +66,9 @@ only, last changed first, with `total`.
 
 ## Export, and how the HTML is cleaned
 
-`GET /api/writing/{id}/export?format=md|html` downloads the document as an attachment
-(`filename*=UTF-8''…` keeps a title in any script).
+`GET /api/writing/{id}/export?format=md|html|docx|pdf` downloads the document as an
+attachment (`filename*=UTF-8''…` keeps a title in any script). The editor's **Export**
+menu offers all four.
 
 - **`md`**: the Markdown as stored.
 - **`html`** (D-0049): markdown-it-py (CommonMark, `html=False`, so raw HTML in the
@@ -80,6 +81,28 @@ only, last changed first, with `total`.
   reads it as `file://host`. The page is served with `Content-Security-Policy: default-src 'none';
   img-src https: http:` and `X-Content-Type-Options: nosniff`. Each block carries
   `dir="auto"`, so Arabic paragraphs read right to left in the exported page too.
+
+- **`docx`**: a Word file written from the same Markdown reading by python-docx 1.2
+  (`writing/word.py`). Each block becomes a paragraph in one of the default template's
+  styles: headings, lists (`List Bullet`; a numbered item keeps its own number as text,
+  so a second list never continues the first one's count), quotes, code in Courier
+  New, and tables with their column alignment. An image is never fetched or embedded:
+  its words stand in its place ("Image: …"). A link is its words followed by its
+  address. The package holds no macro and no outside relationship, and the author is
+  left empty.
+- **`pdf`**: an A4 PDF laid out by PyMuPDF's Story engine from the export's HTML, made
+  for paper (`writing/printer.py`): images are their words, a link shows its address,
+  and the PDF holds no script, action or attachment. The fonts come inside PyMuPDF
+  (Noto Naskh Arabic for Arabic and Urdu, Charis SIL for Latin text), so the
+  production image needs no installed font; its build checks that they are there.
+
+Both are made in a process of their own (`python -m writing.printer`), never on the
+server's event loop: a megabyte of Markdown costs about 6 s of python-docx. The process
+limits its CPU time (30 s) and address space (1 GiB) before it reads anything and is
+killed after 60 s. At most 2 run at once, one per person, and one waits at most 30 s
+for its turn. A document longer than 500 pages, or one whose file would pass 50 MB, is
+refused with 413 `document_too_long`. A failed or killed process is 503
+`print_unavailable`; nothing is kept either way.
 
 In the editor itself a link is made only to an `http`, `https` or `mailto` address, the
 schemes the export keeps (D-0054), and clicking a link in the editor does not follow it.
@@ -156,6 +179,18 @@ Arabic letters, so Arabic falls through to Amiri, then Noto Naskh Arabic: the fa
 `--font-arabic` (`.writing-prose` in `src/index.css`). The title field also reads its
 own direction.
 
+The Word and PDF exports keep the direction. In the `.docx`, a paragraph whose first
+strongly directional letter is Arabic-script is a right-to-left paragraph (`w:bidi`).
+Each run of Arabic-script letters is a right-to-left run (`w:rtl`), with the
+complex-script bold and italic Word reads for them. Word shapes the letters itself, and
+the text is the document's own code points: an inserted ayah stays exactly as the
+source gave it. In the PDF, HarfBuzz shapes each line and the paragraph is set against
+the right margin. Copying text out of a PDF depends on its font's own tables: a
+ligature such as the one in the word Allah, and Urdu letters, can come out as other
+characters when copied. The `.docx` and the Markdown keep the exact text, and the tests
+check the ayah in both. They also check that the PDF reads it in order (first word
+first) and draws its first word to the right of its last.
+
 ## A Deep research answer as a document
 
 Under an answer whose usage carries `research` (Deep research, `docs/research.md`),
@@ -176,7 +211,9 @@ Under an answer whose usage carries `research` (Deep research, `docs/research.md
 ## Where it is in the code
 
 - Backend: `writing/store.py` (the store, versions, the optimistic lock),
-  `writing/export.py` (Markdown to cleaned HTML, file names), `writing/assist.py` (the
+  `writing/export.py` (Markdown to cleaned HTML, file names), `writing/word.py` and
+  `writing/printer.py` (the `.docx` and the PDF, made in a bounded process; tests in
+  `tests/test_finished_documents.py`), `writing/assist.py` (the
   actions and the ayah), `writing/chat.py` (a chat answer as Markdown), and
   `tadbir/lisan.py` (task `writing`). Tests are in `tests/test_writing.py`: owner checks
   with two users, hostile documents through the export and the actions, If-Match,

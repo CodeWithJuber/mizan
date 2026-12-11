@@ -630,6 +630,29 @@ function filesApi(res, url, method) {
   });
   res.end(bytes);
 }
+
+// A Writing document as Word or PDF (the md/html export stays with Writing's routes):
+// the server makes the real files; the mock sends bytes that start as each does.
+const EXPORTS = {
+  docx: ["application/vnd.openxmlformats-officedocument.wordprocessingml.document", "PK\u0003\u0004 mock document"],
+  pdf: ["application/pdf", "%PDF-1.7 mock document"],
+};
+const documentExport = (path, url) =>
+  /^\/api\/writing\/[^/]+\/export$/.test(path) && Object.hasOwn(EXPORTS, url.searchParams.get("format"));
+
+function documentExportApi(res, url, path) {
+  const doc = writingDocs.find((d) => d.id === path.split("/")[3]);
+  if (!doc) return json(res, 404, { detail: "No such document of yours" });
+  const format = url.searchParams.get("format");
+  const [type, body] = EXPORTS[format];
+  const name = `${doc.title || "document"}.${format}`;
+  res.writeHead(200, {
+    "Content-Type": type,
+    "Content-Disposition": `attachment; filename="${name.replace(/[^\x20-\x7e]|"/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+    "X-Content-Type-Options": "nosniff",
+  });
+  res.end(Buffer.from(body, "latin1"));
+}
 // === end Finished files ===
 
 // Connectors: two to start with (one signed in with a held and a new tool,
@@ -1224,6 +1247,7 @@ const server = http.createServer(async (req, res) => {
   if (path === "/api/agent-skills") return json(res, 200, { skills: [{ name: "tafsir-notes", description: "Notes from tafsir", enabled: true }], shadowed: [] });
   if (path === "/api/chat/stream" && method === "POST") return stream(req, res);
   if (path.startsWith("/api/files/")) return filesApi(res, url, method);
+  if (method === "GET" && documentExport(path, url)) return documentExportApi(res, url, path);
   if (path === "/api/workspaces" || path.startsWith("/api/workspaces/")) return workspaces(req, res, url);
   if (path === "/api/connectors" || path.startsWith("/api/connectors/")) return connectorsApi(req, res, url);
   if (path === "/api/e2e/connectors/reset" && method === "POST") {

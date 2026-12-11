@@ -826,7 +826,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | GET | `/api/writing/{doc_id}` | user | One of your documents with its Markdown. |
 | PATCH | `/api/writing/{doc_id}` | user | Save a document's title or text. ``If-Match`` must hold the ``updated`` you read: when the document changed since, nothing is saved (409 ``edited_elsewhere``). |
 | POST | `/api/writing/{doc_id}/assist` | user | A suggestion for the selected passage of your document: continue, rewrite, shorten or explain it (one model call, its words checked by Amanah and Sidq), or cite (MIZAN's sources, no model). The document itself is never changed. |
-| GET | `/api/writing/{doc_id}/export` | user | Download a document: its Markdown as stored, or HTML from it with every script, style, event attribute and non-web link removed. |
+| GET | `/api/writing/{doc_id}/export` | user | Download a document: its Markdown as stored, HTML from it with every script, style, event attribute and non-web link removed, or a Word or PDF file of it. |
 | GET | `/api/writing/{doc_id}/versions` | user | A document's earlier texts, newest first (the last 50). |
 | POST | `/api/writing/{doc_id}/versions/{version_id}/restore` | user | Make an earlier text the document's text again; the current text is kept as a version first. |
 

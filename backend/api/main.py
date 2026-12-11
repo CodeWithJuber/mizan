@@ -7495,12 +7495,12 @@ async def restore_writing(doc_id: str, version_id: str, user: TokenPayload = Dep
 @app.get("/api/writing/{doc_id}/export")
 async def export_writing(
     doc_id: str,
-    format: Literal["md", "html"] = Query("md"),
+    format: Literal["md", "html", "docx", "pdf"] = Query("md"),
     user: TokenPayload = Depends(require_auth),
 ):
-    """Download a document: its Markdown as stored, or HTML from it with every script,
-    style, event attribute and non-web link removed."""
-    from writing import export
+    """Download a document: its Markdown as stored, HTML from it with every script,
+    style, event attribute and non-web link removed, or a Word or PDF file of it."""
+    from writing import export, printer
 
     doc = await _own_writing(user.user_id, doc_id)
     headers = {
@@ -7509,6 +7509,15 @@ async def export_writing(
     }
     if format == "md":
         return Response(doc["markdown"], media_type="text/markdown; charset=utf-8", headers=headers)
+    if format in printer.MEDIA_TYPES:  # made in a bounded process of its own
+        try:
+            made = await printer.made(format, doc["title"], doc["markdown"], owner=user.user_id)
+        except printer.TooLong as exc:
+            raise _writing_error(413, "document_too_long", str(exc)) from None
+        except printer.Unavailable as exc:
+            logger.warning("[WRITING] %s export unavailable", format)
+            raise _writing_error(503, "print_unavailable", str(exc)) from None
+        return Response(made, media_type=printer.MEDIA_TYPES[format], headers=headers)
     page = await asyncio.to_thread(export.html, doc["title"], doc["markdown"])
     return Response(
         page,

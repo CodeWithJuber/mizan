@@ -135,8 +135,11 @@ export function hasResearch(meta: object | undefined): boolean {
   return Boolean(research && typeof research === "object" && Array.isArray((research as { sources?: unknown }).sources));
 }
 
-/** Download the document as Markdown or as sanitised HTML, under the name the server gives. */
-export async function exportDocument(id: string, format: "md" | "html", title: string): Promise<void> {
+/** The forms a document downloads in: Markdown as stored, sanitised HTML, Word, PDF. */
+export type ExportFormat = "md" | "html" | "docx" | "pdf";
+
+/** Download the document in one of its forms, under the name the server gives. */
+export async function exportDocument(id: string, format: ExportFormat, title: string): Promise<void> {
   const response = await authFetch(`${config.API_URL}/writing/${encodeURIComponent(id)}/export?format=${format}`);
   if (!response.ok) throw writingError(response.status, await response.json().catch(() => ({})));
   const url = URL.createObjectURL(await response.blob());
@@ -148,7 +151,7 @@ export async function exportDocument(id: string, format: "md" | "html", title: s
 }
 
 /** The UTF-8 name from Content-Disposition (`filename*=`), else the plain one, else the title. */
-export function downloadName(disposition: string | null, title: string, format: "md" | "html"): string {
+export function downloadName(disposition: string | null, title: string, format: ExportFormat): string {
   const encoded = disposition?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
   if (encoded) {
     try {

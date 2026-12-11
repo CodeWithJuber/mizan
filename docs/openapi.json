@@ -12052,7 +12052,7 @@
   "/api/writing/{doc_id}/export": {
    "get": {
     "summary": "Export Writing",
-    "description": "Download a document: its Markdown as stored, or HTML from it with every script,\nstyle, event attribute and non-web link removed.",
+    "description": "Download a document: its Markdown as stored, HTML from it with every script,\nstyle, event attribute and non-web link removed, or a Word or PDF file of it.",
     "operationId": "export_writing_api_writing__doc_id__export_get",
     "parameters": [
      {
@@ -12071,7 +12071,9 @@
       "schema": {
        "enum": [
         "md",
-        "html"
+        "html",
+        "docx",
+        "pdf"
        ],
        "type": "string",
        "default": "md",
