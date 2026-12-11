@@ -8,10 +8,14 @@ research's own machinery: ``research.on_angle`` labels its steps and puts the he
 the model-driven loop, ``research.collecting`` keeps the links it opened and stops it
 after three empty searches. At most ``MIZAN_WIDE_PARALLEL`` helpers work at once.
 
-Money: each item's cost is counted apart (``iqtisad.bind_part``) and learned as the
-cost of one row; no item starts once the run has spent its cap (``MIZAN_WIDE_RUN_USD``,
-never above the money left when it started); a spending-limit refusal stops the rest.
-A run cut off (a restart, a timeout) resumes: finished rows stay, working ones wait.
+Money: the run's cap (``MIZAN_WIDE_RUN_USD``, never above the money left when it
+started) is bound as an Iqtisad envelope (``iqtisad.bind_cap``), so every helper's model
+call is admitted against what is left of it and holds its worst case until settled:
+helpers working at once cannot together pass it. A call the cap refuses costs nothing;
+its row and every row not started are skipped (Retry tries them later). A spending-limit
+refusal stops the rest the same way. Each row's cost is counted apart
+(``iqtisad.bind_part``) and learned as the cost of one row. A run cut off (a restart, a
+timeout) resumes: finished rows stay, working ones wait.
 """
 
 from __future__ import annotations
@@ -244,12 +248,6 @@ def _outcome(run: dict) -> dict:
     }
 
 
-def _spent() -> float:
-    from api import iqtisad
-
-    return float((iqtisad.run_spend() or {}).get("usd") or 0.0)
-
-
 def _why(result: Any) -> str:
     """Why a helper failed, in fixed words (its raw error goes to the log only)."""
     raw = str((result or {}).get("error") or "").lower() if isinstance(result, dict) else ""
@@ -273,8 +271,8 @@ async def work(agent: Any, owner: str, run_id: str) -> dict:
     await asyncio.to_thread(store.set_state, owner, run_id, "running", only_from=store.ACTIVE)
     columns: list[dict] = found["columns"]
     cap = float(found["cap_usd"] or 0.0)
-    before = float(found["cost_usd"] or 0.0)  # what earlier attempts spent
-    at_start = _spent()
+    # What earlier attempts spent is gone from the cap; the rest is this attempt's.
+    left = max(0.0, cap - float(found["cost_usd"] or 0.0))
     width = parallel()
     # This run's own sub-agent slots, sized for wide research (subtask takes one each).
     agent._subtask_slots = asyncio.Semaphore(width)
@@ -284,7 +282,7 @@ async def work(agent: Any, owner: str, run_id: str) -> dict:
     with _GATE:
         _LIVE.setdefault(key, set())
 
-    async def one(item: dict) -> None:
+    async def one(item: dict, envelope: iqtisad.Envelope) -> None:
         angle = research.Angle(f"item-{item['idx'] + 1}", item["name"])
         part: dict = {}
         result: Any = None
@@ -317,8 +315,13 @@ async def work(agent: Any, owner: str, run_id: str) -> dict:
         cells: dict | None = None
         error: str | None = None
         if isinstance(result, dict) and result.get("error_code") == "budget_exhausted":
-            halted["by"] = "budget"
-            status, error = "failed", "Your spending limit was reached: see Settings → Spending."
+            if envelope.refused:
+                halted.setdefault("by", "run_cap")
+                status, error = "skipped", f"The run reached its cost cap (${cap:.2f}) here."
+            else:
+                halted["by"] = "budget"
+                status = "failed"
+                error = "Your spending limit was reached: see Settings → Spending."
         elif isinstance(result, dict) and result.get("status") == "done":
             try:
                 checked = plan.check_row(str(result.get("report") or ""), columns, opened)
@@ -335,15 +338,15 @@ async def work(agent: Any, owner: str, run_id: str) -> dict:
             store.finish, owner, run_id, item["idx"], status, cells=cells, error=error, cost=cost
         )
 
-    async def helper() -> None:
+    async def helper(envelope: iqtisad.Envelope) -> None:
         while not halted:
-            if before + _spent() - at_start >= cap:
+            if envelope.refused or envelope.left() <= 0:
                 halted.setdefault("by", "run_cap")
                 return
             item = await asyncio.to_thread(store.claim, owner, run_id)
             if item is None:
                 return
-            task = asyncio.create_task(one(item))
+            task = asyncio.create_task(one(item, envelope))
             with _GATE:
                 _LIVE[key].add(task)
             try:
@@ -359,7 +362,8 @@ async def work(agent: Any, owner: str, run_id: str) -> dict:
 
     try:
         while True:
-            await asyncio.gather(*(helper() for _ in range(width)))
+            with iqtisad.bind_cap(left) as envelope:
+                await asyncio.gather(*(helper(envelope) for _ in range(width)))
             # No await from here to the end of the block: Retry (``retry``) sees either
             # a live run that will pick its rows up or a finished one it must queue.
             with _GATE:
@@ -376,7 +380,10 @@ async def work(agent: Any, owner: str, run_id: str) -> dict:
                                     only_from=store.ACTIVE)  # fmt: skip
                     break
                 if current["counts"]["waiting"]:
-                    continue  # rows a Retry put back while it worked
+                    # Rows a Retry put back while it worked, with the cap it gave them.
+                    cap = float(current["cap_usd"] or 0.0)
+                    left = max(0.0, cap - float(current["cost_usd"] or 0.0))
+                    continue
                 store.set_state(owner, run_id, "done", only_from=store.ACTIVE)
                 _LIVE.pop(key, None)
                 break

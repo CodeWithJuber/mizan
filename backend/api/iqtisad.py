@@ -39,7 +39,7 @@ import threading
 import time
 import uuid
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -126,6 +126,38 @@ def bind_part() -> Iterator[dict]:
         _PART.reset(mark)
 
 
+@dataclass
+class Envelope:
+    """Money one block of work may spend in all (a wide research run's cap). Every paid
+    call inside is admitted against what is left of it and holds a reservation until it
+    is settled, so calls running at once cannot together spend more than ``cap``."""
+
+    cap: float
+    spent: float = 0.0
+    reserved: float = 0.0
+    refused: bool = False  # a call was refused because this envelope was spent
+
+    def left(self) -> float:
+        return self.cap - self.spent - self.reserved
+
+
+_CAPS: ContextVar[tuple[Envelope, ...]] = ContextVar("iqtisad_caps", default=())
+# Admission against an envelope and its reservation are one step under this lock.
+_CAP_LOCK = threading.RLock()
+
+
+@contextmanager
+def bind_cap(usd: float) -> Iterator[Envelope]:
+    """Hold every paid call made inside to ``usd`` together, at admission. A cap bound
+    inside another keeps both: a call must fit in each."""
+    envelope = Envelope(max(0.0, float(usd)))
+    mark = _CAPS.set((*_CAPS.get(), envelope))
+    try:
+        yield envelope
+    finally:
+        _CAPS.reset(mark)
+
+
 # A coding project's cap per run (its settings), bound for one chat turn; the agent's
 # own per-run limit (``BaseAgent._run_limit_reached``) applies the tighter of the two.
 _PROJECT_CAP: ContextVar[float | None] = ContextVar("iqtisad_project_cap", default=None)
@@ -184,6 +216,11 @@ class BudgetExhausted(RuntimeError):
         self.resets_at, self.reason, self.model = resets_at, reason, model
         if reason == "unavailable":
             text = "MIZAN cannot read its spending ledger, so no paid call may run"
+        elif reason == "run_cap":
+            text = (
+                f"This run's cost cap (${float(limit or 0):.2f}) is reached "
+                f"(${spent:.4f} spent or held by calls still running)"
+            )
         elif reason == "unpriced":
             text = (
                 f"MIZAN has no price for the model {model!r}, so it cannot keep "
@@ -564,8 +601,15 @@ class Ticket:
     reserved: float = 0.0
     cache_write: float = 1.0
     settled: bool = field(default=False)
+    caps: tuple[Envelope, ...] = ()
 
-    def _release(self) -> None:
+    def _release(self, cost: float = 0.0) -> None:
+        if self.caps:
+            # The reservation becomes what the call cost, in one step.
+            with _CAP_LOCK:
+                for envelope in self.caps:
+                    envelope.reserved = max(0.0, envelope.reserved - self.reserved)
+                    envelope.spent += max(0.0, cost)
         if self.reserved:
             with _INFLIGHT_LOCK:
                 left = _INFLIGHT.get(self.owner, 0.0) - self.reserved
@@ -588,13 +632,19 @@ class Ticket:
         if self.settled:
             return 0.0
         self.settled = True
+        cost = 0.0
         try:
             cost = self._charge(usage or {}, model or self.model, streamed_bytes)
         except Exception:  # noqa: BLE001 - accounting must never break a reply
             logger.exception("[IQTISAD] could not record spend")
+            # Unrecorded, but an envelope still counts the call at what it held.
             cost = 0.0
+            if self.caps:
+                with _CAP_LOCK:
+                    for envelope in self.caps:
+                        envelope.spent += self.reserved
         finally:
-            self._release()
+            self._release(cost)
         _count_run(usage or {}, cost)
         return cost
 
@@ -675,11 +725,13 @@ def admit(
         owner, model, max(1, int(max_tokens)), size, images, rates, cache_write=cache_write
     )
     limits = effective_limits(owner, admin=_is_admin())
-    if all(value is None for value in limits.values()):
+    caps = _CAPS.get()
+    limited = any(value is not None for value in limits.values())
+    if not limited and not caps:
         return ticket
     day, month, renews = periods(owner)
     store = ledger()
-    if store is None:
+    if store is None and limited:
         # A limit applies but nothing can be counted against it: fail closed.
         period = "day" if limits["day"] is not None else "month"
         raise BudgetExhausted(
@@ -688,37 +740,70 @@ def admit(
     if rates is None:
         if os.getenv("MIZAN_BUDGET_UNPRICED", "refuse").strip().lower() == "allow":
             return ticket
+        if not limited:
+            raise BudgetExhausted("run", caps[-1].cap, 0.0, "", reason="unpriced", model=model)
         period = "day" if limits["day"] is not None else "month"
         raise BudgetExhausted(
             period, limits[period], 0.0, renews[period], reason="unpriced", model=model
         )
+    # With a cap bound, what is left of it is read and reserved in one step.
+    with _CAP_LOCK if caps else nullcontext():
+        _reserve(ticket, model, size, images, rates, store, limits, (day, month), renews, caps)
+    return ticket
+
+
+def _reserve(
+    ticket: Ticket,
+    model: str,
+    size: int,
+    images: int,
+    rates: tuple[float, float],
+    store: Ledger | None,
+    limits: dict[str, float | None],
+    columns: tuple[str, str],
+    renews: dict[str, str],
+    caps: tuple[Envelope, ...],
+) -> None:
+    """Cap the ticket's answer to the money left (spending limits and bound caps) and
+    hold its worst case, or raise ``BudgetExhausted``."""
+    owner = ticket.owner
     with _INFLIGHT_LOCK:
         inflight = _INFLIGHT.get(owner, 0.0)
     remaining, tight_period, spent_in = math.inf, "day", 0.0
-    for period, column in (("day", day), ("month", month)):
+    tight_envelope: Envelope | None = None
+    for period, column in zip(("day", "month"), columns, strict=True):
         limit = limits[period]
-        if limit is None:
+        if limit is None or store is None:
             continue
         spent = store.spent(owner, period, column)
         left = limit - spent - inflight
         if left < remaining:
             remaining, tight_period, spent_in = left, period, spent
+    for envelope in caps:
+        if envelope.left() < remaining:
+            remaining, tight_envelope = envelope.left(), envelope
     rate_in, rate_out = rates
     family = _family(model)
-    ratio = store.stats(f"ratio:{family}")
     hard = size + images * _IMAGE_TOKENS
     learned = hard
-    if ratio.count >= 3:
+    ratio = store.stats(f"ratio:{family}") if store is not None else None
+    if ratio is not None and ratio.count >= 3:
         learned = (
             math.ceil(size * min(1.0, ratio.mean + _Z_INPUT * ratio.std)) + images * _IMAGE_TOKENS
         )
-    input_rate = rate_in * max(1.0, cache_write)
+    input_rate = rate_in * max(1.0, ticket.cache_write)
     learned_cost = learned * input_rate / 1_000_000
     # Close to the limit, use the hard bound instead of the learned one.
     tokens_in = hard if remaining < 2 * learned_cost else learned
     cost_in = tokens_in * input_rate / 1_000_000
 
     def refuse() -> BudgetExhausted:
+        if tight_envelope is not None:
+            tight_envelope.refused = True
+            held = tight_envelope.spent + tight_envelope.reserved
+            return BudgetExhausted(
+                "run", tight_envelope.cap, held, "", reason="run_cap", model=model
+            )
         return BudgetExhausted(
             tight_period, limits[tight_period], spent_in, renews[tight_period], model=model
         )
@@ -728,17 +813,19 @@ def admit(
     cap = ticket.max_tokens
     if rate_out > 0:
         cap = min(cap, math.floor((remaining - cost_in) * 1_000_000 / rate_out))
-    answers = store.stats(f"output:{family}")
     floor = 1
-    if answers.count >= 3:
+    answers = store.stats(f"output:{family}") if store is not None else None
+    if answers is not None and answers.count >= 3:
         floor = max(1, math.ceil(answers.mean - _Z_OUTPUT_P10 * answers.std))
     if cap < min(floor, ticket.max_tokens) or cap < 1:
         raise refuse()
     ticket.max_tokens = cap
     ticket.reserved = cost_in + cap * rate_out / 1_000_000
+    ticket.caps = caps
+    for envelope in caps:
+        envelope.reserved += ticket.reserved
     with _INFLIGHT_LOCK:
         _INFLIGHT[owner] = _INFLIGHT.get(owner, 0.0) + ticket.reserved
-    return ticket
 
 
 def charge_fee(owner: str, usd: float, what: str, *, admin: bool = False) -> None:

@@ -23,6 +23,7 @@ from api import iqtisad
 from wide import plan, run, store
 
 OWNER = "alice-wide"
+PRICE = "test-model:10/40"  # $10 per 1M input tokens, $40 per 1M output tokens
 COLUMNS = [
     {"name": "Founders", "type": "text", "description": "Who founded it"},
     {"name": "Funding", "type": "number", "description": "Total raised, in USD"},
@@ -38,7 +39,11 @@ def data_dir(tmp_path, monkeypatch):
     monkeypatch.delenv("MIZAN_WIDE_RUN_USD", raising=False)
     monkeypatch.delenv("MIZAN_BUDGET_DAILY_USD", raising=False)
     monkeypatch.delenv("MIZAN_BUDGET_MONTHLY_USD", raising=False)
+    monkeypatch.delenv("MIZAN_BUDGET_UNPRICED", raising=False)
+    monkeypatch.setenv("MIZAN_PRICE_OVERRIDES", PRICE)
     store._ready.clear()
+    iqtisad._LEDGERS.clear()
+    iqtisad._INFLIGHT.clear()
     return tmp_path
 
 
@@ -209,15 +214,81 @@ def test_a_part_of_a_run_counts_its_own_spend_beside_the_run():
     assert round(part["usd"], 6) == 0.02 and part["tokens"] == 10 and part["calls"] == 1
 
 
+@pytest.fixture
+def as_owner():
+    from security.auth import TokenPayload, bind_principal, reset_principal
+
+    bound = bind_principal(TokenPayload(OWNER, OWNER, ["user"], 10**12, 0, "fixture"))
+    yield
+    reset_principal(bound)
+
+
+REQUEST_SIZED = ("You research one item.", [{"role": "user", "content": "x" * 200}])
+
+
+def worst_case(ticket):
+    """What a provider can bill at most: a token per input byte, every output token."""
+    return ticket.settle({"input": iqtisad._size(REQUEST_SIZED)[0], "output": ticket.max_tokens})
+
+
+def test_a_run_cap_is_held_at_admission_even_with_no_spending_limit(data_dir, as_owner):
+    with iqtisad.bind_cap(0.01) as cap:
+        first = iqtisad.admit("test-model", 100_000, REQUEST_SIZED)
+        # $0.01 at $40 per 1M output tokens buys fewer than 250 (less the input).
+        assert 0 < first.max_tokens < 250 and first.reserved <= 0.01
+        with pytest.raises(iqtisad.BudgetExhausted) as refused:
+            iqtisad.admit("test-model", 100_000, REQUEST_SIZED)  # the first holds the rest
+        assert refused.value.reason == "run_cap" and "cost cap" in str(refused.value)
+        assert cap.refused
+        first.release()  # rejected upstream: nothing charged, the money is free again
+        assert iqtisad.admit("test-model", 100_000, REQUEST_SIZED).max_tokens > 0
+    outside = iqtisad.admit("test-model", 100_000, REQUEST_SIZED)
+    assert outside.max_tokens == 100_000 and outside.reserved == 0  # no cap, no limit
+
+
+def test_parallel_helpers_cannot_pass_the_run_cap_together(data_dir, as_owner):
+    import contextvars
+    import threading
+
+    spent: list[float] = []
+    refused: list[str] = []
+
+    def helper():
+        for _ in range(10):
+            try:
+                ticket = iqtisad.admit("test-model", 200, REQUEST_SIZED)  # about $0.01
+            except iqtisad.BudgetExhausted as exc:
+                refused.append(exc.reason)
+                continue
+            spent.append(worst_case(ticket))
+
+    with iqtisad.bind_cap(0.05) as cap:
+        threads = [
+            threading.Thread(target=contextvars.copy_context().run, args=(helper,))
+            for _ in range(8)
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert cap.reserved == pytest.approx(0.0, abs=1e-12)
+        assert cap.spent == pytest.approx(sum(spent))
+    assert len(spent) > 1 and set(refused) == {"run_cap"}
+    assert sum(spent) <= 0.05 + 1e-9  # 80 tries at once, never above the cap
+    assert iqtisad.ledger().spent(OWNER, "day", iqtisad.periods(OWNER)[0]) <= 0.05 + 1e-9
+
+
 # ── the run ────────────────────────────────────────────────────────────────
 
 
 class Helpers:
     """Stands in for the run's agent: each ``subtask`` is one item's helper."""
 
-    def __init__(self, rows=None, *, cost=0.0, delay=0.0, during=None):
+    def __init__(self, rows=None, *, paid=0, delay=0.0, during=None):
         self.rows = rows or {}
-        self.cost, self.delay, self.during = cost, delay, during
+        # ``paid``: one model call per item asking for that many output tokens, admitted
+        # by Iqtisad and billed at its worst case, as a real helper's call is.
+        self.paid, self.delay, self.during = paid, delay, during
         self.calls: list[tuple[str, str]] = []
         self.active = self.most = 0
         self.model = "test-model"
@@ -230,9 +301,16 @@ class Helpers:
         try:
             if self.during is not None:
                 await self.during(item)
+            ticket = None
+            if self.paid:
+                try:
+                    ticket = iqtisad.admit("test-model", self.paid, REQUEST_SIZED)
+                except iqtisad.BudgetExhausted:
+                    # The subtask tool's answer when its child run is refused.
+                    return {"status": "error", "error_code": "budget_exhausted"}
             await asyncio.sleep(self.delay)
-            if self.cost:
-                iqtisad._count_run({}, self.cost)
+            if ticket is not None:
+                worst_case(ticket)
             answer = self.rows.get(item, default_row(item))
             if isinstance(answer, BaseException):
                 raise answer
@@ -313,19 +391,34 @@ async def test_a_restart_resumes_unfinished_rows_and_keeps_finished_ones(data_di
     assert set(statuses(made["id"]).values()) == {"done"}
 
 
-async def test_the_run_stops_at_its_cost_cap(data_dir, monkeypatch):
+async def test_the_run_stops_at_its_cost_cap(data_dir, monkeypatch, as_owner):
     monkeypatch.setenv("MIZAN_WIDE_PARALLEL", "1")
     made = start(["A", "B", "C", "D", "E"], cap=0.10)
-    helpers = Helpers(cost=0.06)
+    helpers = Helpers(paid=1500)  # about $0.06 each, billed at the worst case
     outcome = await work(helpers, made["id"])
-    assert len(helpers.calls) == 2
     shown = store.get(OWNER, made["id"])
     assert shown["state"] == "capped" and shown["stopped_by"] == "run_cap"
-    assert round(shown["cost_usd"], 6) == 0.12
-    assert shown["counts"] == {"waiting": 0, "working": 0, "done": 2, "failed": 0, "skipped": 3}
+    assert shown["cost_usd"] <= 0.10 + 1e-9  # held at admission: never above the cap
+    assert shown["counts"]["done"] == 2 and shown["counts"]["waiting"] == 0
+    assert shown["counts"]["skipped"] == 3 and len(helpers.calls) == 3
     assert outcome["wide"]["stopped_by"] == "run_cap"
-    skipped = [row for row in store.rows(OWNER, made["id"], 50, 0) if row["status"] == "skipped"]
-    assert "cap" in skipped[0]["error"]
+    rows = {row["name"]: row for row in store.rows(OWNER, made["id"], 50, 0)}
+    assert rows["C"]["cost_usd"] == 0 and "cap" in rows["C"]["error"]  # refused: free
+    assert "cap" in rows["E"]["error"] and rows["E"]["attempts"] == 0  # never started
+
+
+async def test_parallel_helpers_never_pass_the_run_cap(data_dir, monkeypatch, as_owner):
+    monkeypatch.setenv("MIZAN_WIDE_PARALLEL", "4")
+    made = start([f"Company {n}" for n in range(8)], cap=0.10)
+    helpers = Helpers(paid=1500, delay=0.02)
+    await work(helpers, made["id"])
+    shown = store.get(OWNER, made["id"])
+    assert helpers.most > 1  # they did work at once
+    assert shown["state"] == "capped" and shown["stopped_by"] == "run_cap"
+    assert shown["cost_usd"] <= 0.10 + 1e-9
+    paid = sum(row["cost_usd"] for row in store.rows(OWNER, made["id"], 50, 0))
+    assert paid == pytest.approx(shown["cost_usd"])
+    assert iqtisad.ledger().spent(OWNER, "day", iqtisad.periods(OWNER)[0]) <= 0.10 + 1e-9
 
 
 async def test_a_spending_limit_stops_the_rest(data_dir, monkeypatch):
