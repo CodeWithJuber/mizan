@@ -23,6 +23,7 @@ import { phaseLabel } from "../../utils/chatRecovery.ts";
 import type { ThinkingTrace } from "../../types/ruh";
 import type { RunProgress } from "./ChatProvider";
 import { ElicitationPrompt } from "./ElicitationPrompt";
+import { ComposedAddressPrompt } from "./ComposedAddressPrompt";
 import type { ElicitationAction } from "../../utils/elicitation";
 
 function seconds(ms: number): string {
@@ -163,6 +164,9 @@ export function ApprovalPrompt({
 }) {
   const [busy, setBusy] = useState(false);
   const [why, setWhy] = useState("");
+  if (approval.composed) {
+    return <ComposedAddressPrompt approval={approval} composed={approval.composed} onDecision={onDecision} onStop={onStop} />;
+  }
   const input = (approval.input && typeof approval.input === "object" ? approval.input : {}) as Record<string, unknown>;
   const diff = approval.preview?.diff ?? (typeof input.diff === "string" ? input.diff : "");
   if (approval.decision) {

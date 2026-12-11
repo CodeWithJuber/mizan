@@ -36,6 +36,15 @@ export interface ApprovalRequest {
   /** What the server left out of the request before it reached the page (a value longer
    *  than one event carries), so the card says so instead of cutting silently. */
   cut?: CutAt[];
+  /** An address the model put together itself after the run read outside text (sent by
+   *  the server's composed-address rule): the card shows it as text and offers the host. */
+  composed?: ComposedAddress;
+}
+
+/** The address a composed-address prompt is about, and the host "Always" would cover. */
+export interface ComposedAddress {
+  address: string;
+  host: string;
 }
 
 /** A place something was left out ("input.code", "preview.diff") and how many characters. */
@@ -81,6 +90,14 @@ function parseCut(value: unknown): CutAt[] | undefined {
     .slice(0, 500)
     .map((item) => ({ at: item.at, more: Math.round(item.more) }));
   return cut.length ? cut : undefined;
+}
+
+export function parseComposed(value: unknown): ComposedAddress | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const record = value as Record<string, unknown>;
+  const address = typeof record.address === "string" ? record.address : "";
+  const host = typeof record.host === "string" ? record.host : "";
+  return address && host ? { address, host } : undefined;
 }
 
 function quickAllows(value: unknown): number | undefined {
@@ -195,6 +212,7 @@ export function reduceActivity(state: AgentActivity, event: Record<string, unkno
           ...(quickAllows(event.fatigue) ? { quickAllows: quickAllows(event.fatigue) } : {}),
           ...(parseScope(event.scope) ? { scope: parseScope(event.scope) } : {}),
           ...(parseCut(event.cut) ? { cut: parseCut(event.cut) } : {}),
+          ...(parseComposed(event.composed) ? { composed: parseComposed(event.composed) } : {}),
         }],
       };
     }
@@ -507,7 +525,12 @@ const ALLOWED_KINDS: Record<string, string> = {
  * a kind of command: "workspace_run:^git commit" → "Run commands: git commit …", exact text
  * "workspace_run:=rm *.pyc" → "Run commands: rm *.pyc".
  */
+/** The prefix of a chat's "Always for this site" grant (security/composed.py SITE_PREFIX). */
+export const SITE_GRANT = "site:";
+
 export function allowedLabel(key: string): string {
+  // A site grant from a composed-address prompt: addresses MIZAN puts together on this host.
+  if (key.startsWith(SITE_GRANT)) return `Addresses on ${key.slice(SITE_GRANT.length)}`;
   const split = key.indexOf(":");
   const tool = split < 0 ? key : key.slice(0, split);
   const action = split < 0 ? "" : key.slice(split + 1);

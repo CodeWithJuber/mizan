@@ -26,7 +26,7 @@ import { addToast } from "../../components/Toast";
 import { useApi } from "../../hooks/useApi";
 import { withHeard } from "../../utils/voice.ts";
 import { CHAT_INPUT_LIMIT } from "../../utils/chatRecovery.ts";
-import { allowedLabel, PERMISSION_MODES, type PermissionMode } from "../../utils/agentActivity";
+import { allowedLabel, PERMISSION_MODES, SITE_GRANT, type PermissionMode } from "../../utils/agentActivity";
 import { agentStarterPrompts } from "../../utils/agentSettings.ts";
 import { useSelectedAgent } from "../agents/agents";
 import { type SteerPriority, useChatActions, useChatState } from "./ChatProvider";
@@ -200,8 +200,8 @@ export function Composer() {
         onRemove={() => actions.selectWorkspace("")} />
     ),
     ...allowed.map((item) => (
-      <Chip key={`always-${item.tool}`} icon={CircleCheck} label={`Always: ${allowedLabel(item.tool)}`}
-        onRemove={() => void revoke(item.tool)} />
+      <Chip key={`always-${item.tool}`} icon={item.tool.startsWith(SITE_GRANT) ? Globe : CircleCheck}
+        label={`Always: ${allowedLabel(item.tool)}`} onRemove={() => void revoke(item.tool)} />
     )),
   ].filter(Boolean);
 

