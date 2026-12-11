@@ -151,6 +151,49 @@ def tool_category(tool_name: str, read_only_hint: bool = False, params: dict | N
     return "execute"
 
 
+# What an approval card may say about an action (approval_scope): an edit Rewind puts
+# back whole; a command it puts back only in the project's files; what leaves MIZAN (a
+# request sent, a page form submitted, a pull request, a connector's tool) it cannot.
+REWINDABLE = frozenset({"workspace_write", "workspace_edit"})
+SENT_OUT = frozenset({"http_post", "shahid_submit", "workspace_pull_request"})
+SCOPE_NAME_CHARS = 100
+
+
+def approval_scope(
+    tool_name: str, params: dict | None, *, project: str | None = None, checkpoint: bool = False
+) -> dict:
+    """Where an action acts and whether it can be taken back, for the person deciding:
+    ``where`` (the project, a web host, a connector) and ``undo`` (``checkpoint``: Rewind
+    puts the files back; ``files_only``: the files, not what a command did outside them;
+    ``none``: MIZAN cannot take it back). ``project`` is the name of the project the run
+    works on, ``checkpoint`` whether one was kept before this message. A part MIZAN does
+    not know is left out rather than guessed."""
+    from urllib.parse import urlsplit
+
+    from security import shell
+
+    args = params if isinstance(params, dict) else {}
+    scope: dict = {}
+    url = args.get("url")
+    parts = urlsplit(url) if isinstance(url, str) else None
+    host = parts.hostname if parts and parts.scheme in ("http", "https") else None
+    if tool_name.startswith("mcp__"):
+        server = tool_name.split("__")[1] if tool_name.count("__") >= 2 else ""
+        if server:
+            scope["where"] = {"kind": "connector", "name": server[:SCOPE_NAME_CHARS]}
+    elif host and not project:
+        scope["where"] = {"kind": "host", "name": host[:SCOPE_NAME_CHARS]}
+    elif project:
+        scope["where"] = {"kind": "project", "name": project[:SCOPE_NAME_CHARS]}
+    if tool_name.startswith("mcp__") or tool_name in SENT_OUT:
+        scope["undo"] = "none"
+    elif project and checkpoint and tool_name in REWINDABLE:
+        scope["undo"] = "checkpoint"
+    elif project and checkpoint and tool_name in shell.FREE_COMMAND_TOOLS:
+        scope["undo"] = "files_only"
+    return scope
+
+
 def always_key(tool_name: str, params: dict | None = None) -> str:
     """What "Always in this chat" allows for a tool without a command line: the tool,
     or one action of an action tool (allowing git commits does not allow every git
@@ -410,9 +453,11 @@ async def request_decision(
     reason: str = "",
     timeout: float | None = None,
     preview: dict | None = None,
+    scope: dict | None = None,
 ) -> tuple[str, str]:
     """Ask the user through the run's event sink: (allow | deny | always, the reason
-    they gave with a Deny). ``preview`` (a file change's diff) is shown on the prompt."""
+    they gave with a Deny). ``preview`` (a file change's diff) is shown on the prompt,
+    and ``scope`` (approval_scope: where it acts, whether it can be undone)."""
     from agents.events import emit, has_event_sink
 
     if not has_event_sink():
@@ -431,6 +476,7 @@ async def request_decision(
                 "reason": reason,
                 "expires_in": int(timeout),
                 **({"preview": preview} if preview else {}),
+                **({"scope": scope} if scope else {}),
                 # Approval fatigue: the prompt suggests "Always" or a project rule.
                 **({"fatigue": {"quick_allows": streak}} if streak >= FATIGUE_STREAK else {}),
             },

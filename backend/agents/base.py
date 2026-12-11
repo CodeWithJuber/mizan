@@ -1233,6 +1233,34 @@ class BaseAgent:
             return None
 
     @staticmethod
+    def _approval_scope(tool_name: str, params: dict) -> dict:
+        """Where the action acts and whether Rewind can take it back, for the approval
+        card: the bound project's name and whether a checkpoint was kept before this
+        message (security.approvals.approval_scope)."""
+        from security import shell
+        from security.approvals import approval_scope
+
+        project: str | None = None
+        checkpoint = False
+        if tool_name.startswith("workspace_") or tool_name in shell.FREE_COMMAND_TOOLS:
+            try:
+                from workspace.context import bound_workspace_id
+                from workspace.store import WorkspaceStore
+
+                workspace_id = bound_workspace_id()
+                if workspace_id:
+                    store = WorkspaceStore(current_user_id() or "")
+                    project = next(
+                        (str(item["name"]) for item in store.list() if item["id"] == workspace_id),
+                        None,
+                    )
+                    checkpoint = bool(project) and bool(store.checkpoints(workspace_id))
+            except Exception:  # noqa: BLE001 - the card then names no project
+                logger.debug("Approval scope: the project could not be read", exc_info=True)
+                project, checkpoint = None, False
+        return cast(dict, approval_scope(tool_name, params, project=project, checkpoint=checkpoint))
+
+    @staticmethod
     def _connector_schemas() -> list[dict]:
         try:
             from connectors.tools import user_tool_schemas
@@ -3812,6 +3840,7 @@ class BaseAgent:
                     params,
                     reason=reason,
                     preview=self._approval_preview(tool_name, params),
+                    scope=self._approval_scope(tool_name, params),
                 )
                 if decision == "deny":
                     # The person's reason is their own words: the agent changes course by it.
