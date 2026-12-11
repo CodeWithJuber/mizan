@@ -257,9 +257,15 @@ column a description. Measured with the real editions on 56 spellings in five sc
 49 read; of 206 ordinary column names (SQL columns across MIZAN, CSV headers of
 shipped tools, scikit-learn datasets and this suite's entity columns) 7 are refused:
 "text", "Quote of the CEO", "Prayer room", "Sunnah Foods owner", "Fasting" and, by
-Qasd's recipe, "Company mission" and "Mission statement"; a bare name such as "Company mission" may read as scripture and a column such as
-"Belief" as about the deen, which stops a table about companies before Start (the message
-says why: rename the column or describe it); an item that is only a surah's name is a
+Qasd's recipe, "Company mission" and "Mission statement". A column that reads as scripture or about the deen decides only itself (third review):
+the rest of the table is researched as usual; that column is left out of every helper's
+brief and its cells come only from MIZAN's own Quran and hadith sources, by the
+reference each item names, else empty (`scripture_columns`); the card names it before
+Start and says renaming it, or describing it differently, lets the web fill it (each
+over-refused name above is named the same way). A table is about the deen as a whole only
+by its request or by an item that names a reference, and a table whose every column
+reads that way starts no helper at all (409 `wide_deen` when none of them asks for an
+ayah's or a hadith's text). An item that is only a surah's name is a
 surah reference when it has four letters or more or the article ("Fatiha", "Al-Fateha",
 "Alfatihah", "Yasin", "Ya-Sin", "Maryam", "Ibrahim"; vowels, doubled letters and a joined
 article are folded), so a table of people called Maryam is read as about the deen; a
@@ -360,7 +366,7 @@ run answers 404 `wide_not_found`. Errors use the usual envelope with a `code`.
 
 | Route | What it does |
 |---|---|
-| `POST /api/wide` | Plan a run: `{request, items?, csv?, columns?}` → `{run, rows, estimate, dropped, found_by}` (`found_by`: items, csv, words or search; `run.deen` the reading above, `run.grades` the cells' Isnad counts). 422 `wide_no_items` (no search for a table about the deen), `wide_invalid` |
+| `POST /api/wide` | Plan a run: `{request, items?, csv?, columns?}` → `{run, rows, estimate, dropped, found_by}` (`found_by`: items, csv, words or search; `run.deen` the reading above, `run.scripture_columns` the columns read as scripture, `run.grades` the cells' Isnad counts). 422 `wide_no_items` (no search for a table about the deen), `wide_invalid` |
 | `GET /api/wide` | Your runs, newest first (`limit` ≤ 100, `offset`) |
 | `GET /api/wide/{id}` | One run and a page of its rows (`limit` ≤ 200, `offset`) |
 | `PATCH /api/wide/{id}` | Change a proposed run's `items` or `columns`; the estimate is redone. 409 `wide_wrong_state` once started |

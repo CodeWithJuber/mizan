@@ -768,33 +768,72 @@ def reference(name: str, words: str = "") -> Any:
     return found if found is not None else hadith.parse_reference(name)
 
 
+def _asks_text(column: dict) -> bool:
+    """A text column that asks for an ayah's or a hadith's words: Qasd's recipe for its
+    name and description, or a word of its name that is the deen's own."""
+    from wide import scripture_words
+
+    return column.get("type") == "text" and (
+        _scripture_recipe(column)
+        or scripture_words.reads_as_scripture(str(column.get("name") or ""))
+    )
+
+
+def scripture_columns(request: str, columns: list[dict]) -> dict[str, str]:
+    """Each column that reads as scripture or about the deen, with how: ``text`` (it asks
+    for an ayah's or a hadith's words), ``ruling`` (a scholar's) or ``deen``. Such a
+    column never has a helper's or a web page's cell; it is filled from MIZAN's own
+    sources, by the reference each item names, or left empty. The rest of the table is
+    researched as usual (``reading`` is what makes a whole table about the deen)."""
+    from tadbir import ahl_dhikr
+
+    request_ruling = ahl_dhikr.ruling(request)
+    found: dict[str, str] = {}
+    for column in columns:
+        words = column_words(column)
+        ruled = ahl_dhikr.ruling(words)
+        if _asks_text(column):
+            found[column["key"]] = "text"
+        elif ruled or asks_for_scripture(column) or ahl_dhikr.religious(words):
+            found[column["key"]] = "ruling" if ruled or request_ruling else "deen"
+    return found
+
+
+def scripture_columns_message(names: list[str]) -> str:
+    """What the card says before Start about the columns read as scripture."""
+    quoted = ", ".join(f"“{name}”" for name in names)
+    which = "reads" if len(names) == 1 else "read"
+    return (
+        f"{quoted} {which} as scripture or about the deen, so its cells come only from "
+        "MIZAN's own Quran and hadith sources, by the reference each item names, and are "
+        "otherwise left empty. Rename the column, or describe it differently, to let the "
+        "web fill it. The other columns are researched as usual."
+    )
+
+
 def reading(request: str, columns: list[dict], items: list[dict]) -> dict | None:
     """Whether a table is about the deen, read as Ahl al-Dhikr reads a question (Qasd's
-    ``deen`` and ``ruling`` facets), from the request, each column and each item (one
-    that names a Quran or hadith reference); None when it is not. Such a table is never
+    ``deen`` and ``ruling`` facets) from the request, and from each item that names a
+    Quran or hadith reference; None when it is not. A column's own name decides only
+    that column (``scripture_columns``), never the whole table. Such a table is never
     researched on Wikipedia or the web: ``{"kind": "deen"|"ruling", "columns": {key:
     "text"|"ruling"|"deen"}, "message"}``, the message said before Start."""
     from tadbir import ahl_dhikr, express
 
-    scripture_asked = {column["key"]: asks_for_scripture(column) for column in columns}
-    asked = {
-        column["key"]: column.get("type") == "text" and _scripture_recipe(column)
-        for column in columns
-    }
-    ruled = {column["key"]: ahl_dhikr.ruling(column_words(column)) for column in columns}
-    religious = {column["key"]: ahl_dhikr.religious(column_words(column)) for column in columns}
     request_ruling = ahl_dhikr.ruling(request)
-    about = (
-        ahl_dhikr.religious(request, request)
-        or any(scripture_asked.values())
-        or any(religious.values())
-        or any(reference(str(item.get("name") or "")) is not None for item in items)
+    about = ahl_dhikr.religious(request, request) or any(
+        reference(str(item.get("name") or "")) is not None for item in items
     )
     if not about:
         return None
+    ruled = {column["key"]: ahl_dhikr.ruling(column_words(column)) for column in columns}
     kinds = {
-        key: "text" if asked[key] else "ruling" if ruled[key] or request_ruling else "deen"
-        for key in asked
+        column["key"]: "text"
+        if _asks_text(column)
+        else "ruling"
+        if ruled[column["key"]] or request_ruling
+        else "deen"
+        for column in columns
     }
     kind = "ruling" if request_ruling or any(ruled.values()) else "deen"
     message = (

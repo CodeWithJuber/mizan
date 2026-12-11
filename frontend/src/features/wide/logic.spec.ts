@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  EMPTY, active, arabic, canStop, cellCheck, cellText, checkWords, columnsOut, deenWords, sourcesWords, errorCode, errorDetail, errorText,
+  EMPTY, active, arabic, canStop, cellCheck, cellText, checkWords, columnsOut, deenWords, scriptureColumnWords, sourcesWords, errorCode, errorDetail, errorText,
   estimateWords, finished, foundWords, gradeWords, host, itemsFrom, link, missingWhy, retryable, retryExtra, runWords,
   tableReducer, type Row, type Run, type Table,
 } from "./logic";
@@ -193,6 +193,16 @@ describe("a table about the deen", () => {
     expect(deenWords(run({ state: "proposed", deen }))).toBe(deen.message);
     expect(deenWords(run({ state: "proposed", deen: null }))).toBe("");
     expect(deenWords(run({ state: "proposed" }))).toBe("");
+  });
+});
+
+describe("columns read as scripture", () => {
+  it("names them before Start, and says nothing when there are none", () => {
+    const message = "“Company mission” reads as scripture or about the deen. Rename the column to let the web fill it.";
+    const named = { columns: [{ key: "company_mission", name: "Company mission", kind: "text" }], message };
+    expect(scriptureColumnWords(run({ state: "proposed", scripture_columns: named }))).toBe(message);
+    expect(scriptureColumnWords(run({ state: "proposed", scripture_columns: { columns: [], message: "" } }))).toBe("");
+    expect(scriptureColumnWords(run({ state: "proposed" }))).toBe("");
   });
 });
 

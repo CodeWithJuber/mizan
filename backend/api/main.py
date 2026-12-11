@@ -7478,6 +7478,17 @@ async def start_wide_research(run_id: str, user: TokenPayload = Depends(require_
     if not found["columns"]:
         raise _wide_error(422, "wide_no_columns", "Add at least one column, then press Start")
     deen = found.get("deen")
+    if not deen:
+        from wide import plan as wide_plan
+
+        # Only columns read as scripture: nothing for a helper, and nothing to quote.
+        kinds = wide_plan.scripture_columns(found["request"], found["columns"])
+        if len(kinds) == len(found["columns"]):
+            deen = {
+                "kind": "deen",
+                "columns": kinds,
+                "message": found["scripture_columns"]["message"],
+            }
     if deen and "text" not in (deen.get("columns") or {}).values():
         raise _wide_error(
             409, "wide_deen",

@@ -8,7 +8,7 @@ import AxeBuilder from "@axe-core/playwright";
 
 const REQUEST = "Find the founders and funding of these companies:\n- Stripe\n- Plaid\n- Ghost Co";
 
-async function signIn(page: Page, wide: { left?: number; hold?: boolean; sourcesMissing?: boolean } = {}) {
+async function signIn(page: Page, wide: { left?: number; hold?: boolean; sourcesMissing?: boolean; scriptureColumn?: boolean } = {}) {
   await page.routeWebSocket(/\/ws\//, (ws) => ws.send(JSON.stringify({ type: "connected", message: "MIZAN", agents: 2 })));
   await page.goto("/login");
   await page.getByLabel("Username").fill("tester");
@@ -97,6 +97,13 @@ test("the card says before Start that the Quran and hadith sources are not loade
   await signIn(page, { sourcesMissing: true });
   const card = await plan(page, REQUEST);
   await expect(card.getByText(/Quran and hadith sources are not loaded/)).toBeVisible();
+  await noSeriousViolations(page);
+});
+
+test("the card names the column that reads as scripture before Start", async ({ page }) => {
+  await signIn(page, { scriptureColumn: true });
+  const card = await plan(page, REQUEST);
+  await expect(card.getByText(/reads as scripture or about the deen.*Rename the column/)).toBeVisible();
   await noSeriousViolations(page);
 });
 

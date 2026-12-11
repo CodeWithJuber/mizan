@@ -15,7 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { edit, getRun, start, WideError, type RunPage } from "./api";
 import {
-  COLUMN_TYPES, active, columnsOut, deenWords, estimateWords, finished, foundWords, itemsFrom, money, runWords, sourcesWords,
+  COLUMN_TYPES, active, columnsOut, deenWords, estimateWords, finished, foundWords, itemsFrom, money, runWords, scriptureColumnWords, sourcesWords,
   type Column, type ColumnType, type Run,
 } from "./logic";
 
@@ -164,6 +164,7 @@ export function WideCard({ runId, onStarted, table = true }: { runId: string; on
         </p>
         <p className="line-clamp-3 text-sm">“{run.request}”</p>
         {deenWords(run) && <p className="rounded-lg border border-border bg-muted/50 p-2 text-sm">{deenWords(run)}</p>}
+        {scriptureColumnWords(run) && <p className="rounded-lg border border-border bg-muted/50 p-2 text-sm">{scriptureColumnWords(run)}</p>}
         {sourcesWords(run) && <p className="rounded-lg border border-border bg-muted/50 p-2 text-sm">{sourcesWords(run)}</p>}
       </div>
 

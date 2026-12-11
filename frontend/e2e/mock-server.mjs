@@ -1143,7 +1143,7 @@ const WIDE_COLUMNS = [
   { key: "funding", name: "Funding", type: "number", description: "Total raised, in USD" },
 ];
 // hold: working rows never finish (so Stop can be pressed while helpers work).
-const wideState = { runs: new Map(), left: null, hold: false, sourcesMissing: false, count: 0, clock: 0 };
+const wideState = { runs: new Map(), left: null, hold: false, sourcesMissing: false, scriptureColumn: false, count: 0, clock: 0 };
 const wideError = (res, status, code, message, extra = {}) => json(res, status, { detail: { code, message, ...extra }, error: { code, status, message } });
 const wideKey = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 40) || "column";
 
@@ -1177,7 +1177,10 @@ function wideRun(run) {
   const sources = wideState.sourcesMissing
     ? { ready: false, message: "MIZAN's Quran and hadith sources are not loaded, so text from the web is not kept" }
     : { ready: true, message: "" };
-  return { ...shown, counts, total: run.rows.length, sources };
+  const scripture_columns = wideState.scriptureColumn
+    ? { columns: [{ key: "funding", name: "Funding", kind: "text" }], message: "“Funding” reads as scripture or about the deen, so its cells come only from MIZAN's own Quran and hadith sources. Rename the column, or describe it differently, to let the web fill it." }
+    : { columns: [], message: "" };
+  return { ...shown, counts, total: run.rows.length, sources, scripture_columns };
 }
 
 function wideRows(names, origin) {
@@ -1361,6 +1364,7 @@ const server = http.createServer(async (req, res) => {
     wideState.left = typeof body.left === "number" ? body.left : null;
     wideState.hold = body.hold === true;
     wideState.sourcesMissing = body.sourcesMissing === true;
+    wideState.scriptureColumn = body.scriptureColumn === true;
     return json(res, 200, { ok: true });
   }
   if (path === "/api/wide" || path.startsWith("/api/wide/")) return wideRoutes(req, res, url);

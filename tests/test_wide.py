@@ -1186,7 +1186,10 @@ def test_a_ruling_question_starts_no_web_helper(api, monkeypatch):
         headers=headers["alice"],
     ).json()["run"]  # fmt: skip
     referral = express.phrase("ahl_ruling", "en")
-    assert planned_run["deen"]["kind"] == "ruling" and referral in planned_run["deen"]["message"]
+    # The ruling column alone, not the table, is about the deen: it is the only column,
+    # so there is nothing for a helper, and the card names it (third review, item 5).
+    assert planned_run["deen"] is None
+    assert planned_run["scripture_columns"]["columns"][0]["kind"] == "ruling"
     started = client.post(f"/api/wide/{planned_run['id']}/start", headers=headers["alice"])
     assert started.status_code == 409 and started.json()["detail"]["code"] == "wide_deen"
     assert queue._tasks == {}  # nothing queued, so no helper ever starts
@@ -1265,8 +1268,10 @@ def test_a_column_asking_for_scripture_is_read_so_in_any_script_under_a_neutral_
     columns = plan.check_columns(
         [COLUMNS[0], {"name": name, "type": "text", "description": description}]
     )
-    got = plan.reading(NEUTRAL, columns, person("Stripe", "Plaid"))
-    assert got is not None and got["columns"][columns[1]["key"]] == "text"
+    # The column alone no longer makes the whole table about the deen (third review,
+    # item 5): it is the one column MIZAN's own sources fill, and the card names it.
+    assert plan.reading(NEUTRAL, columns, person("Stripe", "Plaid")) is None
+    assert plan.scripture_columns(NEUTRAL, columns) == {columns[1]["key"]: "text"}
 
 
 def test_ordinary_columns_are_never_read_as_scripture():
@@ -2001,6 +2006,80 @@ def test_the_sources_are_not_ready_until_fihris_is_read(monkeypatch):
     assert plan.sources_ready()
     monkeypatch.setattr(fihris, "_index", None)
     assert not plan.sources_ready()
+
+
+# ── third review: a column that reads as scripture is that column's business (B5) ──
+
+MISSION = {"name": "Company mission", "type": "text", "description": ""}
+
+
+def _mission_run():
+    made = store.create(
+        OWNER, chat_id="chat-1", request="Find the founders and mission of these companies",
+        items=person("Stripe", "Plaid"), columns=plan.check_columns([COLUMNS[0], MISSION]),
+        model="test-model",
+    )  # fmt: skip
+    return made
+
+
+def test_the_card_names_the_column_that_read_as_scripture(data_dir):
+    made = _mission_run()
+    assert made["deen"] is None
+    named = made["scripture_columns"]
+    assert [c["name"] for c in named["columns"]] == ["Company mission"]
+    assert "Company mission" in named["message"] and "Rename the column" in named["message"]
+    assert "researched as usual" in named["message"]
+    assert store.get(OWNER, made["id"])["scripture_columns"] == named
+
+
+def test_a_table_with_one_scripture_column_is_still_researched(data_dir):
+    made = _mission_run()
+    store.start(OWNER, made["id"], cap=2.0, estimate={"estimate_usd": 0.0})
+    prompts = []
+
+    class Watching(Helpers):
+        async def _execute_tool_safe(self, name, params):
+            prompts.append(params["prompt"])
+            return await super()._execute_tool_safe(name, params)
+
+    only = {"founders": stripe_row()["founders"]}
+    helpers = Watching({"Stripe": only, "Plaid": only})
+    outcome = asyncio.run(_worked(helpers, made["id"]))
+    assert outcome["success"] and len(helpers.calls) == 2  # both items got a helper
+    assert all("company_mission" not in prompt for prompt in prompts)  # never asked of one
+    rows = {row["name"]: row for row in store.rows(OWNER, made["id"], 50, 0)}
+    assert rows["Stripe"]["cells"]["founders"]["found"]  # the rest runs as usual
+    assert rows["Stripe"]["cells"]["company_mission"] == {
+        "value": None, "found": False, "note": "no_reference",
+    }  # fmt: skip
+
+
+async def _worked(helpers, run_id):
+    with iqtisad.bind_run():
+        return await run.work(helpers, OWNER, run_id)
+
+
+def test_a_scripture_column_is_quoted_from_the_source_by_the_items_reference(
+    data_dir, quran_source
+):
+    made = store.create(
+        OWNER, chat_id="chat-1", request="Find the founders of these mosques",
+        items=person("Stripe", "Surah Al-Ikhlas"),
+        columns=plan.check_columns([COLUMNS[0], AYAH_COLUMN]), model="test-model",
+    )  # fmt: skip
+    assert made["deen"] is not None  # an item names a surah: the whole table is the deen's
+
+
+def test_only_scripture_columns_with_no_text_start_nothing(api):
+    main, client, headers, alice, queue = api
+    planned_run = client.post(
+        "/api/wide",
+        json={"request": "Compare these companies: Stripe, Plaid", "columns": [{"name": "Dua", "type": "text", "description": ""}]},
+        headers=headers["alice"],
+    ).json()["run"]  # fmt: skip
+    assert planned_run["scripture_columns"]["columns"][0]["kind"] == "text"
+    started = client.post(f"/api/wide/{planned_run['id']}/start", headers=headers["alice"])
+    assert started.status_code == 200 and queue._tasks  # a text column is filled from the source
 
 
 # ── storage and erasure ───────────────────────────────────────────────────

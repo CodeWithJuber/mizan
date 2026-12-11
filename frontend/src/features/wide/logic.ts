@@ -107,6 +107,8 @@ export interface Run {
   deen?: Deen | null;
   /** Whether MIZAN's Quran and hadith sources are read now: without them no helper text is kept. */
   sources?: { ready: boolean; message: string };
+  /** The columns that read as scripture, filled only from MIZAN's own sources (never a helper's). */
+  scripture_columns?: { columns: { key: string; name: string; kind: string }[]; message: string };
   grades?: Partial<Record<Grade, number>>;
   /** Where the helpers' values stand (`store.CHECKS`). */
   checks?: Partial<Record<"words" | "reading" | "unverified" | "sources", number>>;
@@ -300,6 +302,11 @@ export function gradeWords(grades: HadithGrade[] | undefined): string {
 /** What is said before Start when MIZAN's Quran and hadith sources are not read ("" when they are). */
 export function sourcesWords(run: Pick<Run, "sources">): string {
   return run.sources && !run.sources.ready ? run.sources.message : "";
+}
+
+/** What is said before Start about the columns read as scripture ("" when there are none). */
+export function scriptureColumnWords(run: Pick<Run, "scripture_columns">): string {
+  return run.scripture_columns?.columns.length ? run.scripture_columns.message : "";
 }
 
 /** The message said before Start of a table about the deen ("" for any other). */

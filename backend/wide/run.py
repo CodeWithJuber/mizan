@@ -355,7 +355,8 @@ def summary(run: dict) -> str:
         text = text[:-1] + f"; {', '.join(rest)} (Retry tries them again)."
     if state != "failed":
         text += _checked(run)
-    if (run.get("deen") or {}).get("kind") == "ruling":
+    kinds = [c.get("kind") for c in (run.get("scripture_columns") or {}).get("columns") or []]
+    if (run.get("deen") or {}).get("kind") == "ruling" or "ruling" in kinds:
         from tadbir import express
 
         text += " " + express.phrase("ahl_ruling", "en")
@@ -410,6 +411,7 @@ def _settle(
     pages: dict[str, str],
     model: str,
     cost: float,
+    sourced: dict | None = None,
 ) -> None:
     """A helper's answer checked and kept, in a worker thread: the check is CPU work kept
     off the event loop, and a Stop arriving meanwhile cannot leave the row working (the
@@ -429,7 +431,9 @@ def _settle(
         store.finish(owner, run_id, idx, "failed",
                      error="The helper's row did not match the columns.", cost=cost)  # fmt: skip
         return
-    store.finish(owner, run_id, idx, "done", cells=checked["cells"], cost=cost)
+    # The columns read as scripture were never the helper's: MIZAN's own sources' cells.
+    cells = {**checked["cells"], **(sourced or {})}
+    store.finish(owner, run_id, idx, "done", cells=cells, cost=cost)
     learn(model, cost)
 
 
@@ -552,6 +556,13 @@ async def work(agent: Any, owner: str, run_id: str) -> dict:
     await asyncio.to_thread(store.set_state, owner, run_id, "running", only_from=store.ACTIVE)
     columns: list[dict] = found["columns"]
     deen: dict | None = found.get("deen")
+    # A column that reads as scripture is never a helper's: its cells come from MIZAN's
+    # own sources (``plan.scripture_columns``); a table of only such columns has no helper.
+    sourced_kinds = {} if deen else plan.scripture_columns(found["request"], columns)
+    helper_columns = [column for column in columns if column["key"] not in sourced_kinds]
+    scripture = [column for column in columns if column["key"] in sourced_kinds]
+    if not helper_columns:
+        deen = {"kind": "deen", "columns": sourced_kinds, "message": ""}  # only such columns
     cap = float(found["cap_usd"] or 0.0)
     # What earlier attempts spent is gone from the cap; the rest is this attempt's.
     left = max(0.0, cap - float(found["cost_usd"] or 0.0))
@@ -577,7 +588,7 @@ async def work(agent: Any, owner: str, run_id: str) -> dict:
             ):
                 try:
                     result = await agent._execute_tool_safe(
-                        "subtask", {"prompt": brief(item, columns), "profile": "explore"}
+                        "subtask", {"prompt": brief(item, helper_columns), "profile": "explore"}
                     )
                 except iqtisad.BudgetExhausted:
                     result = {"status": "error", "error_code": "budget_exhausted"}
@@ -614,8 +625,19 @@ async def work(agent: Any, owner: str, run_id: str) -> dict:
                 error = "Your spending limit was reached: see Settings → Spending."
         elif isinstance(result, dict) and result.get("status") == "done":
             report = str(result.get("report") or "")
+            try:
+                sourced = {
+                    column["key"]: await _source_cell(item, column, sourced_kinds[column["key"]])
+                    for column in scripture
+                }
+            except _SourceDown:
+                await asyncio.to_thread(
+                    store.finish, owner, run_id, item["idx"], "failed", error=SOURCE_DOWN,
+                    cost=cost,
+                )  # fmt: skip
+                return
             await asyncio.to_thread(
-                _settle, owner, run_id, item, report, columns, pages, model, cost
+                _settle, owner, run_id, item, report, helper_columns, pages, model, cost, sourced
             )
             return
         else:
