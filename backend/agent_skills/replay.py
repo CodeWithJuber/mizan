@@ -180,10 +180,15 @@ async def run(agent: Any, task: str, stream_callback: Any = None) -> dict | None
     recipe, bound = found
     steps = recipe.get("steps") or []
     if not bound["complete"]:
+        unfit = ", ".join(bound.get("unfit") or [])
         missing = ", ".join(bound["missing"])
         fresh = ", ".join(str(n) for n in bound.get("fresh") or [])
         reason = (
-            f"Ask the person for: {missing}."
+            f"The value given for {unfit} cannot go into the recorded steps as it is (not "
+            "of its kind, or a shell character in a command line): do the work the "
+            "ordinary way."
+            if unfit
+            else f"Ask the person for: {missing}."
             if missing
             else f"Write the text of step(s) {fresh} afresh: it was written for that run."
             if fresh and not bound.get("extra")

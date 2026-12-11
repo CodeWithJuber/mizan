@@ -251,6 +251,12 @@ function Review({
         </div>
       )}
 
+      {(draft.notes ?? []).map((note) => (
+        <p key={note} className="rounded-lg border border-border p-3 text-sm text-muted-foreground" role="note">
+          {note}
+        </p>
+      ))}
+
       <div className="space-y-2">
         <h3 className="text-sm font-semibold">Inputs</h3>
         {!edit.parameters.length && (

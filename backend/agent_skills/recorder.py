@@ -9,9 +9,11 @@ prose (name, one-line description, when to use it), shown the person's request a
 tool names, never a tool result. Text the model composed, or copied out of a tool result,
 is kept as a placeholder and never reaches SKILL.md, so a page's injected instruction is
 never written into a skill nor replayed. A literal is kept only when it is the person's
-own words; Quran or hadith text is never kept at all (a placeholder to quote from MIZAN's
-source each time), nor a secret Satr covered; what a tool does (its ``action``, ``mode``,
-``profile``…) is never an input.
+own words; Quran or hadith text MIZAN's sources match is never kept at all (a placeholder
+to quote from MIZAN's source each time), nor Arabic-script text the Quran check could not
+read (the person's own words become an input, anything else is written afresh), nor a
+secret Satr covered; what a tool does (its ``action``, ``mode``, ``language``…) is never
+an input, and a value put into a command line holds no shell character.
 """
 
 from __future__ import annotations
@@ -21,6 +23,8 @@ import json
 import logging
 import re
 import shlex
+import unicodedata
+from functools import cache
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -52,8 +56,44 @@ SHOWN_CHARS = 400  # one step's arguments as SKILL.md shows them
 # sub-agent): always the recorded literal, never an input, so a request cannot turn a
 # read into a change by saying another word.
 SELECTOR_KEYS = frozenset(
-    {"action", "profile", "method", "mode", "verb", "operation", "op", "subcommand"}
+    {"action", "profile", "method", "mode", "verb", "operation", "op", "subcommand", "language"}
 )
+# The same Unicode blocks Lughah reads as Arabic script (Arabic, Urdu, Persian letters).
+_ARABIC_SCRIPT = re.compile("[؀-ۿݐ-ݿࢠ-ࣿﭐ-﷿ﹰ-﻿]")
+UNCHECKED = "MIZAN could not check this text against the Quran, so it is written afresh each time."
+UNCHECKED_INPUT = (
+    "MIZAN could not check these words against the Quran, so they are an input you give each time."
+)
+# What a shell reads as more than a letter: a value holding one (in any Unicode form) is
+# never put into a command line, so it cannot open a substitution, close a quote, start
+# another command, redirect, expand or glob.
+_SHELL_CHARACTERS = frozenset("$`'\"\\;&|<>(){}[]*?!~#")
+_SHELL_NAMES = (
+    "QUOTATION MARK",
+    "APOSTROPHE",
+    "GRAVE ACCENT",
+    "REVERSE SOLIDUS",
+    "DOLLAR SIGN",
+    "SEMICOLON",
+    "AMPERSAND",
+    "VERTICAL LINE",
+    "LESS-THAN",
+    "GREATER-THAN",
+    "PARENTHESIS",
+    "CURLY BRACKET",
+    "SQUARE BRACKET",
+    "ASTERISK",
+    "QUESTION MARK",
+    "EXCLAMATION MARK",
+    "TILDE",
+    "NUMBER SIGN",
+)
+# Control, format (bidi overrides, zero width), line and paragraph separators, private
+# use, surrogates and unassigned code points.
+_UNSEEN = frozenset({"Cc", "Cf", "Zl", "Zp", "Co", "Cs", "Cn"})
+# Where a value would sit inside something the recorded command opens (a substitution,
+# an ANSI-C string, a here-document, a process substitution): no value goes there.
+_OPENS = ("$(", "${", "$'", '$"', "<<", "<(", ">(")
 # Words that ask for a thing again without naming it.
 FILLER = frozenset(
     {
@@ -135,28 +175,83 @@ class Unfillable(Exception):
     """A step's arguments cannot be made for this request (a missing input or result)."""
 
 
-def scripture(text: Any) -> bool:
-    """Quran or hadith text, read by MIZAN's own detectors: the Quran's words as Ruh's
-    reader and Iqtibas know them or an Arabic passage (Ibrah's check), a hadith quoted
-    under one of the six books (the quotes Sidq's hadith check reads), or quoted words
-    under a Quran or hadith reference. A detector that fails reads as scripture: a step
-    is then written afresh, never replayed from a copy."""
+def reading(text: Any) -> tuple[str | None, bool]:
+    """(what Quran or hadith text this matches in MIZAN's own sources, named in plain
+    words, or None; whether the Quran check could read it). Only a match against the
+    source counts: words of an ayah in order in the Quran's text Iqtibas reads (Fihris's
+    editions) or in the Uthmani ayahs Lughah's seeds carry, or a quote given with the
+    name of one of the six books (the quotes Sidq's hadith check reads). A statistical
+    guess is never a match. Arabic-script text is unread when the editions are not read
+    on this server or the check fails: MIZAN then claims nothing about it."""
     if not isinstance(text, str) or not text.strip():
-        return False
+        return None, True
+    arabic = bool(_ARABIC_SCRIPT.search(text))
     try:
-        from imtihan.ibrah import holds_scripture
-        from tadbir import hadith, hadith_index, quran
+        from tadbir import iqtibas
 
-        if holds_scripture(text) or hadith_index.citations(text):
-            return True
-        return any(
-            hadith_index._QUOTED.search(line)
-            and (quran.parse_reference(line) or hadith.parse_reference(line))
-            for line in text.splitlines()
-        )
-    except Exception:  # noqa: BLE001 - unread is treated as scripture (fails closed)
+        quotes = iqtibas.available()
+        return _matched(text, quotes), quotes is not None or not arabic
+    except Exception:  # noqa: BLE001 - nothing is claimed, and unread text is not kept
         logger.warning("[RECORDER] scripture check failed", exc_info=True)
-        return True
+        return None, not arabic
+
+
+def scripture(text: Any) -> str | None:
+    """What Quran or hadith text this matches in MIZAN's sources (see :func:`reading`)."""
+    return reading(text)[0]
+
+
+def unchecked(text: Any) -> bool:
+    """Arabic-script text the Quran check could not read (see :func:`reading`)."""
+    return not reading(text)[1]
+
+
+def _kept(text: Any) -> bool:
+    """Text a skill may hold as written: read, and no match in MIZAN's sources."""
+    matched, read = reading(text)
+    return read and matched is None
+
+
+def _matched(text: str, quotes: Any) -> str | None:
+    from tadbir import hadith, hadith_index, iqtibas, muqabala
+    from tadbir.ruh_reader import LEAST_SHARED
+
+    folded = [word.folded for word in muqabala.words(text)]
+    if quotes is not None:
+        found = quotes.passage(folded, LEAST_SHARED, 1)
+        if found is not None:
+            surah, first, last = found
+            return f"the Quran, {surah}:{first}" + (f"-{last}" if last != first else "")
+        span = iqtibas.quoted(text, quotes)
+        if span is not None and span.evidence > 0 and len(span.words) >= LEAST_SHARED:
+            return f"the Quran, {span.ayah[0]}:{span.ayah[1]}"
+    seeds = _seed_ayahs()
+    for at in range(len(folded) - LEAST_SHARED + 1):
+        ayah = seeds.get(tuple(folded[at : at + LEAST_SHARED]))
+        if ayah:
+            return f"the Quran, {ayah}"
+    for citation in hadith_index.citations(text):
+        books = [hadith.BY_KEY[key].name for key in citation.books if key in hadith.BY_KEY]
+        return "words given as a hadith of " + (" or ".join(books) or "one of the six books")
+    return None
+
+
+@cache
+def _seed_ayahs() -> dict[tuple[str, ...], str]:
+    """Each run of ``LEAST_SHARED`` words of the Uthmani ayahs in Lughah's seeds (folded
+    as the Truth Gate reads Arabic across scripts), and the ayah that holds it."""
+    from tadbir import lughah, muqabala
+    from tadbir.ruh_reader import LEAST_SHARED
+
+    found: dict[tuple[str, ...], str] = {}
+    for line in (lughah.CORPUS / "quote.tsv").read_text(encoding="utf-8").splitlines():
+        source, _, words = line.partition("\t")
+        if not source.startswith("quran:"):
+            continue
+        folded = [word.folded for word in muqabala.words(words)]
+        for at in range(len(folded) - LEAST_SHARED + 1):
+            found.setdefault(tuple(folded[at : at + LEAST_SHARED]), source.removeprefix("quran:"))
+    return found
 
 
 def _said(text: str, request: str) -> bool:
@@ -189,10 +284,11 @@ def from_run(owner: str, run: str) -> dict | None:
             "learning_off", "This run was made with learning off, so MIZAN keeps nothing from it."
         )
     request = str(request_step.get("text") or found.get("request") or "")
-    if scripture(request):
+    matched = scripture(request)
+    if matched:
         raise NotRecordable(
             "scripture",
-            "This request quotes the Quran or a hadith, and a skill never keeps that text. "
+            f"This request quotes {matched}, and a skill never keeps that text. "
             "Ask with its reference instead (for example 94:6), then save that run.",
         )
     calls = [
@@ -222,10 +318,11 @@ def build(request: str, calls: list[dict], owner: str = "") -> dict:
     parameters: dict[str, dict] = {}  # example (casefolded) → parameter
     results: list[Any] = []
     steps = []
+    notes: set[str] = set()  # what the review screen says about text MIZAN could not check
     for number, call in enumerate(calls, start=1):
         tool = str(call.get("tool") or "")
         recorded = call.get("input")
-        state = {"replayable": True, "earlier": results}
+        state = {"replayable": True, "earlier": results, "notes": notes}
         if isinstance(recorded, dict) and recorded.get("cut"):
             arguments: Any = {"$": "written", "chars": len(str(recorded.get("text") or ""))}
             state["replayable"] = False
@@ -246,7 +343,11 @@ def build(request: str, calls: list[dict], owner: str = "") -> dict:
             }
         )
         results.append(call.get("result"))
-    return {"parameters": list(parameters.values())[:MAX_PARAMETERS], "steps": steps}
+    return {
+        "parameters": list(parameters.values())[:MAX_PARAMETERS],
+        "steps": steps,
+        "notes": sorted(notes),
+    }
 
 
 def _candidates(request: str) -> list[dict]:
@@ -415,7 +516,8 @@ def _template(
     if satr.MARKER.search(value):
         state["replayable"] = False
         return {"$": "secret"}  # Satr covered a secret here: asked for, never replayed
-    if scripture(value):
+    matched, read = reading(value)
+    if matched:
         state["replayable"] = False
         return {"$": "scripture"}  # quoted from MIZAN's source each time, never a copy
     # 1. A value the person said, whole.
@@ -447,10 +549,14 @@ def _template(
     trial = dict(parameters)
     parts = _parts(value, candidates, trial)
     literal = [p for p in parts if isinstance(p, str)]
+    # Arabic-script words the Quran check could not read are never kept as a literal.
+    unread = not read and any(_ARABIC_SCRIPT.search(p) for p in literal)
     # 3. The person's own words with their values in it.
     if any(not isinstance(p, str) for p in parts) and all(
         len(p.strip()) < 3 or p.strip().casefold() in request.casefold() for p in literal
     ):
+        if unread:
+            return _unread_words(value, request, parameters, state, key)
         parameters.update(trial)
         return _joined(parts)
     # 4. Part of what an earlier step returned (a page's words copied into a call).
@@ -463,15 +569,37 @@ def _template(
         state["replayable"] = False
         return {"$": "withheld"}
     if len(value) > WRITTEN_CHARS or "\n" in value:
-        state["replayable"] = False
-        return {"$": "written", "chars": len(value)}
+        return _written(value, state, not read)
     # Neither the person's words nor an earlier step's result: the model wrote it for
     # that run, so the run writes it again (through the gates that check model text).
     if any(isinstance(part, str) and not _said(part, request) for part in parts):
-        state["replayable"] = False
-        return {"$": "written", "chars": len(value)}
+        return _written(value, state, not read)
+    if unread:
+        return _unread_words(value, request, parameters, state, key)
     parameters.update(trial)
     return _joined(parts)
+
+
+def _written(value: str, state: dict, unread: bool) -> dict:
+    """Text written for that run: written afresh by the run each time, never replayed
+    (and said on the draft when it was Arabic text the Quran check could not read)."""
+    state["replayable"] = False
+    if not unread:
+        return {"$": "written", "chars": len(value)}
+    state.setdefault("notes", set()).add(UNCHECKED)
+    return {"$": "written", "chars": len(value), "unchecked": True}
+
+
+def _unread_words(value: str, request: str, parameters: dict, state: dict, key: str) -> Any:
+    """Arabic-script text the Quran check could not read: the person's own words, as
+    they said them, become an input given each time; anything else is written afresh."""
+    said = re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", request)
+    if said is not None and _NAME_VALUE.fullmatch(value):
+        made = _parameter_for({"kind": "word", "value": value}, parameters, key)
+        if made is not None:
+            state.setdefault("notes", set()).add(UNCHECKED_INPUT)
+            return _param(made["name"], "")
+    return _written(value, state, True)
 
 
 def _joined(parts: list) -> Any:
@@ -538,7 +666,7 @@ def from_recording(recording: Recording) -> dict:
         raise NotRecordable("no_page", "A recording starts by going to an https page.")
     browser: list[dict] = []
     parameters: list[dict] = []
-    state = {"replayable": True}
+    state: dict[str, Any] = {"replayable": True, "notes": set()}
     for step in recording.steps:
         if isinstance(step, RecordedGoto):
             browser.append({"do": "goto", "url": step.url})
@@ -587,25 +715,30 @@ def from_recording(recording: Recording) -> dict:
             }
         )
     named = " ".join((recording.name or "").split())[:200]
-    request = named if named and not scripture(named) else f"Use {origins[0]}"
+    request = named if named and _kept(named) else f"Use {origins[0]}"
     return {
         **defaults(request, parameters, steps),
         "source": {"kind": "recording", "device": recording.device_id},
         "request": request,
         "parameters": parameters,
         "steps": steps,
+        "notes": sorted(state["notes"]),
     }
 
 
 def _page_text(label: str, state: dict) -> dict:
     """A control's label as the page wrote it: outside text, kept as data (fenced in
-    SKILL.md), or withheld when it holds an instruction aimed at the AI or scripture."""
+    SKILL.md); withheld when it holds an instruction aimed at the AI or scripture, and
+    written afresh when it is Arabic-script text the Quran check could not read."""
     from tadbir import amanah
 
     words = " ".join(label.split())
-    if amanah.beyond_instructions(words, "page label") or scripture(words):
+    matched, read = reading(words)
+    if amanah.beyond_instructions(words, "page label") or matched:
         state["replayable"] = False
         return {"$": "withheld"}
+    if not read:
+        return _written(words, state, True)
     return {"$": "page", "value": words}
 
 
@@ -643,12 +776,12 @@ def defaults(request: str, parameters: list[dict], steps: list[dict]) -> dict:
     terms = [w for w in keywords(request) if w not in FILLER and w not in examples]
     tools = ", ".join(dict.fromkeys(step["tool"] for step in steps))
     pattern = _pattern(request, parameters)
-    if pattern and not amanah.beyond_instructions(pattern, "request") and not scripture(pattern):
+    if pattern and not amanah.beyond_instructions(pattern, "request") and _kept(pattern):
         description = f"Does again what you asked: {pattern[:200]}"
     else:
         description = f"Repeats {len(steps)} recorded step(s): {tools}"[:300]
     topic = " ".join(terms[:6])
-    if not topic or scripture(topic):
+    if not topic or not _kept(topic):
         topic = "this work"
     return {
         "name": _slug(terms) if terms else "recorded-skill",
@@ -702,12 +835,9 @@ async def with_prose(draft: dict, ask: Any) -> dict:
         made["name"] = name
     for field, limit, key in (("description", 300, "description"), ("when", 300, "when_to_use")):
         value = " ".join(str(written.get(field) or "").split())[:limit]
-        # Quran or hadith words a model wrote are never kept (they come from the source).
-        if (
-            value
-            and not amanah.beyond_instructions(value, f"skill {field}")
-            and not scripture(value)
-        ):
+        # Quran or hadith words a model wrote are never kept (they come from the source),
+        # nor Arabic-script words of its that the Quran check could not read.
+        if value and _kept(value) and not amanah.beyond_instructions(value, f"skill {field}"):
             made[key] = value
     return made
 
@@ -733,6 +863,8 @@ def _shown(value: Any) -> str:
             return f"(the result of step {value['step']}{': ' + path.lstrip('.') if path else ''})"
         if kind == "held":
             return f"(the requests step {value['step']} held)"
+        if kind == "written" and value.get("unchecked"):
+            return "(text MIZAN could not check against the Quran: write it afresh each time)"
         if kind == "written":
             return "(text written for that run: write it afresh)"
         if kind == "from_result":
@@ -787,6 +919,8 @@ def render(draft: dict) -> tuple[str, str]:
         for parameter in parameters:
             example = str(parameter.get("example") or "")
             said = f": for example {json.dumps(example, ensure_ascii=False)}" if example else ""
+            if example and not _kept(example):
+                said = " (MIZAN could not check its words against the Quran, so none is shown)"
             lines.append(f"- `{parameter['name']}` ({parameter.get('label') or 'Input'}){said}")
     else:
         lines.append("- None.")
@@ -859,10 +993,8 @@ def _aligned(example: str, recorded: str, task: str) -> str | None:
 
 def fits(parameter: dict, value: str) -> bool:
     """A value given for an input is of the input's kind: a name or a word is words
-    only, a file stays inside the project, a link keeps the recorded scheme and host,
-    and an email, date, number, month or day reads as one."""
-    from urllib.parse import urlsplit
-
+    only, a file stays inside the project, a link keeps the recorded scheme, host and
+    port and names no user, and an email, date, number, month or day reads as one."""
     kind = str(parameter.get("kind") or "")
     if kind in {"name", "word"}:
         return bool(_NAME_VALUE.fullmatch(value))
@@ -871,16 +1003,29 @@ def fits(parameter: dict, value: str) -> bool:
         parts = value.split("/")
         return bool(patterns["file"].fullmatch(value)) and ".." not in parts and "." not in parts
     if kind == "link":
-        if not patterns["link"].fullmatch(value):
-            return False
-        given, recorded = urlsplit(value), urlsplit(str(parameter.get("example") or ""))
-        return (given.scheme, (given.hostname or "").casefold()) == (
-            recorded.scheme,
-            (recorded.hostname or "").casefold(),
+        return bool(patterns["link"].fullmatch(value)) and _same_place(
+            value, str(parameter.get("example") or "")
         )
     if kind in {"email", "date", "number", "month", "day"}:
         return bool(patterns[kind].fullmatch(value))
     return True  # the person's own quoted words, or a recording's input
+
+
+def _same_place(given: str, recorded: str) -> bool:
+    """The same scheme, host and port (a scheme's own port counts as unnamed), and no
+    user or password before the host."""
+    from urllib.parse import urlsplit
+
+    defaults = {"https": 443, "http": 80}
+    try:
+        new, old = urlsplit(given), urlsplit(recorded)
+        places = [
+            (url.scheme, (url.hostname or "").casefold(), url.port or defaults.get(url.scheme))
+            for url in (new, old)
+        ]
+    except ValueError:  # a port that is not a number
+        return False
+    return "@" not in new.netloc and places[0] == places[1]
 
 
 def bind(recipe: dict, task: str) -> dict | None:
@@ -903,11 +1048,13 @@ def bind(recipe: dict, task: str) -> dict | None:
     found = {
         kind: [m for m in _candidates(task) if m["kind"] == kind] for kind, _pattern_ in _KINDS
     }
+    steps = recipe.get("steps") or []
+    in_commands, nowhere = _command_inputs(steps)
     seen: dict[str, int] = {}
     values: dict[str, str] = {}
     unfit: list[str] = []
     for parameter in parameters:
-        kind = str(parameter.get("kind") or "")
+        name, kind = str(parameter.get("name")), str(parameter.get("kind") or "")
         value: str | None = None
         if kind in found and kind != "name":
             index = seen.get(kind, 0)
@@ -916,14 +1063,17 @@ def bind(recipe: dict, task: str) -> dict | None:
                 value = found[kind][index]["value"]
         if value is None and parameter.get("example"):
             value = _aligned(str(parameter["example"]), request, task)
-        if value and not fits(parameter, value):
-            unfit.append(str(parameter["name"]))  # never bound: asked for instead
+        if value and (
+            not fits(parameter, value)
+            or name in nowhere
+            or (name in in_commands and not inert(value))
+        ):
+            unfit.append(name)  # never bound: the request is not a replay
         elif value:
-            values[str(parameter["name"])] = value
+            values[name] = value
     bound = {w for value in values.values() for w in _words(value)}
     extra = said - recorded - named_words - FILLER - bound - examples
     missing = [str(p["name"]) for p in parameters if str(p["name"]) not in values]
-    steps = recipe.get("steps") or []
     fresh = [int(step.get("n") or 0) for step in steps if not step.get("replayable")]
     complete = not missing and not extra and not fresh
     return {
@@ -936,22 +1086,139 @@ def bind(recipe: dict, task: str) -> dict | None:
     }
 
 
+# The fields each tool of ``shell.COMMAND_LINES`` puts into the command line it runs.
+_COMPOSED = {
+    "bash": ("command",),
+    "workspace_run": ("command",),
+    "workspace_sandbox": ("command",),
+    "run_tests": ("path", "framework"),
+    "lint_code": ("path",),
+    "git_operation": ("repo_path", "operation", "args"),
+}
+
+
 def _command_tool(tool: str, arguments: Any) -> bool:
     """The tool composes a shell command line from its arguments (``shell.COMMAND_LINES``;
-    ``workspace_run`` only for its shell language)."""
+    ``workspace_run`` only for its shell language, and whenever its language is not a
+    plain recorded word)."""
     from security import shell
 
     if tool not in shell.COMMAND_LINES:
         return False
-    language = arguments.get("language") if isinstance(arguments, dict) else None
-    return tool != "workspace_run" or str(language or "shell") == "shell"
+    language = arguments.get("language", "shell") if isinstance(arguments, dict) else "shell"
+    return tool != "workspace_run" or not isinstance(language, str) or language == "shell"
+
+
+def inert(value: Any) -> bool:
+    """A value that can only be words in a command line: no shell character in any
+    Unicode form (as written, after NFKC, or a punctuation mark or symbol named like one,
+    so a full-width ＄ or a ‘quotation mark’ counts), no control, format, separator-line,
+    private or unassigned character, and not an option (a leading ``-``)."""
+    if not isinstance(value, str):
+        return False
+    folded = unicodedata.normalize("NFKC", value)
+    if value.startswith("-") or folded.startswith("-"):
+        return False
+    for char in value + folded:
+        category = unicodedata.category(char)
+        if char in _SHELL_CHARACTERS or category in _UNSEEN:
+            return False
+        if category[0] in "PS" and any(part in unicodedata.name(char, "") for part in _SHELL_NAMES):
+            return False
+    return True
+
+
+def _scan(text: str, place: str | None) -> str | None:
+    """Where the shell stands after reading this recorded text: "plain", "single" or
+    "double" quotes, or None once the text opens something no value may go into (a
+    substitution, an ANSI-C string, a here-document, a comment) or ends on a backslash."""
+    at = 0
+    while place is not None and at < len(text):
+        char = text[at]
+        if place == "single":
+            if char == "'":
+                place = "plain"
+        elif char == "\\":
+            if at + 1 == len(text):
+                return None
+            at += 1  # the next character is taken as it is
+        elif place == "double":
+            if char == '"':
+                place = "plain"
+            elif char == "`" or text.startswith(("$(", "${"), at):
+                return None
+        elif char == "'":
+            place = "single"
+        elif char == '"':
+            place = "double"
+        elif char in "`#" or text.startswith(_OPENS, at):
+            return None
+        at += 1
+    return place
+
+
+def _places(parts: list) -> list[str | None]:
+    """For each part of a command line's text, where the shell stands as it reaches it."""
+    place: str | None = "plain"
+    found: list[str | None] = []
+    for part in parts:
+        found.append(place)
+        if isinstance(part, str):
+            place = _scan(part, place)
+    return found
+
+
+def _command_inputs(steps: list[dict]) -> tuple[set[str], set[str]]:
+    """The inputs put into a step's command line, and those that sit where no value may
+    go (so a request giving one is not a replay)."""
+    used: set[str] = set()
+    nowhere: set[str] = set()
+
+    def walk(value: Any) -> None:
+        if isinstance(value, list):
+            for item in value:
+                walk(item)
+        elif isinstance(value, dict) and value.get("$") == "param":
+            used.add(str(value.get("name")))
+        elif isinstance(value, dict) and value.get("$") == "text":
+            parts = value.get("parts") or []
+            for part, place in zip(parts, _places(parts), strict=True):
+                if isinstance(part, dict) and part.get("$") == "param":
+                    used.add(str(part.get("name")))
+                    if place is None:
+                        nowhere.add(str(part.get("name")))
+        elif isinstance(value, dict) and "$" not in value:
+            for item in value.values():
+                walk(item)
+
+    for step in steps:
+        if _command_tool(str(step.get("tool") or ""), step.get("arguments")):
+            walk(step.get("arguments"))
+    return used, nowhere
 
 
 def fill(arguments: Any, values: dict[str, str], results: list[Any], tool: str = "") -> Any:
     """A step's arguments for this request: its inputs and earlier steps' results put
-    in. In a tool that runs a command line, a value put into part of a text is quoted
-    (``shlex.quote``), so it is one word of the command, never more of it."""
-    return _fill(arguments, values, results, bool(tool) and _command_tool(tool, arguments))
+    in. In a tool that runs a command line, every value put in must be :func:`inert`
+    and may go only where the recorded command had plain words or quotes (never into a
+    here-document or a substitution it opens); in a plain place (a whole field the tool
+    puts into its command line too) it is also quoted (``shlex.quote``), so it stays one
+    word. Otherwise the step is not made."""
+    quote = bool(tool) and _command_tool(tool, arguments)
+    filled = _fill(arguments, values, results, quote)
+    if quote and isinstance(arguments, dict) and isinstance(filled, dict):
+        for key in _COMPOSED.get(tool, ()):
+            leaf = arguments.get(key)
+            if isinstance(leaf, dict) and leaf.get("$") in {"param", "result"}:
+                filled[key] = shlex.quote(str(filled[key]))
+    return filled
+
+
+def _into_command(value: Any, what: str) -> None:
+    if isinstance(value, (dict, list)):
+        raise Unfillable(f"{what} is not one value, so it cannot go into a command line")
+    if not inert(str(value)):
+        raise Unfillable(f"{what} holds a shell character, so it cannot go into a command line")
 
 
 def _fill(arguments: Any, values: dict[str, str], results: list[Any], quote: bool) -> Any:
@@ -975,6 +1242,8 @@ def _fill(arguments: Any, values: dict[str, str], results: list[Any], quote: boo
         value = {"lower": value.lower(), "upper": value.upper(), "title": value.title()}.get(
             str(case), value
         )
+        if quote:
+            _into_command(value, f"the value for {name}")
         if arguments.get("type") == "number":
             try:
                 number = float(value)
@@ -983,10 +1252,21 @@ def _fill(arguments: Any, values: dict[str, str], results: list[Any], quote: boo
             return int(number) if number.is_integer() else number
         return value
     if kind == "text":
+        parts = arguments.get("parts") or []
         made = []
-        for part in arguments.get("parts") or []:
-            value = _fill(part, values, results, False)
-            made.append(shlex.quote(str(value)) if quote and isinstance(part, dict) else str(value))
+        for part, place in zip(parts, _places(parts), strict=True):
+            value = _fill(part, values, results, quote)
+            if not quote or not isinstance(part, dict):
+                made.append(str(value))
+            elif place is None:
+                raise Unfillable(
+                    "a value cannot go where the recorded command puts it (inside a "
+                    "here-document, a substitution or a comment)"
+                )
+            else:
+                # Inside the command's own quotes the value goes in as it is (it holds no
+                # quote, $, backtick or backslash); in a plain place it is one word.
+                made.append(shlex.quote(str(value)) if place == "plain" else str(value))
         return "".join(made)
     if kind in {"result", "held"}:
         step = int(arguments.get("step") or 0)
@@ -1001,5 +1281,7 @@ def _fill(arguments: Any, values: dict[str, str], results: list[Any], quote: boo
                 found = found[key]
             except (KeyError, IndexError, TypeError):
                 raise Unfillable(f"step {step}'s result has no {key!r}") from None
+        if quote:
+            _into_command(found, f"step {step}'s result")
         return found
     raise Unfillable("this step's arguments were written for that run")

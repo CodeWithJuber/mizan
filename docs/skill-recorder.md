@@ -23,9 +23,10 @@ never from a model:
   wraps your words in others (`weekly report March`) keeps the other words and puts the
   input in its place; a lower- or upper-case use is kept as such.
 - **What a tool does is never an input.** An argument that chooses what the tool does
-  (`action`, `profile`, `method`, `mode`, `verb`, `operation`, `op`, `subcommand`: git
-  `log` or `push`, an explore or a general sub-agent) keeps the recorded value, even
-  when you said that word. A request that needs another one is not this skill.
+  (`action`, `profile`, `method`, `mode`, `verb`, `operation`, `op`, `subcommand`,
+  `language`: git `log` or `push`, an explore or a general sub-agent, a shell or a
+  Python program) keeps the recorded value, even when you said that word. A request
+  that needs another one is not this skill.
 - **References.** A value an earlier step returned (a link from a search result) is
   written as "the result of step N" with its path (`results[0].url`), so a replay uses
   what that step returns next time.
@@ -37,19 +38,30 @@ never from a model:
   its words (Sidq on quotes), not a replay. A value that held an instruction aimed at
   the AI ([Amanah](amanah.md)) is never kept either: the step says "withheld".
 - **No Quran or hadith text.** Scripture comes from MIZAN's source on every run, so a
-  draft never keeps it as a literal, whoever wrote it. MIZAN's own detectors read it:
-  the Quran's words as the [Ruh reader](ruh-reader.md) and Iqtibas know them, or an
-  Arabic passage of four words or more (`imtihan.ibrah.holds_scripture`); a hadith
-  quoted under one of the six books (`hadith_index.citations`, the quotes Sidq's hadith
-  check reads); quoted words under a Quran or hadith reference. The step then says
-  "(Quran or hadith text: quote it from MIZAN's source each time)" and is not
-  replayed; a detector that fails counts as scripture. A run whose request quotes
-  scripture is refused (`scripture`): ask with its reference (`94:6`) and save that
-  run. A description or when to use holding it is dropped (from the model) or refused
-  (your edit, 422 `scripture`), and so is saving a SKILL.md that holds it. Known gap:
-  a hadith quoted without naming its book ("The Prophet said: …") or an ayah's
-  translation is not recognised by these detectors when Iqtibas is off; the
-  own-words rule above still keeps it out unless you typed those words yourself.
+  draft never keeps it as a literal, whoever wrote it. Text counts as scripture only
+  when MIZAN matches it against the source (`recorder.reading`): four or more words of
+  an ayah in order in the Quran's text Iqtibas reads (the editions Fihris downloads),
+  or in the Uthmani ayahs Lughah's seeds carry; or a quote given under the name of one
+  of the six books (`hadith_index.citations`, the quotes Sidq's hadith check reads). A
+  statistical guess is never a match. The step then says "(Quran or hadith text: quote
+  it from MIZAN's source each time)" and is not replayed. A run whose request matches
+  is refused (`scripture`), naming what matched ("This request quotes the Quran,
+  94:6"): ask with its reference and save that run. A description, when to use or an
+  input's label that matches is dropped (from the model) or refused (your edit, 422
+  `scripture`, naming the match), and so is saving a SKILL.md that holds it.
+- **Arabic text MIZAN could not check.** When the Quran's text is not read on the
+  server (the editions are not downloaded, `MIZAN_IQTIBAS=off`) or the check fails,
+  MIZAN says nothing about Arabic-script text either way and keeps none of it as
+  written: your own words, as you said them, become an input you give each time (the
+  draft says "MIZAN could not check these words against the Quran, so they are an
+  input you give each time", and the SKILL.md shows no example of it); any other such
+  text is written afresh ("MIZAN could not check this text against the Quran, so it is
+  written afresh each time"). The draft is saved as usual. Such words are not kept
+  by an edit either: a description, when to use or label in Arabic script, or keeping
+  such an input's value instead, is refused (422 `unchecked`) until the check can
+  read it. Known gap: a hadith quoted without naming its book ("The Prophet said: …")
+  or an ayah's translation is not matched; the own-words rule above still keeps it
+  out unless you typed those words yourself.
 - **No secrets.** A value holding [Satr](satr.md)'s `[redacted:…]` placeholder says
   "(a secret was here: MIZAN never keeps it; ask the person for it)", and the step is
   not replayed: the placeholder is never sent as text.
@@ -68,8 +80,8 @@ leaves the defaults ("Does again what you asked: …").
 A run is refused (409, with a `code`) when it is still running (`still_running`), did
 not finish well (`not_complete`), its record no longer matches its chain
 (`record_changed`), it was made while you had `learning: off` (`learning_off`), it
-called no tool (`no_steps`), or its request quotes the Quran or a hadith
-(`scripture`). Someone else's run is a 404. A stateless chat keeps no run
+called no tool (`no_steps`), or its request matches the Quran or a hadith in MIZAN's
+sources (`scripture`, naming what matched). Someone else's run is a 404. A stateless chat keeps no run
 record, so it offers nothing to save.
 
 ## Review and save
@@ -87,7 +99,8 @@ newest first. A draft shows:
   Quran or hadith, or a secret), and Remove (refused while a later step uses its
   result);
 - the SKILL.md exactly as it will be saved;
-- a note when Amanah found words aimed at the AI in it.
+- a note when Amanah found words aimed at the AI in it, and the draft's own notes
+  (`notes`) when it holds Arabic text MIZAN could not check against the Quran.
 
 **Save skill** keeps your edits and writes the SKILL.md into your own skills
 (`installer.write_skill`, user scope). A name you already use is refused
@@ -118,10 +131,24 @@ your saved recorded skills (named by its words, or saying what its request said)
   held step ends the run with what was done.
 - **Values of their kind.** A name or a word you give is words only (letters, digits,
   spaces, apostrophes, hyphens); a file stays inside the project (no `..` or `.`
-  segment); a link keeps the recorded scheme and host; an email, date, number, month
-  or day reads as one. A value that does not fit is not bound, so the skill is not
-  replayed. A value put into a shell command line (`bash`, a shell `workspace_run`, the
-  other tools in `shell.COMMAND_LINES`) is quoted (`shlex.quote`).
+  segment); a link keeps the recorded scheme, host and port and names no one (no
+  `user@`); an email, date, number, month or day reads as one. A value that does not
+  fit is not bound, so the skill is not replayed.
+- **Command lines.** A value bound into a shell command line (`bash`, `workspace_run`
+  unless its recorded language is another one, and the other tools in
+  `shell.COMMAND_LINES`) holds no shell character at all (`recorder.inert`): no `$`,
+  backtick, quote, backslash, `;`, `&`, `|`, `<`, `>`, parentheses, braces, brackets,
+  `*`, `?`, `!`, `~`, `#`, line break or other control, format or invisible character,
+  in any Unicode form (NFKC, and punctuation named like one, such as a full-width `＄`
+  or curly quotes), and it does not start with `-`. Otherwise the request is not a
+  replay and goes the ordinary way through the model. Where it goes is read from the
+  recorded command: in a plain place (and a whole field the tool puts into its
+  command) it is also quoted (`shlex.quote`), so it stays one word; inside the
+  command's own quotes it goes in as it is; inside a here-document, a substitution or
+  a comment no value goes at all. An earlier step's result put into a command line
+  follows the same rules. A single word can still stand where the recorded command had
+  a word you gave (the program, for "run make"); the step's category is read from the
+  filled command, so a change asks first.
 - **A step fails:** the replay stops there and never retries it as it was. The rest is
   handed to the model's loop with the skill activated, the reason ("step 2 failed: …"),
   and the earlier steps' results fenced as data.
@@ -165,8 +192,10 @@ from it, as a run does. The extension's **Record** button sends:
 - 1 to 40 steps; unknown fields are refused.
 - A label is the page's words, outside text: kept as data and fenced in SKILL.md
   between `<<untrusted …>>` markers, never an instruction. A label holding an
-  instruction aimed at the AI, or Quran or hadith text, is withheld and the recording
-  is not replayed; a recording's name that quotes scripture is not used as its request.
+  instruction aimed at the AI, or text MIZAN's sources match as Quran or hadith, is
+  withheld and the recording is not replayed; an Arabic label MIZAN could not check
+  is written afresh with the draft's note. A recording's name that matches scripture,
+  or is Arabic text MIZAN could not check, is not used as its request.
 - The draft becomes a [Shahid](shahid.md) read of the pages (`shahid_read`) and, when
   the recording clicked or pressed, a `shahid_submit` that sends only the requests the
   read held, asked first.

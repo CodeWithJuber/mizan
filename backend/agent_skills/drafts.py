@@ -171,6 +171,27 @@ def _shift(value: Any, removed: int) -> Any:
     return {key: _shift(item, removed) for key, item in value.items()}
 
 
+def _check_words(value: str) -> None:
+    """Refuse words a skill may not keep: what MIZAN's sources match as Quran or hadith
+    text (named), and Arabic-script words the Quran check could not read (said so,
+    claiming nothing about them)."""
+    matched, read = recorder.reading(value)
+    if matched:
+        raise DraftError(
+            "scripture",
+            f"These words match {matched}, and a skill never keeps that text: give its "
+            "reference (for example 94:6) and MIZAN quotes it from its source each time.",
+        )
+    if not read:
+        raise DraftError("unchecked", UNCHECKED_EDIT)
+
+
+UNCHECKED_EDIT = (
+    "MIZAN could not check these Arabic words against the Quran right now, so a skill "
+    "cannot keep them as written; use other words here, or try again later."
+)
+
+
 def _changed(draft: dict, changes: dict) -> dict:
     """The draft with the person's edits; refuses what would break it or make a change
     step run without asking."""
@@ -185,12 +206,7 @@ def _changed(draft: dict, changes: dict) -> dict:
             value = " ".join(str(changes[field]).split())
             if field == "description" and not value:
                 raise DraftError("bad_description", "A skill needs a one-line description.")
-            if recorder.scripture(value):
-                raise DraftError(
-                    "scripture",
-                    "A skill never keeps Quran or hadith text: give its reference (for "
-                    "example 94:6) and MIZAN quotes it from its source each time.",
-                )
+            _check_words(value)
             made[field] = value[:limit]
     parameters = [dict(p) for p in made.get("parameters") or []]
     steps = [dict(s) for s in made.get("steps") or []]
@@ -204,12 +220,15 @@ def _changed(draft: dict, changes: dict) -> dict:
                 raise DraftError(
                     "input_needed", f"The input {name} has no recorded value to keep instead."
                 )
+            _check_words(str(found["example"]))  # kept instead, it would be a literal
             parameters.remove(found)
             for step in steps:
                 step["arguments"] = _inline(step["arguments"], found)
             continue
         if change.get("label") is not None:
-            found["label"] = " ".join(str(change["label"]).split())[:80] or found["label"]
+            label = " ".join(str(change["label"]).split())[:80]
+            _check_words(label)
+            found["label"] = label or found["label"]
         if change.get("rename") is not None:
             new = str(change["rename"]).strip()
             if not recorder._IDENT.match(new) or any(p["name"] == new for p in parameters):
@@ -275,11 +294,12 @@ def save(owner: str, draft_id: str) -> dict | None:
     if draft is None:
         return None
     description, body = recorder.render(draft)
-    if recorder.scripture(f"{description}\n{body}"):
+    matched = recorder.scripture(f"{description}\n{body}")
+    if matched:
         # Every part was checked as it was made; this is the last look before writing.
         raise DraftError(
             "scripture",
-            "This skill's text holds Quran or hadith words; a skill keeps only references.",
+            f"This skill's text holds words that match {matched}; a skill keeps only references.",
         )
     name = str(draft["name"])
     with _LOCK:

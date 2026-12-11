@@ -40,6 +40,8 @@ export interface SkillDraft {
   steps: SkillStep[];
   preview: { description: string; body: string };
   findings: { kind: string; excerpt: string }[];
+  /** What the draft says about Arabic text MIZAN could not check against the Quran. */
+  notes?: string[];
   created: number;
   updated: number;
 }
@@ -94,7 +96,9 @@ export function shownArgument(value: unknown): string {
     case "held":
       return `(the requests step ${String(value.step)} held)`;
     case "written":
-      return "(text written for that run: written afresh)";
+      return value.unchecked
+        ? "(text MIZAN could not check against the Quran: written afresh each time)"
+        : "(text written for that run: written afresh)";
     case "from_result":
       return `(taken from step ${String(value.step)}'s result)`;
     case "withheld":

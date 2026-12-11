@@ -43,6 +43,10 @@ describe("shownArgument", () => {
     expect(shownArgument({ $: "withheld" })).toMatch(/withheld/);
     expect(shownArgument({ $: "from_result", step: 2 })).toMatch(/step 2/);
     expect(shownArgument({ $: "scripture" })).toMatch(/MIZAN's source/);
+    // Arabic text MIZAN could not check: nothing is claimed about it.
+    const unchecked = shownArgument({ $: "written", chars: 40, unchecked: true });
+    expect(unchecked).toBe("(text MIZAN could not check against the Quran: written afresh each time)");
+    expect(unchecked).not.toMatch(/hadith/);
     expect(shownArgument({ $: "secret" })).toMatch(/never kept/);
     expect(shownArgument({ $: "page", value: "Submit" })).toBe('"Submit" (words on the page)');
     expect(shownArgument([1, "a"])).toBe('[1, "a"]');
