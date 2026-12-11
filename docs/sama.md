@@ -77,3 +77,7 @@ Errors:
 - **413:** the body is over 2 MB.
 - **429:** too fast, or the daily allowance is used up.
 - **503:** voice input is not installed or is off.
+
+## The older WebSocket audio message
+
+The WebSocket's `multimodal` message with `audio_base64` (`/ws/{client_id}`) does not use Sama'. It goes through `backend/perception/voice.py`, which sends audio to OpenAI's transcription service and text to ElevenLabs with the server's own keys (`OPENAI_API_KEY`, `ELEVENLABS_API_KEY`). Those services are paid per use outside [Iqtisad](iqtisad.md), so they answer an administrator's request only; for anyone else the message is heard as no words and nothing is sent.

@@ -508,11 +508,31 @@ REQUEST = ("s", [{"role": "user", "content": "hi"}])
 def test_the_server_ceiling_is_a_setting_with_a_default(ledger, monkeypatch):
     monkeypatch.delenv("MIZAN_BUDGET_ALL_DAILY_USD", raising=False)
     assert iqtisad.everyone_daily_limit() == 20.0
-    for off in ("", "off", "OFF"):
+    for off in ("off", "OFF"):
         monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", off)
         assert iqtisad.everyone_daily_limit() is None
     monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", "0")
     assert iqtisad.everyone_daily_limit() == 0.0
+
+
+def test_an_empty_server_ceiling_is_twenty_and_only_off_lifts_it(ledger, monkeypatch):
+    """A variable set to nothing (outside compose, or a setting left blank) keeps the
+    $20 day; only the written word off removes the ceiling, on the settings page too."""
+    import runtime_settings as rs
+
+    for empty in ("", "  "):
+        monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", empty)
+        assert iqtisad.everyone_daily_limit() == 20.0
+    for off in ("off", " Off "):
+        monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", off)
+        assert iqtisad.everyone_daily_limit() is None
+    setting = rs.BY_KEY["MIZAN_BUDGET_ALL_DAILY_USD"]
+    assert rs.normalize(setting, "OFF") == "off"
+    assert rs.normalize(setting, "5") == "5.0"
+    assert rs.normalize(setting, "") == ""  # the default, $20
+    for wrong in ("none", "-1", "nan"):
+        with pytest.raises(ValueError):
+            rs.normalize(setting, wrong)
 
 
 def test_the_server_ceiling_refuses_a_second_person_once_others_used_it(

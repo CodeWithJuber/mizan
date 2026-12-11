@@ -197,13 +197,28 @@ class TestChat:
         err = next(d for k, d in frames if k == "error")
         assert err["code"] == "qwen3_transport"
 
-    def test_health_no_probe(self, qwen3_env, client):
-        resp = client.get("/v1/qwen3/health")
+    def test_health_no_probe(self, qwen3_env):
+        resp = signed_in("root", roles=("admin",)).get("/v1/qwen3/health")
         assert resp.status_code == 200
         data = resp.json()
         assert data["enabled"] is True
         assert data["endpoint_host"] == "qwen3-test.runpod.net"
         assert "test-key-123" not in resp.text
+
+    @pytest.mark.parametrize("path", ["/v1/qwen3/health", "/v1/qwen3/health?probe=true"])
+    def test_health_tells_someone_not_an_administrator_only_whether_it_is_up(
+        self, qwen3_env, spending, fake_client, path
+    ):
+        """The endpoint's host, model and timeouts are the server's own settings."""
+        fake_client.config = Qwen3Config.from_env()
+        resp = signed_in().get(path)
+        assert resp.status_code == 200
+        report = resp.json()
+        assert report["enabled"] is True and report["configured"] is True
+        assert set(report) <= {"enabled", "configured", "reachable"}
+        assert "runpod.net" not in resp.text and "qwen3-0.6b-quran" not in resp.text
+        if "probe" in path:
+            assert report["reachable"] is True and len(fake_client.calls) == 1
 
 
 # ---------------------------------------------------------------------------

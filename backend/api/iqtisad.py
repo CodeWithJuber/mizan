@@ -456,13 +456,14 @@ EVERYONE_DAILY_USD = 20.0  # what everyone but administrators may spend in one U
 
 def everyone_daily_limit() -> float | None:
     """The server-wide daily ceiling on what non-admins spend together
-    (``MIZAN_BUDGET_ALL_DAILY_USD``): unset = $20, ``0`` = nothing for anyone
-    but administrators, empty or ``off`` = no ceiling."""
+    (``MIZAN_BUDGET_ALL_DAILY_USD``): unset or empty = $20, ``0`` = nothing for
+    anyone but administrators, and only the written word ``off`` = no ceiling
+    (an empty value is what a blank line in an env file gives, never a choice)."""
     raw = os.getenv("MIZAN_BUDGET_ALL_DAILY_USD")
-    if raw is None:
+    text = (raw or "").strip()
+    if not text:
         return EVERYONE_DAILY_USD
-    text = raw.strip()
-    if not text or text.lower() == "off":
+    if text.lower() == "off":
         return None
     try:
         value = float(text)
@@ -746,10 +747,14 @@ def admit(
     *,
     fallbacks: Iterable[str] = (),
     cache_write: float = 1.0,
+    priced_only: bool = False,
 ) -> Ticket:
     """Admit one paid call for the current user, or raise ``BudgetExhausted``.
 
     Returns a ticket whose ``max_tokens`` is what the call may produce.
+    ``priced_only`` is for a call that is never free (a RunPod job): with no
+    price, a signed-in person who is not an administrator is refused whatever
+    ``MIZAN_BUDGET_UNPRICED`` or the limits say.
     """
     owner = _owner()
     size, images = _size(request)
@@ -765,6 +770,11 @@ def admit(
         return ticket  # a free model (a local one) costs nothing, so no limit refuses it
     limits = effective_limits(owner, admin=admin)
     ceiling = everyone_daily_limit() if ticket.everyone else None
+    if rates is None and priced_only and ticket.everyone:
+        renews = periods(owner)[2]
+        raise BudgetExhausted(
+            "day", limits["day"], 0.0, renews["day"], reason="unpriced", model=model
+        )
     if all(value is None for value in limits.values()) and ceiling is None:
         return ticket
     day, month, renews = periods(owner)

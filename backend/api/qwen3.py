@@ -46,6 +46,7 @@ from api.qwen3_client import (
 )
 from api.qwen3_understanding import analyze_understanding
 from api.ruh_disambiguate import DisambiguateRequest, DisambiguateResponse
+from security.auth import request_has_role
 
 logger = logging.getLogger("mizan.api.qwen3")
 
@@ -493,13 +494,23 @@ async def grounded_qa(question: str, paragraph: str, **opts: Any) -> dict[str, A
 # ---------------------------------------------------------------------------
 
 
+_HEALTH_FOR_EVERYONE = ("enabled", "configured", "reachable")
+
+
 @router.get("/health", summary="Qwen3 integration status (never exposes the API key)")
 async def qwen3_health(probe: bool = False) -> dict[str, Any]:
+    """Whether the Qwen3 endpoint is on, configured and (probed) up.
+
+    Administrators see the whole report (endpoint host, model, limits, probe
+    error); everyone else sees only whether it is up.
+    """
     try:
         report: dict[str, Any] = await get_client().health(probe=probe)
     except BudgetExhausted as exc:  # the probe is a paid call like any other
         raise _refused(exc) from exc
-    return report
+    if request_has_role("admin"):
+        return report
+    return {key: report[key] for key in _HEALTH_FOR_EVERYONE if key in report}
 
 
 @router.post("/chat", response_model=ChatResponse, summary="Qwen3 chat + understanding layer")

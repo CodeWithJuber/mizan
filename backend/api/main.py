@@ -11574,7 +11574,15 @@ async def ruh_generate(
     req: RuhGenerateRequest,
     user: TokenPayload | None = Depends(get_current_user),
 ):
-    """Generate text using the local Rūḥ Model."""
+    """Generate text with the Rūḥ Model.
+
+    On the RunPod endpoint when one is configured: a paid job, admitted by
+    Iqtisad like any model call (402 `budget_exhausted` when the money is used
+    up or the job has no price for someone not an administrator); otherwise on
+    the local checkpoint.
+    """
+    from api.iqtisad import BudgetExhausted
+
     ruh_enabled = os.getenv("RUH_ENABLED", "").lower() in ("true", "1", "yes")
     if not ruh_enabled:
         raise HTTPException(503, "Rūḥ Model is not enabled")
@@ -11607,6 +11615,10 @@ async def ruh_generate(
         }
     except HTTPException:
         raise
+    except BudgetExhausted as exc:
+        raise HTTPException(
+            402, {"code": "budget_exhausted", "detail": str(exc), "budget": exc.public()}
+        ) from None
     except Exception as exc:
         logger.error("Rūḥ generation failed: %s", exc)
         raise HTTPException(500, f"Generation failed: {exc}") from exc

@@ -23419,7 +23419,7 @@
   "/api/ruh/generate": {
    "post": {
     "summary": "Ruh Generate",
-    "description": "Generate text using the local Rūḥ Model.",
+    "description": "Generate text with the Rūḥ Model.\n\nOn the RunPod endpoint when one is configured: a paid job, admitted by\nIqtisad like any model call (402 `budget_exhausted` when the money is used\nup or the job has no price for someone not an administrator); otherwise on\nthe local checkpoint.",
     "operationId": "ruh_generate_api_ruh_generate_post",
     "parameters": [
      {
@@ -25606,7 +25606,7 @@
      "modes"
     ],
     "summary": "Compare",
-    "description": "Fan one prompt out to N models concurrently; blind labels only.",
+    "description": "Fan one prompt out to N models concurrently; blind labels only.\n\nEvery call is admitted by Iqtisad; when one is refused (the money is used up, or\na paid model has no price), the round is not kept and the answer is 402\n`budget_exhausted`. Answers other models already gave are charged.",
     "operationId": "compare_api_compare_post",
     "requestBody": {
      "content": {
@@ -32166,6 +32166,7 @@
      "qwen3"
     ],
     "summary": "Qwen3 integration status (never exposes the API key)",
+    "description": "Whether the Qwen3 endpoint is on, configured and (probed) up.\n\nAdministrators see the whole report (endpoint host, model, limits, probe\nerror); everyone else sees only whether it is up.",
     "operationId": "qwen3_health_api_v1_qwen3_health_get",
     "parameters": [
      {
@@ -32203,7 +32204,7 @@
       }
      }
     },
-    "x-mizan-access": "user",
+    "x-mizan-access": "user (more for admin)",
     "security": [
      {
       "bearer": []

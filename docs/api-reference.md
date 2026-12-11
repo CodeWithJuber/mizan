@@ -590,7 +590,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | GET | `/api/ruh/architecture` | user | Get model architecture info and parameter counts. |
 | GET | `/api/ruh/checkpoints` | user | List available model checkpoints with metadata. |
 | GET | `/api/ruh/data-stats` | user | Get training data composition and statistics. |
-| POST | `/api/ruh/generate` | user | Generate text using the local Rūḥ Model. |
+| POST | `/api/ruh/generate` | user | Generate text with the Rūḥ Model. |
 | GET | `/api/ruh/status` | user (more for admin) | Get Rūḥ Model availability and configuration. The chat models are those of the agents the caller may see; the checkpoint's path is shown to administrators only. |
 | POST | `/api/ruh/tasrif-demo` | user | Apply tasrif morphophonemic operators to articulatory feature vectors. |
 | POST | `/api/ruh/tokenize` | user | Tokenize text using the Bayān tokenizer and return analysis. |
@@ -744,7 +744,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | POST | `/api/v1/qwen3/disambiguate` | user | Same deterministic pipeline as /v1/disambiguate, then Qwen3 reranks. |
 | POST | `/api/v1/qwen3/grounded-analysis` | user | Qwen3 grounded analysis |
 | POST | `/api/v1/qwen3/grounded-qa` | user | Qwen3 grounded qa |
-| GET | `/api/v1/qwen3/health` | user | Qwen3 health |
+| GET | `/api/v1/qwen3/health` | user (more for admin) | Whether the Qwen3 endpoint is on, configured and (probed) up. |
 | POST | `/api/v1/reader/build` | user | Build |
 | GET | `/api/v1/reader/lookup` | user | Lookup |
 | POST | `/api/v1/root-analyze` | public | Root, pattern (wazn), part of speech and meaning of each Arabic word, from the Quranic Arabic Corpus (the analyzer the chat uses too). |
