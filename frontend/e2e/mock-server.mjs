@@ -1425,22 +1425,30 @@ async function writingRoutes(req, res, url) {
   return json(res, 405, { detail: "Not here" });
 }
 
-// Share links (docs/sharing.md): read-only snapshots of a chat, opened by their code with
-// no account. The owner's routes need the token; /api/public/share/<code> does not. An
-// expired, turned-off or unknown code is the same 404. Reset: POST /api/e2e/shares/reset.
+// Share links (docs/sharing.md): read-only snapshots of a chat or of one answer with its
+// question, opened by their code with no account. The owner's routes need the token;
+// /api/public/share/<code> does not. An expired, turned-off or unknown code is the same
+// 404. Reset: POST /api/e2e/shares/reset.
 let shareLinks = [];
 let shareCount = 0;
 const shareNow = () => new Date().toISOString();
 const shareExpiry = (days) => (days === null ? null : new Date(Date.now() + Number(days) * 86_400_000).toISOString());
 const shareExpired = (link) => link.expires !== null && link.expires <= shareNow();
 const shareRow = ({ code: _code, snapshot, ...link }) => ({ ...link, expired: shareExpired(link), messages: snapshot.messages.length });
-function shareSnapshot(chatId) {
+function shareSnapshot(chatId, messageId) {
   const chat = sessions.get(chatId);
   if (!chat || !chat.messages.length) return null;
-  const messages = chat.messages
-    .filter((m) => m.role === "user" || m.role === "assistant")
-    .map((m) => ({ role: m.role, text: m.content, at: m.created_at }));
-  return { kind: "chat", title: chat.title || messages[0]?.text.slice(0, 80) || "Chat", messages, omitted: 0 };
+  let chosen = chat.messages.filter((m) => m.role === "user" || m.role === "assistant");
+  if (messageId) {
+    // One answer and the question just before it; an unknown id is no such answer.
+    const at = chosen.findIndex((m) => m.role === "assistant" && m.metadata?.message_id === messageId);
+    if (at < 0) return null;
+    const question = chosen[at - 1]?.role === "user" ? chosen[at - 1] : null;
+    chosen = question ? [question, chosen[at]] : [chosen[at]];
+  }
+  const messages = chosen.map((m) => ({ role: m.role, text: m.content, at: m.created_at }));
+  const kind = messageId ? "message" : "chat";
+  return { kind, title: chat.title || messages[0]?.text.slice(0, 80) || "Chat", messages, omitted: 0 };
 }
 const shareGone = (res) => json(res, 404, { detail: "This link is not valid or was turned off", error: { code: "not_found", status: 404, message: "This link is not valid or was turned off" } });
 
@@ -1461,18 +1469,18 @@ async function shareRoutes(req, res, path, method, signedIn) {
   }
   const body = method === "POST" || method === "PATCH" ? await readBody(req) : {};
   if (path === "/api/shares/preview" && method === "POST") {
-    const snapshot = shareSnapshot(body.chat_id);
+    const snapshot = shareSnapshot(body.chat_id, body.message_id);
     if (!snapshot) return json(res, 404, { detail: "No such chat" });
     return json(res, 200, { ...snapshot, taken: shareNow(), hidden: 0 });
   }
   if (path === "/api/shares" && method === "POST") {
-    const snapshot = shareSnapshot(body.chat_id);
+    const snapshot = shareSnapshot(body.chat_id, body.message_id);
     if (!snapshot) return json(res, 404, { detail: "No such chat" });
     shareCount += 1;
     const now = shareNow();
     const days = body.expires_in_days === undefined ? 7 : body.expires_in_days;
     const link = {
-      id: `share-${shareCount}`, kind: "chat", chat_id: body.chat_id, message_id: null, file_id: null,
+      id: `share-${shareCount}`, kind: snapshot.kind, chat_id: body.chat_id, message_id: body.message_id ?? null, file_id: null,
       title: snapshot.title, created: now, updated: now, expires: shareExpiry(days), views: 0, snapshot,
       code: randomBytes(16).toString("base64url"),
     };
@@ -1492,7 +1500,7 @@ async function shareRoutes(req, res, path, method, signedIn) {
     return json(res, 200, { revoked: link.id });
   }
   if (method === "PATCH") {
-    if (body.refresh) link.snapshot = shareSnapshot(link.chat_id) || link.snapshot;
+    if (body.refresh) link.snapshot = shareSnapshot(link.chat_id, link.message_id) || link.snapshot;
     if ("expires_in_days" in body) link.expires = shareExpiry(body.expires_in_days);
     link.updated = shareNow();
     return json(res, 200, shareRow(link));

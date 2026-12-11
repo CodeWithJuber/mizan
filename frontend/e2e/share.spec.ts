@@ -18,10 +18,16 @@ async function signIn(page: Page) {
   await page.request.post("/api/e2e/shares/reset", { headers: { Authorization: `Bearer ${token}` } });
 }
 
-const serious = async (page: Page, include: string) => {
-  const scan = await new AxeBuilder({ page }).include(include).analyze();
+const serious = async (page: Page, include: string, exclude?: string) => {
+  const builder = new AxeBuilder({ page }).include(include);
+  const scan = await (exclude ? builder.exclude(exclude) : builder).analyze();
   return scan.violations.filter((v) => v.impact === "critical" || v.impact === "serious");
 };
+
+// An answer's highlighted code is left out, as in agent-run.spec.ts: Shiki's github-light
+// keyword colour on the code background (4.49:1) is an open item of its own, the same in
+// the chat, not the share dialog's or the page's UI. Contrast is checked everywhere else.
+const CODE = '[data-streamdown="code-block-body"]';
 
 test("a shared chat opens without an account, and stops opening once turned off", async ({ page, browser }) => {
   await signIn(page);
@@ -78,5 +84,66 @@ test("a shared chat opens without an account, and stops opening once turned off"
   await stranger.reload();
   await expect(stranger.getByText(/This link does not open/)).toBeVisible();
   await expect(stranger.getByText("Check the three invoices")).toHaveCount(0);
+  await reader.close();
+});
+
+test("a chat's menu shares the chat it is on, preview first", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/chat/chat-cut");
+  // The header may show the same words as the chat's title: read the message itself.
+  const asked = page.locator(".chat-message-container").getByText("Check the three invoices", { exact: true });
+  await expect(asked).toBeVisible();
+  await page.getByRole("button", { name: "Chat options" }).click();
+  await page.getByRole("menuitem", { name: "Share chat" }).click();
+
+  // No chat to pick: the dialog opens on this one, showing what the link would show.
+  const dialog = page.getByRole("dialog", { name: "Share this chat by link" });
+  const preview = dialog.getByRole("region", { name: "What the link shows" });
+  await expect(preview.getByRole("article", { name: "Question" })).toContainText("Check the three invoices");
+  expect(await serious(page, '[role="dialog"]')).toEqual([]);
+  const made = page.waitForRequest((request) => request.url().endsWith("/api/shares") && request.method() === "POST");
+  await dialog.getByRole("button", { name: "Create link" }).click();
+  expect((await made).postDataJSON()).toEqual({ chat_id: "chat-cut", expires_in_days: 7 });
+  await expect(dialog.getByLabel("Your link")).toHaveValue(/\/s\/[A-Za-z0-9_-]{22}$/);
+  await dialog.getByRole("button", { name: "Close" }).first().click();
+  await expect(dialog).toHaveCount(0);
+  // Closing leaves the chat as it was.
+  await expect(asked).toBeVisible();
+});
+
+test("an answer's Share makes a link to that answer and its question only", async ({ page, browser }) => {
+  await signIn(page);
+  await page.goto("/chat");
+  const box = page.getByLabel("Message MIZAN");
+  await box.fill("What are sabr and shukr?");
+  await box.press("Enter");
+  await expect(page.getByRole("button", { name: "Send message" })).toBeVisible({ timeout: 20_000 });
+  const chatId = new URL(page.url()).pathname.split("/").pop();
+
+  await page.getByRole("button", { name: "Share this answer" }).last().click();
+  const dialog = page.getByRole("dialog", { name: "Share this answer by link" });
+  const preview = dialog.getByRole("region", { name: "What the link shows" });
+  await expect(preview.getByText("One answer", { exact: false })).toBeVisible();
+  // The answer and the question before it, nothing else of the chat.
+  await expect(preview.getByRole("article", { name: "Question" })).toContainText("What are sabr and shukr?");
+  await expect(preview.getByRole("article", { name: "Answer" })).toContainText("Sabr and shukr are two halves of faith.");
+  await expect(preview.getByRole("article")).toHaveCount(2);
+  expect(await serious(page, '[role="dialog"]', CODE)).toEqual([]);
+  const made = page.waitForRequest((request) => request.url().endsWith("/api/shares") && request.method() === "POST");
+  await dialog.getByRole("button", { name: "Create link" }).click();
+  const sent = (await made).postDataJSON();
+  expect(sent).toMatchObject({ chat_id: chatId, expires_in_days: 7 });
+  expect(sent.message_id).toMatch(/^m-/);
+  const link = await dialog.getByLabel("Your link").inputValue();
+  await dialog.getByRole("button", { name: "Close" }).first().click();
+
+  // The stranger reads the question and the answer, nothing else of the chat.
+  const reader = await browser.newContext({ viewport: page.viewportSize() ?? undefined });
+  const stranger = await reader.newPage();
+  await stranger.goto(link);
+  await expect(stranger.getByRole("article", { name: "Question" })).toHaveText(/What are sabr and shukr\?/);
+  await expect(stranger.getByRole("article", { name: "Answer" })).toContainText("Sabr and shukr are two halves of faith.");
+  await expect(stranger.getByRole("article")).toHaveCount(2);
+  expect(await serious(stranger, "body", CODE)).toEqual([]);
   await reader.close();
 });

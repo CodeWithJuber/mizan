@@ -13,7 +13,7 @@ import type {
 } from "../types";
 import { Markdown, type Components } from "./Markdown";
 import {
-  Check, Copy, FilePlus2, FlaskConical, GitCompareArrows, History, Pencil, RotateCcw, Volume2, VolumeX,
+  Check, Copy, FilePlus2, FlaskConical, GitCompareArrows, History, Pencil, RotateCcw, Share2, Volume2, VolumeX,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -733,6 +733,8 @@ interface ChatMessageBubbleProps {
   onRegression?: (messageId: string) => void;
   /** A Deep research answer: keep it as a Writing document, with its sources and grades. */
   onSaveDocument?: (messageId: string) => void;
+  /** Share this answer and its question by link (the preview-first share dialog). */
+  onShare?: (messageId: string) => void;
 }
 
 export const ChatMessageBubble = memo(function ChatMessageBubble({
@@ -749,6 +751,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
   trace,
   onRegression,
   onSaveDocument,
+  onShare,
 }: ChatMessageBubbleProps) {
   const cta = (msg as ChatMessageType & { cta?: { label: string; tab: string } }).cta;
   // The agent that wrote an answer: the id it was saved with, else the name it streamed with.
@@ -853,6 +856,11 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
               {onRetry && (
                 <IconAction label="Ask again" onClick={onRetry}>
                   <RotateCcw />
+                </IconAction>
+              )}
+              {onShare && msg.messageId && (
+                <IconAction label="Share this answer" onClick={() => onShare(msg.messageId!)}>
+                  <Share2 />
                 </IconAction>
               )}
               {onSaveDocument && msg.messageId && (

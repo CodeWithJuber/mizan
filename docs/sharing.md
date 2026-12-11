@@ -248,8 +248,13 @@ curl -si "$MIZAN/api/public/share/<code>"   # no credential
 - **The dialog** (`features/share/ShareDialog.tsx`) shows exactly what the link will show, how
   many values were hidden in it, the expiry choice, and after **Create link** the link with
   Copy, once. It takes
-  `target={{chatId, messageId?, fileId?}}`, so a chat's menu or an answer's actions open it the
-  same way.
+  `target={{chatId, messageId?, fileId?}}`, and two places in the chat open it: **Share chat**
+  in the chat's menu (the header's options, `features/chat/ChatHeader.tsx`; off in a new chat
+  with nothing saved) and **Share this answer** among a saved answer's actions
+  (`components/ChatMessage.tsx`, given by `features/chat/ChatThread.tsx` once the answer has
+  its message id and nothing is streaming), which shares that answer and the question before it.
+  Both load the dialog only when it opens (`features/share/LazyShareDialog.tsx`), so the chat's
+  bundle does not carry it.
 - **The public page** (`/s/<code>`): the title, "Shared snapshot taken on <date>", the messages
   with "Written with AI; it may contain mistakes." beside each answer's label and their steps,
   sources and checks folded under each answer, light and dark, phone first,
