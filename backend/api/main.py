@@ -7557,6 +7557,9 @@ def _wide_csv(found: dict, rows: Any) -> str:
             elif cell and cell.get("found"):
                 line += [safe(cell["value"]), safe(cell.get("source") or ""),
                          safe(cell.get("quote") or "")]  # fmt: skip
+            elif cell and cell.get("note") == "not_verified":
+                # Its page does not say it: never exported as sourced.
+                line += ["not verified", "", ""]
             else:
                 line += ["not found", "", ""]
         writer.writerow(line)

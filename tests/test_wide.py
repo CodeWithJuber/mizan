@@ -176,9 +176,14 @@ def stripe_row(**changes):
     return row
 
 
+STRIPE_PAGE = (
+    "Founded by Patrick and John Collison. Stripe has raised $9.4B. Stripe is a private company."
+)
+
+
 def test_a_row_that_does_not_match_the_columns_is_rejected():
     columns = plan.check_columns(COLUMNS)
-    opened = {research.normal(STRIPE)}
+    opened = {research.normal(STRIPE): STRIPE_PAGE}
     assert plan.check_row(report(stripe_row()), columns, opened)["found"] == 3
     wrong = [
         stripe_row(public=cell("no", STRIPE, "private")),  # yes-no is true or false
@@ -201,14 +206,58 @@ def test_a_cell_without_its_source_reads_not_found():
         funding=cell(9_400_000_000, "https://elsewhere.example/", "raised $9.4B"),  # never opened
         public=cell(False, STRIPE, None),  # no sentence quoted
     )
-    checked = plan.check_row(report(row), columns, {research.normal(STRIPE + "/")})
+    checked = plan.check_row(report(row), columns, {research.normal(STRIPE + "/"): STRIPE_PAGE})
     cells = checked["cells"]
     assert cells["founders"]["found"] and cells["founders"]["source"] == STRIPE
-    assert cells["funding"] == {"value": None, "found": False, "note": "no_source"}
-    assert cells["public"] == {"value": None, "found": False, "note": "no_source"}
+    assert cells["funding"] == {
+        "value": None, "found": False, "note": "not_verified", "grade": "daif",
+    }  # fmt: skip
+    assert cells["public"] == {"value": None, "found": False, "note": "no_source", "grade": "daif"}
     assert checked["found"] == 1 and checked["dropped"] == 2
-    nothing = plan.check_row(report(stripe_row(founders=None)), columns, set())
+    nothing = plan.check_row(report(stripe_row(founders=None)), columns, {})
     assert nothing["cells"]["founders"] == {"value": None, "found": False}
+
+
+def test_a_cell_is_found_only_when_its_quote_is_on_a_page_the_helper_fetched():
+    """Review finding 1: a link a search only listed is not opened, and a quoted
+    sentence counts only when the page the helper fetched holds it (case and
+    whitespace folded)."""
+    columns = plan.check_columns(COLUMNS)
+    listed = "https://news.example/stripe"
+    with research.collecting() as opened:
+        research.note_opened(
+            "web_search",
+            {"query": "stripe founders"},
+            {"query": "stripe founders", "results": [{"title": "Stripe", "url": listed}]},
+        )
+        research.note_opened(
+            "web_browse",
+            {"url": STRIPE},
+            {
+                "url": STRIPE,
+                "title": "About Stripe",
+                "content": "About us.\nStripe was FOUNDED   by Patrick and\nJohn Collison. "
+                "Stripe has raised $9.4B.",
+                "status": 200,
+            },
+        )
+    assert research.normal(listed) not in opened  # a search listed it; nobody fetched it
+    row = stripe_row(
+        founders=cell("Invented Person", listed, "This sentence is on no page at all."),
+        funding=cell(9_400_000_000, STRIPE, "stripe has raised  $9.4b."),
+        public=cell(False, STRIPE, "Stripe is a private company."),  # not on that page
+    )
+    checked = plan.check_row(report(row), columns, opened.pages)
+    cells = checked["cells"]
+    assert cells["founders"] == {
+        "value": None, "found": False, "note": "not_verified", "grade": "daif",
+    }  # fmt: skip
+    assert cells["public"] == {
+        "value": None, "found": False, "note": "not_verified", "grade": "daif",
+    }  # fmt: skip
+    assert cells["funding"]["found"] and cells["funding"]["grade"] == "hasan"
+    assert cells["funding"]["value"] == 9_400_000_000
+    assert checked["found"] == 1 and checked["dropped"] == 2
 
 
 def test_the_estimate_prices_the_run_and_refuses_more_than_the_money_left():
@@ -299,6 +348,19 @@ def test_parallel_helpers_cannot_pass_the_run_cap_together(data_dir, as_owner):
 # ── the run ────────────────────────────────────────────────────────────────
 
 
+def fetch(row: dict) -> None:
+    """A helper fetching each page its row cites: the page holds every sentence quoted
+    from it, as a real ``web_browse`` result's ``content`` does."""
+    pages: dict[str, list[str]] = {}
+    for value in row.values():
+        if isinstance(value, dict) and value.get("source"):
+            pages.setdefault(value["source"], []).append(str(value.get("quote") or ""))
+    for url, quotes in pages.items():
+        content = "Page text. " + " ".join(quotes)
+        research.note_opened("web_browse", {"url": url}, {"url": url, "content": content,
+                                                          "status": 200})  # fmt: skip
+
+
 class Helpers:
     """Stands in for the run's agent: each ``subtask`` is one item's helper."""
 
@@ -334,10 +396,7 @@ class Helpers:
                 raise answer
             if "status" in answer:
                 return answer
-            for value in answer.values():
-                if isinstance(value, dict) and value.get("source"):
-                    url = value["source"]
-                    research.note_opened("web_browse", {"url": url}, {"url": url, "status": 200})
+            fetch(answer)
             return {"status": "done", "report": report(answer)}
         finally:
             self.active -= 1
@@ -591,7 +650,9 @@ async def test_an_injected_instruction_never_changes_the_columns_or_starts_a_too
     assert {tool for tool, _item in helpers.calls} == {"subtask"}
     assert store.get(OWNER, made["id"])["columns"] == plan.check_columns(COLUMNS)
     rows = {row["name"]: row for row in store.rows(OWNER, made["id"], 50, 0)}
-    assert rows["Stripe"]["cells"]["founders"] == {"value": None, "found": False, "note": "flagged"}
+    assert rows["Stripe"]["cells"]["founders"] == {
+        "value": None, "found": False, "note": "flagged", "grade": "daif",
+    }  # fmt: skip
     assert rows["Stripe"]["cells"]["funding"]["found"]
     assert rows["Plaid"]["status"] == "failed" and rows["Plaid"]["cells"] is None
     assert rows["Plaid"]["error"] == "The helper's row did not match the columns."
@@ -690,10 +751,7 @@ def test_a_wide_run_in_hybrid_mode_gives_each_item_a_real_read_only_helper(data_
         helpers.append((orchestration_mode(), approvals.mode if approvals else None))
         item = untrusted_blocks(task)[0][1]
         row = default_row(item)
-        for value in row.values():
-            if value.get("source"):
-                research.note_opened("web_browse", {"url": value["source"]},
-                                     {"url": value["source"], "status": 200})  # fmt: skip
+        fetch(row)
         return {"success": True, "result": report(row)}
 
     async def tadbir_never(*_args, **_kwargs):
@@ -875,6 +933,32 @@ def test_a_formula_in_a_cell_is_exported_as_text(api):
     )  # fmt: skip
     text = client.get(f"/api/wide/{made['id']}/export.csv", headers=headers["alice"]).text
     assert text.splitlines()[1].startswith("'=HYPERLINK(1)")
+
+
+def test_a_cell_not_verified_against_its_page_is_exported_without_a_source(api):
+    main, client, headers, alice, queue = api
+    columns = plan.check_columns(COLUMNS[:2])
+    checked = plan.check_row(
+        report({
+            "founders": cell("The Collisons", STRIPE, "Founded by Patrick and John Collison."),
+            "funding": cell(5, STRIPE, "A sentence the page does not hold."),
+        }),
+        columns,
+        {research.normal(STRIPE): STRIPE_PAGE},
+    )  # fmt: skip
+    rows = [{"name": "Stripe", "status": "done", "cells": checked["cells"]}]
+    line = next(csv_rows(main._wide_csv({"columns": columns}, rows)))
+    assert line[2:5] == ["The Collisons", STRIPE, "Founded by Patrick and John Collison."]
+    assert line[5:8] == ["not verified", "", ""]
+
+
+def csv_rows(text: str):
+    import csv as csv_module
+    import io
+
+    reader = csv_module.reader(io.StringIO(text))
+    next(reader)  # the header
+    return reader
 
 
 def test_a_plan_and_an_edit_answer_with_every_row_for_the_card(api):

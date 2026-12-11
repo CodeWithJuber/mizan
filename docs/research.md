@@ -63,17 +63,20 @@ Two more rules apply:
 
 ## What the answer can cite
 
-A link counts as a source only if the sub-agent that cites it opened it in its own run:
-- a page it read with `web_browse`, `http_get` or a fetch tool;
-- or a result its `web_search` returned.
+A link counts as a source only if the sub-agent that cites it fetched it in its own run:
+a page it read with `web_browse`, `http_get` or a fetch tool. A link a `web_search` only
+listed was never read, so it is not a source (it counts only for the stop rule above).
 
 `_execute_tool_safe` notes these links as the tools run, so the check needs no model:
 - a fetch that answered 404 or worse opened nothing;
-- links are compared in one normal form: host lower-cased, no fragment, no trailing slash.
+- links are compared in one normal form: host lower-cased, no fragment, no trailing slash;
+- the text each fetch gave is kept beside its link (`research.Opened.pages`), which Wide
+  research checks every quoted sentence against.
 
-A cited link the sub-agent never opened is dropped, and the answer's `research.unopened`
-counts it. Search results count as opened, as the spec says, so a link from a search result
-can be listed without its page ever being read.
+A cited link the sub-agent never fetched is dropped, and the answer's `research.unopened`
+counts it. Until 11 December 2026 a link a search listed counted as opened, so a source
+could be listed without its page ever being read; Wide research's first review found the
+hole (`tests/test_research.py::test_a_link_a_search_only_listed_is_not_a_source`).
 
 The lead sees the reports as one block. Each report is neutralised and fenced by Amanah,
 so an instruction a page planted in a report taints the run, and the answer never

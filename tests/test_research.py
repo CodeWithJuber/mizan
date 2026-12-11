@@ -181,10 +181,12 @@ def test_cited_links_are_kept_only_when_opened():
     assert unopened == 1
 
 
-def test_note_opened_reads_urls_from_browse_and_search_results():
+def test_note_opened_reads_fetched_urls_and_never_a_search_list():
     with research.collecting() as opened:
         research.note_opened(
-            "web_browse", {"url": "https://a.example/"}, {"url": "https://a.example/"}
+            "web_browse",
+            {"url": "https://a.example/"},
+            {"url": "https://a.example/", "content": "The page's text."},
         )
         research.note_opened(
             "web_search",
@@ -193,7 +195,9 @@ def test_note_opened_reads_urls_from_browse_and_search_results():
         )
         research.note_opened("web_browse", {"url": "https://d.example/"}, {"error": "404"})
         research.note_opened("workspace_read", {"path": "a.txt"}, {"content": "https://e.example"})
-    assert opened == {"https://a.example", "https://b.example/1", "https://c.example/2"}
+    # A search only lists links: review finding 1 of Wide research, the same hole here.
+    assert opened == {"https://a.example"}
+    assert opened.pages == {"https://a.example": "The page's text."}
     # Outside a research angle nothing is collected and nothing fails.
     research.note_opened("web_browse", {"url": "https://f.example/"}, {"url": "https://f.example/"})
 
@@ -579,6 +583,38 @@ def test_raw_errors_never_reach_the_answer(monkeypatch):
     monkeypatch.setattr(agent, "execute", child)
     got = asyncio.run(research.gather(agent, "Q"))
     assert "/srv" not in json.dumps(got.meta)
+
+
+def test_a_link_a_search_only_listed_is_not_a_source(monkeypatch):
+    """Wide research's review finding 1 holds here too: a sub-agent that searched,
+    saw a link in the result list and cited it without fetching it opened nothing."""
+    agent = plain_agent()
+    real = agent._execute_tool_checked
+
+    async def checked(tool_name, params):
+        if tool_name == "web_search":
+            return {
+                "query": params["query"],
+                "results": [{"title": "Listed", "url": "https://listed.example/a"}],
+            }
+        if tool_name == "web_browse":
+            return {"url": params["url"], "content": "page text", "status": 200}
+        return await real(tool_name, params)
+
+    async def child(task, context=None, **_kwargs):
+        await agent._execute_tool_safe("web_search", {"query": "q"})
+        await agent._execute_tool_safe("web_browse", {"url": "https://read.example/b"})
+        return {
+            "success": True,
+            "result": "See https://listed.example/a and https://read.example/b",
+        }
+
+    monkeypatch.setattr(research, "plan", planned("fact", ["the one angle"]))
+    monkeypatch.setattr(agent, "_execute_tool_checked", checked)
+    monkeypatch.setattr(agent, "execute", child)
+    got = asyncio.run(research.gather(agent, "One fact"))
+    assert [s["url"] for s in got.meta["sources"]] == ["https://read.example/b"]
+    assert got.meta["unopened"] == 1
 
 
 def test_a_failed_fetch_is_not_opened_and_links_compare_normalised():

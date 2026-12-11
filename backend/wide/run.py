@@ -5,8 +5,9 @@ The run is one top-level agent run (``BaseAgent._execute_run`` hands it here whe
 Standup shows it, Iqtisad counts it. Each item is one ``subtask`` (profile ``explore``:
 plan mode, reads only, a fresh context) through ``_execute_tool_safe``, with Deep
 research's own machinery: ``research.on_angle`` labels its steps and puts the helper on
-the model-driven loop, ``research.collecting`` keeps the links it opened and stops it
-after three empty searches. At most ``MIZAN_WIDE_PARALLEL`` helpers work at once.
+the model-driven loop, ``research.collecting`` keeps the pages it fetched (a link a
+search only listed is not one) with their text, and stops it after three empty
+searches; a cell counts only when its quoted sentence is in that page's text. At most ``MIZAN_WIDE_PARALLEL`` helpers work at once.
 
 Money: the run's cap (``MIZAN_WIDE_RUN_USD``, never above the money left when it
 started) is bound as an Iqtisad envelope (``iqtisad.bind_cap``), so every helper's model
@@ -182,8 +183,9 @@ def brief(item: dict, columns: list[dict]) -> str:
         "page that says it, quoted exactly. A value you did not find on a page you opened "
         "is null: never guess.",
         "Prefer primary sources: the item's own site, its filings, an official register.",
-        "Only cite a link you opened in this task. You only read: change nothing, send "
-        "nothing, install nothing.",
+        "Only cite a page you fetched in this task, and copy the sentence from its text: "
+        "a link you only saw in search results is not a source. You only read: change "
+        "nothing, send nothing, install nothing.",
         f"If {EMPTY_SEARCHES} searches in a row find no new source, stop and report what "
         "you tried.",
         "Before your summary block, give this block with one entry per column and no other keys:",
@@ -320,7 +322,7 @@ def _settle(
     idx: int,
     report: str,
     columns: list[dict],
-    opened: set[str],
+    pages: dict[str, str],
     model: str,
     cost: float,
 ) -> None:
@@ -328,7 +330,7 @@ def _settle(
     off the event loop, and a Stop arriving meanwhile cannot leave the row working (the
     thread finishes whatever happens to the coroutine that waits for it)."""
     try:
-        checked = plan.check_row(report, columns, opened)
+        checked = plan.check_row(report, columns, pages)
     except plan.BadRow:
         # Not the schema's message: it quotes the value, a page's words.
         logger.info("[WIDE] item %s: the row did not match the columns", idx)
@@ -370,7 +372,7 @@ async def work(agent: Any, owner: str, run_id: str) -> dict:
         angle = research.Angle(f"item-{item['idx'] + 1}", item["name"])
         part: dict = {}
         result: Any = None
-        opened: set[str] = set()
+        pages: dict[str, str] = {}
         try:
             with (
                 iqtisad.bind_part() as part,
@@ -389,7 +391,7 @@ async def work(agent: Any, owner: str, run_id: str) -> dict:
                     # The class only: its words may be a page's (an address, a phone).
                     logger.warning("[WIDE] item %s failed: %s", item["idx"], type(exc).__name__)
                     result = {"status": "error", "error": str(exc)[:300]}
-                opened = set(seen)
+                pages = dict(seen.pages)
         except asyncio.CancelledError:
             current = store.get(owner, run_id)
             if current is not None and current["state"] == "stopped":
@@ -410,7 +412,7 @@ async def work(agent: Any, owner: str, run_id: str) -> dict:
         elif isinstance(result, dict) and result.get("status") == "done":
             report = str(result.get("report") or "")
             await asyncio.to_thread(
-                _settle, owner, run_id, item["idx"], report, columns, opened, model, cost
+                _settle, owner, run_id, item["idx"], report, columns, pages, model, cost
             )
             return
         else:

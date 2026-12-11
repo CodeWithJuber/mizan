@@ -93,20 +93,29 @@ a person is held).
 - **Helpers:** each waiting item is one `subtask` with profile `explore`, through
   `_execute_tool_safe`: plan mode, so it only reads, and a fresh context with only its
   own item. Deep research's machinery labels its steps in the run record and keeps the
-  links it opened; after 3 searches in a row with no new source, its next search is
-  refused and it reports.
+  pages it fetched with the text each gave (a link a search only listed is not one);
+  after 3 searches in a row with no new source, its next search is refused and it
+  reports.
 - **At once:** `MIZAN_WIDE_PARALLEL` helpers (default 4, 1–8), read when the run starts.
 - **The brief:** the item's name, and what the list or CSV said of it, each fenced by
   Amanah as data and labelled with where it came from; then the columns, the types and
-  the rules (only pages it opens, quote the sentence, never guess, primary sources
-  first, change nothing).
+  the rules (only pages it fetches, copy the sentence from the page's text, never
+  guess, primary sources first, change nothing).
 - **The row:** the helper ends with a fenced JSON block, `{"row": {<column key>: {"value",
   "source", "quote"}}}`. MIZAN checks it against a JSON schema built from the columns
   (`additionalProperties: false`, so a page cannot add a column). A row that does not
   match fails, with the reason in fixed words.
-- **A cell counts** only with a value, a link the helper itself opened, and the sentence
-  it quoted from that page (kept up to 300 characters). A value without them, or one in
-  which Amanah finds an instruction aimed at the AI, reads **not found**.
+- **A cell counts** only with a value, a link the helper itself fetched in this run, and
+  a quoted sentence that page's text holds (compared after NFKC, case folding and
+  whitespace folding; kept up to 300 characters). Its Isnad grade is **hasan**: its page
+  says it. Otherwise the value is not kept:
+  - no link or no quote: **not found** (`no_source`);
+  - a link the helper never fetched (a search only listed it), or a quote the page does
+    not hold: **not verified** (`not_verified`);
+  - Amanah finds an instruction aimed at the AI in it: left out (`flagged`).
+
+  Each of these is graded **da'if** (the model's words only), shown so in the table and
+  exported without a source.
 - **Never training data:** what the helpers read (pages, found items, their reports) is
   outside text, so it is never a training candidate, even for a person with
   `training: on` (`stateless.no_training` around the helpers).

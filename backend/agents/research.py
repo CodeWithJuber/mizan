@@ -93,7 +93,18 @@ class Gathered:
 
 
 _ANGLE: ContextVar[Angle | None] = ContextVar("research_angle", default=None)
-_OPENED: ContextVar[set[str] | None] = ContextVar("research_opened", default=None)
+
+
+class Opened(set[str]):
+    """The links a research context fetched, and the text each page gave (``pages``),
+    so a quoted sentence can be checked against the page it names."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.pages: dict[str, str] = {}
+
+
+_OPENED: ContextVar[Opened | None] = ContextVar("research_opened", default=None)
 _SEARCHES: ContextVar[dict | None] = ContextVar("research_searches", default=None)
 # Set only by the chat turn (and the route through it) after the cost was confirmed:
 # a caller's context cannot ask for research (FR-008).
@@ -262,11 +273,11 @@ def on_angle(angle: Angle) -> Iterator[None]:
 
 
 @contextmanager
-def collecting() -> Iterator[set[str]]:
-    """Collect the links the tools of this context open."""
-    opened: set[str] = set()
+def collecting() -> Iterator[Opened]:
+    """Collect the links the tools of this context open, with each page's text."""
+    opened = Opened()
     token = _OPENED.set(opened)
-    searches = _SEARCHES.set({"empty": 0})
+    searches = _SEARCHES.set({"empty": 0, "listed": set()})
     try:
         yield opened
     finally:
@@ -274,8 +285,17 @@ def collecting() -> Iterator[set[str]]:
         _OPENED.reset(token)
 
 
+def _link(value: Any) -> str | None:
+    if isinstance(value, str) and value.startswith(("http://", "https://")):
+        return normal(value)
+    return None
+
+
 def note_opened(tool: str, params: Any, result: Any) -> None:
-    """A web tool's call: the links it opened, when a research angle is collecting."""
+    """A web tool's call: the links it fetched, when a research angle is collecting.
+
+    A search result list opens nothing: a link it only listed was never read, so it
+    can back no finding (it counts only for the empty-search stop rule)."""
     opened = _OPENED.get()
     if opened is None or tool not in WEB_TOOLS or not isinstance(result, dict):
         return
@@ -284,28 +304,32 @@ def note_opened(tool: str, params: Any, result: Any) -> None:
     status = result.get("status")
     if isinstance(status, int) and status >= 400:
         return  # a 404 or a refusal opened nothing
-    found: set[str] = set()
-    for key in ("url", "final_url"):
-        value = result.get(key)
-        if isinstance(value, str) and value.startswith(("http://", "https://")):
-            found.add(normal(value))
-    if (
-        isinstance(params, dict)
-        and isinstance(params.get("url"), str)
-        and not result.get("results")
-    ):
-        if params["url"].startswith(("http://", "https://")):
-            found.add(normal(params["url"]))
-    for item in result.get("results") or []:
-        if isinstance(item, dict):
-            value = item.get("url") or item.get("link")
-            if isinstance(value, str) and value.startswith(("http://", "https://")):
-                found.add(normal(value))
     counter = _SEARCHES.get()
-    if tool == "web_search" and counter is not None:
-        # The stop rule: searches in a row that found no new source.
-        counter["empty"] = 0 if found - opened else counter["empty"] + 1
-    opened |= found
+    if tool == "web_search" or isinstance(result.get("results"), list):
+        listed = {
+            link
+            for item in result.get("results") or []
+            if isinstance(item, dict)
+            for link in [_link(item.get("url") or item.get("link"))]
+            if link
+        }
+        if tool == "web_search" and counter is not None:
+            # The stop rule: searches in a row that listed no new link.
+            seen = counter.setdefault("listed", set())
+            counter["empty"] = 0 if listed - seen - opened else counter["empty"] + 1
+            seen |= listed
+        return
+    found = {link for key in ("url", "final_url") for link in [_link(result.get(key))] if link}
+    if isinstance(params, dict) and (link := _link(params.get("url"))):
+        found.add(link)
+    text = result.get("content") if isinstance(result.get("content"), str) else None
+    if text is None and isinstance(result.get("text"), str):
+        text = result["text"]
+    for link in found:
+        opened.add(link)
+        if text:
+            kept = opened.pages.get(link)
+            opened.pages[link] = text if kept is None else kept + "\n" + text
 
 
 def search_refusal(tool: str) -> dict | None:

@@ -6,7 +6,7 @@ from (``origin``): only an item the person's own words name is theirs, every oth
 (a search found it, the lead added it) is outside text; columns are checked to a
 small fixed shape; a helper's row is the last fenced JSON block with a ``row`` key,
 checked against a JSON schema built from the columns, and a cell counts only with a
-value, a link the helper itself opened and the sentence it quoted from that page.
+value, a link the helper itself fetched and a quoted sentence that page's text holds.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ import math
 import os
 import re
 import unicodedata
+from collections.abc import Mapping
 from typing import Any
 
 from jsonschema import Draft202012Validator
@@ -295,11 +296,26 @@ def _row_block(report: str) -> Any:
     raise BadRow("The helper's report has no row block")
 
 
-def check_row(report: str, columns: list[dict], opened: set[str]) -> dict:
+def folded(text: str) -> str:
+    """Text as a quote is compared with its page: NFKC, case folded, whitespace as one
+    space (a page's line breaks and a model's spacing are not a different sentence)."""
+    return " ".join(unicodedata.normalize("NFKC", str(text or "")).casefold().split())
+
+
+def on_page(quote: str, page: str | None) -> bool:
+    """Whether the quoted sentence is in the text of the page the helper fetched."""
+    return bool(page) and folded(quote) in folded(page or "")
+
+
+def check_row(report: str, columns: list[dict], pages: Mapping[str, str]) -> dict:
     """The helper's row, checked: ``{"cells", "found", "dropped"}``. Raises ``BadRow``
-    when the row does not match the columns. A value without a link the helper opened
-    and a quoted sentence is dropped ("not found"); so is one where Amanah finds an
-    instruction aimed at the AI."""
+    when the row does not match the columns. ``pages`` maps each link the helper really
+    fetched in this run to the text it got (``research.Opened.pages``). A cell is found
+    only when its quoted sentence is in that page's text; a value with no link or no
+    quote reads "not found" (``no_source``), one whose quote is on no page the helper
+    fetched is not verified (``not_verified``), and one where Amanah finds an
+    instruction aimed at the AI is left out (``flagged``). Each cell that held a value
+    carries its Isnad grade: hasan when its page says it, da'if otherwise."""
     from agents.research import normal
     from tadbir import amanah
 
@@ -317,13 +333,15 @@ def check_row(report: str, columns: list[dict], opened: set[str]) -> dict:
             continue
         source = str(given.get("source") or "").strip()
         quote = " ".join(str(given.get("quote") or "").split())
-        if not source or not quote or normal(source) not in opened:
-            cells[column["key"]] = {"value": None, "found": False, "note": "no_source"}
-            dropped += 1
-            continue
-        flagged = any(amanah.neutralize(text)[1] for text in (str(value), quote))
-        if flagged:
-            cells[column["key"]] = {"value": None, "found": False, "note": "flagged"}
+        note = None
+        if not source or not quote:
+            note = "no_source"
+        elif not on_page(quote, pages.get(normal(source))):
+            note = "not_verified"
+        elif any(amanah.neutralize(text)[1] for text in (str(value), quote)):
+            note = "flagged"
+        if note:
+            cells[column["key"]] = {"value": None, "found": False, "note": note, "grade": "daif"}
             dropped += 1
             continue
         cells[column["key"]] = {
@@ -331,6 +349,7 @@ def check_row(report: str, columns: list[dict], opened: set[str]) -> dict:
             "found": True,
             "source": source,
             "quote": quote[:QUOTE_KEPT],
+            "grade": "hasan",
         }
         found += 1
     return {"cells": cells, "found": found, "dropped": dropped}
