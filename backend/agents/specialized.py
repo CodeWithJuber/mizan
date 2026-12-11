@@ -89,6 +89,14 @@ class BrowserAgent(BaseAgent):
             except BlockedDestination:
                 await route.abort("blockedbyclient")
                 return
+            # A page the composed-address rule opened: a redirect or a navigation must
+            # keep to the rule (a sub-resource a page loads for itself is the page's own).
+            if request.redirected_from is not None or request.is_navigation_request():
+                from security import composed
+
+                if composed.hop_refusal(request.url):
+                    await route.abort("blockedbyclient")
+                    return
             await route.continue_()
 
         await page.route("**/*", guard)

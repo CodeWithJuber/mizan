@@ -73,6 +73,55 @@ ADDRESS_TOOLS: dict[str, tuple[str, ...]] = {
 # host's path (MoltBook's endpoint).
 NOT_REQUESTS: dict[str, tuple[str, ...]] = {"majlis_moltbook_send": ("endpoint",)}
 
+# What carries data out besides the address: a request body, a payload, form values,
+# model-chosen headers. Once a run has read outside text, a call with any of these set asks
+# in every mode whatever its address (a given address cannot vouch for what is sent to it).
+DATA_PARAMS: dict[str, tuple[str, ...]] = {
+    "http_get": ("headers",),
+    "http_post": ("data", "headers", "body", "json"),
+    "send_webhook": ("payload", "headers", "data"),
+    "cloud_api_call": ("headers", "body"),
+    "cloud_api_chain": ("steps[].body", "steps[].headers", "steps[].data", "steps[].json"),
+    "fill_form": ("fields",),
+    "shahid_submit": ("steps[].value", "steps[].text", "steps[].fields"),
+}
+PAYLOAD_LIMIT = 2000
+
+# Tools whose results bring in content MIZAN did not get from the model, so an address in
+# one is "given". Everything else (shell and code output, project files, notes and memory,
+# sub-agent and helper reports, todo lists, any tool the model could have authored the
+# result of) is outside text but never a source of given addresses. A connector's result
+# counts (mcp__*): a connector's own data, never the model's.
+SOURCE_TOOLS = frozenset(
+    {
+        "web_search",
+        "search_web",
+        "arxiv_search",
+        "web_browse",
+        "web_read",
+        "web_fetch",
+        "fetch_url",
+        "http_get",
+        "http_post",
+        "browse",
+        "browse_url",
+        "navigate",
+        "extract_content",
+        "shahid_read",
+        "shahid_submit",
+        "cloud_api_call",
+        "cloud_api_chain",
+        "check_email",
+        "send_webhook",
+    }
+)
+
+# A message MIZAN cannot show the person typed counts as typed only up to this many
+# characters: the 99.9th percentile of the 2,942 request seeds of Qasd (tadbir/data/qasd) is
+# 164, so 200 holds ordinary typed requests and not an article. Longer, with no paste marks
+# from the app, it is outside text for this rule (docs/amanah.md).
+TYPED_BOUND = 200
+
 # The ways outside text can reach the model, each named as the docs name it. A run's
 # context is free of outside text only when MIZAN showed none of them is present.
 ENTRANCES = (
@@ -85,6 +134,8 @@ ENTRANCES = (
     "knowledge or a file's text",
     "an activated skill",
     "a hand-off from another agent or an earlier chat",
+    "a running summary of the chat",
+    "a long message MIZAN cannot show the person typed",
     "the chat's saved plan",
     "saved preferences",
     "lessons and learned patterns",
@@ -152,6 +203,12 @@ def _bare(normal: str) -> str:
     return normal.split("#", 1)[0]
 
 
+def _flat(normal: str) -> str:
+    """An address without its scheme and a leading ``www.``."""
+    rest = normal.split("://", 1)[-1]
+    return rest.removeprefix("www.")
+
+
 def _twins(host: str) -> set[str]:
     """A host and its ``www.`` twin (the same site, as Shahid reads it); never another
     subdomain: a person who names github.io has not named every page hosted there."""
@@ -217,6 +274,63 @@ def digest(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def _filled(value: Any) -> bool:
+    return value not in (None, "", [], {}, ())
+
+
+def payload_text(tool_name: str, params: Any) -> str | None:
+    """The data this call would send besides its address (body, payload, form values,
+    model-chosen headers), as bounded text for the card; None when it sends none."""
+    places = DATA_PARAMS.get(tool_name)
+    if not places or not isinstance(params, dict):
+        return None
+    found: dict[str, Any] = {}
+    for place in places:
+        if place.startswith("steps[]."):
+            key = place.split(".", 1)[1]
+            steps = params.get("steps")
+            for index, step in enumerate(steps if isinstance(steps, list) else []):
+                if isinstance(step, dict) and _filled(step.get(key)):
+                    found[f"step {index + 1} {key}"] = step.get(key)
+        elif _filled(params.get(place)):
+            found[place] = params.get(place)
+    if not found:
+        return None
+    import json
+
+    text = "; ".join(
+        f"{name}: {json.dumps(value, ensure_ascii=False, default=str)}"
+        for name, value in found.items()
+    )
+    return text if len(text) <= PAYLOAD_LIMIT else text[:PAYLOAD_LIMIT] + "…"
+
+
+def is_summary(text: object) -> bool:
+    """The running summary context_engine inserts into a chat's history as a user-role
+    message: written by a model from earlier turns, so never the person's own words. It
+    is told by its header, not by its role (a person typing the header only makes their
+    message count as outside text)."""
+    from reasoning.context_engine import SUMMARY_HEADER
+
+    return isinstance(text, str) and text.lstrip().startswith(SUMMARY_HEADER)
+
+
+def typed_part(text: str, pasted: list[str] | None) -> tuple[str, bool]:
+    """(the words MIZAN can show the person typed, whether outside text is in the
+    message). ``pasted`` is what the web app's composer recorded: the spans the person
+    pasted, found back in the message word for word; None means the sender did not mark
+    them (an API client, a chat app, an edited paste). Unmarked, only a short message
+    (TYPED_BOUND) counts as typed; a longer one is outside text."""
+    if isinstance(pasted, list) and all(isinstance(x, str) and x in text for x in pasted):
+        rest = text
+        for span in pasted:
+            rest = rest.replace(span, " ", 1)
+        return rest, bool(pasted)
+    if len(text) <= TYPED_BOUND:
+        return text, False
+    return "", True
+
+
 # ── One run's record ──────────────────────────────────────────────────────
 
 
@@ -256,38 +370,58 @@ def _note_given(record: Record, address: str) -> None:
         record.given_hosts.add(digest(host))
 
 
-def note_typed(record: Record, text: str) -> None:
-    """The person's own words in this chat: every address in them is given (pasted text
-    included); the hosts they typed outside pasted or fenced text are theirs."""
+def note_typed(record: Record, text: str, typed: str | None = None) -> None:
+    """The person's message in this chat: every address in it is given (pasted text
+    included); the hosts in ``typed`` (the part MIZAN can show they typed, by default
+    all of it) outside fenced or quoted text are theirs."""
     if not isinstance(text, str) or not text:
         return
     for address in addresses_in(text):
         _note_given(record, address)
     from tadbir import fahm
 
-    for address in addresses_in(fahm._own_words(text)):
+    for address in addresses_in(fahm._own_words(text if typed is None else typed)):
         host = host_of(address)
         if host:
             record.own.update(digest(name) for name in _twins(host))
 
 
 @contextmanager
-def bind(owner: str, session: str, typed: str, history: Iterable[dict] = ()) -> Iterator[Record]:
+def bind(
+    owner: str,
+    session: str,
+    typed: str,
+    history: Iterable[dict] = (),
+    pasted: list[str] | None = None,
+) -> Iterator[Record]:
     """One top-level run's record; a nested run (a sub-agent, a delegate, Majlis) shares
-    its caller's. ``typed`` is the person's message, ``history`` the chat's earlier
-    messages as the run received them."""
+    its caller's. ``typed`` is the person's message, ``pasted`` the spans the composer
+    recorded as pasted (None: not marked), ``history`` the chat's earlier messages as the
+    run received them."""
     existing = _record.get()
     if existing is not None:
         yield existing
         return
     record = Record(owner=owner, session=session)
-    note_typed(record, typed)
+    own_words, outside = typed_part(typed, pasted)
+    note_typed(record, typed, own_words)
+    if outside:
+        record.entrances.add(
+            "pasted or fenced text in the person's message"
+            if pasted
+            else "a long message MIZAN cannot show the person typed"
+        )
+    long_unmarked = False
     for message in history or ():
         if not isinstance(message, dict):
             continue
         content = message.get("content")
-        if message.get("role") == "user" and isinstance(content, str):
-            note_typed(record, content)
+        if message.get("role") == "user" and is_summary(content):
+            # The running summary: model-written, so neither given nor the person's own.
+            record.entrances.add("a running summary of the chat")
+        elif message.get("role") == "user" and isinstance(content, str):
+            note_typed(record, content, content if len(content) <= TYPED_BOUND else "")
+            long_unmarked = long_unmarked or len(content) > TYPED_BOUND
         elif message.get("role") == "assistant":
             record.history_answers = True
     if owner and session:
@@ -301,6 +435,9 @@ def bind(owner: str, session: str, typed: str, history: Iterable[dict] = ()) -> 
             record.given_hosts |= kept["given_host"]
             record.own |= kept["host"]
             record.chat_clean = kept["clean"]
+    if long_unmarked and not record.chat_clean:
+        # An earlier long message no run proved typed (an API client, an older chat).
+        record.entrances.add("a long message MIZAN cannot show the person typed")
     token = _record.set(record)
     try:
         yield record
@@ -350,15 +487,36 @@ def note_offered(names: Any, installed_skills: bool) -> None:
         entered("an installed skill's description")
 
 
-def note_result(tool_name: str, result: Any) -> None:
-    """A tool result reached the run: outside text, and every address in it is given."""
+def is_source(tool_name: str) -> bool:
+    return tool_name in SOURCE_TOOLS or tool_name.startswith("mcp__")
+
+
+def note_result(tool_name: str, result: Any, params: Any = None) -> None:
+    """A tool result reached the run: outside text, whatever the tool. An address in it
+    is "given" only when the tool brings in content the model did not write (SOURCE_TOOLS,
+    a connector), and never one the call's own parameters also hold: a result that
+    echoes the model's words (shell output, a file it wrote, a note it stored, a
+    sub-agent's report) proves nothing about where an address came from."""
     record = _record.get()
     if record is None:
         return
     record.entrances.add("a tool result")
+    if not is_source(tool_name):
+        return
+    sent: set[str] = set()
+    for text in _strings(params):
+        if "://" in text:
+            for address in addresses_in(text):
+                normal = normalise(address)
+                if normal:
+                    sent.add(digest(normal))
+                    sent.add(digest(_bare(normal)))
     for text in _strings(result):
         if "://" in text:
             for address in addresses_in(text):
+                normal = normalise(address)
+                if normal is None or digest(normal) in sent or digest(_bare(normal)) in sent:
+                    continue
                 _note_given(record, address)
 
 
@@ -371,6 +529,10 @@ class Verdict:
 
     ask: str | None = None  # the address the person decides on, as written
     host: str | None = None
+    # "address": MIZAN put the address together; "data": the call sends a body, payload,
+    # form values or headers after outside text was read (``data`` is that, as text).
+    why: str = "address"
+    data: str | None = None
     # A request opened because of its host (the person's own, or a site grant) or
     # allowed by the person: redirects must keep to the rule (see check_hop).
     strict: list[str] = field(default_factory=list)
@@ -391,6 +553,12 @@ def judge(tool_name: str, params: Any, always: set[str] | None = None) -> Verdic
     record = _record.get() or Record()
     granted = always or set()
     verdict = Verdict()
+    data = payload_text(tool_name, params)
+    if data:
+        first = normalise(addresses[0])
+        return Verdict(
+            ask=addresses[0], host=host_of(first) if first else None, why="data", data=data
+        )
     for address in addresses:
         normal = normalise(address)
         host = host_of(normal) if normal else None
@@ -399,8 +567,11 @@ def judge(tool_name: str, params: Any, always: set[str] | None = None) -> Verdic
         if digest(normal) in record.given or (
             "#" not in normal and digest(normal) in record.given_bare
         ):
+            # Opened as given, so a redirect keeps to the rule too.
+            verdict.strict.append(normal)
             continue
         if _is_origin(tool_name, params, address) and digest(host) in record.given_hosts:
+            verdict.strict.append(normal)
             continue
         if any(digest(name) in record.own for name in _twins(host)) or _site_granted(host, granted):
             verdict.strict.append(normal)
@@ -425,6 +596,16 @@ REASON = (
     "MIZAN wants to open an address it put together itself. This exact address was not "
     "in your messages or in anything a tool returned in this chat, so MIZAN asks first: "
     "an address can carry your data to the site that receives it."
+)
+DATA_REASON = (
+    "MIZAN wants to send data to this address. It has read outside text in this run, and "
+    "a page or a file can plant a request that carries your data out, so every request "
+    "that sends a body, a payload, form values or headers asks first. What it would send "
+    "is shown below as text."
+)
+DATA_REFUSED = (
+    "MIZAN wanted to send data after reading outside text, and no one is here to approve "
+    "it. Ask for it in your message, or run it in a chat."
 )
 REFUSED = (
     "MIZAN put this address together itself after reading outside text, and no one is "
@@ -461,6 +642,8 @@ def hop_refusal(url: str) -> str | None:
         return "A redirect led to an address that is not http(s)"
     if normal in first or _bare(normal) in {_bare(item) for item in first}:
         return None
+    if _bare(_flat(normal)) in {_bare(_flat(item)) for item in first}:
+        return None  # http to https, or the same page on its www twin: nothing new to carry
     record = _record.get() or Record()
     host = host_of(normal) or ""
     if (

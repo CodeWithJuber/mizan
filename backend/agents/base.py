@@ -3647,7 +3647,7 @@ class BaseAgent:
 
             # Composed addresses: a tool result is outside text, and every address in it
             # is one the run was given word for word.
-            composed.note_result(tool_name, result)
+            composed.note_result(tool_name, result, params)
             if not _evaluation_only.get() and not _language_only.get():
                 from security import sakk
                 from tadbir import athar, tabayyun
@@ -3812,7 +3812,7 @@ class BaseAgent:
         if composed_ask is not None and approvals is None:
             self._composed_receipt(tool_name, address, "refused")
             return {
-                "error": composed.REFUSED,
+                "error": composed.DATA_REFUSED if address.why == "data" else composed.REFUSED,
                 "composed_address": True,
                 "approval_required": True,
             }
@@ -3891,7 +3891,7 @@ class BaseAgent:
                     if izn_asks
                     else _AMANAH_REASON
                     if held
-                    else composed.REASON
+                    else (composed.DATA_REASON if address.why == "data" else composed.REASON)
                     if composed_ask is not None
                     else doubt
                     if doubt
@@ -3934,7 +3934,10 @@ class BaseAgent:
                     scope=self._approval_scope(tool_name, params),
                     composed=self._composed_card(address) if composed_ask else None,
                     grant=[f"{composed.SITE_PREFIX}{address.host}"]
-                    if composed_ask is not None and address is not None and address.host
+                    if composed_ask is not None
+                    and address is not None
+                    and address.host
+                    and address.why == "address"
                     else None,
                 )
                 if composed_ask is not None:
@@ -3976,7 +3979,12 @@ class BaseAgent:
     @staticmethod
     def _composed_card(address: Any) -> dict:
         """What the approval card shows: the full address as text, and its host."""
-        return {"address": str(address.ask), "host": address.host or ""}
+        card = {"address": str(address.ask), "host": address.host or ""}
+        if address.why == "data":
+            # What would be sent, as text and bounded; the card never makes it a link.
+            card["kind"] = "data"
+            card["data"] = str(address.data or "")
+        return card
 
     @staticmethod
     def _composed_receipt(tool_name: str, address: Any, outcome: str) -> None:
@@ -4901,6 +4909,7 @@ Match the requested depth and self-correct errors."""
                     else str((context or {}).get("session_id") or ""),
                     str(task),
                     (context or {}).get("history") or [],
+                    getattr(chat, "pasted", None),
                 )
             )
         try:

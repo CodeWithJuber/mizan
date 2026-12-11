@@ -247,7 +247,16 @@ class SahabCloudSkill(SkillBase):
 
         try:
             proc = subprocess.run(
-                ["git", "clone", "--depth=1", url, safe_dest],
+                [
+                    "git",
+                    # A remote's redirect is its own choice, not an address anyone gave.
+                    "-c",
+                    "http.followRedirects=false",
+                    "clone",
+                    "--depth=1",
+                    url,
+                    safe_dest,
+                ],
                 capture_output=True,
                 text=True,
                 timeout=120,

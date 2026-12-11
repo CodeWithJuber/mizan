@@ -1104,6 +1104,13 @@ class StreamChatMessage(ChatMessage):
     # The effort this message's run uses in place of the agent's own (the coding status
     # bar, docs/coding-workspaces.md); omitted keeps the agent's.
     effort: str | None = Field(None, pattern=r"^(low|medium|high|xhigh|max)$")
+    # The spans of ``content`` the web composer saw the person paste (its paste and drop
+    # events), each found in ``content`` word for word. A list (possibly empty) says the
+    # composer vouches the rest was typed; omitted, nothing is vouched for and a long
+    # message counts as outside text for the composed-address rule (security/composed.py).
+    pasted: list[Annotated[str, Field(min_length=1, max_length=200_000)]] | None = Field(
+        None, max_length=50
+    )
 
     @model_validator(mode="after")
     def _coding_button(self) -> "StreamChatMessage":
@@ -3492,6 +3499,8 @@ async def _chat_turn(
                     if agui is not None
                     else approvals_for_chat(user.user_id, req.session_id, mode)
                 )
+                if approval_context is not None:
+                    approval_context.pasted = req.pasted
                 if approval_context is not None and (req.plan_approved or req.fix):
                     # What the person pressed, for Tadbir to act on (never their words).
                     approval_context.button = (

@@ -351,6 +351,9 @@ class ApprovalContext:
     # Deferred, but a person reads the run through a client that answers its held
     # actions after it (AG-UI interrupts): the mode decides what needs them.
     attended: bool = False
+    # The spans of this message the web composer recorded as pasted (a list, possibly
+    # empty: the composer vouches the rest was typed); None = not marked (security/composed.py).
+    pasted: list[str] | None = None
 
     @property
     def unattended(self) -> bool:
