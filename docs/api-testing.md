@@ -175,6 +175,7 @@ curl $MIZAN/api/debug/compare -H "Authorization: Bearer $TOKEN" -H 'Content-Type
 | `GET /api/iqtisad` | Your spending and limits |
 | `GET /api/voice`, `POST /api/voice/transcribe` | Speech to text on MIZAN's server (multipart `file`) |
 | `GET /api/media/{sha}` | One of your own chat images |
+| `GET`/`POST /api/shares`, `PATCH`/`DELETE /api/shares/{id}`, `POST /api/shares/preview` | Your share links: list, make (the code is returned once), update the snapshot or expiry, turn off ([sharing.md](sharing.md)) |
 
 ## Public routes (no sign-in)
 
@@ -184,6 +185,7 @@ curl $MIZAN/api/debug/compare -H "Authorization: Bearer $TOKEN" -H 'Content-Type
 | `GET /api/public/reliability`, `GET /api/public/reliability/{run_id}` | The published AGI-test scorecards, and one of them |
 | `GET /api/public/sakk` | The signed checkpoints of every receipt chain (the 30 latest), with the public key |
 | `GET`/`POST /api/public/panel/{code}` | A human-panel invite: the items to answer, and the answers (the first answer to an item is final; no verdict is returned) |
+| `GET /api/public/share/{code}`, `…/images/{sha}`, `…/file` | A share link's snapshot, its images and its file, with no account; one view counted per snapshot read. An unknown, expired or turned-off code is the same 404, and every answer carries `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex, nofollow`, `Cache-Control: no-store` ([sharing.md](sharing.md)) |
 | `GET`/`POST /api/public/whatsapp` | Meta's WhatsApp webhook; events must be signed with the app secret ([Bab](bab.md)) |
 | `POST /api/v1/root-analyze`, `/api/v1/tokenize`, `/api/v1/q28-features` | The public versioned Arabic APIs ([Sarf](sarf.md) answers root-analyze) |
 
