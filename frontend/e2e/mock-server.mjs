@@ -756,9 +756,54 @@ addConnector({
 });
 }
 resetConnectors();
+/** An API connector (OpenAPI): each operation a tool, reads allowed, the rest asked first. */
+const apiTool = (name, description, extra = {}) => ({
+  ...tool(name, description, extra), exposed: `mcp__pets__${name}`,
+  input_schema: { type: "object", properties: { limit: { type: "integer" } } },
+});
+function addOpenApi(body) {
+  const fromFile = Boolean(body.openapi?.document);
+  return addConnector({
+    name: String(body.name || "API"), transport: "openapi", url: String(body.url || "https://api.example.com/v1"), status: "connected",
+    header_names: Object.keys(body.headers || {}).sort(),
+    auth: { type: Object.keys(body.headers || {}).length ? "headers" : "none", signed_in: false, expires_at: null, client_id: null, scopes: [] },
+    openapi: { spec_url: fromFile ? "" : String(body.openapi?.spec_url || ""), from_file: fromFile, title: "Pet store", version: "1.0", sha256: "c".repeat(64), skipped: [], read_at: new Date().toISOString() },
+    tools: [
+      apiTool("listPets", "Lists the pets in the store.", { read_only: true }),
+      apiTool("createPet", "Adds a pet to the store.", { policy: "ask" }),
+    ],
+  });
+}
+
+// Which models a person may choose (GET /api/models), and each chat's connector switches.
+const MODELS = [
+  { id: "claude-opus-5-5", name: "Claude Opus 5.5", provider: "anthropic", provider_name: "Anthropic", input_per_million: 5, output_per_million: 25, context: 200000, vision: true, default: true },
+  { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", provider: "anthropic", provider_name: "Anthropic", input_per_million: 1, output_per_million: 5, context: 200000, vision: true, default: false },
+  { id: "llama3.3", name: "Llama 3.3", provider: "ollama", provider_name: "Ollama", input_per_million: null, output_per_million: null, context: 131072, vision: false, default: false },
+];
+const chatConnectorsOff = new Map();
+async function chatConnectors(req, res, chatId) {
+  if (req.method === "PUT") {
+    const body = await readBody(req);
+    const unknown = (body.off || []).filter((id) => !connectors.has(id));
+    if (unknown.length) return json(res, 422, { detail: { code: "unknown_connector", message: "That connector is not yours." } });
+    chatConnectorsOff.set(chatId, new Set(body.off));
+  }
+  const off = chatConnectorsOff.get(chatId) || new Set();
+  const rows = [...connectors.values()].map((server) => {
+    const usable = server.enabled && server.status !== "disabled";
+    return {
+      id: server.id, name: server.name, transport: server.transport, status: server.status, enabled: server.enabled,
+      usable, tools: counted(server).counts.enabled, on: usable && !off.has(server.id),
+    };
+  });
+  return json(res, 200, { session_id: chatId, readable: true, total: rows.length, limit: 100, offset: 0, connectors: rows });
+}
+
 const PRESETS = [
   { id: "github", name: "GitHub", description: "Issues, pull requests and code search in your repositories.", transport: "http", url: "https://api.githubcopilot.com/mcp/", auth: "oauth", docs_url: "https://github.com/github/github-mcp-server", official: true },
-  { id: "notion", name: "Notion", description: "Search and edit your Notion pages and databases.", transport: "http", url: "https://mcp.notion.com/mcp", auth: "oauth", docs_url: "https://developers.notion.com/docs/mcp", official: true },
+  { id: "notion", name: "Notion", description: "Search and edit your Notion pages and databases.", transport: "http", url: "https://mcp.notion.com/mcp", auth: "oauth", registration: "dcr", docs_url: "https://developers.notion.com/docs/mcp", official: true },
+  { id: "slack", name: "Slack", description: "Search public channels, read their threads and send messages as you.", transport: "http", url: "https://mcp.slack.com/mcp", auth: "oauth", registration: "client", scopes: ["search:read.public", "chat:write"], client_setup: "Create an internal Slack app with these user scopes and this MIZAN's sign-in return address, then enter its client ID and secret here.", docs_url: "https://docs.slack.dev/ai/slack-mcp-server", checked: "2026-12-11", official: true },
   { id: "exa", name: "Exa search", description: "Web search built for agents.", transport: "http", url: "https://mcp.exa.ai/mcp", auth: "headers", header_name: "x-api-key", header_hint: "Your Exa API key", docs_url: "https://docs.exa.ai", official: true },
   { id: "everything", name: "Everything (test server)", description: "The MCP reference server: every feature, for trying things out.", transport: "stdio", command: "npx", args: ["-y", "@modelcontextprotocol/server-everything"], auth: "none", docs_url: "https://github.com/modelcontextprotocol/servers", official: false },
 ];
@@ -785,6 +830,7 @@ async function connectorsApi(req, res, url) {
   if (!parts.length) {
     if (method === "POST") {
       const body = await readBody(req);
+      if (body.transport === "openapi") return json(res, 200, view(addOpenApi(body)));
       const remote = body.transport !== "stdio";
       const server = addConnector({
         name: String(body.name || "Server"), transport: body.transport || "http", url: remote ? String(body.url || "") : "",
@@ -829,6 +875,15 @@ async function connectorsApi(req, res, url) {
       return json(res, 200, view(server));
     }
     return json(res, 200, view(server));
+  }
+  if (action === "openapi" && sub === "refresh" && method === "POST") {
+    if (server.transport !== "openapi") return json(res, 422, { detail: { code: "not_openapi", message: "Only an API connector has a document to read again." } });
+    // The document changed: one operation's description is new (held) and one operation was added.
+    const pets = server.tools.find((t) => t.name === "listPets");
+    if (pets && !pets.held) Object.assign(pets, { held: true, held_reason: "changed", previous: { description: pets.description, input_schema: pets.input_schema, annotations: null }, description: "Lists every pet in the store, newest first." });
+    if (!server.tools.some((t) => t.name === "deletePet")) server.tools.push(apiTool("deletePet", "Deletes a pet.", { new: true, policy: "ask", destructive: true }));
+    server.openapi = { ...server.openapi, read_at: new Date().toISOString() };
+    return json(res, 200, { connector: view(server), changes: { changed: ["listPets"], new: ["deletePet"], removed: [] } });
   }
   if (action === "connect") {
     server.status = "connected";
@@ -1566,6 +1621,12 @@ const server = http.createServer(async (req, res) => {
   if (path === "/api/chat/stream" && method === "POST") return stream(req, res);
   if (path === "/api/workspaces" || path.startsWith("/api/workspaces/")) return workspaces(req, res, url);
   if (path === "/api/connectors" || path.startsWith("/api/connectors/")) return connectorsApi(req, res, url);
+  if (path === "/api/models") {
+    const q = (url.searchParams.get("search") || "").toLowerCase();
+    const models = MODELS.filter((m) => !q || `${m.id} ${m.name} ${m.provider_name}`.toLowerCase().includes(q));
+    return json(res, 200, { default: "claude-opus-5-5", total: models.length, limit: 200, offset: 0, models });
+  }
+  if (/^\/api\/chat\/[^/]+\/connectors$/.test(path)) return chatConnectors(req, res, decodeURIComponent(path.split("/")[3]));
   if (path === "/api/e2e/connectors/reset" && method === "POST") {
     resetConnectors();
     return json(res, 200, { ok: true });

@@ -514,6 +514,16 @@ def _image_shas(metadata_rows: Any) -> set[str]:
     return found
 
 
+def _forget_connector_switches(owner: str, session_id: str) -> int:
+    """Which connectors the person switched off in this chat (ids only, no words)."""
+    from connectors import switches
+
+    try:
+        return int(switches.forget_chat(owner, session_id))
+    except OSError:  # an unwritable store: the chat is still erased; reported as 0
+        return 0
+
+
 def _erase_chat_rows(
     chat_db: str, artifacts_db: str, private: Any, owner: str, session_id: str, held_db: str | None
 ) -> dict:
@@ -724,6 +734,7 @@ def _erase_chat_rows(
     removed["decisions"] = planned["decisions"]
     removed["hand-off notes"] = planned["handoffs"]
     removed["debug runs"] = _delete_in(folder / "debug_runs.db", "debug_runs", "prompt", asked)
+    removed["connector switches"] = _forget_connector_switches(owner, session_id)
     kept = [
         "Action receipts (Sakk) stay: which tool ran and how it ended, with keyed "
         "digests only; no words from this chat are in them"

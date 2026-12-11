@@ -336,8 +336,11 @@ async def test_status_for_post_never_received_does_not_claim_session(api):
     assert not agent.calls
 
 
-def test_unicode_completion_usage_and_no_websocket_leaks(api):
+def test_unicode_completion_usage_and_no_websocket_leaks(api, monkeypatch):
     main, client, tokens, users, memory, agent, manager = api
+    # The chosen model must be one this server can call (api/model_choice.py).
+    monkeypatch.setenv("RUNPOD_ENDPOINT_ID", "endpoint-" + uuid.uuid4().hex[:8])
+    monkeypatch.setenv("RUNPOD_API_KEY", uuid.uuid4().hex)
     body = message(model_override="ruh-remote", thinking=True)
     response = client.post("/api/chat/stream", json=body, headers=headers(tokens["alice"]))
     assert response.status_code == 200

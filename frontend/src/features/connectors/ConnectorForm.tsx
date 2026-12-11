@@ -8,9 +8,12 @@ import { ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { cn } from "@/lib/utils";
 import { KeyValueEditor } from "./KeyValueEditor";
-import { type Draft, type DraftErrors, isRemote, stdioUnavailable, usesOAuth, validateDraft } from "./logic";
+import {
+  type Draft, type DraftErrors, isRemote, MAX_SPEC_BYTES, redirectAddress, stdioUnavailable, usesOAuth, validateDraft,
+} from "./logic";
 import { OfficialBadge } from "./parts";
 import type { Capabilities, Transport } from "./types";
 
@@ -39,7 +42,7 @@ const AUTH_HINT = {
   none: "No sign-in needed.",
 } as const;
 
-const ORDER: (keyof DraftErrors)[] = ["name", "url", "command", "headers", "env", "oauth", "timeouts"];
+const ORDER: (keyof DraftErrors)[] = ["name", "openapi", "url", "command", "headers", "env", "oauth", "timeouts"];
 
 export function ConnectorForm({
   draft, onChange, mode, capabilities, busy, submitLabel, onSubmit, onCancel, cancelLabel = "Cancel",
@@ -47,7 +50,9 @@ export function ConnectorForm({
 }: Props) {
   const [submitted, setSubmitted] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(() =>
-    Boolean(draft.oauth.client_id || draft.timeouts.connect_s || draft.timeouts.call_s));
+    Boolean(draft.oauth.client_id || draft.timeouts.connect_s || draft.timeouts.call_s || draft.origin?.registration === "client"));
+  const api = draft.transport === "openapi";
+  const fixedApi = api && mode === "edit";
   const errors = submitted ? validateDraft(draft, mode === "create") : {};
   const remote = isRemote(draft.transport);
   const stdioBlocked = stdioUnavailable(capabilities);
@@ -66,7 +71,9 @@ export function ConnectorForm({
     const first = ORDER.find((name) => found[name]);
     if (first) {
       if (first === "oauth" || first === "timeouts") setAdvancedOpen(true);
-      const target = first === "headers" || first === "env" ? `${first}-error` : first === "oauth" ? "oauth-client" : first;
+      const target = first === "headers" || first === "env" ? `${first}-error`
+        : first === "oauth" ? "oauth-client"
+          : first === "openapi" ? (draft.openapi.source === "file" ? "openapi-file" : "openapi-url") : first;
       // After the errors render: focus the field, or bring a list's message into view.
       requestAnimationFrame(() => {
         const element = document.getElementById(id(target));
@@ -93,6 +100,17 @@ export function ConnectorForm({
             )}
           </p>
           {draft.origin.auth && <p className="text-xs text-muted-foreground">{AUTH_HINT[draft.origin.auth]}</p>}
+          {draft.origin.registration === "client" && (
+            <div className="space-y-1 text-xs text-muted-foreground">
+              <p>{draft.origin.client_setup ?? `${draft.origin.label} needs an OAuth client you make in its developer settings.`}</p>
+              <p>
+                Enter this as the client's redirect address:{" "}
+                <code className="break-all rounded bg-muted px-1 font-mono text-foreground">{redirectAddress(window.location.origin)}</code>.
+                Then put its client ID under Advanced.
+              </p>
+            </div>
+          )}
+          {draft.origin.checked && <p className="text-xs text-muted-foreground">Checked against the vendor's documentation on {draft.origin.checked}.</p>}
         </div>
       )}
 
@@ -106,28 +124,83 @@ export function ConnectorForm({
         <div className="space-y-1.5">
           <Label htmlFor={id("transport")}>Type</Label>
           <select id={id("transport")} className={SELECT_CLASS} value={draft.transport}
+            disabled={fixedApi}
             aria-describedby={stdioDisabled ? id("transport-hint") : undefined}
             onChange={(event) => set({ transport: event.target.value as Transport })}>
             <option value="http">Remote · streamable HTTP</option>
             <option value="sse">Remote · server-sent events (SSE)</option>
             <option value="stdio" disabled={stdioDisabled}>Local command (stdio)</option>
             <option value="agui">Outside agent (AG-UI)</option>
+            <option value="openapi" disabled={mode === "edit" && !api}>API (OpenAPI document)</option>
           </select>
           {stdioDisabled && <p id={id("transport-hint")} className="text-xs text-muted-foreground">{stdioBlocked}</p>}
         </div>
       </div>
 
+      {api && mode === "create" && (
+        <fieldset className="space-y-3" aria-describedby={errors.openapi ? id("openapi-error") : undefined}>
+          <legend className="text-sm font-medium">The API's OpenAPI document</legend>
+          <RadioGroup aria-label="Where the document comes from" value={draft.openapi.source}
+            onValueChange={(source) => set({ openapi: { ...draft.openapi, source: source === "file" ? "file" : "url" } })}
+            className="flex flex-wrap gap-4 text-sm">
+            {(["url", "file"] as const).map((source) => (
+              <label key={source} className="inline-flex min-h-6 cursor-pointer items-center gap-2">
+                <RadioGroupItem value={source} aria-labelledby={id(`openapi-${source}-label`)} />
+                <span id={id(`openapi-${source}-label`)}>{source === "url" ? "From its address" : "From a file"}</span>
+              </label>
+            ))}
+          </RadioGroup>
+          {draft.openapi.source === "url" ? (
+            <div className="space-y-1.5">
+              <Label htmlFor={id("openapi-url")}>Document address</Label>
+              <Input id={id("openapi-url")} type="url" inputMode="url" autoComplete="off" spellCheck={false} className="font-mono"
+                placeholder="https://api.example.com/openapi.json" value={draft.openapi.spec_url}
+                aria-invalid={errors.openapi ? true : undefined}
+                onChange={(event) => set({ openapi: { ...draft.openapi, spec_url: event.target.value } })} />
+            </div>
+          ) : (
+            <div className="space-y-1.5">
+              <Label htmlFor={id("openapi-file")}>Document file (JSON or YAML, up to 2 MB)</Label>
+              <Input id={id("openapi-file")} type="file" accept=".json,.yaml,.yml,application/json,application/yaml,text/yaml"
+                aria-invalid={errors.openapi ? true : undefined}
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  if (!file) return;
+                  if (file.size > MAX_SPEC_BYTES) {
+                    set({ openapi: { ...draft.openapi, document: "", file_name: file.name, too_large: true } });
+                    return;
+                  }
+                  void file.text().then((document) =>
+                    onChange({ ...draft, openapi: { ...draft.openapi, document, file_name: file.name, too_large: false } }));
+                }} />
+              {draft.openapi.file_name && !draft.openapi.too_large && (
+                <p className="text-xs text-muted-foreground">Read {draft.openapi.file_name}.</p>
+              )}
+            </div>
+          )}
+          {errors.openapi && <p id={id("openapi-error")} className="text-xs text-destructive">{errors.openapi}</p>}
+          <p className="text-xs text-muted-foreground">
+            Each operation becomes a tool. Reads (GET) run when MIZAN needs them; anything that changes something asks you first.
+          </p>
+        </fieldset>
+      )}
+
       {remote ? (
         <div className="space-y-1.5">
-          <Label htmlFor={id("url")}>Server URL</Label>
+          <Label htmlFor={id("url")}>{api ? (mode === "create" ? "API address (optional)" : "API address") : "Server URL"}</Label>
           <Input id={id("url")} type="url" inputMode="url" autoComplete="off" spellCheck={false} className="font-mono"
-            placeholder={draft.transport === "sse" ? "https://example.com/sse" : draft.transport === "agui" ? "https://example.com/agent" : "https://example.com/mcp"}
+            placeholder={draft.transport === "sse" ? "https://example.com/sse" : draft.transport === "agui" ? "https://example.com/agent" : api ? "https://api.example.com/v1" : "https://example.com/mcp"}
+            disabled={fixedApi}
             value={draft.url} onChange={(event) => set({ url: event.target.value })} {...described("url", "hint")} />
           {errors.url && <p id={id("url-error")} className="text-xs text-destructive">{errors.url}</p>}
           <p id={id("url-hint")} className="text-xs text-muted-foreground">
             {draft.transport === "agui"
               ? "MIZAN's agents get one tool that sends this agent a message and reads its answer. Sign in with a header such as Authorization."
-              : "Servers that use OAuth open a sign-in window when you connect."}
+              : fixedApi
+                ? "Fixed when the API was added, so its key never goes anywhere else. To use another address, add the API again."
+                : api
+                  ? "Leave empty to use the first server the document names. Calls go only to this address. Put the API's key in a header below."
+                  : "Servers that use OAuth open a sign-in window when you connect."}
           </p>
         </div>
       ) : (

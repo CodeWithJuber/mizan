@@ -1,24 +1,30 @@
 /**
- * Connectors (Wasl - وَصْل - connection): MCP servers the agent can use.
- * Add one from a preset, the official MCP Registry or by hand; connect and
+ * Connectors (Wasl - وَصْل - connection): MCP servers, outside agents and APIs
+ * the agent can use. One search covers the person's own connectors, the ready
+ * apps and the official MCP Registry; each card says in plain words what the
+ * connector lets MIZAN do. Add one from a preset, the registry, an OpenAPI
+ * document or by hand; connect and
  * sign in; test it; choose per tool whether the agent may call it, must ask
  * first, or never may. Tools whose description changed or that instruct the
  * AI are held by Amanah until the person trusts them.
  */
 import { useEffect, useRef, useState } from "react";
-import { Plug, PlugZap, Plus } from "lucide-react";
+import { Plug, PlugZap, Plus, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { confirmDialog } from "@/components/ui/confirm";
 import { addToast } from "../components/Toast";
-import { AddConnector } from "../features/connectors/AddConnector";
+import { AddConnector, RegistryCard, REGISTRATION_LABEL } from "../features/connectors/AddConnector";
+import { searchCatalogue } from "../features/connectors/catalogue";
+import { type Draft, draftFromPreset, stdioUnavailable } from "../features/connectors/logic";
 import { type Busy, ConnectorCard } from "../features/connectors/ConnectorCard";
 import { EditSheet } from "../features/connectors/EditSheet";
 import { LogsDialog } from "../features/connectors/LogsDialog";
-import { notFound, useConnectorActions, useConnectorList } from "../features/connectors/api";
+import { notFound, useConnectorActions, useConnectorList, usePresets, useRegistry } from "../features/connectors/api";
 import {
   closeSignInWindow, openSignInWindow, pollOAuth, readConnectorPhase, readOAuthStatus, sendSignInWindow, type PollEnd,
 } from "../features/connectors/oauth";
-import { Dot, useNow } from "../features/connectors/parts";
+import { Dot, OfficialBadge, ToneBadge, useNow } from "../features/connectors/parts";
 import type { Capabilities, Connector } from "../features/connectors/types";
 
 const message = (problem: unknown) => (problem instanceof Error ? problem.message : undefined);
@@ -50,11 +56,45 @@ function CapabilityBadges({ capabilities }: { capabilities: Capabilities }) {
 
 const EMPTY_CAPS: Capabilities = { sandbox_stdio: false, host_stdio: false, runner_available: null };
 
+/** ?add=1 (the chat's "Add connectors") opens the add panel. */
+const askedToAdd = () => {
+  try {
+    return new URLSearchParams(window.location.search).get("add") === "1";
+  } catch {
+    return false;
+  }
+};
+
+/** The text after the person stops typing for a moment (the registry is asked once per pause). */
+function useSettled(value: string, ms = 350) {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setSettled(value), ms);
+    return () => window.clearTimeout(timer);
+  }, [value, ms]);
+  return settled;
+}
+
+function changeSummary(changed: string[], added: string[], removed: string[]): string {
+  const parts = [
+    ...(changed.length ? [`${changed.length} changed (held until you trust ${changed.length === 1 ? "it" : "them"})`] : []),
+    ...(added.length ? [`${added.length} new`] : []),
+    ...(removed.length ? [`${removed.length} removed`] : []),
+  ];
+  return parts.length ? parts.join(" · ") : "Nothing changed";
+}
+
 export default function ConnectorsPage() {
   const { data, isLoading, error, refetch } = useConnectorList();
   const actions = useConnectorActions();
   const now = useNow();
-  const [adding, setAdding] = useState<boolean | null>(null);
+  const [adding, setAdding] = useState<boolean | null>(() => (askedToAdd() ? true : null));
+  const [picked, setPicked] = useState<{ draft: Draft; key: number } | null>(null);
+  const [query, setQuery] = useState("");
+  const [notes, setNotes] = useState<Record<string, string | undefined>>({});
+  const settled = useSettled(query.trim());
+  const presets = usePresets();
+  const registry = useRegistry(settled, settled.length >= 2);
   const [editing, setEditing] = useState<Connector | null>(null);
   const [logsFor, setLogsFor] = useState<Connector | null>(null);
   const [busy, setBusy] = useState<Record<string, Busy | undefined>>({});
@@ -68,6 +108,10 @@ export default function ConnectorsPage() {
   }, []);
 
   const connectors = data?.connectors ?? [];
+  // With text in the search box: your matching connectors, then apps and registry servers to add.
+  const found = query.trim() ? searchCatalogue(query, connectors, presets.data ?? []) : null;
+  const shown = found ? found.mine : connectors;
+  const registryServers = (registry.data?.pages.flatMap((page) => page.servers) ?? []).slice(0, 6);
   const capabilities = data?.capabilities ?? EMPTY_CAPS;
   // With nothing added yet the add panel is open; after that it opens on request.
   const showAdd = adding ?? (data !== undefined && connectors.length === 0);
@@ -230,6 +274,18 @@ export default function ConnectorsPage() {
     if (!enabled) stopWaiting(connector);
   }, `Could not ${enabled ? "enable" : "disable"} ${connector.name}`);
 
+  const readAgain = (connector: Connector, document?: string) => void run(connector, "refresh", async () => {
+    const result = await actions.refreshOpenApi(connector, document);
+    const summary = changeSummary(result.changed, result.added, result.removed);
+    setNotes((current) => ({ ...current, [connector.id]: summary }));
+    addToast({ type: "success", title: `Read ${connector.name} again`, description: summary });
+  }, `Could not read ${connector.name} again`);
+
+  const setUp = (draft: Draft) => {
+    setPicked((current) => ({ draft, key: (current?.key ?? 0) + 1 }));
+    setAdding(true);
+  };
+
   const remove = async (connector: Connector) => {
     const confirmed = await confirmDialog({
       title: `Delete ${connector.name}?`,
@@ -247,12 +303,15 @@ export default function ConnectorsPage() {
 
   const created = (connector: Connector) => {
     setAdding(false);
-    addToast({
-      type: "success",
-      title: `${connector.name} added`,
-      description: "Connect it to load its tools.",
-      action: { label: "Connect", onClick: () => connect(connector, "connect") },
-    });
+    // An API's operations are its tools as soon as it is added: there is nothing to connect.
+    addToast(connector.transport === "openapi"
+      ? { type: "success", title: `${connector.name} added`, description: "Each operation is a tool now: reads run when needed, changes ask you first." }
+      : {
+        type: "success",
+        title: `${connector.name} added`,
+        description: "Connect it to load its tools.",
+        action: { label: "Connect", onClick: () => connect(connector, "connect") },
+      });
   };
 
   return (
@@ -266,8 +325,9 @@ export default function ConnectorsPage() {
                   <Plug className="size-6 text-brand" aria-hidden /> Connectors
                 </h2>
                 <p className="page-description">
-                  MCP servers whose tools your agent can use (GitHub, Notion, databases, search and more) and outside
-                  AG-UI agents it can ask. Their tools still pass permission checks and your approval mode.
+                  MCP servers whose tools your agent can use (GitHub, Notion, databases, search and more), outside
+                  AG-UI agents it can ask and APIs described by an OpenAPI document. Their tools still pass permission
+                  checks and your approval mode.
                 </p>
               </div>
               {!showAdd && (
@@ -279,19 +339,94 @@ export default function ConnectorsPage() {
             {data && <CapabilityBadges capabilities={capabilities} />}
           </header>
 
+          {data && (
+            <div className="relative">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+              <Input
+                type="search"
+                aria-label="Search your connectors and apps"
+                placeholder="Search your connectors and apps (Gmail, Slack, GitHub…)"
+                className="pl-8"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </div>
+          )}
+
           {showAdd && data && (
             <AddConnector
+              key={picked?.key ?? 0}
               capabilities={capabilities}
-              onCreated={created}
+              onCreated={(connector) => {
+                setPicked(null);
+                created(connector);
+              }}
               focusOnOpen={adding === true}
-              {...(connectors.length ? { onClose: () => setAdding(false) } : {})}
+              {...(picked ? { initialDraft: picked.draft } : {})}
+              {...(connectors.length ? { onClose: () => { setAdding(false); setPicked(null); } } : {})}
             />
+          )}
+
+          {found && (
+            <section aria-labelledby="catalogue-results" className="space-y-3">
+              <h3 id="catalogue-results" className="text-sm font-medium text-muted-foreground">Apps you can add</h3>
+              {presets.isLoading ? (
+                <p className="text-sm text-muted-foreground">Loading apps…</p>
+              ) : found.presets.length === 0 ? (
+                <p className="text-sm text-muted-foreground">No ready app matches “{query.trim()}”.</p>
+              ) : (
+                <ul className="grid gap-3 sm:grid-cols-2" aria-label="Apps you can add">
+                  {found.presets.map(({ preset, added }) => (
+                    <li key={preset.id} className="flex flex-col gap-2 rounded-xl border bg-card p-4">
+                      <div className="flex items-start gap-2">
+                        <h4 className="min-w-0 flex-1 break-words font-medium">{preset.name}</h4>
+                        {preset.official && <OfficialBadge />}
+                      </div>
+                      {preset.description && <p className="text-xs text-muted-foreground">{preset.description}</p>}
+                      <p className="flex flex-wrap gap-1.5">
+                        {added && <ToneBadge tone="success">Added</ToneBadge>}
+                        {preset.registration && (
+                          <ToneBadge tone={preset.registration === "client" ? "warning" : "muted"}>{REGISTRATION_LABEL[preset.registration]}</ToneBadge>
+                        )}
+                      </p>
+                      <div className="mt-auto">
+                        <Button size="sm" variant="outline" aria-label={`Set up ${preset.name}`}
+                          disabled={preset.transport === "stdio" && Boolean(stdioUnavailable(capabilities))}
+                          onClick={() => setUp(draftFromPreset(preset))}>
+                          {added ? "Add another" : "Set up"}
+                        </Button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <h3 className="text-sm font-medium text-muted-foreground">From the MCP Registry</h3>
+              {settled.length < 2 ? (
+                <p className="text-sm text-muted-foreground">Type two letters or more to search the registry.</p>
+              ) : registry.isLoading ? (
+                <p className="text-sm text-muted-foreground">Searching the registry…</p>
+              ) : registry.error ? (
+                <p className="text-sm text-destructive">The registry is unavailable right now: {registry.error.message}</p>
+              ) : registryServers.length === 0 ? (
+                <p className="text-sm text-muted-foreground">The registry has no server for “{settled}”.</p>
+              ) : (
+                <ul className="grid gap-3 md:grid-cols-2" aria-label="Registry results">
+                  {registryServers.map((server) => (
+                    <RegistryCard key={`${server.name}@${server.version}`} server={server}
+                      stdioBlocked={stdioUnavailable(capabilities)} onPick={setUp} />
+                  ))}
+                </ul>
+              )}
+            </section>
           )}
 
           <section aria-labelledby="my-connectors" className="space-y-3">
             <h3 id="my-connectors" className="text-sm font-medium text-muted-foreground">
               Your connectors{connectors.length ? ` (${connectors.length})` : ""}
             </h3>
+            {found && connectors.length > 0 && shown.length === 0 && (
+              <p className="text-sm text-muted-foreground">No connector of yours matches “{query.trim()}”.</p>
+            )}
             {isLoading ? (
               <p className="text-sm text-muted-foreground">Loading…</p>
             ) : error ? (
@@ -307,7 +442,7 @@ export default function ConnectorsPage() {
               </div>
             ) : (
               <div className="space-y-3">
-                {connectors.map((connector) => (
+                {shown.map((connector) => (
                   <ConnectorCard
                     key={connector.id}
                     connector={connector}
@@ -325,6 +460,8 @@ export default function ConnectorsPage() {
                     onEdit={setEditing}
                     onLogs={setLogsFor}
                     onDelete={(item) => void remove(item)}
+                    onRefresh={readAgain}
+                    {...(notes[connector.id] ? { note: notes[connector.id] } : {})}
                   />
                 ))}
               </div>

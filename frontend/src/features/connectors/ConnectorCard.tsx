@@ -1,5 +1,5 @@
 /** One connector: live status, how it signs in, its actions, and what it offers. */
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import {
   Activity, ChevronRight, CircleAlert, ExternalLink, KeyRound, LoaderCircle, Pencil, PlugZap, RefreshCw, ScrollText,
   Trash2, Unplug,
@@ -8,12 +8,13 @@ import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import type { ConnectorActions } from "./api";
-import { authSummary, endpoint, TRANSPORT_LABEL } from "./logic";
+import { plainWords } from "./catalogue";
+import { authSummary, endpoint, relativeTime, TRANSPORT_LABEL } from "./logic";
 import { StatusPill, ToneBadge } from "./parts";
 import { ToolsPanel } from "./ToolsPanel";
 import type { Connector } from "./types";
 
-export type Busy = "connect" | "test" | "disconnect" | "signout" | "enable" | "delete";
+export type Busy = "connect" | "test" | "disconnect" | "signout" | "enable" | "delete" | "refresh";
 
 interface Props {
   connector: Connector;
@@ -33,20 +34,34 @@ interface Props {
   onEdit: (connector: Connector) => void;
   onLogs: (connector: Connector) => void;
   onDelete: (connector: Connector) => void;
+  /** An API connector: read its OpenAPI document again (a new file's text when it came from a file). */
+  onRefresh?: (connector: Connector, document?: string) => void;
+  /** What the last read of an API's document changed. */
+  note?: string;
 }
 
 export function ConnectorCard({
   connector, actions, now, busy, waiting, signInUrl,
-  onConnect, onStopWaiting, onTest, onDisconnect, onSignOut, onToggle, onEdit, onLogs, onDelete,
+  onConnect, onStopWaiting, onTest, onDisconnect, onSignOut, onToggle, onEdit, onLogs, onDelete, onRefresh, note,
 }: Props) {
   const uid = useId();
   const titleId = `${uid}-title`;
   const panelId = `${uid}-tools`;
   const { status, counts, enabled, name } = connector;
   const [open, setOpen] = useState(counts.held > 0);
+  // A tool held since the last render (a document read again, a reconnect) opens the list,
+  // so what changed is shown where it is trusted.
+  const [heldBefore, setHeldBefore] = useState(counts.held);
+  if (counts.held !== heldBefore) {
+    setHeldBefore(counts.held);
+    if (counts.held > heldBefore) setOpen(true);
+  }
   const auth = authSummary(connector, now);
   const live = status === "connected" || status === "connecting";
   const showTools = connector.tools.length > 0 || status === "connected";
+  const api = connector.transport === "openapi" ? connector.openapi : null;
+  const readAt = api ? relativeTime(api.read_at, now) : null;
+  const file = useRef<HTMLInputElement>(null);
 
   return (
     <article aria-labelledby={titleId} className={cn("rounded-xl border bg-card text-card-foreground", !enabled && "opacity-80")}>
@@ -61,6 +76,16 @@ export function ConnectorCard({
             )}
           </div>
           <p className="break-all font-mono text-xs text-muted-foreground">{endpoint(connector)}</p>
+          <p className="text-sm">{plainWords(connector)}</p>
+          {api && (
+            <p className="text-xs text-muted-foreground">
+              From {api.title || "its OpenAPI document"}{api.version ? ` ${api.version}` : ""}
+              {api.from_file ? ", a file you chose" : api.spec_url ? ` at ${api.spec_url}` : ""}
+              {readAt ? `, read ${readAt}` : ""}.
+              {api.skipped.length > 0 && ` ${api.skipped.length} ${api.skipped.length === 1 ? "operation was" : "operations were"} left out.`}
+            </p>
+          )}
+          {note && <output className="block text-xs text-muted-foreground">{note}</output>}
           {connector.last_error && status !== "connected" && (
             <p className="flex items-start gap-1.5 break-words text-xs text-destructive">
               <CircleAlert className="mt-px size-3.5 shrink-0" aria-hidden />
@@ -114,16 +139,36 @@ export function ConnectorCard({
       </div>
 
       <div className="flex flex-wrap items-center gap-2 border-t px-4 py-3">
-        <Button size="sm" disabled={!enabled || busy === "connect" || waiting} onClick={() => onConnect(connector, "connect")}
-          aria-label={`${status === "connected" ? "Reconnect" : "Connect"} ${name}`}>
-          {busy === "connect" ? <LoaderCircle className="animate-spin" aria-hidden />
-            : status === "connected" ? <RefreshCw aria-hidden /> : <PlugZap aria-hidden />}
-          {status === "connected" ? "Reconnect" : "Connect"}
-        </Button>
+        {api ? (
+          <>
+            <Button size="sm" disabled={!enabled || busy === "refresh"}
+              onClick={() => (api.from_file ? file.current?.click() : onRefresh?.(connector))}
+              aria-label={api.from_file ? `Choose ${name}'s new document` : `Read ${name}'s document again`}>
+              {busy === "refresh" ? <LoaderCircle className="animate-spin" aria-hidden /> : <RefreshCw aria-hidden />}
+              {api.from_file ? "Choose new file" : "Read again"}
+            </Button>
+            {api.from_file && (
+              <input ref={file} type="file" hidden accept=".json,.yaml,.yml,application/json,application/yaml,text/yaml"
+                aria-label={`New document for ${name}`}
+                onChange={(event) => {
+                  const chosen = event.target.files?.[0];
+                  event.target.value = "";
+                  if (chosen) void chosen.text().then((text) => onRefresh?.(connector, text));
+                }} />
+            )}
+          </>
+        ) : (
+          <Button size="sm" disabled={!enabled || busy === "connect" || waiting} onClick={() => onConnect(connector, "connect")}
+            aria-label={`${status === "connected" ? "Reconnect" : "Connect"} ${name}`}>
+            {busy === "connect" ? <LoaderCircle className="animate-spin" aria-hidden />
+              : status === "connected" ? <RefreshCw aria-hidden /> : <PlugZap aria-hidden />}
+            {status === "connected" ? "Reconnect" : "Connect"}
+          </Button>
+        )}
         <Button size="sm" variant="outline" disabled={!enabled || busy === "test"} onClick={() => onTest(connector)} aria-label={`Test ${name}`}>
           {busy === "test" ? <LoaderCircle className="animate-spin" aria-hidden /> : <Activity aria-hidden />} Test
         </Button>
-        {live && (
+        {live && !api && (
           <Button size="sm" variant="outline" disabled={busy === "disconnect"} onClick={() => onDisconnect(connector)} aria-label={`Disconnect ${name}`}>
             <Unplug aria-hidden /> Disconnect
           </Button>

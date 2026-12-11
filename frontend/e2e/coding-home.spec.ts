@@ -5,7 +5,7 @@ import AxeBuilder from "@axe-core/playwright";
 // - the coding home starts a session on a project and lists it (FR-001);
 // - a project's Sessions menu switches chats and starts a new one (FR-002);
 // - the status bar shows the model, context, cost and verification, and sends a
-//   chosen effort with the next message only (FR-003);
+//   chosen effort with the next message only (FR-003), and a model picked from the list;
 // - an answer lists its model calls and opens its run record (FR-004).
 
 async function signIn(page: Page) {
@@ -88,6 +88,27 @@ test("the status bar shows the run and sends a chosen effort with the next messa
   await expect(page.getByRole("button", { name: "Send message" })).toBeVisible({ timeout: 20_000 });
   // For the next message only, as a model chosen for one message is.
   await expect(bar.getByRole("button", { name: /^Effort: default/ })).toBeVisible();
+});
+
+test("the status bar's model picker lists the models and sends the chosen one", async ({ page }) => {
+  await signIn(page);
+  await startFromHome(page, "Build a todo app with a model picked");
+  const bar = page.getByRole("region", { name: "Session status" });
+  await bar.getByRole("button", { name: /^Model:/ }).click();
+  const choices = page.getByRole("radiogroup", { name: "Model for the next message" });
+  await expect(choices.getByRole("radio", { name: /Llama 3\.3/ })).toBeVisible();
+  await expect(page.getByText("Anthropic · $1 in · $5 out per million tokens")).toBeVisible();
+  await page.getByLabel("Search models").fill("haiku");
+  await expect(choices.getByRole("radio", { name: /Llama 3\.3/ })).toHaveCount(0);
+  await choices.getByRole("radio", { name: /Claude Haiku 5\.5/ }).click();
+  await page.keyboard.press("Escape");
+  await expect(bar.getByRole("button", { name: /^Model: claude-haiku-5-5/ })).toBeVisible();
+
+  const sent = page.waitForRequest((request) => request.url().includes("/api/chat/stream") && request.method() === "POST");
+  const box = page.getByLabel("Message MIZAN");
+  await box.fill("Now add a counter");
+  await box.press("Enter");
+  expect((await sent).postDataJSON().model_override).toBe("claude-haiku-5-5");
 });
 
 test("the Sessions menu starts a new session and switches back", async ({ page }) => {
