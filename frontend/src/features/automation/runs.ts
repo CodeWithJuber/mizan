@@ -24,7 +24,8 @@ const OUTCOMES: Record<string, { label: string; tone: RunTone }> = {
   quiet: { label: "Nothing to say", tone: "muted" },
   held: { label: "Waiting for you", tone: "warning" },
   failed: { label: "Failed", tone: "destructive" },
-  // Due while its run before was still going (docs/automation.md, Runs at once).
+  // Not run, the detail says why: its run before was still going, it was switched off
+  // while it waited, or the server stopped first (docs/automation.md, Runs at once).
   skipped: { label: "Skipped", tone: "muted" },
 };
 

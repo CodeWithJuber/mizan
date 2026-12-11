@@ -1128,7 +1128,7 @@ async def test_a_person_with_nothing_running_takes_the_next_free_slot(data_dir, 
     assert len(started) == 17
 
 
-async def test_among_people_with_as_many_running_the_longest_waiting_goes_first(
+async def test_among_people_with_as_many_running_the_one_served_longest_ago_goes_first(
     data_dir, monkeypatch
 ):
     monkeypatch.setenv("MIZAN_AUTOMATION_RUNS_AT_ONCE", "3")
@@ -1142,11 +1142,12 @@ async def test_among_people_with_as_many_running_the_longest_waiting_goes_first(
     assert started == ["x-0", "d-0", "e-0"]
     gates["x-0"].set()
     await _until(lambda: len(started) == 4)
-    # d and e have one run going each: e's next job has waited longer.
-    assert started[3] == "e-1"
+    # d and e have one run going each: d's started before e's, so d goes first, though
+    # e's next job came earlier.
+    assert started[3] == "d-1"
     gates["d-0"].set()
     await _until(lambda: len(started) == 5)
-    assert started[4] == "d-1"
+    assert started[4] == "e-1"
     slow.clear()
     for gate in list(gates.values()):
         gate.set()
@@ -1322,3 +1323,175 @@ def test_unlinking_an_app_forgets_the_agent_chosen_for_it(api):
     assert bab_store.store().app_agent(api.alice.id, "email") == "alices"  # that app only
     agents = api.client.get("/api/bab/agents", headers=alice).json()["agents"]
     assert agents["telegram"]["agent_id"] is None and agents["email"]["agent_id"] == "alices"
+
+
+# ── Re-review of 03cf5f2 (docs/automation.md, Runs at once) ────────────────
+
+# (A) A run that waited for a slot runs the job as saved when the slot comes.
+
+
+def _project_scheduler(release: asyncio.Event, ran: list[tuple], slow: set[str]):
+    """Records what each run was given (task, agent, owner, project); runs of ``slow``
+    owners wait for ``release``."""
+
+    async def executor(task, agent_id, owner_id, **project):
+        ran.append((task, agent_id, owner_id, project))
+        if owner_id in slow:
+            await release.wait()
+        return {"result": "fine"}
+
+    scheduler = QadrScheduler()
+    scheduler.set_executor(executor)
+    return scheduler
+
+
+async def _busy(scheduler):
+    """Mallory's slow job, made first so it takes the server's one slot."""
+    return await scheduler.add_job("Busy", "0 9 * * *", "busy", owner_id="mallory")
+
+
+async def _waiting_behind_mallory(scheduler, ran):
+    """Every job comes due; all but mallory's wait for the slot her run holds."""
+    for job in scheduler.jobs.values():
+        job.next_run = PAST
+    running = scheduler.start_due()
+    await _until(lambda: [run[0] for run in ran] == ["busy"])
+    await asyncio.sleep(0.05)  # every other run is waiting for the slot now
+    return running
+
+
+async def test_a_job_deleted_while_it_waits_for_a_slot_never_runs(data_dir, monkeypatch):
+    monkeypatch.setenv("MIZAN_AUTOMATION_RUNS_AT_ONCE", "1")
+    release, ran = asyncio.Event(), []
+    scheduler = _project_scheduler(release, ran, {"mallory"})
+    await _busy(scheduler)
+    gone = await scheduler.add_job("Gone", "0 9 * * *", "gone", owner_id="alice")
+    given = await scheduler.add_job("Given", "0 9 * * *", "given", owner_id="alice")
+    running = await _waiting_behind_mallory(scheduler, ran)
+    assert await scheduler.remove_job(gone.id)
+    await scheduler.update_job(given.id, owner_id="bilal")  # no longer alice's
+    release.set()
+    await asyncio.wait_for(asyncio.gather(*running), 3)
+    assert [run[0] for run in ran] == ["busy"]
+    assert scheduler.runs(given.id) == [] and given.run_count == 0
+    assert given.due == given.next_run  # passed over: a restart finds nothing missed
+    # The slots they took were handed back: the next job starts at once.
+    later = await scheduler.add_job("Later", "0 9 * * *", "later", owner_id="alice")
+    later.next_run = PAST
+    assert await asyncio.wait_for(scheduler.run_due(), 3) == (1, [])
+
+
+async def test_a_job_paused_while_it_waits_never_runs_and_its_history_says_why(
+    data_dir, monkeypatch
+):
+    monkeypatch.setenv("MIZAN_AUTOMATION_RUNS_AT_ONCE", "1")
+    release, ran = asyncio.Event(), []
+    scheduler = _project_scheduler(release, ran, {"mallory"})
+    await _busy(scheduler)
+    daily = await scheduler.add_job("Daily", "0 9 * * *", "daily", owner_id="alice")
+    running = await _waiting_behind_mallory(scheduler, ran)
+    assert await scheduler.set_job_enabled(daily.id, False)
+    release.set()
+    await asyncio.wait_for(asyncio.gather(*running), 3)
+    assert [run[0] for run in ran] == ["busy"]
+    [run] = scheduler.runs(daily.id)
+    assert run["outcome"] == "skipped"
+    assert run["detail"] == "Not run: it was switched off while it waited for a free slot."
+    assert daily.run_count == 0 and daily.last_run is None
+
+
+async def test_a_job_edited_while_it_waits_runs_what_is_saved_now(data_dir, monkeypatch):
+    monkeypatch.setenv("MIZAN_AUTOMATION_RUNS_AT_ONCE", "1")
+    release, ran = asyncio.Event(), []
+    scheduler = _project_scheduler(release, ran, {"mallory"})
+    await _busy(scheduler)
+    daily = await scheduler.add_job("Daily", "0 9 * * *", "old task", owner_id="alice")
+    running = await _waiting_behind_mallory(scheduler, ran)
+    await scheduler.update_job(daily.id, task="new task", agent_id="writer",
+                               workspace_id="project-2", fresh_copy=True)  # fmt: skip
+    release.set()
+    await asyncio.wait_for(asyncio.gather(*running), 3)
+    project = {"workspace_id": "project-2", "fresh_copy": True, "job_id": daily.id}
+    assert ran[1:] == [("new task", "writer", "alice", project)]
+    assert scheduler.runs(daily.id)[0]["outcome"] == "done"
+
+
+# (B) Ties go to the person served longest ago, at every cap value.
+
+
+async def test_with_one_slot_another_persons_job_takes_the_first_freed_slot(data_dir, monkeypatch):
+    monkeypatch.setenv("MIZAN_AUTOMATION_RUNS_PER_PERSON", "1")
+    monkeypatch.setenv("MIZAN_AUTOMATION_RUNS_AT_ONCE", "1")
+    started, gates, slow = [], {}, {"m"}
+    scheduler = _gated_scheduler(started, gates, slow)
+    for n in range(4):
+        job = await scheduler.add_job(f"m-{n}", "0 9 * * *", f"m-{n}", owner_id="m")
+        job.next_run = PAST
+    mine = await scheduler.add_job("Mine", "0 9 * * *", "alice", owner_id="alice")
+    mine.next_run = PAST  # due last, behind all four of m's
+    running = scheduler.start_due()
+    await _until(lambda: started == ["m-0"])
+    gates["m-0"].set()  # the first slot frees
+    await _until(lambda: len(started) >= 2)
+    assert started[1] == "alice"  # not m's next: m was served last
+    slow.clear()
+    for gate in list(gates.values()):
+        gate.set()
+    await asyncio.wait_for(asyncio.gather(*running), 5)
+    assert started == ["m-0", "alice", "m-1", "m-2", "m-3"]
+
+
+# (3) A run the server never started (stopped, or still waiting for a slot) is one
+# line in its job's history; it is not made up after the restart.
+
+MISSED = (
+    "Not run: the server stopped or restarted before this run could start. "
+    "Missed runs are not made up: it runs again at its next time."
+)
+
+
+async def test_a_run_still_waiting_when_the_server_stops_is_one_line_and_not_made_up(
+    data_dir, monkeypatch
+):
+    monkeypatch.setenv("MIZAN_AUTOMATION_RUNS_AT_ONCE", "1")
+    path = str(data_dir / "automation.db")
+    release, ran = asyncio.Event(), []
+    before = _project_scheduler(release, ran, {"mallory"})
+    before.load(AutomationStore(path))
+    busy = await _busy(before)
+    daily = await before.add_job("Daily", "0 9 * * *", "daily", owner_id="alice")
+    running = await _waiting_behind_mallory(before, ran)
+    for task in reversed(running):  # the server stops
+        task.cancel()
+    await asyncio.gather(*running, return_exceptions=True)
+    after = _project_scheduler(release, ran, set())
+    after.load(AutomationStore(path))
+    [missed] = after.runs(daily.id)
+    assert (missed["outcome"], missed["detail"], missed["at"]) == ("skipped", MISSED, PAST)
+    assert after.runs(busy.id) == []  # it had started: nothing was missed
+    # Its next run is its next time from now: nothing is run to catch up.
+    assert datetime.fromisoformat(after.get_job(daily.id).next_run) > datetime.now(UTC)
+    assert await after.run_due() == (0, [])
+    assert [run[0] for run in ran] == ["busy"]
+    # Said once: the next restart finds nothing more.
+    again = QadrScheduler()
+    again.load(AutomationStore(path))
+    assert len(again.runs(daily.id)) == 1
+
+
+async def test_a_time_that_passed_while_the_server_was_stopped_is_one_line(data_dir):
+    path = str(data_dir / "automation.db")
+    first = QadrScheduler()
+    first.load(AutomationStore(path))
+    daily = await first.add_job("Daily", "0 9 * * *", "daily", owner_id="alice")
+    paused = await first.add_job("Paused", "0 9 * * *", "paused", owner_id="alice")
+    await first.set_job_enabled(paused.id, False)
+    due = datetime.fromisoformat(daily.next_run)
+    # The server comes back three days and an hour after the job was next due.
+    back = QadrScheduler()
+    back.load(AutomationStore(path), now=due + timedelta(days=3, hours=1))
+    [missed] = back.runs(daily.id)
+    assert (missed["outcome"], missed["detail"]) == ("skipped", MISSED)
+    assert datetime.fromisoformat(missed["at"]) == due
+    assert back.get_job(daily.id).next_run == (due + timedelta(days=4)).isoformat()
+    assert back.runs(paused.id) == []  # switched off: nothing was due

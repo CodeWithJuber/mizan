@@ -33,7 +33,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY, owner_id TEXT, name TEXT NOT NULL, cron TEXT NOT NULL,
     task TEXT NOT NULL, agent_id TEXT, enabled INTEGER NOT NULL, note TEXT,
     last_run TEXT, run_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
-    workspace_id TEXT, fresh_copy INTEGER NOT NULL DEFAULT 0, tz TEXT);
+    workspace_id TEXT, fresh_copy INTEGER NOT NULL DEFAULT 0, tz TEXT, due TEXT);
 CREATE TABLE IF NOT EXISTS triggers (
     id TEXT PRIMARY KEY, owner_id TEXT, name TEXT NOT NULL, task_template TEXT NOT NULL,
     agent_id TEXT, enabled INTEGER NOT NULL, note TEXT, signed INTEGER NOT NULL,
@@ -53,6 +53,7 @@ _MIGRATIONS = {
         ("workspace_id", "ALTER TABLE jobs ADD COLUMN workspace_id TEXT"),
         ("fresh_copy", "ALTER TABLE jobs ADD COLUMN fresh_copy INTEGER NOT NULL DEFAULT 0"),
         ("tz", "ALTER TABLE jobs ADD COLUMN tz TEXT"),
+        ("due", "ALTER TABLE jobs ADD COLUMN due TEXT"),
     ),
     "job_runs": (
         (
@@ -70,14 +71,14 @@ _SQL = {
         "delete": "DELETE FROM jobs WHERE id = ?",
         "upsert": (
             "INSERT INTO jobs (id, owner_id, name, cron, task, agent_id, enabled, note, "
-            "last_run, run_count, created_at, workspace_id, fresh_copy, tz) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "last_run, run_count, created_at, workspace_id, fresh_copy, tz, due) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(id) DO UPDATE SET owner_id = excluded.owner_id, "
             "name = excluded.name, cron = excluded.cron, task = excluded.task, "
             "agent_id = excluded.agent_id, enabled = excluded.enabled, note = excluded.note, "
             "last_run = excluded.last_run, run_count = excluded.run_count, "
             "workspace_id = excluded.workspace_id, fresh_copy = excluded.fresh_copy, "
-            "tz = excluded.tz"
+            "tz = excluded.tz, due = excluded.due"
         ),
     },
     "triggers": {
@@ -122,7 +123,7 @@ _RUN_COLUMNS = (
 _COLUMNS = {
     "jobs": (
         "id", "owner_id", "name", "cron", "task", "agent_id", "enabled", "note", "last_run",
-        "run_count", "created_at", "workspace_id", "fresh_copy", "tz",
+        "run_count", "created_at", "workspace_id", "fresh_copy", "tz", "due",
     ),
     "triggers": (
         "id", "owner_id", "name", "task_template", "agent_id", "enabled", "note", "signed",

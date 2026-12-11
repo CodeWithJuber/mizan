@@ -62,6 +62,13 @@ def run_outcome(result: object) -> tuple[str, str | None]:
 
 # What a run that was due but not started says (docs/automation.md, Runs at once).
 SKIPPED = "Not run: its run before had not finished."
+PAUSED_WHILE_WAITING = "Not run: it was switched off while it waited for a free slot."
+# A time a job came due that no run started before the server stopped (kept across
+# restarts, docs/automation.md): said once, never run to catch up.
+MISSED = (
+    "Not run: the server stopped or restarted before this run could start. "
+    "Missed runs are not made up: it runs again at its next time."
+)
 # A run that raised: its code in plain words; the exception's own text goes to the log.
 RUN_FAILED = "This run could not finish ({code}). The details are in the server's log."
 _CODE = re.compile(r"^[a-z][a-z_]{1,40}$")
@@ -296,9 +303,11 @@ def valid_cron(cron: str) -> bool:
 class _Slots:
     """Who may start a run now: at most ``runs_per_person()`` of one owner's and
     ``runs_at_once()`` in all. A freed slot goes to the waiting owner with the fewest
-    runs going, and among those to the run that has waited longest, so people take
-    turns: a person with nothing running starts next, however many runs others have
-    queued, and one person's backlog (or several accounts') never holds up anyone else."""
+    runs going; among those, to the one whose last run started longest ago (one never
+    served first); and of that owner's runs, to the one that has waited longest. So
+    people take turns at every limit, one slot in all included: a person with nothing
+    running starts next, however many runs others have queued, and one person's backlog
+    (or several accounts') never holds up anyone else."""
 
     def __init__(self) -> None:
         self.by_owner: dict[str, int] = {}
@@ -306,10 +315,18 @@ class _Slots:
         # (arrival number, owner, waiter): the lower number has waited longer.
         self._waiting: list[tuple[int, str, asyncio.Future[None]]] = []
         self._arrivals = itertools.count()
+        # When each owner was last given a slot (a grant number: lower is longer ago).
+        self._served: dict[str, int] = {}
+        self._grants = itertools.count()
 
     def _take(self, owner: str) -> None:
         self.total += 1
         self.by_owner[owner] = self.by_owner.get(owner, 0) + 1
+        self._served[owner] = next(self._grants)
+
+    def _turn(self, entry: tuple[int, str, asyncio.Future[None]]) -> tuple[int, int, int]:
+        arrival, owner, _ = entry
+        return self.by_owner.get(owner, 0), self._served.get(owner, -1), arrival
 
     def _wake(self) -> None:
         self._waiting = [entry for entry in self._waiting if not entry[2].done()]
@@ -318,7 +335,7 @@ class _Slots:
             ready = [entry for entry in self._waiting if self.by_owner.get(entry[1], 0) < each]
             if not ready:
                 return
-            chosen = min(ready, key=lambda entry: (self.by_owner.get(entry[1], 0), entry[0]))
+            chosen = min(ready, key=self._turn)
             self._waiting.remove(chosen)
             self._take(chosen[1])
             chosen[2].set_result(None)
@@ -374,6 +391,9 @@ class ScheduledJob:
     fresh_copy: bool = False
     # The owner's time zone its cron is read in (None: UTC, as every job before zones).
     tz: str | None = None
+    # The earliest time it came due that no run has started for yet (else its next
+    # time), kept so a restart can say what it missed; not part of the API's shape.
+    due: str | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -398,6 +418,7 @@ class ScheduledJob:
         """What the store keeps (``next_run`` is computed again at load)."""
         data = self.to_dict()
         data.pop("next_run")
+        data["due"] = self.due
         return data
 
 
@@ -436,10 +457,14 @@ class QadrScheduler:
         or None for no such rule (administrators)."""
         self._pacing = pacing
 
-    def load(self, store: "AutomationStore") -> int:
+    def load(self, store: "AutomationStore", now: datetime | None = None) -> int:
         """Keep jobs in ``store`` from now on, and take back the ones it holds.
-        A job without an owner comes back switched off, with a note."""
+        A job without an owner comes back switched off, with a note. A job that came
+        due and never started a run (the server stopped, or its run still waited for a
+        slot) gets one line in its history (``MISSED``) and runs at its next time after
+        ``now``: missed times are never run to catch up."""
         self.store = store
+        now = now or datetime.now(UTC)
         loaded = 0
         for row in store.jobs():
             job = ScheduledJob(
@@ -457,6 +482,7 @@ class QadrScheduler:
                 workspace_id=row.get("workspace_id") or None,
                 fresh_copy=bool(row.get("fresh_copy")) and bool(row.get("workspace_id")),
                 tz=row.get("tz") if valid_zone(row.get("tz")) else None,
+                due=row.get("due"),
             )
             if job.owner_id is None and (job.enabled or job.note != NO_OWNER_NOTE):
                 job.enabled, job.note = False, NO_OWNER_NOTE
@@ -464,9 +490,16 @@ class QadrScheduler:
                     "[QADR] Job %s (%s) has no owner: loaded switched off", job.id, job.name
                 )
                 self._persist(job)
-            job.next_run = self._next_run_time(job.cron, job.tz) if job.enabled else None
+            job.next_run = self._next_run_time(job.cron, job.tz, after=now) if job.enabled else None
             self.jobs[job.id] = job
             self._runs[job.id] = store.runs(job.id, RUNS_KEPT)
+            # Loaded again while a run of it goes on here, nothing was missed.
+            if job.enabled and job.id not in self._in_flight:
+                missed = _moment(job.due)
+                if missed is not None and missed < now:
+                    logger.info("[QADR] Job %s missed its run due at %s", job.id, job.due)
+                    self._record_run(job, missed, None, MISSED, outcome="skipped")
+                self._note_due(job, job.next_run)
             loaded += 1
         if loaded:
             logger.info(f"[QADR] {loaded} scheduled jobs loaded")
@@ -475,6 +508,13 @@ class QadrScheduler:
     def _persist(self, job: ScheduledJob) -> None:
         if self.store is not None:
             self.store.save_job(job.row())
+
+    def _note_due(self, job: ScheduledJob, due: str | None) -> None:
+        """Keep when ``job`` is due next, or the time a run of it still waits from."""
+        if job.due != due:
+            job.due = due
+            if self.jobs.get(job.id) is job:
+                self._persist(job)
 
     def get_job(self, job_id: str) -> ScheduledJob | None:
         return self.jobs.get(job_id)
@@ -509,6 +549,7 @@ class QadrScheduler:
 
         # Calculate next run
         job.next_run = self._next_run_time(cron, job.tz)
+        job.due = job.next_run
 
         self.jobs[job.id] = job
         self._persist(job)
@@ -537,6 +578,8 @@ class QadrScheduler:
         elif job.note == NO_OWNER_NOTE:
             job.note = None
         job.next_run = self._next_run_time(job.cron, job.tz) if job.enabled else None
+        if job.id not in self._queued:  # a run still waiting keeps the time it waits from
+            job.due = job.next_run
         self._persist(job)
         return job
 
@@ -645,7 +688,10 @@ class QadrScheduler:
             if held is not None:
                 logger.info("[QADR] Job %s held to its minimum interval until %s", job.id, held)
                 job.next_run = held
+                if job.id not in self._queued:
+                    self._note_due(job, held)
                 continue
+            came_due = job.next_run
             job.next_run = self._next_run_time(job.cron, job.tz)
             if job.id in self._queued:
                 self._queued[job.id] += 1
@@ -655,9 +701,11 @@ class QadrScheduler:
             if job.id in self._in_flight:
                 logger.info("[QADR] Job %s skipped: its last run has not finished", job.id)
                 self._record_run(job, now, None, SKIPPED, outcome="skipped")
+                self._note_due(job, job.next_run)
                 continue
             self._queued[job.id] = 0
             self._last_due[job.id] = due
+            self._note_due(job, came_due)  # waiting from then until its run starts
             task = asyncio.create_task(self._run(job, now))
             self._in_flight[job.id] = task
             task.add_done_callback(functools.partial(self._finished, job.id))
@@ -696,12 +744,42 @@ class QadrScheduler:
         errors = [error for error in await asyncio.gather(*started) if error]
         return len(started), errors
 
+    def _still_to_run(self, job: ScheduledJob, owner: str, now: datetime) -> ScheduledJob | None:
+        """The job as saved now, when its run, which waited for a slot, may go ahead: None
+        when it was deleted, given to someone else or switched off meanwhile (switched
+        off, its history says so)."""
+        current = self.jobs.get(job.id)
+        if current is None or current.owner_id != owner:
+            logger.info("[QADR] Job %s not run: deleted or not %s's any more", job.id, owner)
+            if current is not None:
+                self._note_due(current, current.next_run)  # passed over, never missed
+            return None
+        if not current.enabled:
+            logger.info("[QADR] Job %s not run: switched off while it waited", job.id)
+            self._record_run(current, now, None, PAUSED_WHILE_WAITING, outcome="skipped")
+            return None
+        return current
+
     async def _run(self, job: ScheduledJob, now: datetime) -> str | None:
-        """One run of ``job``, due at ``now``, as its owner; the error met, if any."""
+        """One run of ``job``, due at ``now``, as its owner; the error met, if any. It
+        runs the job as saved when its slot comes (task, agent and project)."""
         logger.info("[QADR] Executing job %s", job.id)
         message: str | None = None
         if self._executor:
             owner = cast(str, job.owner_id)
+            result: object = None
+            error: str | None = None
+            waiting = asyncio.get_running_loop().time()
+            try:
+                held_by = await self._slots.acquire(owner)
+            finally:
+                again = self._queued.pop(job.id, 0)
+            current = self._still_to_run(job, owner, now)
+            if current is None:
+                self._slots.release(owner)
+                return None
+            job = current
+            self._note_due(job, job.next_run)  # started: a restart now misses nothing
             # A job on a project names it; any other is called as it always was.
             project = (
                 {
@@ -712,13 +790,6 @@ class QadrScheduler:
                 if job.workspace_id
                 else {}
             )
-            result: object = None
-            error: str | None = None
-            waiting = asyncio.get_running_loop().time()
-            try:
-                held_by = await self._slots.acquire(owner)
-            finally:
-                again = self._queued.pop(job.id, 0)
             late = (
                 late_note(held_by, asyncio.get_running_loop().time() - waiting, again)
                 if held_by
