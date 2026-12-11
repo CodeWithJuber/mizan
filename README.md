@@ -131,6 +131,7 @@ Then open `http://localhost:3100` for the web app. The API is on `http://localho
 - **Bab** ([docs/bab.md](docs/bab.md)): Telegram, email (DMARC-checked), WhatsApp Cloud API, Web Push.
 - **Muraqabah** ([docs/muraqabah.md](docs/muraqabah.md)): watchers. Notices are held during salah, using locally computed prayer times.
 - **Calendar** ([docs/calendar.md](docs/calendar.md)): your ICS feeds (read-only) and CalDAV calendars beside your to-dos, with each day's Hijri date and prayer times as quiet blocks; MIZAN adds an event or a to-do only when you allow it.
+- **Phone** ([docs/phone.md](docs/phone.md)): texts and scripted calls through the administrator's Twilio account, each asked first with the number, every word and the cost; calls say they are an AI and are not recorded.
 - **Sama'** ([docs/sama.md](docs/sama.md)): speech to text on MIZAN's own server.
 - **Basar** ([docs/basar.md](docs/basar.md)): images in chat, re-encoded without EXIF.
 
@@ -408,6 +409,7 @@ mizan/
 │   ├── inbox/           # each person's own mail: read-only, triage, drafts sent on a click (docs/inbox.md)
 │   ├── automation/      # Muraqabah watchers, Qadr scheduler, triggers
 │   ├── taqwim/          # calendars (ICS, CalDAV) and to-dos (docs/calendar.md)
+│   ├── phone/           # texts and scripted calls through Twilio (docs/phone.md)
 │   ├── connectors/      # MCP connectors
 │   ├── agent_skills/    # SKILL.md loader and bundled skills
 │   ├── providers.py     # provider routing, Iqtisad admission
@@ -476,7 +478,7 @@ In SQLite and files under `$MIZAN_DATA_DIR`, per user where it concerns them. Ma
 | Truth and learning | [sidq](docs/sidq.md), [isnad](docs/isnad.md), [ahl-dhikr](docs/ahl-dhikr.md), [nazm](docs/nazm.md), [automatic learning](docs/automatic-learning.md), [talaqqi](docs/talaqqi.md), [teacher calls](docs/teacher-calls.md), [talim](docs/talim.md) |
 | Quran, hadith, Arabic | [fihris](docs/fihris.md), [sarf](docs/sarf.md), [nlp](docs/nlp.md) |
 | Safety and data | [amanah](docs/amanah.md), [hudud](docs/hudud.md), [sakk](docs/sakk.md), [iqtisad](docs/iqtisad.md), [daftar](docs/daftar.md), [mahw](docs/mahw.md), [consent](docs/consent.md) |
-| Work and channels | [agentic coding](docs/agentic-coding.md), [coding workspaces](docs/coding-workspaces.md), [shahid](docs/shahid.md), [connectors](docs/connectors.md), [agent skills](docs/agent-skills.md), [huggingface](docs/huggingface.md), [bab](docs/bab.md), [muraqabah](docs/muraqabah.md), [calendar](docs/calendar.md), [automation](docs/automation.md), [sama](docs/sama.md), [basar](docs/basar.md) |
+| Work and channels | [agentic coding](docs/agentic-coding.md), [coding workspaces](docs/coding-workspaces.md), [shahid](docs/shahid.md), [connectors](docs/connectors.md), [agent skills](docs/agent-skills.md), [huggingface](docs/huggingface.md), [bab](docs/bab.md), [muraqabah](docs/muraqabah.md), [calendar](docs/calendar.md), [phone](docs/phone.md), [automation](docs/automation.md), [sama](docs/sama.md), [basar](docs/basar.md) |
 | Evaluation | [imtihan](docs/imtihan.md), [debug mode](docs/debug-mode.md), [chat limits and metrics](docs/chat-limits-and-metrics.md) |
 | Operating | [runbook](docs/runbook.md), [deployment](docs/deployment.md), [runner setup](docs/runner-setup.md), [admin settings](docs/admin-settings.md), [API reference](docs/api-reference.md), [API testing](docs/api-testing.md) |
 | Own models | [Ruh training](docs/TRAINING.md), [own architecture integration](docs/OWN_ARCHITECTURE_INTEGRATION.md), [Bayan release](docs/BAYAN_RELEASE.md) |

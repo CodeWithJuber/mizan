@@ -156,6 +156,7 @@ Learned state is the adaptive store, in the same SQLite file as the agent's memo
 | Wikipedia, DuckDuckGo HTML search | Ahl al-Dhikr, the web search recipe | Fetched per question; the User-Agent carries `MIZAN_CONTACT` |
 | Hugging Face (`huggingface.co`) | `knowledge/hf_hub.py`; pinned NLI and Whisper weights | Read on the server only; `HF_TOKEN` is used for admins only |
 | Telegram Bot API, IMAP/SMTP, WhatsApp Cloud API, Web Push services | Bab (`gateway/`) | Polling, a signed webhook, VAPID ([bab.md](bab.md)) |
+| Twilio REST API (`api.twilio.com`, 2010-04-01) | Phone (`phone/`): texts, scripted calls, texts from a linked phone | HTTP Basic with the admin's sealed token; webhooks checked by `X-Twilio-Signature`; every text and call admitted by Iqtisad and always asked ([phone.md](phone.md)) |
 | MCP servers | Connectors (`connectors/`) | Per-user, encrypted secrets, pinned tool descriptions |
 | Chroma (`MIZAN_VECTOR_URL`) | Dhikr's vector recall | Optional |
 | GitHub Actions on GitHub-hosted runners | CI, image builds, deployment (Deploy Production builds the images and sends them to the server over SSH; no registry) | [ci-artifacts.md](ci-artifacts.md), [deployment.md](deployment.md), [runbook.md](runbook.md) |

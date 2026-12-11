@@ -83,6 +83,9 @@ are held for the owner when no one is watching the run:
   (`approvals.ALWAYS_ASK`, [coding workspaces](coding-workspaces.md#github));
 - `calendar_add_event` and `todo_add`, which add to your calendar or to-do list
   (`approvals.ALWAYS_ASK`, [calendar](calendar.md#writes-are-asked-first));
+- `send_sms` and `place_call`, which text or call someone for you through Twilio,
+  the card showing the number, every word and the cost (`approvals.ALWAYS_ASK`,
+  [phone](phone.md));
 - a tool an administrator named in `MIZAN_ALWAYS_ASK_TOOLS` (empty by default;
   `shahid_submit`, which sends something to a site on your behalf, is the
   usual one to name: [Shahid](shahid.md));
