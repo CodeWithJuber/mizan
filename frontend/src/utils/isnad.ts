@@ -21,7 +21,7 @@ export const GRADES: Record<Grade, { label: string; arabic: string; icon: string
   sahih: { label: "Sahih", arabic: "صحيح", icon: "✓", meaning: "MIZAN established or verified it", color: "#0ca30c" },
   hasan: { label: "Hasan", arabic: "حسن", icon: "◐", meaning: "evidence MIZAN gathered supports it", color: "#fab219" },
   daif: { label: "Da'if", arabic: "ضعيف", icon: "?", meaning: "only the language model's words", color: "#ec835a" },
-  mawdu: { label: "Mawdu'", arabic: "موضوع", icon: "✗", meaning: "fabricated: an action, source or link that does not exist", color: "#d03b3b" },
+  mawdu: { label: "Mawdu'", arabic: "موضوع", icon: "✗", meaning: "fabricated: an action or source that does not exist, or a link MIZAN never found", color: "#d03b3b" },
 };
 
 export const ORDER: Grade[] = ["sahih", "hasan", "daif", "mawdu"];
