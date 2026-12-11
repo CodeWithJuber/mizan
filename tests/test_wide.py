@@ -524,6 +524,23 @@ async def test_erasing_the_account_stops_its_runs_and_leaves_no_file(data_dir, m
     assert not store.path(OWNER).exists()  # no late write made the file again
 
 
+async def test_what_the_helpers_read_is_never_a_training_candidate(data_dir):
+    # Pages, found items and the helpers' reports are outside text: even a person who
+    # switched training on gives none of it to the learner store.
+    from memory import stateless
+
+    made = start(["Stripe"])
+    seen = []
+
+    async def note(_item):
+        seen.append((stateless.trains(), stateless.barred_from_training()))
+
+    with stateless.allow_training("test"):
+        await work(Helpers(during=note), made["id"])
+        assert stateless.trains()  # the run's own binding is back once the helpers end
+    assert seen == [(False, True)]
+
+
 async def test_a_failed_row_can_be_tried_again(data_dir):
     made = start(["Stripe", "Plaid"])
     helpers = Helpers({"Plaid": {"status": "error", "error": "the call timed out"}})

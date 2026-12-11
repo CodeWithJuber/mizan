@@ -107,6 +107,9 @@ a person is held).
 - **A cell counts** only with a value, a link the helper itself opened, and the sentence
   it quoted from that page (kept up to 300 characters). A value without them, or one in
   which Amanah finds an instruction aimed at the AI, reads **not found**.
+- **Never training data:** what the helpers read (pages, found items, their reports) is
+  outside text, so it is never a training candidate, even for a person with
+  `training: on` (`stateless.no_training` around the helpers).
 
 ## Money
 

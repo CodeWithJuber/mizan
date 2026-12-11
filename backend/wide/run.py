@@ -343,6 +343,7 @@ async def work(agent: Any, owner: str, run_id: str) -> dict:
     """Research every waiting item of the run, at most ``parallel()`` at once."""
     from agents import research
     from api import iqtisad
+    from memory import stateless
 
     found = await asyncio.to_thread(store.get, owner, run_id)
     if found is None:
@@ -447,7 +448,9 @@ async def work(agent: Any, owner: str, run_id: str) -> dict:
 
     try:
         while True:
-            with iqtisad.bind_cap(left) as envelope:
+            # What the helpers read (pages, found items, their own reports) is outside
+            # text: never a training candidate, whatever the person chose.
+            with iqtisad.bind_cap(left) as envelope, stateless.no_training("wide research"):
                 await asyncio.gather(*(helper(envelope) for _ in range(width)))
             # No await from here to the end of the block: Retry (``retry``) sees either
             # a live run that will pick its rows up or a finished one it must queue.
