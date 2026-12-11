@@ -3,11 +3,14 @@
  * is, its size, and a download for each form it was made in, its own form first.
  */
 import { useState } from "react";
-import { Download, LoaderCircle, Presentation } from "lucide-react";
+import { Download, FileText, ImageIcon, LoaderCircle, Presentation, Sheet } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { describeFile, downloadFile, formLabel, type FileInfo } from "./fileForms";
 
+const ICONS = { slides: Presentation, spreadsheet: Sheet, image: ImageIcon } as const;
+
 export function FileCard({ file }: { file: FileInfo }) {
+  const Icon = ICONS[file.format as keyof typeof ICONS] ?? FileText;
   const [busy, setBusy] = useState<string | null>(null);
   const [failure, setFailure] = useState("");
 
@@ -28,7 +31,7 @@ export function FileCard({ file }: { file: FileInfo }) {
     <div className="flex w-full max-w-md flex-col gap-2 rounded-xl border border-border bg-card p-3">
       <div className="flex min-w-0 items-center gap-3">
         <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-brand" aria-hidden="true">
-          <Presentation className="size-5" />
+          <Icon className="size-5" />
         </span>
         <div className="min-w-0">
           <p className="truncate text-sm font-medium" title={file.title}>

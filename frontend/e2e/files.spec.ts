@@ -5,7 +5,8 @@ import AxeBuilder from "@axe-core/playwright";
 // Finished files against the mock API (docs/files.md): a person asks for a slide deck,
 // the answer carries a card naming what was made, and each of its forms downloads under
 // the name the server gives, with the person's own credentials. The card comes back
-// with the chat after a reload. A Writing document downloads as Word and as PDF from
+// with the chat after a reload. A picture the person asks for is shown with the answer
+// and downloads as a JPEG. A Writing document downloads as Word and as PDF from
 // its Export menu.
 
 const TITLE = "Patience in the Quran";
@@ -58,6 +59,34 @@ test("a slide deck asked for in chat downloads as PowerPoint and as a web page",
   // The saved answer names the file, so the card is there again after a reload.
   await page.reload();
   await expect(page.getByRole("button", { name: `Download ${TITLE} as PowerPoint (.pptx)` })).toBeVisible({ timeout: 20_000 });
+});
+
+test("a picture asked for in chat is shown with the answer and downloads as a JPEG", async ({ page }) => {
+  const picture = "Sunrise over hills";
+  await signIn(page);
+  const box = page.getByLabel("Message MIZAN");
+  await box.fill("Draw a picture of a sunrise over the hills");
+  await box.press("Enter");
+
+  const jpg = page.getByRole("button", { name: `Download ${picture} as JPEG image (.jpg)` });
+  await expect(jpg).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText(/^Image · \d+ B$/)).toBeVisible();
+  const shown = page.getByRole("main").getByRole("img", { name: "Attachment 1" });
+  await expect(shown).toBeVisible();
+  await expect(shown).toHaveAttribute("src", /^blob:/);
+
+  const [download] = await Promise.all([page.waitForEvent("download"), jpg.click()]);
+  expect(download.suggestedFilename()).toBe(`${picture}.jpg`);
+  const bytes = await readFile(await download.path());
+  expect([...bytes.subarray(0, 2)]).toEqual([0xff, 0xd8]);
+
+  const results = await new AxeBuilder({ page }).include("main").analyze();
+  expect(serious(results.violations)).toEqual([]);
+
+  // The saved answer keeps the picture and the card.
+  await page.reload();
+  await expect(page.getByRole("button", { name: `Download ${picture} as JPEG image (.jpg)` })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("main").getByRole("img", { name: "Attachment 1" })).toBeVisible();
 });
 
 test("a Writing document downloads as Word and as PDF from its Export menu", async ({ page }) => {

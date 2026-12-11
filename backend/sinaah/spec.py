@@ -241,3 +241,16 @@ class Workbook(_Spec):
                 lines.append(sheet.chart.title)
             parts.append((f"sheet {sheet.name}", [line for line in lines if line]))
         return parts
+
+
+# ── images ────────────────────────────────────────────────────────────────
+
+
+class ImageSpec(_Spec):
+    """A picture an image provider draws (``images.py``): what to draw, in words."""
+
+    title: Title
+    prompt: Annotated[str, Field(min_length=3, max_length=2000), AfterValidator(_writable)]
+
+    def texts(self) -> list[tuple[str, list[str]]]:
+        return [("image title", [self.title]), ("image prompt", self.prompt.splitlines())]

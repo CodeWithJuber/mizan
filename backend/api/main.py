@@ -3398,10 +3398,16 @@ async def _chat_turn(
                     await saved_artifact(reference)
             # Save before the terminal event: a disconnected browser can read
             # the final response and exact observed usage without resubmitting.
-            # Pictures MIZAN made for the answer (a browser screenshot), by kept id.
+            # Pictures MIZAN made for the answer (a browser screenshot, a picture
+            # make_image drew), by kept id.
+            from agents.base import run_of as run_now
+
             made = [
                 {"sha": str(item["sha"]), "media_type": str(item.get("media_type", "image/png"))}
-                for item in result.get("images") or []
+                for item in [
+                    *(result.get("images") or []),
+                    *_made_images(getattr(run_now(agent), "_last_tool_results", None)),
+                ]
                 if isinstance(item, dict) and item.get("sha")
             ][:4]
             await save_assistant(
@@ -7877,7 +7883,20 @@ async def upload_file(
 from sinaah.spec import Deck as SlideDeck  # noqa: E402  (a request body model)
 from sinaah.spec import Workbook as SheetWorkbook  # noqa: E402
 
-_FILE_FORMS = "^(pptx|html|xlsx)$"
+_FILE_FORMS = "^(pptx|html|xlsx|jpg|png)$"
+
+
+def _made_images(receipts) -> list[dict]:
+    """The pictures this run's ``make_image`` calls kept (Basar ids), so the answer
+    shows them as it shows a browser screenshot and Mahw erases them with the chat."""
+    found = []
+    for receipt in receipts or []:
+        made = receipt.get("result") if receipt.get("name") == "make_image" else None
+        image = made.get("image") if isinstance(made, dict) else None
+        sha = str(image.get("sha", "")) if isinstance(image, dict) else ""
+        if len(sha) == 64 and set(sha) <= set("0123456789abcdef"):
+            found.append({"sha": sha, "media_type": str(image.get("media_type", ""))})
+    return found
 
 
 class FileSlidesRequest(BaseModel):

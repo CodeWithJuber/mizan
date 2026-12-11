@@ -14154,7 +14154,7 @@
        "anyOf": [
         {
          "type": "string",
-         "pattern": "^(pptx|html|xlsx)$"
+         "pattern": "^(pptx|html|xlsx|jpg|png)$"
         },
         {
          "type": "null"

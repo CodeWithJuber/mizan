@@ -499,6 +499,7 @@ async function stream(req, res) {
     return;
   }
   if (/slide deck/i.test(content)) return fileTurn(chat, send, res, rid, sid);
+  if (/draw a picture/i.test(content)) return imageTurn(chat, send, res, rid, sid);
   if (/todo app|dark mode|approved plan/i.test(content) || body.fix) {
     const { project, turn, text } = await codingTurn(body, chat, send, run);
     for (const chunk of text.match(/[^\n]+\n*|\n+/g) ?? [text]) {
@@ -612,6 +613,55 @@ async function fileTurn(chat, send, res, rid, sid) {
   res.end();
 }
 
+// "draw a picture …" runs make_image: the picture is shown with the answer (its kept id
+// in `images`, read back from GET /api/media/{sha}) and is a file with a card. The mock's
+// picture is an SVG to show and JPEG-marked bytes to download; the server's is a JPEG.
+const pictures = new Set();
+const PICTURE_SVG = Buffer.from(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="120"><rect width="160" height="120" fill="#87ceeb"/><circle cx="80" cy="90" r="30" fill="#f2c14e"/><rect y="90" width="160" height="30" fill="#5a9e4b"/></svg>',
+  "utf8",
+);
+const JPEG_BYTES = Buffer.from("\u00ff\u00d8\u00ff\u00e0 mock picture: the server keeps the real one", "latin1");
+const IMAGE_ANSWER = "Here is your picture of a sunrise over the hills.";
+
+async function imageTurn(chat, send, res, rid, sid) {
+  await sleep(120);
+  send("tool_start", { call_id: "i1", name: "make_image", input: { title: "Sunrise over hills" } });
+  await sleep(150);
+  const sha = randomUUID().replaceAll("-", "").repeat(2);
+  pictures.add(sha);
+  const file = {
+    id: randomUUID().replaceAll("-", ""), title: "Sunrise over hills", kind: "file", format: "image",
+    session_id: sid, created_at: new Date().toISOString(), content_type: "image/jpeg",
+    size: JPEG_BYTES.length, filename: "Sunrise over hills.jpg", forms: ["jpg"], sizes: { jpg: JPEG_BYTES.length },
+  };
+  files.set(file.id, file);
+  const images = [{ sha, media_type: "image/jpeg" }];
+  send("tool_result", { call_id: "i1", ok: true, summary: "Image made", duration_ms: 140 });
+  send("artifact", { artifact: { id: file.id, session_id: sid, title: file.title, kind: "file", version: 1, created_at: file.created_at } });
+  for (const chunk of IMAGE_ANSWER.match(/\S+\s*/g) ?? [IMAGE_ANSWER]) {
+    send("stream", { chunk, message_id: "m-" + rid });
+    await sleep(30);
+  }
+  active.delete(sid);
+  chat.messages.push({
+    id: nextId++, role: "assistant", content: IMAGE_ANSWER, created_at: new Date().toISOString(),
+    metadata: { request_id: rid, message_id: "m-" + rid, images, artifacts: [file.id] },
+  });
+  send("chat_complete", {
+    response: IMAGE_ANSWER, agent: "Khalifah", message_id: "m-" + rid, images, artifacts: [file.id],
+    usage: { model: "mock-model", input_tokens: 400, output_tokens: 40, cost_usd: 0.041, cost_estimated: true },
+  });
+  res.end();
+}
+
+function mediaApi(res, path) {
+  const sha = path.slice("/api/media/".length);
+  if (!pictures.has(sha)) return json(res, 404, { detail: { code: "not_found", message: "No such image is yours." } });
+  res.writeHead(200, { "Content-Type": "image/svg+xml", "Content-Length": PICTURE_SVG.length, "Cache-Control": "private, no-store" });
+  res.end(PICTURE_SVG);
+}
+
 function filesApi(res, url, method) {
   const match = /^\/api\/files\/([0-9a-f]{32})(\/download)?$/.exec(url.pathname);
   const file = match && files.get(match[1]);
@@ -620,7 +670,7 @@ function filesApi(res, url, method) {
   if (!match[2]) return json(res, 200, { file });
   const form = url.searchParams.get("form") || "pptx";
   if (!file.forms.includes(form)) return json(res, 404, missing);
-  const bytes = form === "html" ? DECK_HTML : PPTX_BYTES;
+  const bytes = form === "html" ? DECK_HTML : form === "jpg" ? JPEG_BYTES : PPTX_BYTES;
   const name = `${file.title}.${form}`;
   res.writeHead(200, {
     "Content-Type": form === "html" ? "text/html; charset=utf-8" : file.content_type,
@@ -1247,6 +1297,7 @@ const server = http.createServer(async (req, res) => {
   if (path === "/api/agent-skills") return json(res, 200, { skills: [{ name: "tafsir-notes", description: "Notes from tafsir", enabled: true }], shadowed: [] });
   if (path === "/api/chat/stream" && method === "POST") return stream(req, res);
   if (path.startsWith("/api/files/")) return filesApi(res, url, method);
+  if (path.startsWith("/api/media/") && method === "GET") return mediaApi(res, path);
   if (method === "GET" && documentExport(path, url)) return documentExportApi(res, url, path);
   if (path === "/api/workspaces" || path.startsWith("/api/workspaces/")) return workspaces(req, res, url);
   if (path === "/api/connectors" || path.startsWith("/api/connectors/")) return connectorsApi(req, res, url);

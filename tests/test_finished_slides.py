@@ -495,14 +495,20 @@ def test_in_hybrid_mode_the_file_tools_are_discovered_never_pinned_and_allowed(h
     assert found["loaded_for_next_turn"] == list(FILE_TOOLS)
     asked = ToolCatalog(schemas, "Make a slide deck about our Q3 plan")
     assert "make_slides" in {item["name"] for item in asked.schemas()}
+    drawn = ToolCatalog(schemas, "Draw me a picture of a sunrise over the hills")
+    assert "make_image" in {item["name"] for item in drawn.schemas()}
     for tool in FILE_TOOLS:
         assert hybrid_agent._chat_tool_allowed(tool)
 
 
 WORKBOOK = {"title": "T", "sheets": [{"name": "S", "columns": ["a"], "rows": [[1]]}]}
+IMAGE = {"title": "Sunrise", "prompt": "A sunrise over green hills"}
 
 
-@pytest.mark.parametrize(("tool", "spec"), [("make_slides", None), ("make_spreadsheet", WORKBOOK)])
+@pytest.mark.parametrize(
+    ("tool", "spec"),
+    [("make_slides", None), ("make_spreadsheet", WORKBOOK), ("make_image", IMAGE)],
+)
 def test_in_hybrid_mode_outside_text_never_makes_a_file_by_itself(
     hybrid_agent, data_dir, tool, spec
 ):

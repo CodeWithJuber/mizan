@@ -32,10 +32,24 @@ calls; a run started inside it adds to the same count), which an agent's own
 
 ## Fixed-price actions
 
-A paid action that is not a model call, such as a WhatsApp template message
-([Bab](bab.md)), goes through `charge_fee`: it is sent only when the owner's
-daily and monthly limits (with what is in flight) leave room for its price,
-and it is recorded in the same ledger (`source: fee`).
+A paid action that is not a model call has a fixed price. It is sent only when the
+owner's daily and monthly limits (with what is in flight) leave room for that price,
+and it is recorded in the same ledger (`source: fee`, `calls` 1):
+
+- `hold_fee(owner, usd, what)` admits it and holds the price in flight, so a second
+  action at the same moment cannot spend the same money. The holder then calls
+  `charge()` once (later calls do nothing) or `release()` when the provider refused it
+  before making anything.
+- `charge_fee` admits and records at once (a WhatsApp template message,
+  [Bab](bab.md)).
+
+An image (`make_image`, [Finished files](files.md#images)) costs
+`MIZAN_IMAGE_FEE_USD` (default 0.04, System settings), recorded under
+`image:<model>`. It is held before the request is sent and charged once. A request the
+provider refuses outright (an HTTP error) or that never reached it is released; a
+timeout or an answer without a picture is charged, since the provider may have made it.
+The request is never retried. When the money is gone, the tool answers
+`budget_exhausted` and nothing is sent.
 
 ## Prices
 
@@ -52,6 +66,7 @@ and it is recorded in the same ledger (`source: fee`).
 | `MIZAN_BUDGET_DAILY_USD` | Limit per user per local day. Empty means no limit. |
 | `MIZAN_BUDGET_MONTHLY_USD` | Limit per user per calendar month. Empty means no limit. |
 | `MIZAN_BUDGET_UNPRICED` | `refuse` (default) or `allow` for models with no known price. |
+| `MIZAN_IMAGE_FEE_USD` | What one picture costs the person (default 0.04). Set it to at least what the image model costs you. |
 
 Who each limit applies to:
 

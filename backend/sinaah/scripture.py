@@ -6,7 +6,9 @@ hadith reference (as Muhasaba reads a quote, ``muhasaba._cited_lines``), or a ru
 of at least four consecutive words the Quran's text holds once Iqtibas has read
 the editions (``Quotes.passage``). ``gather`` fetches each slide's passage by its
 reference from ``tadbir/quran.py`` or ``tadbir/hadith.py``; the renderers write
-those words unchanged and never check them again.
+those words unchanged and never check them again. ``refuse_in_image`` refuses an
+image prompt that holds such a passage or names one: a generated picture never
+carries Quran or hadith text.
 """
 
 from __future__ import annotations
@@ -87,6 +89,31 @@ def refuse_written(spec: Written) -> None:
         why = _written(lines, index)
         if why is not None:
             raise SpecError("scripture_written", f"The {where} was not made: {why}. {_HOW}")
+
+
+_NOT_IN_IMAGES = (
+    "MIZAN never puts Quran or hadith text into a generated image, where no one could "
+    "check it against the source. Put the passage in a slide deck or a Writing document "
+    "by its reference, and MIZAN inserts the words exactly."
+)
+
+
+def refuse_in_image(spec: Written) -> None:
+    """Raise ``SpecError("scripture_in_image")`` when an image prompt holds a Quran or
+    hadith passage (as ``refuse_written`` reads one) or names one to be drawn."""
+    index = _index()
+    for where, lines in spec.texts():
+        why = _written(lines, index)
+        text = "\n".join(lines)
+        if why is None and (ayah := quran.parse_reference(text)) is not None:
+            place = f"{ayah.surah}:{ayah.start}" if ayah.start else f"surah {ayah.surah}"
+            why = f"it names a Quran passage (Quran {place})"
+        elif why is None and (said := hadith.parse_reference(text)) is not None:
+            why = f"it names a hadith ({said.collection} {said.number})"
+        if why is not None:
+            raise SpecError(
+                "scripture_in_image", f"The {where} was refused: {why}. {_NOT_IN_IMAGES}"
+            )
 
 
 async def _quran(reference_text: str) -> Passage:

@@ -535,6 +535,16 @@ _INFLIGHT: dict[str, float] = {}
 _INFLIGHT_LOCK = threading.Lock()
 
 
+def _unreserve(owner: str, amount: float) -> None:
+    if amount:
+        with _INFLIGHT_LOCK:
+            left = _INFLIGHT.get(owner, 0.0) - amount
+            if left > 1e-12:
+                _INFLIGHT[owner] = left
+            else:
+                _INFLIGHT.pop(owner, None)
+
+
 @dataclass
 class Ticket:
     """One admitted call: what it may cost, and how it is settled."""
@@ -550,14 +560,8 @@ class Ticket:
     settled: bool = field(default=False)
 
     def _release(self) -> None:
-        if self.reserved:
-            with _INFLIGHT_LOCK:
-                left = _INFLIGHT.get(self.owner, 0.0) - self.reserved
-                if left > 1e-12:
-                    _INFLIGHT[self.owner] = left
-                else:
-                    _INFLIGHT.pop(self.owner, None)
-            self.reserved = 0.0
+        _unreserve(self.owner, self.reserved)
+        self.reserved = 0.0
 
     def release(self) -> None:
         """The call was rejected before running: nothing to charge."""
@@ -725,31 +729,63 @@ def admit(
     return ticket
 
 
-def charge_fee(owner: str, usd: float, what: str, *, admin: bool = False) -> None:
-    """Admit and record one fixed-price paid action (a WhatsApp template), or
-    raise ``BudgetExhausted``: like a model call, it is paid for only when the
-    owner's limits leave room for it."""
+@dataclass
+class Fee:
+    """One fixed-price paid action admitted against its owner's limits and held in
+    flight, so another cannot spend the same money, until it is charged (once) or
+    released (the provider refused it before making anything)."""
+
+    owner: str
+    usd: float
+    what: str
+    settled: bool = field(default=False)
+
+    def charge(self) -> None:
+        if self.settled:
+            return
+        self.settled = True
+        _unreserve(self.owner, self.usd)
+        store = ledger()
+        if store is not None:
+            day, month, _renews = periods(self.owner)
+            store.record(self.owner, day, month, self.what, (0, 0), self.usd, "fee")
+
+    def release(self) -> None:
+        if not self.settled:
+            self.settled = True
+            _unreserve(self.owner, self.usd)
+
+
+def hold_fee(owner: str, usd: float, what: str, *, admin: bool = False) -> Fee:
+    """Admit one fixed-price paid action (an image, a WhatsApp template) and hold
+    its price, or raise ``BudgetExhausted``: like a model call, it is paid for
+    only when the owner's limits leave room for it."""
     cost = max(0.0, float(usd))
     limits = effective_limits(owner, admin=admin)
-    day, month, renews = periods(owner)
+    _day, _month, renews = periods(owner)
     store = ledger()
-    if store is None:
-        if any(value is not None for value in limits.values()):
-            period = "day" if limits["day"] is not None else "month"
-            raise BudgetExhausted(
-                period, limits[period], 0.0, renews[period], reason="unavailable", model=what
-            )
-        return
+    if store is None and any(value is not None for value in limits.values()):
+        period = "day" if limits["day"] is not None else "month"
+        raise BudgetExhausted(
+            period, limits[period], 0.0, renews[period], reason="unavailable", model=what
+        )
     with _INFLIGHT_LOCK:
-        inflight = _INFLIGHT.get(owner, 0.0)
-    for period, column in (("day", day), ("month", month)):
-        limit = limits[period]
-        if limit is None:
-            continue
-        spent = store.spent(owner, period, column)
-        if spent + inflight + cost > limit:
-            raise BudgetExhausted(period, limit, spent, renews[period], model=what)
-    store.record(owner, day, month, what, (0, 0), cost, "fee")
+        if store is not None:
+            inflight = _INFLIGHT.get(owner, 0.0)
+            for period, column in (("day", _day), ("month", _month)):
+                limit = limits[period]
+                if limit is None:
+                    continue
+                spent = store.spent(owner, period, column)
+                if spent + inflight + cost > limit:
+                    raise BudgetExhausted(period, limit, spent, renews[period], model=what)
+        _INFLIGHT[owner] = _INFLIGHT.get(owner, 0.0) + cost
+    return Fee(owner, cost, what)
+
+
+def charge_fee(owner: str, usd: float, what: str, *, admin: bool = False) -> None:
+    """Admit and record one fixed-price paid action at once (a WhatsApp template)."""
+    hold_fee(owner, usd, what, admin=admin).charge()
 
 
 # ── reports ──────────────────────────────────────────────────────────────

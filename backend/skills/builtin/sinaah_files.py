@@ -1,24 +1,29 @@
 """Finished-file tools, for every signed-in user (docs/files.md).
 
-``make_slides`` and ``make_spreadsheet`` take a typed spec (``sinaah/spec.py``):
-the model fills fields, MIZAN checks them, renders the file on the server and keeps
+``make_slides``, ``make_spreadsheet`` and ``make_image`` take a typed spec
+(``sinaah/spec.py``): the model fills fields, MIZAN checks them, renders the file on
+the server (an image: asks the image provider, after Iqtisad admits its fee) and keeps
 it for the person in the chat they asked in. A workbook's formulas come from an
 allow-list MIZAN parses and computes itself (``sinaah/formulas.py``); the result
 gives the computed values, so the answer states MIZAN's numbers. Quran and hadith passages are given by
 reference and inserted from MIZAN's sources; text the model wrote that is a
-passage is refused. Saving a file in the person's own store is an edit
-(``security/approvals.EDIT_TOOLS``).
+passage is refused, and an image prompt may neither hold nor name one. Saving a
+file in the person's own store is an edit (``security/approvals.EDIT_TOOLS``).
 """
 
 from __future__ import annotations
 
 from pydantic import ValidationError
 
-from security.auth import current_user_id
+from security.auth import current_user_id, request_has_role
 
 from ..base import SkillBase, SkillManifest
 
-_METHODS = {"make_slides": "make_slides", "make_spreadsheet": "make_spreadsheet"}
+_METHODS = {
+    "make_slides": "make_slides",
+    "make_spreadsheet": "make_spreadsheet",
+    "make_image": "make_image",
+}
 
 
 def allows_user_files_tool(tool_name: str, registry, *, native_tools: dict | None = None) -> bool:
@@ -50,9 +55,11 @@ class SinaahFilesSkill(SkillBase):
     manifest = SkillManifest(
         name="sinaah_files",
         version="1.0.0",
-        description="Make finished files (a slide deck, a spreadsheet) the person can download.",
+        description=(
+            "Make finished files (a slide deck, a spreadsheet, an image) the person can download."
+        ),
         permissions=["files:write"],
-        tags=["files", "slides", "pptx", "spreadsheet", "xlsx", "sinaah"],
+        tags=["files", "slides", "pptx", "spreadsheet", "xlsx", "image", "sinaah"],
     )
 
     def __init__(self, config: dict | None = None):
@@ -81,8 +88,20 @@ class SinaahFilesSkill(SkillBase):
 
         return await self._make(Workbook, service.make_spreadsheet, params, "workbook")
 
+    async def make_image(self, params: dict) -> dict:
+        """Ask the image provider for a picture (its fee admitted first), kept in this
+        chat as a chat image and a file."""
+        from sinaah import service
+        from sinaah.spec import ImageSpec
+
+        made = await self._make(ImageSpec, service.make_image, params, "image")
+        if "file" in made:
+            made["image"] = made["file"].pop("image")
+        return made
+
     async def _make(self, model, make, params: dict, what: str) -> dict:
-        from sinaah import scripture, store
+        from api import iqtisad
+        from sinaah import images, scripture, store
         from sinaah.spec import SpecError
         from workspace.context import current_chat_session
 
@@ -97,14 +116,19 @@ class SinaahFilesSkill(SkillBase):
                 "code": "invalid_spec",
             }
         session_id = current_chat_session() or ""
+        extra = {"admin": bool(request_has_role("admin"))} if what == "image" else {}
         try:
-            made = await make(owner, spec, session_id=session_id)
+            made = await make(owner, spec, session_id=session_id, **extra)
         except SpecError as exc:
             return {"error": exc.message, "code": exc.code}
         except scripture.SourceUnavailable as exc:
             return {"error": exc.message, "code": exc.code}
         except store.TooLarge as exc:
             return {"error": str(exc), "code": exc.code}
+        except images.ImageFailed as exc:
+            return {"error": exc.message, "code": exc.code}
+        except iqtisad.BudgetExhausted as exc:
+            return {"error": str(exc), "code": "budget_exhausted", "budget": exc.public()}
         except OSError:
             return {"error": "File storage is unavailable; try again later", "code": "unavailable"}
         return {
@@ -113,12 +137,14 @@ class SinaahFilesSkill(SkillBase):
         }
 
     def get_tool_schemas(self) -> list[dict]:
-        from sinaah.spec import Deck, Workbook
+        from sinaah.spec import Deck, ImageSpec, Workbook
 
         schema = Deck.model_json_schema()
         schema.pop("title", None)
         book = Workbook.model_json_schema()
         book.pop("title", None)
+        picture = ImageSpec.model_json_schema()
+        picture.pop("title", None)
         return [
             {
                 "name": "make_slides",
@@ -149,5 +175,17 @@ class SinaahFilesSkill(SkillBase):
                     "hadith text into a cell."
                 ),
                 "input_schema": book,
+            },
+            {
+                "name": "make_image",
+                "description": (
+                    "Draw a picture the person asked for (an illustration, a poster, a "
+                    "photo-like scene) with MIZAN's image service; it costs the person a "
+                    "fixed fee from their spending limit. Give a short title and a prompt "
+                    "describing what to draw. Never ask for Quran or hadith text, verses "
+                    "or their calligraphy in an image: MIZAN refuses such a prompt; offer "
+                    "a slide deck or document with the passage by reference instead."
+                ),
+                "input_schema": picture,
             },
         ]

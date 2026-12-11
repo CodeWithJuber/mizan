@@ -53,6 +53,12 @@ def _used(owner: str) -> int:
     return sum(path.stat().st_size for path in root.iterdir() if path.is_file())
 
 
+def room(owner: str) -> int:
+    """How many more bytes the owner's files may take."""
+    with _lock(owner):
+        return max(0, MAX_OWNER_BYTES - _used(owner))
+
+
 def _write(path: Path, data: bytes) -> None:
     if path.exists():
         return  # content-addressed: the same bytes are kept once

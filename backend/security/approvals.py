@@ -87,9 +87,11 @@ EDIT_TOOLS = frozenset(
         "workspace_edit",
         "workspace_checkpoint",
         "workspace_artifact",
-        # A finished file saved in the person's own store (sinaah/, docs/files.md).
+        # A finished file saved in the person's own store (sinaah/, docs/files.md);
+        # an image also spends a fee Iqtisad admits first.
         "make_slides",
         "make_spreadsheet",
+        "make_image",
     }
 )
 

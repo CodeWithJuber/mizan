@@ -29,6 +29,9 @@ describe("file logic", () => {
     expect(formLabel("html")).toBe("Web page (.html)");
     expect(formLabel("xlsx")).toBe("Excel (.xlsx)");
     expect(describeFile({ ...deck, format: "spreadsheet", size: 6_200 })).toBe("Spreadsheet · 6.1 KB");
+    expect(describeFile({ ...deck, format: "image", size: 180_000 })).toBe("Image · 175.8 KB");
+    expect(formLabel("jpg")).toBe("JPEG image (.jpg)");
+    expect(formLabel("png")).toBe("PNG image (.png)");
     expect(readableSize(0)).toBe("0 B");
     expect(readableSize(999)).toBe("999 B");
     expect(readableSize(5 * 1024 * 1024)).toBe("5.0 MB");

@@ -1,13 +1,14 @@
 """Making a finished file: check the spec, gather what it names by reference,
-render on the server, keep it for its owner (docs/files.md)."""
+render on the server (or, for an image, pay for and ask the image provider),
+keep it for its owner (docs/files.md)."""
 
 from __future__ import annotations
 
 import asyncio
 import io
 
-from . import formulas, scripture, sheets, slides, store
-from .spec import Deck, SpecError, Workbook
+from . import formulas, images, scripture, sheets, slides, store
+from .spec import Deck, ImageSpec, SpecError, Workbook
 
 # Computed cells a result names per sheet; the file holds every one.
 SHOWN_COMPUTED = 200
@@ -89,3 +90,56 @@ async def make_spreadsheet(owner: str, book: Workbook, *, session_id: str = "") 
         return {**made, "computed": shown}
 
     return await asyncio.to_thread(render)
+
+
+async def make_image(
+    owner: str, spec: ImageSpec, *, session_id: str = "", admin: bool = False
+) -> dict:
+    """A picture of ``spec.prompt`` from the image provider, kept for ``owner`` as a
+    chat image (Basar) and as a file. Everything that can refuse it is checked before
+    the fee is held; the fee is charged once, or released when the provider refused
+    the request outright (``images.ImageFailed.charged``)."""
+    from api import iqtisad
+    from perception import basar
+
+    scripture.refuse_in_image(spec)
+    credential = images.key()
+    if await asyncio.to_thread(store.room, owner) < basar.MAX_BYTES:
+        raise store.TooLarge(
+            f"Your files are close to the {store.MAX_OWNER_BYTES // (1024 * 1024)} MB you "
+            "may keep; delete some on the Files page before making an image."
+        )
+    model = images.model()
+    fee = iqtisad.hold_fee(owner, images.fee(), f"image:{model}", admin=admin)
+    try:
+        drawn = await images.draw(spec.prompt, credential)
+    except images.ImageFailed as failed:
+        if failed.charged:
+            fee.charge()
+        else:
+            fee.release()
+        raise
+    except BaseException:
+        fee.charge()  # it may have been drawn upstream
+        raise
+    fee.charge()
+    try:
+        picture = await asyncio.to_thread(basar.prepare, drawn)
+    except basar.ImageError:
+        raise images.ImageFailed(
+            "image_failed", "The image service sent a picture MIZAN cannot read."
+        ) from None
+    form = "png" if picture.media_type == "image/png" else "jpg"
+
+    def keep() -> dict:
+        basar.store(owner, picture)
+        made = store.put(
+            owner,
+            title=spec.title,
+            kind="image",
+            session_id=session_id,
+            forms={form: (picture.data, plain_name(spec.title, form))},
+        )
+        return {**made, "image": {"sha": picture.sha, "media_type": picture.media_type}}
+
+    return await asyncio.to_thread(keep)

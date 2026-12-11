@@ -249,6 +249,30 @@ def test_a_rejected_request_is_not_charged(ledger, as_user, monkeypatch):
     assert iqtisad._INFLIGHT.get("alice", 0) == 0
 
 
+def test_a_held_fee_is_charged_once_or_released(ledger, monkeypatch):
+    """A fixed-price action (an image) is admitted and held before it is sent, so two
+    at once cannot spend the same money; it is charged once, or released when the
+    provider refused it before making anything."""
+    monkeypatch.setenv("MIZAN_BUDGET_DAILY_USD", "0.05")
+    first = iqtisad.hold_fee("alice", 0.04, "image:test")
+    with pytest.raises(BudgetExhausted):
+        iqtisad.hold_fee("alice", 0.04, "image:test")  # the first holds the money
+    first.release()
+    second = iqtisad.hold_fee("alice", 0.04, "image:test")
+    second.charge()
+    second.charge()  # charged once, however often it is settled
+    second.release()
+    month = iqtisad.periods("alice")[1]
+    assert ledger.by_model("alice", month) == [
+        {"model": "image:test", "cost_usd": 0.04, "calls": 1, "estimated_calls": 1}
+    ]
+    assert iqtisad._INFLIGHT.get("alice", 0) == 0
+    with pytest.raises(BudgetExhausted):
+        iqtisad.hold_fee("alice", 0.04, "image:test")  # the money is gone
+    iqtisad.charge_fee("alice", 0.01, "whatsapp:template")  # what is left still pays
+    assert iqtisad.summary("alice", admin=False)["spent_usd"]["day"] == pytest.approx(0.05)
+
+
 def test_openai_compatible_calls_use_the_reported_cost(ledger, as_user, monkeypatch):
     from providers import OpenAICompatibleProvider
 

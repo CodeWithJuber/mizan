@@ -1,9 +1,10 @@
 # Finished files (Sina'ah - صناعة)
 
-A person asks for a file and gets a real one to download: a slide deck or a
-spreadsheet made in the chat, or one of their Writing documents as Word or PDF (see
-below); an image and a hosted site are the later steps of this work. `backend/sinaah/`, the `make_slides` and `make_spreadsheet` tools, the
-`/api/files/*` routes in `backend/api/main.py`, and the card under the answer
+A person asks for a file and gets a real one to download: a slide deck, a spreadsheet
+or an image made in the chat, or one of their Writing documents as Word or PDF (see
+below); a hosted site is the last step of this work. `backend/sinaah/`, the
+`make_slides`, `make_spreadsheet` and `make_image` tools, the `/api/files/*` routes in
+`backend/api/main.py`, and the card under the answer
 (`frontend/src/features/files/FileCard.tsx`).
 
 ## The model fills a spec; MIZAN renders the file
@@ -31,7 +32,7 @@ renders the file on the server:
 A spec MIZAN will not render is refused with a typed code and a message the model and
 the person can act on: `invalid_spec` (the tool) or 422 (the route), `scripture_written`,
 `image_not_found`, `hadith_not_found`, `not_a_reference`, `formula_cycle`,
-`formula_too_large`.
+`formula_too_large`, `scripture_in_image`.
 
 ## Quran and hadith only from the source
 
@@ -119,6 +120,50 @@ The sandbox image (`docker/Dockerfile.workspace-runtime`) pins pandas 3.1.2 and 
 3.1.5 (with et-xmlfile 2.0.0) and checks their versions when built, so a person's own
 code can read and write tables and `.xlsx` files there too.
 
+## Images
+
+`make_image` draws a picture the person asked for. The model fills a spec of two fields,
+a `title` (≤ 200 characters) and a `prompt` (3 to 2,000), and MIZAN does the rest
+(`sinaah/service.make_image`, `sinaah/images.py`):
+
+1. **No scripture in a picture.** `scripture.refuse_in_image` refuses the prompt with
+   `scripture_in_image`, and the reason, when it holds a passage as `refuse_written`
+   reads one (above) or names one to be drawn: a Quran reference or a surah or ayah by
+   name ("Ayat al-Kursi", "Surah Ikhlas"), or a hadith reference ("Bukhari 1"). A
+   generated picture can never be checked against the source, so the refusal offers a
+   slide deck or a document with the passage by reference instead. Every prompt sent
+   also ends with MIZAN's own line asking for no scripture text in the picture. A bare
+   `2:255` with no word saying it is the Quran is not read as a reference (it may be a
+   time), and an English translation of a verse is not recognised.
+2. **Ready before paying.** No OpenRouter key on the server: `image_unavailable`. Less
+   than 10 MB left of the person's file space: `file_too_large`. Nothing is charged.
+3. **The fee, admitted first.** Iqtisad holds `MIZAN_IMAGE_FEE_USD` (default 0.04, an
+   admin setting) against the person's daily and monthly limits before anything is sent
+   (`iqtisad.hold_fee`, `docs/iqtisad.md`). No room: the tool answers `budget_exhausted`
+   with when the budget renews, and the provider is never asked.
+4. **Asked once.** One OpenRouter chat-completions request for an image
+   (`modalities: ["image", "text"]`) to `MIZAN_IMAGE_MODEL` (an admin setting; empty is
+   MIZAN's default image model). It is never retried, so a picture is charged once. A
+   request the provider refuses outright (an HTTP error) or that never reached it
+   releases the fee; anything else (a timeout, an answer with no picture) keeps it,
+   since the provider may have made and billed it (`image_failed` either way).
+5. **The answer is data.** Read up to 20 MB and parsed off the event loop; only an
+   inline `data:image/…;base64` picture is taken, a link is never fetched, and the
+   provider's words are never shown.
+6. **Kept like a chat image.** The picture is prepared as Basar prepares an attached one
+   (`perception/basar.py`: decoded with a 40-megapixel limit, re-encoded as JPEG, or PNG
+   when it has transparency, at most 1568 px, its metadata dropped) and kept twice for
+   its owner: as a Basar image, so the answer shows it and a later deck can use it in an
+   image slot, and as a finished file of format `image` (form `jpg` or `png`) with its
+   card and download.
+
+Making an image is an edit (`security/approvals.EDIT_TOOLS`): it runs in `auto` and
+`auto_edits`, is asked in `ask`, and is refused in `plan`; after Amanah finds an
+instruction in outside text, a `make_image` the model chose waits for a person. The
+alternative provider was OpenAI's Images API (`OPENAI_API_KEY`); OpenRouter was chosen
+because a MIZAN server needs its key or Anthropic's to run at all, and Anthropic draws
+no images.
+
 ## Documents: Word and PDF from Writing
 
 A person's own document in Writing downloads as `.docx` or `.pdf` from the editor's
@@ -157,8 +202,8 @@ id that is not a file, is 404 `file_not_found`.
 |-------|--------------|
 | `POST /api/files/slides` | `{spec}` → 201 with the file's card |
 | `POST /api/files/spreadsheet` | `{spec}` → 201 with the file's card and `computed` |
-| `GET /api/files/{id}` | The card: title, `format` (`slides`, `spreadsheet`), chat, time, `content_type`, `size`, `filename`, `forms` (its own first), `sizes` |
-| `GET /api/files/{id}/download?form=pptx\|html\|xlsx` | The bytes, `Content-Disposition: attachment` with the title as the name, `Cache-Control: private, no-store`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff` |
+| `GET /api/files/{id}` | The card: title, `format` (`slides`, `spreadsheet`, `image`), chat, time, `content_type`, `size`, `filename`, `forms` (its own first), `sizes` |
+| `GET /api/files/{id}/download?form=pptx\|html\|xlsx\|jpg\|png` | The bytes, `Content-Disposition: attachment` with the title as the name, `Cache-Control: private, no-store`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff` |
 | `DELETE /api/files/{id}` | `{removed: true\|false}` |
 
 The security-headers middleware keeps a route's own `Content-Security-Policy` and
@@ -166,11 +211,13 @@ The security-headers middleware keeps a route's own `Content-Security-Policy` an
 
 ## In the chat
 
-When `make_slides` or `make_spreadsheet` saves a file during a chat, the answer carries
-its id like any artifact. Under the answer, `MessageArtifacts` asks `GET /api/files/{id}` once and shows
+When `make_slides`, `make_spreadsheet` or `make_image` saves a file during a chat, the
+answer carries its id like any artifact; a picture `make_image` drew is also in the
+answer's `images` (as a browser screenshot is), so the chat shows it and Mahw erases it
+with the chat. Under the answer, `MessageArtifacts` asks `GET /api/files/{id}` once and shows
 a card: what was made and its size ("Slide deck · 44.5 KB") and one download button per
 form ("Download … as PowerPoint (.pptx)", "… as Web page (.html)", "… as Excel
-(.xlsx)"). The bytes are
+(.xlsx)", "… as JPEG image (.jpg)"). The bytes are
 fetched with the person's own credentials and saved under the server's name; a failed
 download says why and that the Files page has it too. Finished files stay out of the
 artifacts panel (`utils/artifacts.ts`).
