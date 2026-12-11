@@ -37,7 +37,7 @@ What happens to one chat message ([`backend/agents/base.py`](backend/agents/base
 3. **Tadbir** asks **Fahm** what is meant. Language and intent are posteriors of fitted naive Bayes models (**Tamyiz**, **Lughah**, **Qasd**); the chat's earlier messages are the prior. There are no word lists or cue regexes.
 4. A recognised request is planned and executed by a MIZAN recipe: compute, run or write code, build a project, Quran, hadith, dates, web search and reading, memory, watchers, Hugging Face and more. Each tool call goes through `_execute_tool_safe` (Izn permissions, approvals, Hudud write limits) and leaves a **Sakk** receipt.
 5. Results are verified before they are said. **Tathabbut** checks a program against an independent one, and **Furqan** rejects wording that adds numbers or drops a warning.
-6. A request Fahm does not recognise is answered in words, with no tools. Unverified answers then pass **Sidq**, which corrects arithmetic, quotes and links, and **Isnad**, which grades each claim. **Ahl al-Dhikr** asks outside sources about factual claims and reports what it found under the answer.
+6. A request Fahm does not recognise is answered in words, with no tools. Unverified answers then pass **Sidq**, which corrects arithmetic and quotes, removes fabricated actions and citations, and counts the links the model wrote without ever opening them, and **Isnad**, which grades each claim. **Ahl al-Dhikr** asks outside sources about factual claims and reports what it found under the answer.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/trust-layers-dark.svg">

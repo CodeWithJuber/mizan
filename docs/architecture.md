@@ -47,7 +47,7 @@ Interactive version, with every component linked to its source: [`diagrams/runti
 7. **Words only.** When Fahm recognises no action, `Tadbir.handle` returns nothing, and the agent answers in words with no tools.
    - Where the model drives the agent loop instead (`hybrid`'s tool chains, `llm`, the coding hand-off), it gets harness notes that never block: a checklist turn before the final answer of a run that changed something, budget warnings, the project's context, diagnostics after an edit ([harness.md](harness.md)).
 8. **Answer checks** (for answers MIZAN did not verify).
-   - **Sidq** corrects wrong arithmetic, restores altered Quran and hadith quotes from the source, removes fabricated actions and citations, and drops dead links.
+   - **Sidq** corrects wrong arithmetic, restores altered Quran and hadith quotes from the source, removes fabricated actions and citations, and counts the links the model wrote without ever opening them.
    - **Isnad** grades every claim: sahih, hasan, da'if or mawdu'.
    - **Ahl al-Dhikr** asks the user's settled knowledge, Wikipedia and web search about factual claims, judged by a multilingual NLI model, and reports what it found under the answer, never inside it.
 9. **Streaming.** SSE events in order: `status`, `todo`, `chat_stream` (a `chat_retract` withdraws a draft the agent took back), then `chat_complete` with the answer, usage, Isnad grades, Sidq changes and receipts.
@@ -142,7 +142,7 @@ Learned state is the adaptive store, in the same SQLite file as the agent's memo
 | **One backend worker** | Approvals are simple in-process futures; runs share the learned state without a broker | One process bounds throughput; rate limits and pending approvals live in memory |
 | **SQLite and files under `$MIZAN_DATA_DIR`** | Self-hosted with no database server; one volume to back up | Concurrency is bounded by SQLite; no multi-host deployment |
 | **Code runs on a separate runner host** | Programs, sessions and the browser never run in the backend's process or on its host | Another host to set up and keep running; without it, MIZAN runs no code |
-| **Unverified answers are checked before they are shown** | Arithmetic, quotes and links are corrected, and claims are graded and sourced | Latency for answers in words. Ahl al-Dhikr reports under the answer and never rewrites it, so a reader must read the report |
+| **Unverified answers are checked before they are shown** | Arithmetic and quotes are corrected, fabricated actions and citations removed, links the model wrote counted and never opened, and claims are graded and sourced | Latency for answers in words. Ahl al-Dhikr reports under the answer and never rewrites it, so a reader must read the report |
 
 ## Integration points
 

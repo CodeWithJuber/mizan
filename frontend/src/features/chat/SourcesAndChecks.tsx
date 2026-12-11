@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
 import type { CognitiveMetadata, MessageUsageMeta } from "../../types";
 import { amanahHeadline, isAmanah, kindLabels } from "../../utils/amanah.ts";
 import { GRADES, gradeTerms, isIsnad, plainHeadline, segments } from "../../utils/isnad.ts";
-import { isSidq, sidqHeadline, sidqLines } from "../../utils/sidq.ts";
+import { isSidq, sidqHeadline, sidqLines, sidqLinksNote } from "../../utils/sidq.ts";
 import { ahlHeadline, ahlLines, isAhl } from "../../utils/ahl.ts";
 import { recalledHeadline, recalledLines } from "../../utils/recalled.ts";
 import { goalSource, isNiyyah, niyyahHeadline } from "../../utils/niyyah.ts";
@@ -209,11 +209,14 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
             <Section title={sidqHeadline(sidq)} tooltip="Sidq: what MIZAN proved before showing the answer">
               <p>
                 Before showing this answer MIZAN checked what it could prove: arithmetic, quoted Quran and hadith text,
-                actions claimed without a receipt, and links.
+                and actions claimed without a receipt. It never opens a link the model wrote.
               </p>
-              <ul className="space-y-0.5 font-mono text-xs">
-                {sidqLines(sidq).map((line) => <li key={line} className="break-words">{line}</li>)}
-              </ul>
+              {sidqLinksNote(sidq) && <p>{sidqLinksNote(sidq)}</p>}
+              {sidqLines(sidq).length > 0 && (
+                <ul className="space-y-0.5 font-mono text-xs">
+                  {sidqLines(sidq).map((line) => <li key={line} className="break-words">{line}</li>)}
+                </ul>
+              )}
             </Section>
           )}
           {ahl && (
