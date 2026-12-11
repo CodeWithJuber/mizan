@@ -3123,6 +3123,15 @@ async def _chat_turn(
             "Too many messages; wait a moment",
             headers=_rate_headers(_chat_messages, f"user:{user.user_id}"),
         )
+    if req.model_override:
+        # A model no provider here serves is refused before the chat is created
+        # (model_invalid | model_unknown | model_not_configured; api/model_choice.py).
+        from api import model_choice
+
+        try:
+            model_choice.check(req.model_override)
+        except model_choice.ModelRefused as refused:
+            raise HTTPException(422, {"code": refused.code, "message": refused.message}) from None
     await authorize_session(req.session_id, user, create=True)
     # The project this message works on: the one sent, else the one the chat is bound to.
     stored_workspace = await memory.session_workspace(user.user_id, req.session_id)
@@ -3158,6 +3167,22 @@ async def _chat_turn(
             pass
     project_defaults = project_settings["defaults"]
     chosen_model = req.model_override or project_defaults.get("model")
+    if chosen_model and not req.model_override:
+        # A project's saved default is checked like a message's own choice (it may
+        # name a model no provider here serves any more), before anything is claimed.
+        from api import model_choice
+
+        try:
+            model_choice.check(chosen_model)
+        except model_choice.ModelRefused as refused:
+            raise HTTPException(
+                422,
+                {
+                    "code": refused.code,
+                    "message": f"The project's default model: {refused.message} "
+                    "Change it in the project's settings.",
+                },
+            ) from None
     chosen_effort = req.effort or project_defaults.get("effort")
     # The chat's agent answers a message that names none (docs/personal-agents.md).
     template, chat_agent_binding = await _chat_agent(user, req.session_id, req.agent_id)
@@ -5369,6 +5394,72 @@ async def revoke_chat_always(session_id: str, key: str, user: TokenPayload = Dep
     if not chat_always_store().remove(user.user_id, session_id, key):
         raise HTTPException(404, "Nothing was allowed always under that name in this chat")
     return {"session_id": session_id, "revoked": key}
+
+
+# --- Per-chat connector switches (connectors/switches.py) ---
+
+
+class ChatConnectorRow(BaseModel):
+    id: str
+    name: str
+    transport: str
+    status: str
+    enabled: bool
+    usable: bool
+    tools: int
+    on: bool
+
+
+class ChatConnectorsView(BaseModel):
+    session_id: str
+    readable: bool
+    total: int
+    limit: int
+    offset: int
+    connectors: list[ChatConnectorRow]
+
+
+class ChatConnectorsBody(BaseModel):
+    off: list[str] = Field(default_factory=list, max_length=50)
+
+    @field_validator("off")
+    @classmethod
+    def _ids(cls, value: list[str]) -> list[str]:
+        if any(not item or len(item) > 64 for item in value):
+            raise ValueError("Each connector id is 1 to 64 characters")
+        return value
+
+
+@app.get("/api/chat/{session_id}/connectors", response_model=ChatConnectorsView)
+async def list_chat_connectors(
+    session_id: str,
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    user: TokenPayload = Depends(require_auth),
+):
+    """The person's connectors and whether each is on in this chat (all on until
+    switched off; ``readable`` false = the saved choices could not be read, so every
+    connector is off here until they choose again)."""
+    from connectors import switches
+
+    await authorize_session(session_id, user)
+    return switches.listing(user.user_id, session_id, limit=limit, offset=offset)
+
+
+@app.put("/api/chat/{session_id}/connectors", response_model=ChatConnectorsView)
+async def set_chat_connectors(
+    session_id: str, body: ChatConnectorsBody, user: TokenPayload = Depends(require_auth)
+):
+    """Save the complete set of connectors switched off in this chat (idempotent).
+    Every id must be one of the person's own connectors, else 422 ``unknown_connector``."""
+    from connectors import switches
+
+    await authorize_session(session_id, user)
+    try:
+        switches.replace(user.user_id, session_id, body.off)
+    except switches.UnknownConnector as exc:
+        raise HTTPException(422, {"code": exc.code, "message": str(exc)}) from exc
+    return switches.listing(user.user_id, session_id)
 
 
 @app.get("/api/chat/{session_id}")
@@ -8471,6 +8562,46 @@ async def upload_file(
 
 
 # === PROVIDERS (Ruh al-Ilm - روح العلم) ===
+
+
+class ModelChoice(BaseModel):
+    id: str
+    name: str
+    provider: str
+    provider_name: str
+    input_per_million: float | None
+    output_per_million: float | None
+    context: int
+    vision: bool
+    default: bool
+
+
+class ModelChoices(BaseModel):
+    default: str
+    total: int
+    limit: int
+    offset: int
+    models: list[ModelChoice]
+
+
+@app.get("/api/models", response_model=ModelChoices)
+async def list_model_choices(
+    search: str = Query("", max_length=100),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+):
+    """The models a person may pick for a chat: those of providers configured here,
+    from their live lists, with price per million tokens (null when unknown)."""
+    from api import model_choice
+
+    rows = model_choice.search(await model_choice.available(), search)
+    return {
+        "default": str(get_provider_status().get("default_model") or ""),
+        "total": len(rows),
+        "limit": limit,
+        "offset": offset,
+        "models": rows[offset : offset + limit],
+    }
 
 
 @app.get("/api/providers")

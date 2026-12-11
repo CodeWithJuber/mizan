@@ -203,6 +203,38 @@ def public_tool(server: dict, tool: dict) -> dict:
     }
 
 
+def shown_address(url: str) -> str:
+    """An address as it may be shown: no user, password, query or fragment."""
+    from urllib.parse import urlsplit, urlunsplit
+
+    if not url:
+        return ""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        if parts.port:
+            host = f"{host}:{parts.port}"
+        return urlunsplit((parts.scheme, host, parts.path, "", ""))
+    except ValueError:
+        return ""
+
+
+def openapi_view(server: dict) -> dict | None:
+    """What an API connector was read from (never the sealed address itself)."""
+    record = server.get("openapi")
+    if server.get("transport") != "openapi" or not isinstance(record, dict):
+        return None
+    return {
+        "spec_url": record.get("spec_shown") or None,
+        "from_file": not record.get("spec"),
+        "title": record.get("title") or "",
+        "version": record.get("version") or "",
+        "sha256": record.get("sha256") or "",
+        "skipped": list(record.get("skipped") or []),
+        "read_at": record.get("read_at") or None,
+    }
+
+
 def public(server: dict, *, status: str | None = None, last_error: str | None = None) -> dict:
     """Configuration safe to show: secret values are replaced by their key names.
 
@@ -243,6 +275,7 @@ def public(server: dict, *, status: str | None = None, last_error: str | None = 
         "auth": auth_view(server),
         "timeouts": {key: int(value) for key, value in timeouts(server).items()},
         "instructions": server.get("instructions") or None,
+        "openapi": openapi_view(server),
         "counts": {
             "total": len(tools),
             "enabled": sum(

@@ -592,7 +592,11 @@ Opening a project (`/code/<id>`) shows it beside its chat:
   and what the session has cost:
   - the agent; the model, the effort and the permission mode, each changed for the
     next message from its menu (a chosen model or effort applies to one message,
-    then the agent's own comes back);
+    then the agent's own comes back). The model is picked from the models this
+    server's providers serve (`GET /api/models`: searchable, grouped by provider,
+    with the price per million tokens), and a model the server cannot run is
+    refused before the message is saved (`model_unknown`, `model_not_configured`;
+    see [connectors.md](connectors.md#api));
   - **Context**: how full the model's window got in the last answer's run (its fullest call)
     (`usage.context = {used, window}`: input tokens plus cache reads and writes,
     against `providers.model_limits`);
