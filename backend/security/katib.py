@@ -318,6 +318,12 @@ def tool(
             data["by"], data["by_label"] = angle.id, angle.objective[:200]
         if nested:
             data["nested"] = True  # not the run's own call: a rerun compares the run's own
+        from tadbir import amanah
+
+        if amanah.tainted():
+            # Made after Amanah found an instruction in this run: a skill recorded from
+            # it asks before this step whatever it does (docs/skill-recorder.md).
+            data["tainted"] = True
         _step(handle, "tool", data)
         _hand_over(handle)  # kept on disk now, should the process stop mid-run
     except Exception:  # noqa: BLE001 - never masks the tool's own result

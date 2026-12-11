@@ -42,6 +42,9 @@ describe("shownArgument", () => {
     );
     expect(shownArgument({ $: "withheld" })).toMatch(/withheld/);
     expect(shownArgument({ $: "from_result", step: 2 })).toMatch(/step 2/);
+    expect(shownArgument({ $: "scripture" })).toMatch(/MIZAN's source/);
+    expect(shownArgument({ $: "secret" })).toMatch(/never kept/);
+    expect(shownArgument({ $: "page", value: "Submit" })).toBe('"Submit" (words on the page)');
     expect(shownArgument([1, "a"])).toBe('[1, "a"]');
   });
 });

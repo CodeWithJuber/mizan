@@ -22,17 +22,42 @@ never from a model:
   the argument it fills. A value used by several steps is one input. An argument that
   wraps your words in others (`weekly report March`) keeps the other words and puts the
   input in its place; a lower- or upper-case use is kept as such.
+- **What a tool does is never an input.** An argument that chooses what the tool does
+  (`action`, `profile`, `method`, `mode`, `verb`, `operation`, `op`, `subcommand`: git
+  `log` or `push`, an explore or a general sub-agent) keeps the recorded value, even
+  when you said that word. A request that needs another one is not this skill.
 - **References.** A value an earlier step returned (a link from a search result) is
   written as "the result of step N" with its path (`results[0].url`), so a replay uses
   what that step returns next time.
-- **Written afresh.** Text composed for that run (a long argument, one with line breaks,
-  or one copied out of an earlier result) is not kept: the step says "written afresh
-  each time" and a replay hands it to the model's loop. A value that held an
-  instruction aimed at the AI ([Amanah](amanah.md)) is never kept either: the step says
-  "withheld".
+- **Written afresh.** A literal is kept only when it is your own words: every word of
+  three letters or more in it is one your request said. Anything else was written for
+  that run, by the model or copied out of an earlier result (a note's text, a long
+  argument, one with line breaks): it is not kept, the step says "written afresh each
+  time", and that run goes the normal way, through the model's loop and the checks on
+  its words (Sidq on quotes), not a replay. A value that held an instruction aimed at
+  the AI ([Amanah](amanah.md)) is never kept either: the step says "withheld".
+- **No Quran or hadith text.** Scripture comes from MIZAN's source on every run, so a
+  draft never keeps it as a literal, whoever wrote it. MIZAN's own detectors read it:
+  the Quran's words as the [Ruh reader](ruh-reader.md) and Iqtibas know them, or an
+  Arabic passage of four words or more (`imtihan.ibrah.holds_scripture`); a hadith
+  quoted under one of the six books (`hadith_index.citations`, the quotes Sidq's hadith
+  check reads); quoted words under a Quran or hadith reference. The step then says
+  "(Quran or hadith text: quote it from MIZAN's source each time)" and is not
+  replayed; a detector that fails counts as scripture. A run whose request quotes
+  scripture is refused (`scripture`): ask with its reference (`94:6`) and save that
+  run. A description or when to use holding it is dropped (from the model) or refused
+  (your edit, 422 `scripture`), and so is saving a SKILL.md that holds it. Known gap:
+  a hadith quoted without naming its book ("The Prophet said: …") or an ayah's
+  translation is not recognised by these detectors when Iqtibas is off; the
+  own-words rule above still keeps it out unless you typed those words yourself.
+- **No secrets.** A value holding [Satr](satr.md)'s `[redacted:…]` placeholder says
+  "(a secret was here: MIZAN never keeps it; ask the person for it)", and the step is
+  not replayed: the placeholder is never sent as text.
 - **Asks first.** Every step that changes something (`approvals.tool_category` is not
   `read`) is marked **Asks first**, whatever mode the original chat ran in, and stays
-  so: an edit cannot turn it off. You may mark a read step to ask first too.
+  so: an edit cannot turn it off. A step made after Amanah found an instruction in the
+  run (a read you allowed once under its hold too) asks first as well. You may mark a
+  read step to ask first too.
 
 A model (Lisan, task `skill_prose`) writes only the prose: the skill's name, a
 one-line description and when to use it. It is shown your request (fenced as data)
@@ -42,8 +67,9 @@ leaves the defaults ("Does again what you asked: …").
 
 A run is refused (409, with a `code`) when it is still running (`still_running`), did
 not finish well (`not_complete`), its record no longer matches its chain
-(`record_changed`), it was made while you had `learning: off` (`learning_off`), or it
-called no tool (`no_steps`). Someone else's run is a 404. A stateless chat keeps no run
+(`record_changed`), it was made while you had `learning: off` (`learning_off`), it
+called no tool (`no_steps`), or its request quotes the Quran or a hadith
+(`scripture`). Someone else's run is a 404. A stateless chat keeps no run
 record, so it offers nothing to save.
 
 ## Review and save
@@ -56,8 +82,10 @@ newest first. A draft shows:
   removed, and the value from that run is then kept as written;
 - each step with its tool, what it does (reads, changes a project file, acts outside
   MIZAN), **Asks first** and **Written afresh each time**, its arguments in words
-  (`query = "weekly report {month}"`, `url = (the result of step 1: results[0].url)`),
-  and Remove (refused while a later step uses its result);
+  (`query = "weekly report {month}"`, `url = (the result of step 1: results[0].url)`,
+  a page's words marked as such, a placeholder for text written afresh, withheld,
+  Quran or hadith, or a secret), and Remove (refused while a later step uses its
+  result);
 - the SKILL.md exactly as it will be saved;
 - a note when Amanah found words aimed at the AI in it.
 
@@ -78,17 +106,33 @@ it was saved as. Before [Athar](automatic-learning.md#athar-replay-of-verified-r
 looks for a learned trace, `replay.run` checks whether your request asks for one of
 your saved recorded skills (named by its words, or saying what its request said):
 
-- **Every input known** (the request gives each one): the steps run in order through
-  the agent's own tool gate (`_execute_tool_safe`: Izn, Wara', Satr, a Sakk receipt
-  each) with no model call, inside `approvals.asking_first()`. Every step that changes
-  something asks you now, in every mode, an earlier **Always** included; in an
-  unattended run it is held. A declined or held step ends the run with what was done.
+- **Every input known** (the request gives each one, of its kind): the steps run in
+  order through the agent's own tool gate (`_execute_tool_safe`: Izn, Wara', Satr, a
+  Sakk receipt each) with no model call. Before each step its arguments are filled,
+  and whether it changes something is decided from those filled arguments by the
+  live gate's own reading (`approvals.tool_category`, with the agent's read-only and
+  shell readings), never from the flag saved with the draft: the saved **Asks first**
+  can only make a step stricter (a read marked so asks too). Each step runs inside
+  `approvals.asking_first()`: every step that changes something asks you now, in every
+  mode, an earlier **Always** included; in an unattended run it is held. A declined or
+  held step ends the run with what was done.
+- **Values of their kind.** A name or a word you give is words only (letters, digits,
+  spaces, apostrophes, hyphens); a file stays inside the project (no `..` or `.`
+  segment); a link keeps the recorded scheme and host; an email, date, number, month
+  or day reads as one. A value that does not fit is not bound, so the skill is not
+  replayed. A value put into a shell command line (`bash`, a shell `workspace_run`, the
+  other tools in `shell.COMMAND_LINES`) is quoted (`shlex.quote`).
 - **A step fails:** the replay stops there and never retries it as it was. The rest is
   handed to the model's loop with the skill activated, the reason ("step 2 failed: …"),
   and the earlier steps' results fenced as data.
-- **An input left out, or more asked:** the loop runs with the skill activated.
-- **No one to ask** (no approval context) while a step changes something, or a chat in
-  plan mode: the loop runs instead, with the skill activated.
+- **An input left out, a value not of its kind, a step written afresh, or more
+  asked:** the loop runs with the skill activated, told which.
+- **No one to ask** (no approval context: the WebSocket `task` message, `/api/tasks`,
+  the federation route): a step saved as **Asks first**, or whose filled arguments
+  change something, never runs. The loop runs instead, with the skill activated and
+  told not to run those steps but to say which would run and ask you to send the
+  request from a chat; its own tool calls pass the gate as any request on that path
+  does. A chat in plan mode also hands the skill to the loop.
 - **A stateless chat** never replays a recorded skill.
 
 A skill whose SKILL.md was edited since it was saved, or that you turned off, is not
@@ -119,6 +163,10 @@ from it, as a run does. The extension's **Record** button sends:
   the model rejects any `value` field (422), so a typed value never reaches the server
   or the store. `press` takes Enter, Tab, Escape, ArrowDown, ArrowUp, Space or Backspace.
 - 1 to 40 steps; unknown fields are refused.
+- A label is the page's words, outside text: kept as data and fenced in SKILL.md
+  between `<<untrusted …>>` markers, never an instruction. A label holding an
+  instruction aimed at the AI, or Quran or hadith text, is withheld and the recording
+  is not replayed; a recording's name that quotes scripture is not used as its request.
 - The draft becomes a [Shahid](shahid.md) read of the pages (`shahid_read`) and, when
   the recording clicked or pressed, a `shahid_submit` that sends only the requests the
   read held, asked first.

@@ -99,8 +99,9 @@ are held for the owner when no one is watching the run:
   `id_rsa*`, `.git/**` at any depth, `.github/workflows/**` by default;
   each project keeps its own list: [coding-workspaces.md](coding-workspaces.md)).
 - every change a saved recorded skill makes while MIZAN replays it
-  (`approvals.asking_first()`, a project's allow rule included; with no approval
-  context the replay does not start and the agent answers instead:
+  (`approvals.asking_first()`, a project's allow rule included; a step's category is
+  read from its filled arguments, never only from the saved draft; with no approval
+  context no changing step runs and the agent answers instead:
   [skill-recorder.md](skill-recorder.md#running-a-saved-recorded-skill)).
 
 With no approval context (an internal caller that binds none), each is refused

@@ -99,6 +99,12 @@ export function shownArgument(value: unknown): string {
       return `(taken from step ${String(value.step)}'s result)`;
     case "withheld":
       return "(withheld: it held an instruction aimed at the AI)";
+    case "scripture":
+      return "(Quran or hadith text: quoted from MIZAN's source each time)";
+    case "secret":
+      return "(a secret was here: asked for each time, never kept)";
+    case "page":
+      return `${JSON.stringify(value.value) ?? ""} (words on the page)`;
     case "literal":
       return JSON.stringify(value.value) ?? "";
     case undefined:

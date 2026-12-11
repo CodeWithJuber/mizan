@@ -185,6 +185,12 @@ def _changed(draft: dict, changes: dict) -> dict:
             value = " ".join(str(changes[field]).split())
             if field == "description" and not value:
                 raise DraftError("bad_description", "A skill needs a one-line description.")
+            if recorder.scripture(value):
+                raise DraftError(
+                    "scripture",
+                    "A skill never keeps Quran or hadith text: give its reference (for "
+                    "example 94:6) and MIZAN quotes it from its source each time.",
+                )
             made[field] = value[:limit]
     parameters = [dict(p) for p in made.get("parameters") or []]
     steps = [dict(s) for s in made.get("steps") or []]
@@ -269,6 +275,12 @@ def save(owner: str, draft_id: str) -> dict | None:
     if draft is None:
         return None
     description, body = recorder.render(draft)
+    if recorder.scripture(f"{description}\n{body}"):
+        # Every part was checked as it was made; this is the last look before writing.
+        raise DraftError(
+            "scripture",
+            "This skill's text holds Quran or hadith words; a skill keeps only references.",
+        )
     name = str(draft["name"])
     with _LOCK:
         try:

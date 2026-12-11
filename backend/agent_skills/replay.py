@@ -4,11 +4,15 @@ Called by Athar (``tadbir/athar.py``) before it looks for a learned trace. When 
 request asks for one of the person's saved recorded skills and gives every input, its
 steps run in order through the agent's own tool gate with no model call, inside
 ``approvals.asking_first()``: each step that changes something asks the person now,
-whatever the chat's mode, and is held when no one is watching. A declined or held step
-ends the run with what was done. A failing step stops the replay; the rest is handed to
-the model's loop with the skill activated and the reason, and the failed call is never
-retried as it was. A request that asks for the skill but leaves an input out, or asks
-for more, goes to the loop with the skill activated.
+whatever the chat's mode, and is held when no one is watching. Whether a step changes
+something is decided from its filled arguments with the gate's own ``tool_category``;
+the stored "asks first" flag only adds asking (a read marked so asks too). With no
+approval context bound (a task sent by the API or the WebSocket ``task`` message), no
+step that changes something runs at all. A declined or held step ends the run with what
+was done. A failing step stops the replay; the rest is handed to the model's loop with
+the skill activated and the reason, and the failed call is never retried as it was. A
+request that asks for the skill but leaves an input out, asks for more, or needs a step
+whose text is written afresh each time goes to the loop with the skill activated.
 """
 
 from __future__ import annotations
@@ -22,6 +26,11 @@ from typing import Any
 logger = logging.getLogger("mizan.skill_replay")
 
 SHOWN_RESULTS = 3000  # earlier steps' results handed to the loop, as data
+NO_ONE_TO_ASK = (
+    "Its steps that change something need a person to approve them, and no one can be "
+    "asked in this run: do not run those steps; say which would run and ask the person "
+    "to send the request from a chat."
+)
 
 
 def enabled() -> bool:
@@ -133,6 +142,21 @@ def _result(
     }
 
 
+def _category(tool: str, arguments: Any, context: Any) -> str:
+    """The gate's own reading of this call (``_execute_tool_checked``): the read-only
+    hint and a sandboxed read-only command count only when an approval context is bound."""
+    from agents.base import BaseAgent
+    from security.approvals import tool_category
+
+    params = arguments if isinstance(arguments, dict) else {}
+    read_only = (
+        BaseAgent._read_only_hint(tool) or BaseAgent._shell_reads_only(tool, params)
+        if context is not None
+        else False
+    )
+    return tool_category(tool, read_only, params)
+
+
 async def run(agent: Any, task: str, stream_callback: Any = None) -> dict | None:
     """The run's answer from a saved recorded skill, or None (the loop runs)."""
     from agent_skills import recorder
@@ -157,52 +181,57 @@ async def run(agent: Any, task: str, stream_callback: Any = None) -> dict | None
     steps = recipe.get("steps") or []
     if not bound["complete"]:
         missing = ", ".join(bound["missing"])
+        fresh = ", ".join(str(n) for n in bound.get("fresh") or [])
         reason = (
             f"Ask the person for: {missing}."
             if missing
+            else f"Write the text of step(s) {fresh} afresh: it was written for that run."
+            if fresh and not bound.get("extra")
             else "This request asks for more than the recorded steps; adapt them."
         )
         _hand_on(agent, recipe, reason, [])
         return None
     context = approvals.current_approvals()
-    if (context is None and any(step.get("asks_first") for step in steps)) or (
-        context is not None and context.mode == "plan"
-    ):
-        _hand_on(
-            agent, recipe, "Its steps that change something need a person to approve them.", []
-        )
+    if context is not None and context.mode == "plan":
+        _hand_on(agent, recipe, "Plan mode: describe its steps that change something.", [])
+        return None
+    if context is None and any(step.get("asks_first") for step in steps):
+        _hand_on(agent, recipe, NO_ONE_TO_ASK, [])
         return None
     values, started = bound["values"], time.time()
     done: list[tuple[dict, Any]] = []
-    with approvals.asking_first():
-        for step in steps:
-            number, tool = step["n"], step["tool"]
-            try:
-                arguments = recorder.fill(step["arguments"], values, [r for _s, r in done])
-            except recorder.Unfillable as exc:
-                _hand_on(agent, recipe, f"Step {number} ({tool}) could not be made: {exc}.", done)
-                return None
-            if tool == "shahid_submit" and not arguments.get("approved"):
-                done.append((step, {"skipped": "the page held nothing to send"}))
-                continue
-            try:
+    for step in steps:
+        number, tool = step["n"], step["tool"]
+        try:
+            arguments = recorder.fill(step["arguments"], values, [r for _s, r in done], tool)
+        except recorder.Unfillable as exc:
+            _hand_on(agent, recipe, f"Step {number} ({tool}) could not be made: {exc}.", done)
+            return None
+        # Decided from what will run, never from the stored flag alone: an input may
+        # make a step stored as a read into a change.
+        if context is None and _category(tool, arguments, context) != "read":
+            _hand_on(agent, recipe, f"{NO_ONE_TO_ASK} (step {number}, {tool}).", done)
+            return None
+        if tool == "shahid_submit" and not arguments.get("approved"):
+            done.append((step, {"skipped": "the page held nothing to send"}))
+            continue
+        try:
+            with approvals.asking_first(every=bool(step.get("asks_first"))):
                 result = await agent._execute_tool_safe(tool, arguments)
-            except Exception as exc:  # noqa: BLE001 - the loop is told, never re-runs it blind
-                _hand_on(
-                    agent, recipe, f"Step {number} ({tool}) failed: {type(exc).__name__}.", done
-                )
-                return None
-            if isinstance(result, dict) and result.get("declined"):
-                stop = f"Stopped at step {number} (`{tool}`): you declined it."
-                return _result(agent, recipe, values, done, started, stop, number)
-            if isinstance(result, dict) and result.get("held_for_approval"):
-                stop = f"Stopped at step {number} (`{tool}`): it is held for your approval."
-                return _result(agent, recipe, values, done, started, stop, number)
-            if tool_result_failed(result):
-                why = str(result.get("error") or "it failed") if isinstance(result, dict) else ""
-                _hand_on(agent, recipe, f"Step {number} ({tool}) failed: {why[:200]}.", done)
-                return None
-            done.append((step, result))
+        except Exception as exc:  # noqa: BLE001 - the loop is told, never re-runs it blind
+            _hand_on(agent, recipe, f"Step {number} ({tool}) failed: {type(exc).__name__}.", done)
+            return None
+        if isinstance(result, dict) and result.get("declined"):
+            stop = f"Stopped at step {number} (`{tool}`): you declined it."
+            return _result(agent, recipe, values, done, started, stop, number)
+        if isinstance(result, dict) and result.get("held_for_approval"):
+            stop = f"Stopped at step {number} (`{tool}`): it is held for your approval."
+            return _result(agent, recipe, values, done, started, stop, number)
+        if tool_result_failed(result):
+            why = str(result.get("error") or "it failed") if isinstance(result, dict) else ""
+            _hand_on(agent, recipe, f"Step {number} ({tool}) failed: {why[:200]}.", done)
+            return None
+        done.append((step, result))
     answer = _result(agent, recipe, values, done, started)
     if stream_callback is not None:
         try:
