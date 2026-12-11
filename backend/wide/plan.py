@@ -623,6 +623,7 @@ def scripture(text: str) -> bool:
 
 # A text this short shares a word or two with some ayah by chance ("the light of day").
 LEAST_AYAH_WORDS = 6
+LEAST_SHARED = 2  # informative words a text shares with the ayah Fihris finds
 
 
 def _an_ayah_says(text: str) -> bool:
@@ -630,11 +631,12 @@ def _an_ayah_says(text: str) -> bool:
     Jalandhry, the Hindi edition), which a translation worded differently from the
     editions Iqtibas holds still is. Fihris must find an ayah under its own decision rule
     (``Index.find``: not "no ayah says this"), and the best ayah must hold more than half
-    of the text's distinctive information, by the words its score rests on or by the
-    words it holds (``Index.covered``): the rule Ahl al-Dhikr reads a claim by. Roman
+    of the information of every informative word of the text (``Index.covered``, as
+    Ahl al-Dhikr's ``about`` reads a claim): a name, a year or an ordinary word the ayah
+    does not hold counts against it. Roman
     Hindi and Urdu is read as Devanagari as well (Qāmūs), which the Hindi view reads."""
     from core.adaptive import tokenize
-    from tadbir import fihris, qamus
+    from tadbir import fihris, gharib, qamus
 
     held = fihris.ready()
     if held is None or len(tokenize(text)) < LEAST_AYAH_WORDS:
@@ -644,10 +646,25 @@ def _an_ayah_says(text: str) -> bool:
         if not found.matches:
             continue
         best = found.matches[0]
+        share, words = held.held(form, best)
+        if share > 0.5 and words >= LEAST_SHARED:
+            return True
+        # Roman Hindi and Urdu words no view writes (shuru, bada) weigh against the text
+        # above; a text whose words the views do read is also an ayah when at least
+        # ``LEAST_SHARED`` informative words of it are the best ayah's own and they are
+        # more than half of what the views read of it (one word, "है।", never is).
         weights = held.distinctive(form)
         total = sum(weights.values())
-        carried = sum(weights.get(word, 0.0) for word in best.words)  # what its score rests on
-        if total > 0 and 2 * max(carried, held.covered(form, best) * total) > total:
+        shared = [
+            word
+            for word in best.words
+            if word in weights and word.isascii() and gharib.informative(word)
+        ]
+        if (
+            len(shared) >= LEAST_SHARED
+            and total > 0
+            and 2 * sum(weights[word] for word in shared) > total
+        ):
             return True
     return False
 
@@ -814,6 +831,22 @@ def _scripture_recipe(column: dict) -> bool:
     return bool(family > max(others, default=0.0))
 
 
+def _religious(column: dict) -> bool:
+    """The ``deen`` facet's (and ruling's) reading of a column's words. The facet is
+    fitted on requests: a bare everyday noun ("नाम", "देश") is read by its prior, not by
+    what it says, so a name of one word with no description counts only when the word
+    carries more information than an average running word of its language
+    (``gharib.informative``: "दुआ", "नमाज़" do, "नाम", "देश" do not)."""
+    from core.adaptive import tokenize
+    from tadbir import ahl_dhikr, gharib
+
+    words = column_words(column)
+    said = tokenize(words)
+    if len(said) < 2 and not all(gharib.informative(word) for word in said):
+        return False
+    return bool(ahl_dhikr.religious(words))
+
+
 def asks_for_scripture(column: dict) -> bool:
     """Whether a column asks for the Quran's or a hadith's words, or about the deen:
     Qasd's recipe for its name and description (``_scripture_recipe``), or the ``deen``
@@ -821,12 +854,11 @@ def asks_for_scripture(column: dict) -> bool:
     person's language. A name of one word ("Verse", "Dua", "آیت") is too short for those
     models, so each word of the *name* is also read against MIZAN's own requests, parsers
     and texts (``scripture_words``)."""
-    from tadbir import ahl_dhikr
     from wide import scripture_words
 
     return (
         _scripture_recipe(column)
-        or ahl_dhikr.religious(column_words(column))
+        or _religious(column)
         or scripture_words.reads_as_scripture(str(column.get("name") or ""))
     )
 
@@ -875,7 +907,7 @@ def scripture_columns(request: str, columns: list[dict]) -> dict[str, str]:
         ruled = ahl_dhikr.ruling(words)
         if _asks_text(column):
             found[column["key"]] = "text"
-        elif ruled or asks_for_scripture(column) or ahl_dhikr.religious(words):
+        elif ruled or asks_for_scripture(column) or _religious(column):
             found[column["key"]] = "ruling" if ruled or request_ruling else "deen"
     return found
 

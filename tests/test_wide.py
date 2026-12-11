@@ -2206,6 +2206,51 @@ def test_with_the_sources_a_cell_keeps_its_whole_quoted_span():
     assert got["found"] is True and got["quote"] == quote
 
 
+# ── fourth review, item 3: ordinary Hindi, Urdu and English are not an ayah ──
+
+HINDI_ORDINARY = [
+    "कंपनी की स्थापना 2010 में हुई थी।",
+    "स्ट्राइप का मुख्यालय दिल्ली में है।",
+    "इसके संस्थापक पैट्रिक और जॉन कॉलिसन हैं।",
+    "इसका मुख्यालय मुंबई में है।",
+    "कंपनी के पास आठ हज़ार कर्मचारी हैं।",
+    "यह एक भुगतान कंपनी है।",
+]
+
+
+def _lughah_lines(label: str, count: int = 20) -> list[str]:
+    """Ordinary sentences of the repository's own corpus (Tatoeba, never scripture)."""
+    from tadbir import lughah
+
+    lines = (lughah.CORPUS / f"{label}.tsv").read_text(encoding="utf-8").splitlines()
+    rows = [line.partition("\t")[2] for line in lines]
+    rows = [row for row in rows if len(row.split()) >= 6]
+    return rows[:: max(1, len(rows) // count)][:count]
+
+
+@pytest.mark.parametrize("text", HINDI_ORDINARY)
+def test_an_ordinary_hindi_sentence_is_not_taken_for_an_ayah(text):
+    assert not plan.scripture(text), text
+
+
+@pytest.mark.parametrize("label", ["hi", "ur", "en"])
+def test_ordinary_sentences_of_the_corpus_are_not_taken_for_an_ayah(label):
+    lines = _lughah_lines(label)
+    assert len(lines) >= 18
+    taken = [text for text in lines if plan.scripture(text)]
+    assert not taken, taken
+
+
+@pytest.mark.parametrize("name", ["नाम", "देश", "शहर", "कंपनी", "संस्थापक", "मुख्यालय"])
+def test_an_ordinary_hindi_column_name_is_not_scripture(name):
+    assert not plan.asks_for_scripture({"name": name, "type": "text", "description": ""}), name
+
+
+@pytest.mark.parametrize("name", ["आयत", "हदीस", "सुन्नत", "दुआ", "Zakat", "Salah"])
+def test_a_column_named_for_the_deen_is_still_scripture_or_deen(name):
+    assert plan.asks_for_scripture({"name": name, "type": "text", "description": ""}), name
+
+
 # ── storage and erasure ───────────────────────────────────────────────────
 
 

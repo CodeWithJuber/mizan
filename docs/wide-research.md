@@ -279,7 +279,23 @@ Start and says renaming it, or describing it differently, lets the web fill it (
 over-refused name above is named the same way). A table is about the deen as a whole only
 by its request or by an item that names a reference, and a table whose every column
 reads that way starts no helper at all (409 `wide_deen` when none of them asks for an
-ayah's or a hadith's text). An item that is only a surah's name is a
+ayah's or a hadith's text). A helper text Fihris finds as an ayah counts only when the best ayah holds more than
+half of the information of **every informative word** of the text (`Index.held`: Gharib's
+word information, a name, a year or an everyday noun the ayah lacks counts against it) and
+at least two informative words of it; a text whose words the views barely read (Roman
+Hindi and Urdu) also counts with at least two informative Latin words shared with the
+ayah that make up more than half of what the views read of it. The earlier rule
+counted only the words some view of the Quran uses, so a single "है।" or "हुई" was the
+whole of an ordinary Hindi sentence's information. Measured against the real editions
+(96 ordinary sentences: the reviewer's six Hindi sentences and 30 each of Hindi, Urdu and
+English from Lughah's Tatoeba corpus, no Quran or hadith text): flagged 19 before, 3
+after (Hindi 14 of 36 to 0, Urdu 2 to 2, English 3 to 1); the Quran's own translations
+(150 ayahs of 6+ words: Saheeh, Hindi, Jalandhry) found 150 of 150 before and after, and
+nine item-4 probes (Roman Urdu and Hindi translations and English wordings) 5 before, 6
+after (the Roman Urdu Basmala stays found). A column name of one word with no description
+is read by the `deen` facet only when the word carries more information than an average
+running word of its language (`gharib.informative`: "दुआ", "नमाज़" yes, "नाम", "देश" no).
+An item that is only a surah's name is a
 surah reference only with a reference context (fourth review): the word *surah* or
 *sura* in any script ("Surah Yusuf", "Sura Maryam", "सूरह यासीन", "سورة يوسف"), an ayah
 number or `n:m` ("Yusuf 12:4", "Maryam 19"), or the article that marks a surah's own name

@@ -243,14 +243,23 @@ class Index:
         return Found(matches, [])
 
     def covered(self, query: str, match: Match) -> float:
-        """The share (0 to 1) of the query's distinctive information that the match's
-        ayah holds: a word counts when more than half of its terms (the word itself, or
-        its letter trigrams in the Arabic and transliteration views) are the ayah's, in
-        a view that reads the word's script."""
-        weights = self.distinctive(query)
-        total = sum(weights.values())
-        if total <= 0 or (match.surah, match.ayah) not in self.keys:
-            return 0.0
+        """The share of the query's information the ayah holds (``held``)."""
+        return self.held(query, match)[0]
+
+    def held(self, query: str, match: Match) -> tuple[float, int]:
+        """(share, words): the share (0 to 1) of the query's information that the match's
+        ayah holds, and how many informative words of it the ayah holds. Every informative word of the query counts (Gharib: more than an average running
+        word of its language; a number always), weighted by its information in its own
+        language, whether or not any view of the Quran uses it: a name, a year or an
+        ordinary noun the ayah does not hold is information the ayah lacks. A word is
+        held when more than half of its terms (the word itself, or its letter trigrams
+        in the Arabic and transliteration views) are the ayah's, in a view that reads
+        the word's script. (Counting only the words some view uses made "है।" the whole
+        of an ordinary Hindi sentence's information.)"""
+        from . import gharib
+
+        if (match.surah, match.ayah) not in self.keys:
+            return 0.0, 0
         doc = self.keys.index((match.surah, match.ayah))
 
         def holds(name: str, word: str) -> bool:
@@ -261,12 +270,23 @@ class Index:
             have = sum(1 for term in found if term in post and doc in post[term][0])
             return 2 * have > len(found)
 
-        held = sum(
-            info
-            for word, info in weights.items()
-            if any(holds(name, word) for name in SCRIPT_VIEWS[_script(word)])
-        )
-        return held / total
+        total = held = 0.0
+        count = 0
+        text = unicodedata.normalize("NFKC", query)
+        for number in set(re.findall(r"\d+", text)):  # a number the ayah lacks counts
+            total += gharib.information(number)
+        for raw in dict.fromkeys(re.findall(r"[؀-ۿ]+|[ऀ-ॿ]+|[^\W\d_]+", text)):
+            bare = raw.rstrip("।॥")  # the danda ends a Hindi sentence, it is no letter
+            read = words(raw)
+            if not bare or not read or not gharib.informative(bare):
+                continue
+            info = gharib.information(bare)
+            total += info
+            forms = {read[0], read[0].rstrip("।॥")}
+            if any(holds(name, form) for name in SCRIPT_VIEWS[_script(read[0])] for form in forms):
+                held += info
+                count += 1
+        return (held / total if total > 0 else 0.0), count
 
     def distinctive(self, query: str) -> dict[str, float]:
         """The query's distinctive words and the information each carries: how
