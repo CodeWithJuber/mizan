@@ -102,14 +102,47 @@ def test_word_csv_and_pdf_files_are_read_and_a_pdf_passage_names_its_page(data_d
     )
     sheet, _ = knowledge.add("alice", "me", "suppliers.csv", b"supplier,item\nRahma Mills,rye")
     assert sheet["kind"] == "csv"
-    fitz = pytest.importorskip("fitz")
-    pdf = fitz.open()
-    pdf.new_page().insert_text((72, 72), "Page one is the cover.")
-    pdf.new_page().insert_text((72, 72), "The ovens are descaled every Thursday.")
-    document, _ = knowledge.add("alice", "me", "ovens.pdf", pdf.tobytes())
-    assert document["kind"] == "pdf"
+
+
+def pdf_bytes(*pages: str) -> bytes:
+    pymupdf = pytest.importorskip("pymupdf")
+    document = pymupdf.open()
+    for text in pages:
+        document.new_page().insert_text((72, 72), text)
+    return document.tobytes()
+
+
+async def test_a_pdf_is_read_in_qiraahs_reader_process_and_a_passage_names_its_page(
+    data_dir, monkeypatch
+):
+    from perception import qiraah
+    from personal import knowledge
+
+    pymupdf = pytest.importorskip("pymupdf")
+    data = pdf_bytes("Page one is the cover.", "The ovens are descaled every Thursday.")
+    pages, cut, count = await qiraah.read_pdf_pages("o.pdf", data, owner="alice", chars=100_000)
+    assert [number for number, _ in pages] == [1, 2] and count == 2 and not cut
+    assert "descaled" in pages[1][1]
+
+    def parsed_here(*args, **kwargs):  # a PDF parsed in the API's own process
+        raise AssertionError("a PDF must be read in the reader process, never in the API")
+
+    monkeypatch.setattr(pymupdf, "open", parsed_here)
+    document, created = await knowledge.add_file("alice", "me", "ovens.pdf", data)
+    assert created and document["kind"] == "pdf"
     [found] = knowledge.retrieve("alice", "When are the ovens descaled?", ["me"])
     assert found["file"] == "ovens.pdf" and found["page"] == 2
+    with pytest.raises(knowledge.KnowledgeError) as refused:
+        knowledge.add("alice", "me", "again.pdf", data + b"\n")  # the sync path never parses
+    assert refused.value.code == "unreadable_file"
+
+
+async def test_a_pdf_reader_stops_at_the_characters_asked_for(data_dir):
+    from perception import qiraah
+
+    data = pdf_bytes(*[f"Page {n} " + "words " * 40 for n in range(1, 6)])
+    pages, cut, count = await qiraah.read_pdf_pages("long.pdf", data, owner="alice", chars=400)
+    assert cut and count == 5 and sum(len(text) for _, text in pages) <= 400
 
 
 def test_files_mizan_cannot_read_are_refused_with_the_reason(data_dir):

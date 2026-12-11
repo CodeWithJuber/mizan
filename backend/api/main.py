@@ -6307,9 +6307,12 @@ async def my_knowledge_upload(
         raise _mine_error(422, "empty_file", "The file is empty")
     if len(data) > my_knowledge.FILE_BYTES:
         raise _mine_error(413, "knowledge_full", "One file may be 20 MB at most")
-    kept, created = await _my_knowledge(
-        my_knowledge.add, user.user_id, chosen, file.filename or "file", data
-    )
+    try:
+        kept, created = await my_knowledge.add_file(
+            user.user_id, chosen, file.filename or "file", data
+        )
+    except my_knowledge.KnowledgeError as exc:
+        raise _mine_error(exc.status, exc.code, exc.message) from None
     return {"file": kept, "duplicate": not created}
 
 
@@ -6347,7 +6350,10 @@ async def my_knowledge_reindex(file_id: str, user: TokenPayload = Depends(requir
     """Read the file's kept original again and rebuild its passages."""
     from personal import knowledge as my_knowledge
 
-    found = await _my_knowledge(my_knowledge.reindex, user.user_id, file_id[:64])
+    try:
+        found = await my_knowledge.reindex_file(user.user_id, file_id[:64])
+    except my_knowledge.KnowledgeError as exc:
+        raise _mine_error(exc.status, exc.code, exc.message) from None
     if found is None:
         raise HTTPException(404, "No such file of yours")
     return found

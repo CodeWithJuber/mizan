@@ -316,20 +316,25 @@ def _answer(output: bytes, shown_name: str) -> tuple[str, bool, int]:
     return shown, cut or over, pages
 
 
-async def _read_pdf(shown_name: str, raw: bytes, owner: str) -> tuple[str, bool, int]:
+async def _run_reader(
+    shown_name: str, raw: bytes, owner: str, *extra: str, cpu: int = CPU_SECONDS,
+    wall: float = WALL_SECONDS,
+) -> bytes:  # fmt: skip
+    """Run the reader process on ``raw`` under its limits and return what it printed."""
     async with _slot(owner):
         try:
             # -E: no PYTHON* variable reaches it; the environment holds no secret either.
             process = await asyncio.create_subprocess_exec(
-                sys.executable, "-E", "-B", "-m", "perception.qiraah", str(CPU_SECONDS),
-                str(MEMORY_BYTES), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL, cwd=str(_BACKEND), env={"PATH": os.defpath},
+                sys.executable, "-E", "-B", "-m", "perception.qiraah", str(cpu),
+                str(MEMORY_BYTES), *extra, stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                cwd=str(_BACKEND), env={"PATH": os.defpath},
             )  # fmt: skip
         except OSError:  # no process to be had just now (a limit on processes or memory)
             raise DocumentError("document_busy", _BUSY) from None
         try:
-            # What the reader writes is bounded by what it reads: MODEL_CHARS of text.
-            output, _ = await asyncio.wait_for(process.communicate(raw), WALL_SECONDS)
+            # What the reader writes is bounded by what it reads: the characters asked for.
+            output, _ = await asyncio.wait_for(process.communicate(raw), wall)
         except TimeoutError:
             raise _too_costly(shown_name) from None
         finally:
@@ -338,11 +343,64 @@ async def _read_pdf(shown_name: str, raw: bytes, owner: str) -> tuple[str, bool,
                 await process.wait()
     if process.returncode != 0:  # past its CPU or memory bound, or failed
         raise _too_costly(shown_name)
-    return _answer(output, shown_name)
+    return output
 
 
-def _parse_pdf(raw: bytes) -> tuple[str, bool, int]:
-    """The text layer of a PDF, run inside the reader process."""
+async def _read_pdf(shown_name: str, raw: bytes, owner: str) -> tuple[str, bool, int]:
+    return _answer(await _run_reader(shown_name, raw, owner), shown_name)
+
+
+# What My knowledge keeps of a PDF (personal/knowledge.py): its pages one by one, far more
+# text than a chat turn gives the model, so a longer wall clock and CPU allowance.
+KNOWLEDGE_CPU_SECONDS = 20
+KNOWLEDGE_WALL_SECONDS = 25.0
+KNOWLEDGE_MAX_PAGES = 2000
+
+
+async def read_pdf_pages(
+    name: str, raw: bytes, *, owner: str, chars: int
+) -> tuple[list[tuple[int, str]], bool, int]:
+    """A PDF's text page by page, ``[(page number, text)]`` up to ``chars`` characters,
+    whether it was cut and the page count; read in the same hardened process as an
+    attached PDF (limited CPU and memory, killed at its wall clock, a slot per person)."""
+    shown_name = clean_name(name)
+    if not raw.startswith(b"%PDF-"):
+        raise DocumentError("document_unreadable", f"{shown_name} is not a PDF.")
+    if len(raw) > 4 * MAX_BYTES:
+        raise _too_costly(shown_name)
+    chars = max(1, min(int(chars), 2_000_000))
+    output = await _run_reader(
+        shown_name, raw, owner, f"pages:{chars}:{KNOWLEDGE_MAX_PAGES}",
+        cpu=KNOWLEDGE_CPU_SECONDS, wall=KNOWLEDGE_WALL_SECONDS,
+    )  # fmt: skip
+    try:
+        answer = json.loads(output)
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict):
+        raise _too_costly(shown_name)
+    code, message = answer.get("code"), answer.get("message")
+    if code in ("document_unreadable", "document_scanned") and isinstance(message, str):
+        raise DocumentError(code, message[:500])
+    listed, cut, count = answer.get("pages_text"), answer.get("cut"), answer.get("pages")
+    if code is not None or not (
+        isinstance(listed, list) and type(cut) is bool and type(count) is int
+    ):
+        raise _too_costly(shown_name)
+    pages: list[tuple[int, str]] = []
+    for item in listed:
+        if not (isinstance(item, list) and len(item) == 2):
+            raise _too_costly(shown_name)
+        number, text = item
+        if type(number) is not int or not isinstance(text, str):
+            raise _too_costly(shown_name)
+        pages.append((number, text))
+    return pages, cut, count
+
+
+def _pdf_pages(raw: bytes, chars: int, max_pages: int) -> tuple[list[tuple[int, str]], int, bool]:
+    """The text layer of a PDF page by page, run inside the reader process: ([(number,
+    text)], the page count, whether text or pages were left unread)."""
     try:
         import pymupdf
     except ImportError:
@@ -359,13 +417,13 @@ def _parse_pdf(raw: bytes) -> tuple[str, bool, int]:
                     "This PDF is locked with a password. Save an unlocked copy and attach that.",
                 )
             pages = pdf.page_count
-            parts: list[str] = []
+            parts: list[tuple[int, str]] = []
             size = 0
-            for number in range(min(pages, MAX_PAGES)):
+            for number in range(min(pages, max_pages)):
                 text = pdf[number].get_text()
-                parts.append(text)
+                parts.append((number + 1, text))
                 size += len(text)
-                if size > MODEL_CHARS:
+                if size > chars:
                     break  # the rest would be cut anyway
     except DocumentError:
         raise
@@ -373,15 +431,40 @@ def _parse_pdf(raw: bytes) -> tuple[str, bool, int]:
         raise DocumentError(
             "document_unreadable", "This PDF could not be opened. It may be damaged."
         ) from None
-    text = "\n\n".join(part.strip() for part in parts if part.strip())
-    if not text.strip():
+    if not any(text.strip() for _, text in parts):
         raise DocumentError(
             "document_scanned",
             "This PDF has no text in it, only pictures of pages (a scan). MIZAN cannot read "
             "scans yet: paste its text into the message, or attach the pages as images.",
         )
+    return parts, pages, size > chars or pages > max_pages
+
+
+def _parse_pdf(raw: bytes) -> tuple[str, bool, int]:
+    """The text layer of a PDF, run inside the reader process."""
+    parts, pages, over = _pdf_pages(raw, MODEL_CHARS, MAX_PAGES)
+    text = "\n\n".join(part.strip() for _, part in parts if part.strip())
     shown, cut = _cut(text)
-    return shown, cut or size > MODEL_CHARS or pages > MAX_PAGES, pages
+    return shown, cut or over, pages
+
+
+def _parse_pdf_pages(raw: bytes, chars: int, max_pages: int) -> dict:
+    """The pages of a PDF for My knowledge, at most ``chars`` characters in all."""
+    parts, pages, over = _pdf_pages(raw, chars, max_pages)
+    kept: list[list] = []
+    used = 0
+    for number, text in parts:
+        text = text.strip()
+        if not text:
+            continue
+        if used + len(text) > chars:
+            text, over = text[: max(0, chars - used)], True
+        if text:
+            kept.append([number, text])
+        used += len(text)
+        if used >= chars:
+            break
+    return {"pages_text": kept, "cut": over, "pages": pages}
 
 
 def _limit(cpu_seconds: int, memory_bytes: int) -> None:
@@ -401,10 +484,14 @@ def main(argv: list[str]) -> int:
     answer_to = os.fdopen(os.dup(1), "w", encoding="utf-8")
     os.dup2(2, 1)
     sys.stdout = sys.stderr
-    raw = sys.stdin.buffer.read(MAX_BYTES + 1)
+    raw = sys.stdin.buffer.read(4 * MAX_BYTES + 1)
     try:
-        text, cut, pages = _parse_pdf(raw)
-        answer: dict = {"text": text, "cut": cut, "pages": pages}
+        if len(argv) > 2 and argv[2].startswith("pages:"):
+            _, chars, max_pages = argv[2].split(":")
+            answer: dict = _parse_pdf_pages(raw, int(chars), int(max_pages))
+        else:
+            text, cut, pages = _parse_pdf(raw)
+            answer = {"text": text, "cut": cut, "pages": pages}
     except DocumentError as exc:
         answer = {"code": exc.code, "message": str(exc)}
     with answer_to:

@@ -28,7 +28,11 @@ def entries(owner: str) -> list[dict]:
                 "kind": "knowledge",
                 "content": f"{item['name']} ({item['chunks']} passages, used in "
                 f"{_WHERE.get(kind, 'your chats')})",
-                "source": {"kind": "upload", "label": "a file you uploaded", "scope": item["scope"]},
+                "source": {
+                    "kind": "upload",
+                    "label": "a file you uploaded",
+                    "scope": item["scope"],
+                },
                 "created": _when(item["created"]),
                 "last_used": "",
                 "expires": "",

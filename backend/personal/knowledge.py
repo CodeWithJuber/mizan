@@ -21,6 +21,7 @@ rest is not read, and the file says so).
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import io
 import os
@@ -124,24 +125,6 @@ def _docx(data: bytes) -> str:
     return "\n".join(paragraphs)
 
 
-def _pdf(data: bytes) -> list[tuple[int, str]]:
-    try:
-        import pymupdf
-    except ImportError:
-        raise KnowledgeError(
-            "unreadable_file", 415, "Reading PDFs needs MIZAN's knowledge extra (pymupdf)"
-        ) from None
-    try:
-        with pymupdf.open(stream=data, filetype="pdf") as pdf:
-            if pdf.needs_pass:
-                raise KnowledgeError("unreadable_file", 415, "This PDF needs a password")
-            return [(number, page.get_text()) for number, page in enumerate(pdf, start=1)]
-    except KnowledgeError:
-        raise
-    except Exception:  # noqa: BLE001 - a broken file is the person's to know, not a crash
-        raise KnowledgeError("unreadable_file", 415, "This PDF could not be opened") from None
-
-
 def _decoded(data: bytes) -> str:
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         try:
@@ -163,10 +146,13 @@ def _decoded(data: bytes) -> str:
 
 
 def read(name: str, data: bytes) -> tuple[str, list[tuple[int | None, str]]]:
-    """(kind, [(page, text)]): the file's text, read and never run."""
+    """(kind, [(page, text)]) of a file that is not a PDF: its text, read and never run.
+    A PDF is read by :func:`read_file`, in Qira'ah's reader process, never here."""
     lower = name.lower()
     if data.startswith(b"%PDF-"):
-        return "pdf", [(page, text) for page, text in _pdf(data)]
+        raise KnowledgeError(
+            "unreadable_file", 415, "A PDF is read in MIZAN's reader process (read_file)"
+        )
     if data.startswith(b"PK\x03\x04"):
         return "docx", [(None, _docx(data))]
     text = _decoded(data)
@@ -177,6 +163,22 @@ def read(name: str, data: bytes) -> tuple[str, list[tuple[int | None, str]]]:
     else:
         kind = "text"
     return kind, [(None, text)]
+
+
+async def read_file(owner: str, name: str, data: bytes) -> tuple[str, list[tuple[int | None, str]]]:
+    """(kind, [(page, text)]): any file read and never run. A PDF goes to the reader
+    process of Qira'ah (limited CPU and memory, a slot per person), a Word file is
+    unzipped to its text alone, the rest is decoded."""
+    if not data.startswith(b"%PDF-"):
+        return await asyncio.to_thread(read, name, data)
+    from perception import qiraah
+
+    try:
+        pages, _cut, _count = await qiraah.read_pdf_pages(name, data, owner=owner, chars=FILE_CHARS)
+    except qiraah.DocumentError as exc:
+        status = 429 if exc.code == "document_busy" else 415
+        raise KnowledgeError("unreadable_file", status, str(exc)) from None
+    return "pdf", [(number, text) for number, text in pages]
 
 
 def _passages(pages: list[tuple[int | None, str]]) -> tuple[list[tuple[Any, int, str]], int, bool]:
@@ -266,21 +268,49 @@ def _room(conn: sqlite3.Connection, size: int, chars: int) -> None:
         )
 
 
-def add(owner: str, scope: str, name: str, data: bytes) -> tuple[dict, bool]:
-    """Keep a file in the scope: (the file, whether it is new). The same bytes in the
-    same scope are kept once: the first file is returned."""
-    scope = scope_of(scope)
-    name = _name(name)
+def _known(owner: str, scope: str, data: bytes) -> dict | None:
+    """The file already kept in the scope with these bytes; refuses when the person's
+    limits leave no room for another, before anything is read."""
     sha = hashlib.sha256(data).hexdigest()
     with store.connect(owner) as conn:
         row = conn.execute(
             "SELECT * FROM files WHERE scope = ? AND sha = ?", (scope, sha)
         ).fetchone()
         if row is not None:
-            return _file(row), False
+            return _file(row)
         _room(conn, len(data), 0)
-    # Read outside the lock: a large PDF must not hold up anyone else's upload.
-    kind, pages = read(name, data)
+    return None
+
+
+async def add_file(owner: str, scope: str, name: str, data: bytes) -> tuple[dict, bool]:
+    """:func:`add` for any file, a PDF included (read in Qira'ah's reader process)."""
+    scope = scope_of(scope)
+    name = _name(name)
+    known = await asyncio.to_thread(_known, owner, scope, data)
+    if known is not None:
+        return known, False
+    parsed = await read_file(owner, name, data)
+    return await asyncio.to_thread(add, owner, scope, name, data, parsed)
+
+
+def add(
+    owner: str,
+    scope: str,
+    name: str,
+    data: bytes,
+    parsed: tuple[str, list[tuple[int | None, str]]] | None = None,
+) -> tuple[dict, bool]:
+    """Keep a file in the scope: (the file, whether it is new). The same bytes in the
+    same scope are kept once: the first file is returned. ``parsed``: the file already
+    read by :func:`read_file` (a PDF is never read here)."""
+    scope = scope_of(scope)
+    name = _name(name)
+    sha = hashlib.sha256(data).hexdigest()
+    known = _known(owner, scope, data)
+    if known is not None:
+        return known, False
+    # Read outside the lock: a large file must not hold up anyone else's upload.
+    kind, pages = parsed or read(name, data)
     passages, chars, cut = _passages(pages)
     if not passages:
         raise KnowledgeError(
@@ -357,30 +387,61 @@ def scopes_used(owner: str) -> list[str]:
         return [row[0] for row in conn.execute("SELECT DISTINCT scope FROM files ORDER BY scope")]
 
 
-def reindex(owner: str, file_id: str) -> dict | None:
-    """Read the kept original again and rebuild the file's passages."""
+def _original(owner: str, file_id: str) -> tuple[sqlite3.Row, bytes] | None:
     if not store.exists(owner):
         return None
-    with store.lock, store.connect(owner) as conn:
+    with store.connect(owner) as conn:
         row = conn.execute("SELECT * FROM files WHERE id = ?", (file_id,)).fetchone()
-        if row is None:
-            return None
-        original = store.originals(owner) / row["sha"]
-        try:
-            data = original.read_bytes()
-        except OSError:
-            raise KnowledgeError(
-                "original_missing", 409, "The file's original is gone: upload it again"
-            ) from None
-        try:
-            _kind, pages = read(row["name"], data)
-            passages, chars, cut = _passages(pages)
-        except KnowledgeError as refused:
-            conn.execute(
-                "UPDATE files SET status = 'failed', error = ?, updated = ? WHERE id = ?",
-                (refused.message, time.time(), file_id),
-            )
-            raise
+    if row is None:
+        return None
+    try:
+        return row, (store.originals(owner) / row["sha"]).read_bytes()
+    except OSError:
+        raise KnowledgeError(
+            "original_missing", 409, "The file's original is gone: upload it again"
+        ) from None
+
+
+def _failed(owner: str, file_id: str, message: str) -> None:
+    with store.lock, store.connect(owner) as conn:
+        conn.execute(
+            "UPDATE files SET status = 'failed', error = ?, updated = ? WHERE id = ?",
+            (message, time.time(), file_id),
+        )
+
+
+async def reindex_file(owner: str, file_id: str) -> dict | None:
+    """Read the kept original again (a PDF in Qira'ah's reader process) and rebuild the
+    file's passages; None when the person has no such file."""
+    found = await asyncio.to_thread(_original, owner, file_id)
+    if found is None:
+        return None
+    row, data = found
+    try:
+        parsed = await read_file(owner, row["name"], data)
+    except KnowledgeError as refused:
+        await asyncio.to_thread(_failed, owner, file_id, refused.message)
+        raise
+    return await asyncio.to_thread(reindex, owner, file_id, parsed)
+
+
+def reindex(
+    owner: str,
+    file_id: str,
+    parsed: tuple[str, list[tuple[int | None, str]]] | None = None,
+) -> dict | None:
+    """Rebuild the file's passages from its kept original (``parsed``: already read)."""
+    found = _original(owner, file_id)
+    if found is None:
+        return None
+    row, data = found
+    try:
+        _kind, pages = parsed or read(row["name"], data)
+        passages, chars, cut = _passages(pages)
+    except KnowledgeError as refused:
+        _failed(owner, file_id, refused.message)
+        raise
+    with store.lock, store.connect(owner) as conn:
         _index(conn, file_id, passages)
         conn.execute(
             "UPDATE files SET chars = ?, chunks = ?, truncated = ?, status = 'ready', "
