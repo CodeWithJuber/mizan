@@ -58,6 +58,9 @@ READ_ONLY_TOOLS = frozenset(
         # A tool result of this run, read again whole (agents/harness.py offload).
         "read_result",
         "todo_write",
+        # Keeps a proposed table in the person's own store; nothing runs until they
+        # press Start (docs/wide-research.md).
+        "wide_research",
         # 'Azm: writes only MIZAN's own record of what the person decided.
         "record_decision",
         "web_browse",

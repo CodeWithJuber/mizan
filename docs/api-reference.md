@@ -4,9 +4,9 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-439 routes in 76 areas.
+447 routes in 77 areas.
 
-Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [calendar](#calendar) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [inbox](#inbox) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [todos](#todos) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [writing](#writing) · [yaqin](#yaqin)
+Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [calendar](#calendar) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [inbox](#inbox) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [todos](#todos) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [wide](#wide) · [workspaces](#workspaces) · [writing](#writing) · [yaqin](#yaqin)
 
 ## admin
 
@@ -760,6 +760,19 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 |---|---|---|---|
 | WEBSOCKET | `/ws/workspaces/{workspace_id}/terminal` | user (token in the URL) | Relay an interactive shell in the session; bytes both ways, resize as JSON text. |
 | WEBSOCKET | `/ws/{client_id}` | user (token in the URL) | Websocket endpoint |
+
+## wide
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/wide` | user | Your wide research runs, newest first, with how many rows each has done. |
+| POST | `/api/wide` | user | Propose a wide research run: the items (from the request's words, a pasted table, a CSV, or one search), the columns and the cost. Nothing runs until Start. |
+| GET | `/api/wide/{run_id}` | user | One run of yours and a page of its rows; each found cell with its link and sentence. |
+| PATCH | `/api/wide/{run_id}` | user | Change a proposed run's items or columns before Start; the estimate is redone. |
+| GET | `/api/wide/{run_id}/export.csv` | user | The run's table as CSV: each column's value, its link and its quoted sentence. |
+| POST | `/api/wide/{run_id}/retry` | user | Try the failed and skipped rows again; finished rows stay as they are. |
+| POST | `/api/wide/{run_id}/start` | user | Start a proposed run on the task queue; refused, with the numbers, when its estimate is more than the money you have left. |
+| POST | `/api/wide/{run_id}/stop` | user | Stop a run: no waiting row starts and the working helpers are cancelled. |
 
 ## workspaces
 

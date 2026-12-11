@@ -464,6 +464,12 @@ def _owner_places(
             "SELECT COUNT(*) FROM handoffs WHERE instr(text, ?) > 0 OR instr(about, ?) > 0",
             (),
         ),
+        (
+            "wide research runs",
+            str(Path(learner).parent / "wide.sqlite3") if learner else "",
+            "SELECT COUNT(*) FROM runs WHERE instr(request, ?) > 0",
+            (),
+        ),
     ]
 
 
@@ -706,6 +712,10 @@ def _erase_chat_rows(
     planned = azm.forget_chat(owner, session_id)
     removed["decisions"] = planned["decisions"]
     removed["hand-off notes"] = planned["handoffs"]
+    # The wide research runs the chat started, every row with them (wide/store.py).
+    from wide import store as wide_store
+
+    removed["wide research runs"] = wide_store.forget_chat(owner, session_id)
     removed["debug runs"] = _delete_in(folder / "debug_runs.db", "debug_runs", "prompt", asked)
     kept = [
         "Action receipts (Sakk) stay: which tool ran and how it ended, with keyed "

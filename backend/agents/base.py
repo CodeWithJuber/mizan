@@ -1354,6 +1354,10 @@ class BaseAgent:
 
         if allows_user_calendar_tool(tool_name, self.skill_registry, native_tools=self.tools):
             return True
+        from skills.builtin.wide_research import allows_user_wide_tool
+
+        if allows_user_wide_tool(tool_name, self.skill_registry, native_tools=self.tools):
+            return True
         if tool_name.startswith("mcp__"):
             # Only the signed-in user's own connector tools, never another source.
             from connectors.tools import is_user_tool
@@ -4847,6 +4851,7 @@ Match the requested depth and self-correct errors."""
 
         from agents.research import wanted as research_request
         from tadbir import athar, khatimah, tabayyun
+        from wide.run import wanted as wide_request
 
         # A top-level run keeps its own trace of tool calls; a delegated run adds to it.
         traced = athar.bind() if not stack else nullcontext(athar.current())
@@ -4872,6 +4877,13 @@ Match the requested depth and self-correct errors."""
                         "error": f"Refused by a hook: {refused_by_hook}",
                         "error_code": "hook_denied",
                     }
+                elif wide_request() is not None and not stack:
+                    # Wide research (docs/wide-research.md): one read-only helper per
+                    # item, each row checked; MIZAN writes the run's one-line outcome.
+                    from wide import run as wide_run
+
+                    owner, run_id = wide_request() or ("", "")
+                    result = await wide_run.work(self, owner, run_id)
                 elif research_request() is not None and not stack:
                     # Deep research (docs/research.md): the angles' sub-agents read
                     # first; the lead then answers in words from their fenced reports.
@@ -5008,6 +5020,7 @@ Match the requested depth and self-correct errors."""
                 "nazm",
                 "talaqqi",
                 "research",
+                "wide",
             ):
                 if key in result:
                     result["usage"][key] = result[key]

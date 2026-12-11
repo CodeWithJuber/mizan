@@ -431,6 +431,16 @@ SETTINGS: tuple[Setting, ...] = (
             "How many sub-agents one run may have working at the same time: subtask and "
             "delegate_task together, and Deep research's angles. Read when a run starts.",
             "3", (), 1, 8),
+    # Wide research (docs/wide-research.md)
+    Setting("MIZAN_WIDE_MAX_ITEMS", "Chat limits", "Wide research: items per run", "int",
+            "How many items (rows) one wide research run may have.", "100", (), 1, 100),
+    Setting("MIZAN_WIDE_PARALLEL", "Chat limits", "Wide research: helpers at once", "int",
+            "How many items of one wide research run are researched at the same time, each "
+            "by its own read-only helper. Read when a run starts.", "4", (), 1, 8),
+    Setting("MIZAN_WIDE_RUN_USD", "Model", "Wide research: cost cap per run (USD)", "float",
+            "Once one wide research run has spent this much, no further row starts and the "
+            "rest are skipped (Retry tries them later). Never above what the person has left "
+            "of their own spending limits.", "2.00", minimum=0, maximum=100),
     # ── Learning & memory ──
     Setting("MIZAN_OWNED_LEARNING_AUTORUN", "Learning & memory", "Automatic own-model training",
             "bool", "Train when a human-approved bundle appears; never uses raw chats.", "true",

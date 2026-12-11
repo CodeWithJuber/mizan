@@ -111,6 +111,21 @@ def run_spend() -> dict | None:
     return _RUN.get()
 
 
+# One part of a run counted apart, beside the run's own count (a wide research row).
+_PART: ContextVar[dict | None] = ContextVar("iqtisad_part", default=None)
+
+
+@contextmanager
+def bind_part() -> Iterator[dict]:
+    """Count what the paid calls inside this block use, as well as the run's count."""
+    spend = {"tokens": 0, "usd": 0.0, "calls": 0}
+    mark = _PART.set(spend)
+    try:
+        yield spend
+    finally:
+        _PART.reset(mark)
+
+
 # A coding project's cap per run (its settings), bound for one chat turn; the agent's
 # own per-run limit (``BaseAgent._run_limit_reached``) applies the tighter of the two.
 _PROJECT_CAP: ContextVar[float | None] = ContextVar("iqtisad_project_cap", default=None)
@@ -134,16 +149,17 @@ def project_cap_usd() -> float | None:
 
 
 def _count_run(usage: dict, cost: float) -> None:
-    spend = _RUN.get()
-    if spend is None:
-        return
-    spend["tokens"] += sum(
+    used = sum(
         value
         for key in ("input", "output", "cache_read", "cache_creation")
         if (value := _int(usage.get(key))) is not None
     )
-    spend["usd"] += max(0.0, float(cost or 0.0))
-    spend["calls"] += 1
+    for spend in (_RUN.get(), _PART.get()):
+        if spend is None:
+            continue
+        spend["tokens"] += used
+        spend["usd"] += max(0.0, float(cost or 0.0))
+        spend["calls"] += 1
 
 
 # Anthropic prompt-cache prices relative to input (pricing page).
