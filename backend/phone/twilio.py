@@ -29,8 +29,10 @@ logger = logging.getLogger("mizan.phone")
 
 API = "https://api.twilio.com/2010-04-01"
 TIMEOUT = httpx.Timeout(15.0, connect=10.0)
-ACCOUNT_SID = re.compile(r"AC[0-9a-f]{32}")
-CALL_SID = re.compile(r"CA[0-9a-f]{32}")
+# Two letters, then 32 hexadecimal digits, which Twilio's own pages write in either
+# case: refusing upper case would stop every text and leave calls charged at their most.
+ACCOUNT_SID = re.compile(r"AC[0-9a-fA-F]{32}")
+CALL_SID = re.compile(r"CA[0-9a-fA-F]{32}")
 MAX_ANSWER = 64 * 1024  # Twilio's answers are a few KB; a longer one is not read
 
 # Twilio error codes MIZAN says in plain words (https://www.twilio.com/docs/api/errors).

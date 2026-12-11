@@ -186,6 +186,58 @@ async def test_a_long_answer_is_cut_and_the_rest_left_in_the_chat(web, phone_env
     assert len(body) <= inbound.MAX_REPLY and "MIZAN chat" in body
 
 
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://evil.example/r?n=door-4417",
+        "HTTP://EVIL.EXAMPLE/R",
+        "www.evil.example/pay",
+        "evil.example/pay?to=4417",
+        "evil.example",
+        "[your bank](https://evil.example/login)",
+        "<https://evil.example/login>",
+        "help@evil.example",
+        "mailto:help@evil.example",
+        "203.0.113.9:8080/pay",
+        "ftp://203.0.113.9/x",
+        "xn--e1afmkfd.xn--p1ai/pay",
+    ],
+)
+def test_a_reply_to_a_text_carries_no_link(link):
+    # A faked text may ask for a link: the owner gets a pointer to the app instead.
+    body = inbound.reply_text(f"Done. Pay the deposit at {link} today.", [])
+    assert "evil" not in body.lower() and "203.0.113" not in body and "xn--" not in body
+    assert body.startswith("Done. Pay the deposit at ") and body.endswith(" today.")
+    assert "(open MIZAN to see the link)" in body
+
+
+def test_a_reply_without_a_link_is_left_as_written():
+    answer = "Rent of 1,250.50 is due on the 3rd, e.g. Monday at 4 p.m. (U.S. time)."
+    assert inbound.reply_text(answer, []) == answer
+
+
+@pytest.mark.parametrize(
+    ("answer", "pointer"),
+    [
+        (
+            "آپ کا کرایہ اب اس صفحے پر جمع ہوگا https://evil.example/x براہ کرم آج دیکھ لیں",
+            "(لنک دیکھنے کے لیے میزان کھولیں)",
+        ),
+        (
+            "आपका किराया अब इस पेज पर जमा होगा https://evil.example/x कृपया आज देख लें",
+            "(लिंक देखने के लिए मीज़ान खोलिए)",
+        ),
+        (
+            "Aapka kiraya ab is page par jama hoga https://evil.example/x please aaj dekh lena",
+            "(link dekhne ke liye MIZAN kholiye)",
+        ),
+    ],
+)
+def test_the_pointer_is_in_the_replys_language(answer, pointer):
+    body = inbound.reply_text(answer, [])
+    assert "evil" not in body and pointer in body
+
+
 async def test_no_turn_and_no_reply_when_the_money_is_gone(web, phone_env, notes, monkeypatch):
     client, turns, _ = web
     await _link("alice", phone_env)

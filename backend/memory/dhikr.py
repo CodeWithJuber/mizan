@@ -232,6 +232,17 @@ def _stateless_message(metadata: str | None) -> bool:
         return False
 
 
+def _unproven_message(metadata: str | None) -> bool:
+    """Whether a stored message came by a channel that cannot prove its sender (a
+    text: its number can be forged), so it is not the person's own word."""
+    from security.approvals import UNPROVEN_CHANNELS
+
+    try:
+        return json.loads(metadata or "{}").get("channel") in UNPROVEN_CHANNELS
+    except (ValueError, AttributeError, TypeError):
+        return False
+
+
 def _fold(text: Any) -> Any:
     """Case-fold for chat search (SQLite's own folding knows only ASCII)."""
     return text.casefold() if isinstance(text, str) else text
@@ -1559,8 +1570,10 @@ class DhikrMemorySystem:
         Assistant replies are not facts or training labels. Legacy sessions
         without an owner are deliberately excluded, including for admins. Only
         real chats are recalled: messages sent as ``stateless`` (tests,
-        evaluations) never are, and neither is a message Amanah reads as an
-        instruction aimed at the AI, since in another chat it is outside text.
+        evaluations) never are, nor words that came by text (a sender that
+        cannot be proven, so not the person's statement), and neither is a
+        message Amanah reads as an instruction aimed at the AI, since in
+        another chat it is outside text.
         """
         if not owner_id:
             return []
@@ -1579,7 +1592,9 @@ class DhikrMemorySystem:
             self._release_conn(conn)
         from tadbir import amanah
 
-        rows = [row for row in rows if not _stateless_message(row[4])]
+        rows = [
+            row for row in rows if not _stateless_message(row[4]) and not _unproven_message(row[4])
+        ]
         candidates = about(query, rows)
         wanted = max(0, min(limit, 5))
         selected: list = []

@@ -155,14 +155,22 @@ sorted form fields with the auth token) and its `AccountSid` is the configured o
   answer holds (checking a link requests it, query string and all, so a forged text
   could have a link carry the person's notes out), and Ahl al-Dhikr asks only the
   person's own `ilm`, never Wikipedia or a web search, as for a question about the
-  deen.
+  deen. Later, a text's words are never recalled in the person's other chats as
+  something they said (`Dhikr.recall_conversations` leaves out messages that came
+  by an unproven channel, as it leaves out `stateless` ones, D-0096); the phone's
+  own chat still holds them, fenced.
 - **Past the daily limit, no turn.** Each text that starts a turn counts toward the
   daily limit at once (its reply), and the longest reply (4 parts) must fit the
   person's spending limits first (Iqtisad, administrators too). Past either, the text
   is not read or answered and no model is asked; one notice a day says so in the
   phone's chat in the app. A flood of texts, forged or not, cannot run up cost.
 - The answer is sent back as a text (at most 4 parts), charged to the person, only
-  to the linked phone: never to a number or address a text names.
+  to the linked phone: never to a number or address a text names. It carries no
+  link: every link (any scheme, `www.`, a host name, an e-mail address, a markdown
+  link's address) is replaced by "(open MIZAN to see the link)" in the answer's
+  language (`inbound.reply_text`, D-0097), so the person is never texted a link a
+  forged text asked for. A word joined to the next by a dot with no space
+  (`main.py`) reads as a host name too. The chat keeps the answer as written.
 
 ## What is kept, and forgetting
 
@@ -206,9 +214,9 @@ Settings → Developer → System settings → Phone ([admin-settings.md](admin-
    country's rules.
 
 `GET /api/phone` tells a person whether texts and calls are set up; the page says what
-is missing. The account SID must be Twilio's shape (`AC` and 32 lowercase hexadecimal
-characters): MIZAN puts nothing else into a Twilio address (`bad_account`). It reads
-at most 64 KB of any Twilio answer.
+is missing. The account SID must be Twilio's shape (`AC` and 32 hexadecimal
+characters, either case; a call's SID is `CA` and 32): MIZAN puts nothing else into
+a Twilio address (`bad_account`). It reads at most 64 KB of any Twilio answer.
 
 ## API
 

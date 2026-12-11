@@ -307,6 +307,26 @@ async def test_an_account_sid_not_shaped_like_twilios_never_goes_into_a_url(sid)
     assert fake.requests == []  # nothing was sent anywhere
 
 
+async def test_an_account_sid_in_upper_case_hexadecimal_still_sends():
+    # Twilio's own pages write a SID's 32 hexadecimal digits in either case: refusing
+    # one would stop every text and leave every call charged at its most.
+    cfg = config(account_sid="AC" + secrets.token_hex(16).upper())
+    fake = FakeTwilio()
+    client = twilio.Client(cfg, transport=httpx.MockTransport(fake))
+    sent = await client.send_sms("+14155550123", "hi")
+    assert sent["sid"] and len(fake.requests) == 1
+    assert fake.requests[0].url.path == f"/2010-04-01/Accounts/{cfg.account_sid}/Messages.json"
+
+
+async def test_a_call_sid_in_upper_case_hexadecimal_is_asked_about():
+    sid = "CA" + secrets.token_hex(16).upper()
+    # Twilio's ``duration`` is a string of seconds, empty for a call never answered.
+    fake = FakeTwilio(200, {"sid": sid, "status": "no-answer", "duration": ""})
+    client = twilio.Client(config(), transport=httpx.MockTransport(fake))
+    assert await client.call_status(sid) == {"status": "no-answer", "duration_s": 0}
+    assert fake.requests[0].url.path.endswith(f"/Calls/{sid}.json")
+
+
 @pytest.mark.parametrize("status", [201, 400])
 async def test_an_answer_longer_than_the_limit_is_not_read(status):
     pulled: list[int] = []

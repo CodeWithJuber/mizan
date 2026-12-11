@@ -160,8 +160,51 @@ def notice(owner: str, refused: str) -> str:
     )
 
 
+# Whatever a phone may open as a link: a markdown link (its words kept), any scheme,
+# an e-mail address, www., a host name with a dotted top-level name (Unicode or
+# punycode) and an IPv4 address with a port or path.
+_MARKDOWN_LINK = re.compile(r"\[([^\]\n]{0,300})\]\([^)\s]*\)")
+_LINK = re.compile(
+    r"<?(?:[a-z][a-z0-9+.-]*://\S*"
+    r"|\b(?:mailto|sms|smsto|tel|data|javascript|intent):\S+"
+    r"|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
+    r"|\bwww\.\S+"
+    r"|\b(?:[\w-]+\.)+(?:xn--[a-z0-9-]+|[^\W\d_]{2,24})\b(?::\d+)?(?:[/?#]\S*)?"
+    r"|\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+|[/?#])\S*)>?",
+    re.IGNORECASE,
+)
+_TRAILING = ".,;:!?)]}'\"»”’"
+
+
+def without_links(text: str, pointer: str) -> str:
+    """``text`` with every link replaced by ``pointer`` (closing punctuation kept)."""
+
+    def replace(match: re.Match[str]) -> str:
+        found = str(match.group(0))
+        kept = found if found.endswith(">") else found.rstrip(_TRAILING)
+        return pointer + found[len(kept) :]
+
+    text = _MARKDOWN_LINK.sub(lambda match: f"{match.group(1)} {pointer}", text)
+    return _LINK.sub(replace, text)
+
+
+def _pointer(answer: str) -> str:
+    """The pointer to the app ("open MIZAN to see the link") in the answer's language."""
+    from tadbir import express, fahm
+
+    try:
+        language = fahm.detect_language(without_links(answer, " "))
+    except Exception:  # noqa: BLE001 - an unread language keeps the English pointer
+        logger.warning("[PHONE] reply language not read; English pointer used")
+        language = "en"
+    return str(express.phrase("link_in_app", language))
+
+
 def reply_text(answer: str, held: list[dict]) -> str:
-    """The answer as one text: held actions named, the rest left in the chat."""
+    """The answer as one text: held actions named, the rest left in the chat. A link
+    is never sent: the text started a turn its sender cannot be proven to own, so a
+    link it asked for is replaced by a pointer to the chat, which keeps the answer
+    as written (re-review of PR P)."""
     note = ""
     if held:
         count = len(held)
@@ -171,6 +214,7 @@ def reply_text(answer: str, held: list[dict]) -> str:
         )
     rest = "... (the rest is in your MIZAN chat)"
     words = " ".join(str(answer or "").split()) or "-"
+    words = without_links(words, _pointer(words))
     room = MAX_REPLY - len(note)
     if len(words) > room:
         words = words[: room - len(rest)].rstrip() + rest

@@ -571,6 +571,29 @@ async def test_a_call_is_still_settled_after_new_calls_are_turned_off(
     assert spend("alice") == [pytest.approx(0.04)]
 
 
+async def test_a_call_whose_sid_twilio_wrote_in_upper_case_is_settled(
+    as_alice, phone_env, monkeypatch
+):
+    # Upper-case hexadecimal is still Twilio's shape: the call is settled, not left
+    # charged at its most.
+    sid = "CA" + secrets.token_hex(16).upper()
+    phone_env.body = {"sid": sid, "status": "queued"}
+    await _placed()
+    debt = store.owed(_ref(phone_env))
+    assert debt is not None and debt["sid"] == sid
+    phone_env.calls[sid] = {"status": "completed", "duration": "61"}
+    monkeypatch.setattr(calls, "now", lambda: DAY + timedelta(hours=1))
+    assert await calls.sweep() == 1 and phone_env.asked == [sid]
+    assert spend("alice") == [pytest.approx(0.04)]
+
+
+async def test_an_account_sid_in_upper_case_still_texts(phone_env, monkeypatch):
+    monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC" + secrets.token_hex(16).upper())
+    await service.start_link("alice", PK_MOBILE, admin=False)
+    [sent] = phone_env.sent
+    assert sent["To"] == PK_MOBILE and "is your MIZAN code" in sent["Body"]
+
+
 @pytest.mark.parametrize("unset", ["MIZAN_PHONE", "MIZAN_PHONE_CALL_MINUTE_USD"])
 async def test_with_the_phone_off_a_call_waits_at_its_most_until_it_is_on_again(
     as_alice, phone_env, monkeypatch, unset
