@@ -5,10 +5,14 @@
  * "Useful" and "Not now" on each notice teach MIZAN when to interrupt you.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import type { ApiClient } from "../types";
 import { useToast } from "../components/Toast";
 import { confirmDialog } from "../components/ui/confirm";
+import { AgentSelect, useAgentChoices } from "../features/automation/AgentSelect";
+import { RunHistory } from "../features/automation/RunHistory";
+import { watcherRuns } from "../features/automation/runs";
 import {
   PRAYERS,
   STATUS_LABELS,
@@ -29,9 +33,26 @@ interface Notice {
 
 const TASKS = [
   { key: "ayah_of_the_day", label: "Ayah of the day, with the Hijri date" },
+  { key: "morning_brief", label: "Morning brief: today's calendar, to-dos and prayer times" },
   { key: "remind", label: "A reminder (your words)" },
   { key: "ask", label: "Ask MIZAN each time (for example \"today's hadith from Riyad as-Salihin\")" },
 ];
+
+// Tasks MIZAN does itself, with no agent: a built-in or a reminder in the person's words.
+const BUILT_IN = new Set(["ayah_of_the_day", "morning_brief"]);
+const NAMES: Record<string, string> = { ayah_of_the_day: "Ayah of the day", morning_brief: "Morning brief" };
+// Mirrors the server's `muraqabah.by_agent`: a page watcher only compares the page.
+const byAgent = (watcher: { task: string; trigger: { kind: string } }) =>
+  watcher.trigger.kind !== "page" && !BUILT_IN.has(watcher.task) && !watcher.task.startsWith("remind:");
+
+/** One watcher's last firings, loaded when opened (`GET /api/muraqabah/watchers/{id}/runs`). */
+function WatcherRunHistory({ api, id, title }: { api: ApiClient; id: string; title: string }) {
+  const load = useCallback(
+    async () => watcherRuns(await api.get(`/muraqabah/watchers/${encodeURIComponent(id)}/runs`)),
+    [api, id],
+  );
+  return <RunHistory load={load} label={`Last runs of ${title}`} />;
+}
 
 export default function WatchersPage({ api }: { api: ApiClient }) {
   const { addToast } = useToast();
@@ -45,6 +66,14 @@ export default function WatchersPage({ api }: { api: ApiClient }) {
   const [taskText, setTaskText] = useState("");
   const [always, setAlways] = useState(false);
   const [goalOf, setGoalOf] = useState<{ id: string; text: string } | null>(null);
+  const [agentId, setAgentId] = useState("");
+  const [agentOf, setAgentOf] = useState<{ id: string; agent: string } | null>(null);
+  const [runsOpen, setRunsOpen] = useState<Set<string>>(() => new Set());
+  const { agents, failed: agentsFailed } = useAgentChoices(api);
+  // A watcher named in the address (the chat card's Open): scrolled to and marked.
+  const [params] = useSearchParams();
+  const picked = params.get("watcher");
+  const pickedSeen = useRef<string | null>(null);
   const [form, setForm] = useState<TriggerForm>({
     kind: "prayer", time: "08:00", prayer: "fajr", offset: 20, days: "13, 14, 15", url: "", hours: 6,
   });
@@ -81,14 +110,35 @@ export default function WatchersPage({ api }: { api: ApiClient }) {
     act(() => api.put("/muraqabah/place", changes), "Saved");
 
   const addWatcher = () => {
-    const task = taskKind === "ayah_of_the_day" ? "ayah_of_the_day" : taskKind === "remind" ? `remind:${taskText.trim()}` : taskText.trim();
-    const name = title.trim() || (taskKind === "ayah_of_the_day" ? "Ayah of the day" : taskText.trim().slice(0, 60));
+    const task = BUILT_IN.has(taskKind) ? taskKind : taskKind === "remind" ? `remind:${taskText.trim()}` : taskText.trim();
+    const name = title.trim() || NAMES[taskKind] || taskText.trim().slice(0, 60);
+    const agent = taskKind === "ask" && agentId ? { agent_id: agentId } : {};
     return act(async () => {
-      await api.post("/muraqabah/watchers", { title: name, trigger: triggerFrom(form), task, priority: always ? "always" : "judge" });
+      await api.post("/muraqabah/watchers", { title: name, trigger: triggerFrom(form), task, priority: always ? "always" : "judge", ...agent });
       setTitle("");
       setTaskText("");
     }, "Watcher saved");
   };
+
+  const toggleRuns = (watcherId: string) =>
+    setRunsOpen((open) => {
+      const next = new Set(open);
+      if (next.has(watcherId)) next.delete(watcherId);
+      else next.add(watcherId);
+      return next;
+    });
+
+  const agentName = (id: string | null | undefined) =>
+    id ? (agents.find((agent) => agent.id === id)?.name ?? "an agent no longer yours (MIZAN's own runs it)") : "your default agent";
+
+  useEffect(() => {
+    if (!picked || !data || pickedSeen.current === picked) return;
+    const element = document.getElementById(`watcher-${picked}`);
+    if (!element) return;
+    pickedSeen.current = picked;
+    element.scrollIntoView({ block: "center" });
+    element.focus({ preventScroll: true });
+  }, [picked, data]);
 
   const place = data?.place ?? null;
   const tz = place?.tz;
@@ -245,8 +295,16 @@ export default function WatchersPage({ api }: { api: ApiClient }) {
                   </option>
                 ))}
               </select>
-              {taskKind !== "ayah_of_the_day" && (
-                <input className="input text-sm w-full" placeholder={taskKind === "remind" ? "Pray witr" : "What MIZAN should do each time"} value={taskText} onChange={(event) => setTaskText(event.target.value)} />
+              {!BUILT_IN.has(taskKind) && (
+                <input className="input text-sm w-full" placeholder={taskKind === "remind" ? "Pray witr" : "What MIZAN should do each time"} value={taskText} onChange={(event) => setTaskText(event.target.value)} aria-label={taskKind === "remind" ? "Reminder" : "Task"} />
+              )}
+              {taskKind === "morning_brief" && (
+                <p className="text-xs text-muted-foreground">
+                  MIZAN puts it together itself, with no model: your calendar for today, open to-dos, prayer times and the notices that waited overnight. It waits for salah like any notice.
+                </p>
+              )}
+              {taskKind === "ask" && (
+                <AgentSelect id="watcher-agent" label="Agent that does it" value={agentId} onChange={setAgentId} agents={agents} failed={agentsFailed} />
               )}
             </div>
           )}
@@ -258,7 +316,7 @@ export default function WatchersPage({ api }: { api: ApiClient }) {
             </label>
             <button
               className="btn-gold btn-sm"
-              disabled={busy || (form.kind !== "page" && taskKind !== "ayah_of_the_day" && !taskText.trim()) || (form.kind === "page" && !form.url.trim())}
+              disabled={busy || (form.kind !== "page" && !BUILT_IN.has(taskKind) && !taskText.trim()) || (form.kind === "page" && !form.url.trim())}
               onClick={addWatcher}
             >
               Save watcher
@@ -270,7 +328,13 @@ export default function WatchersPage({ api }: { api: ApiClient }) {
           {!loaded && <p className="text-sm text-muted-foreground text-center py-4">Loading…</p>}
           {loaded && (data?.watchers ?? []).length === 0 && <p className="text-sm text-gray-400 text-center py-4">No watchers yet.</p>}
           {data?.watchers.map((watcher) => (
-            <article key={watcher.id} className={`card space-y-1 ${watcher.enabled ? "" : "opacity-60"}`}>
+            <article
+              key={watcher.id}
+              id={`watcher-${watcher.id}`}
+              tabIndex={-1}
+              aria-current={picked === watcher.id ? "true" : undefined}
+              className={`card space-y-1 focus-visible:outline-none ${picked === watcher.id ? "ring-2 ring-ring" : ""} ${watcher.enabled ? "" : "opacity-60"}`}
+            >
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="font-medium text-sm text-foreground flex-1 min-w-0 wrap-break-word">{watcher.title}</h3>
                 {watcher.priority === "always" && <span className="badge-gold">always</span>}
@@ -279,6 +343,31 @@ export default function WatchersPage({ api }: { api: ApiClient }) {
                 {watcher.when} · next {localTime(watcher.next_due, tz)}
               </p>
               {watcher.goal && <p className="text-xs text-muted-foreground wrap-break-word">Goal: {watcher.goal}</p>}
+              {byAgent(watcher) && <p className="text-xs text-muted-foreground">Done by {agentName(watcher.agent_id)}</p>}
+              {agentOf?.id === watcher.id && (
+                <form
+                  className="flex flex-wrap items-end gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    // "" clears the choice: the person's default agent runs it again.
+                    act(() => api.patch(`/muraqabah/watchers/${watcher.id}`, { agent_id: agentOf.agent }), "Agent saved");
+                    setAgentOf(null);
+                  }}
+                >
+                  <div className="flex-1 min-w-[12rem]">
+                    <AgentSelect
+                      id={`agent-of-${watcher.id}`}
+                      label={`Agent for ${watcher.title}`}
+                      value={agentOf.agent}
+                      onChange={(agent) => setAgentOf({ id: watcher.id, agent })}
+                      agents={agents}
+                      failed={agentsFailed}
+                    />
+                  </div>
+                  <button type="submit" className="btn-gold btn-sm" disabled={busy}>Save agent</button>
+                  <button type="button" className="btn-ghost btn-sm" onClick={() => setAgentOf(null)}>Cancel</button>
+                </form>
+              )}
               {goalOf?.id === watcher.id && (
                 <form
                   className="flex flex-wrap items-center gap-2"
@@ -310,6 +399,21 @@ export default function WatchersPage({ api }: { api: ApiClient }) {
                 <button className="btn-ghost btn-sm" disabled={busy} onClick={() => setGoalOf({ id: watcher.id, text: watcher.goal ?? "" })}>
                   {watcher.goal ? "Change goal" : "Set goal"}
                 </button>
+                {byAgent(watcher) && (
+                  <button className="btn-ghost btn-sm" disabled={busy} onClick={() => setAgentOf({ id: watcher.id, agent: watcher.agent_id ?? "" })}>
+                    Change agent
+                  </button>
+                )}
+                {watcher.trigger.kind !== "once" && (
+                  <button
+                    className="btn-ghost btn-sm"
+                    aria-expanded={runsOpen.has(watcher.id)}
+                    aria-controls={`watcher-runs-${watcher.id}`}
+                    onClick={() => toggleRuns(watcher.id)}
+                  >
+                    Runs
+                  </button>
+                )}
                 <button className="btn-danger btn-sm" disabled={busy} onClick={async () => {
                     const ok = await confirmDialog({
                       title: "Remove this watcher?",
@@ -322,6 +426,11 @@ export default function WatchersPage({ api }: { api: ApiClient }) {
                   Remove
                 </button>
               </div>
+              {runsOpen.has(watcher.id) && (
+                <div id={`watcher-runs-${watcher.id}`}>
+                  <WatcherRunHistory api={api} id={watcher.id} title={watcher.title} />
+                </div>
+              )}
             </article>
           ))}
         </section>

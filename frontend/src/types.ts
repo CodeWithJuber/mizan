@@ -328,6 +328,18 @@ export interface MessageUsageMeta {
   niyyah?: NiyyahNote;
   /** The one question MIZAN asked before acting on a guess (Tabayyun). */
   tabayyun?: { asked: number; tool: string; argument: string; outcome: string };
+  /** A watcher this answer made (Muraqabah), shown as a card with Open and Pause. */
+  watcher?: {
+    id: string;
+    title: string;
+    does: string;
+    when: string;
+    next: string | null;
+    agent_id: string | null;
+    enabled: boolean;
+    /** False when MIZAN does it itself (the brief, the ayah, a reminder): no agent runs it. */
+    by_agent?: boolean;
+  };
   task_verified?: boolean;
   answer_delivered?: boolean;
   error_code?: string;
@@ -472,6 +484,8 @@ export interface ScheduledJob {
   workspace_id?: string | null;
   /** Each run works on a new copy of that project. */
   fresh_copy?: boolean;
+  /** The IANA time zone its cron is read in; none: UTC (a job saved before jobs kept one). */
+  tz?: string | null;
 }
 
 export interface Webhook {

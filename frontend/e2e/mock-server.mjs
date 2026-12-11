@@ -521,6 +521,25 @@ async function stream(req, res) {
     });
     return res.end();
   }
+  if (/every morning at 7/i.test(content)) {
+    // Fahm reads a watch request: the watcher is made and the answer carries its card
+    // (usage.watcher), as the server does (docs/muraqabah.md).
+    const watcher = {
+      id: "w3", title: "Morning brief", trigger: { kind: "daily", time: "07:00" }, task: "morning_brief", priority: "judge", enabled: true,
+      when: "every day at 07:00", next_due: "2026-12-10T02:00:00Z", last_fired: null, goal: "", agent_id: null,
+    };
+    if (!watchers.some((item) => item.id === watcher.id)) watchers.push(watcher);
+    const text = "Done: Morning brief, every day at 07:00. Next: Thu 10 Dec, 07:00.";
+    const card = {
+      id: watcher.id, title: watcher.title, does: "Today's calendar, open to-dos, prayer times and what waited overnight",
+      when: watcher.when, next: watcher.next_due, agent_id: null, enabled: true, by_agent: false,
+    };
+    send("stream", { chunk: text, message_id: "m-" + rid });
+    active.delete(sid);
+    chat.messages.push({ id: nextId++, role: "assistant", content: text, created_at: new Date().toISOString(), metadata: { request_id: rid, message_id: "m-" + rid, usage: { watcher: card } } });
+    send("chat_complete", { response: text, agent: "MIZAN", message_id: "m-" + rid, usage: { model: null, input_tokens: 0, output_tokens: 0, cost_usd: 0, watcher: card } });
+    return res.end();
+  }
   await sleep(150);
   if (research) {
     // The angles start together (3 at a time); each report comes back on its own.
@@ -897,9 +916,50 @@ const freshScheduledJobs = () => [
   { id: "job2", name: "Their report", cron: "0 9 * * 1", task: "Weekly report", owner_id: "u2", enabled: true, note: null, run_count: 1, next_run: "2026-12-14T09:00:00Z", workspace_id: "theirs", fresh_copy: true },
 ];
 let scheduledJobs = freshScheduledJobs();
+// Each person may keep MAX_JOBS jobs (MIZAN_AUTOMATION_MAX_JOBS); one more is refused
+// with the typed code the server sends (job_limit, its message in `detail`).
+const MAX_JOBS = 2;
+let nextJob = 3;
+// job1's last runs, newest first: done (with its chat and run record), waiting for the
+// person, and failed (no chat) with a note.
+const jobRunRows = {
+  job1: [
+    { at: "2026-12-08T02:00:04Z", outcome: "done", detail: "Fixed 3 warnings", chat_id: "chat-job1", run_record: "a".repeat(32), agent: "Khalifah", note: null },
+    { at: "2026-12-07T02:00:03Z", outcome: "held", detail: "1 action waits for you", chat_id: "chat-job1", run_record: null, agent: "Khalifah", note: null },
+    { at: "2026-12-06T02:00:05Z", outcome: "failed", detail: "The project could not be copied", chat_id: null, run_record: null, agent: null, note: null },
+  ],
+};
 async function automationApi(req, res, url, method) {
   const path = url.pathname;
-  if (path === "/api/automation/jobs" && method === "GET") return json(res, 200, { jobs: scheduledJobs });
+  if (path === "/api/automation/jobs" && method === "GET") {
+    const limit = Number(url.searchParams.get("limit") || 100);
+    const offset = Number(url.searchParams.get("offset") || 0);
+    return json(res, 200, { jobs: scheduledJobs.slice(offset, offset + limit), total: scheduledJobs.length, limit, offset, max_jobs: MAX_JOBS });
+  }
+  if (path === "/api/automation/jobs" && method === "POST") {
+    const body = await readBody(req);
+    const kept = scheduledJobs.filter((job) => job.owner_id === "u1").length;
+    if (kept >= MAX_JOBS) {
+      return json(res, 409, {
+        detail: { code: "job_limit", message: `You have ${kept} scheduled jobs, the most one person may keep (${MAX_JOBS}). Delete one you no longer need, then save this one.` },
+        error: { code: "job_limit", status: 409, message: "The request is not valid" },
+      });
+    }
+    if (body.agent_id && !agents.some((agent) => agent.id === body.agent_id)) return json(res, 404, { detail: "Agent not found" });
+    const job = {
+      id: `job${nextJob++}`, name: String(body.name), cron: String(body.cron), task: String(body.task), owner_id: "u1", enabled: true, note: null,
+      run_count: 0, next_run: null, workspace_id: body.workspace_id ?? null, fresh_copy: Boolean(body.fresh_copy), agent_id: body.agent_id || null, tz: body.tz ?? null,
+    };
+    scheduledJobs.push(job);
+    return json(res, 200, job);
+  }
+  const runs = path.match(/^\/api\/automation\/jobs\/([^/]+)\/runs$/);
+  if (runs && method === "GET") {
+    const job = scheduledJobs.find((item) => item.id === decodeURIComponent(runs[1]));
+    // Someone else's job is not there for this person (404, as the server answers).
+    if (!job || job.owner_id !== "u1") return json(res, 404, { detail: "Job not found" });
+    return json(res, 200, { runs: jobRunRows[job.id] ?? [] });
+  }
   if (path === "/api/automation/webhooks" && method === "GET") return json(res, 200, { webhooks: [] });
   const copies = path.match(/^\/api\/automation\/jobs\/([^/]+)\/copies$/);
   if (copies) {
@@ -934,6 +994,78 @@ async function automationApi(req, res, url, method) {
     return json(res, 200, job);
   }
   return json(res, 405, { detail: "Not here" });
+}
+
+// Watchers (docs/muraqabah.md): the morning brief (built in, no agent) and a task one of
+// the person's agents does, each with its last firings: a notice still in tonight's
+// digest, and a quiet one with the note that a chosen agent was gone.
+const freshWatchers = () => [
+  { id: "w1", title: "Morning brief", trigger: { kind: "daily", time: "07:00" }, task: "morning_brief", priority: "judge", enabled: true, when: "every day at 07:00", next_due: "2026-12-10T02:00:00Z", last_fired: null, goal: "", agent_id: null },
+  { id: "w2", title: "Hadith of the day", trigger: { kind: "daily", time: "08:00" }, task: "today's hadith from Riyad as-Salihin", priority: "judge", enabled: true, when: "every day at 08:00", next_due: "2026-12-10T03:00:00Z", last_fired: null, goal: "", agent_id: "agent-2" },
+];
+let watchers = freshWatchers();
+const watcherRunRows = {
+  w1: [
+    { at: "2026-12-09T02:00:01Z", outcome: "notice", notice_id: "n1", note: null, notice_status: "digest" },
+    { at: "2026-12-08T02:00:01Z", outcome: "quiet", notice_id: null, note: null, notice_status: null },
+  ],
+  w2: [],
+};
+async function watcherApi(req, res, path, method) {
+  const match = path.match(/^\/api\/muraqabah\/watchers\/([^/]+)(?:\/(runs))?$/);
+  const watcher = match && watchers.find((item) => item.id === decodeURIComponent(match[1]));
+  if (!watcher) return json(res, 404, { detail: "No such watcher" });
+  if (match[2] === "runs" && method === "GET") return json(res, 200, { runs: watcherRunRows[watcher.id] ?? [], session_id: "muraqabah-u1" });
+  if (!match[2] && method === "PATCH") {
+    const body = await readBody(req);
+    if (body.agent_id && !agents.some((agent) => agent.id === body.agent_id)) return json(res, 404, { detail: "Agent not found" });
+    if (typeof body.agent_id === "string") watcher.agent_id = body.agent_id || null;
+    if (typeof body.enabled === "boolean") watcher.enabled = body.enabled;
+    return json(res, 200, watcher);
+  }
+  return json(res, 405, { detail: "Not here" });
+}
+
+// Connected apps (docs/bab.md): Telegram runs and is not linked yet, Slack does not run
+// on this server, email is linked, WhatsApp is off. Link codes are made per request.
+const BAB_APPS = ["telegram", "slack", "email", "whatsapp"];
+const appAgentChoice = new Map();
+let babLinked = new Set(["email"]);
+const linkCode = () => randomUUID().replaceAll("-", "").slice(0, 8);
+function appAgentView(channel) {
+  const chosen = appAgentChoice.get(channel) ?? "";
+  const agent = agents.find((item) => item.id === chosen);
+  return { channel, agent_id: chosen || null, agent_name: agent ? agent.name : null, note: chosen && !agent ? "The agent chosen for this is no longer yours to use, so MIZAN's own agent did it." : null };
+}
+async function babApi(req, res, path, method) {
+  if (path === "/api/bab/agents" && method === "GET") return json(res, 200, { agents: Object.fromEntries(BAB_APPS.map((app) => [app, appAgentView(app)])) });
+  const chosen = path.match(/^\/api\/bab\/agents\/([^/]+)$/);
+  if (chosen && method === "PUT") {
+    const channel = decodeURIComponent(chosen[1]);
+    if (!BAB_APPS.includes(channel)) return json(res, 404, { detail: "No such messaging app" });
+    const body = await readBody(req);
+    if (body.agent_id && !agents.some((agent) => agent.id === body.agent_id)) return json(res, 404, { detail: "Agent not found" });
+    appAgentChoice.set(channel, body.agent_id || "");
+    return json(res, 200, appAgentView(channel));
+  }
+  const app = path.match(/^\/api\/bab\/(telegram|slack|email|whatsapp)(\/link)?$/);
+  if (!app) return json(res, 404, { detail: "Not here" });
+  const [, name, link] = app;
+  if (link && method === "POST") {
+    const code = linkCode();
+    if (name === "telegram") return json(res, 200, { url: `https://t.me/mizan_e2e_bot?start=${code}`, expires_in: 600 });
+    if (name === "email") return json(res, 200, { subject: `link ${code}`, address: "mizan@example.org", expires_in: 600 });
+    return json(res, 200, { text: `link ${code}`, url: null, expires_in: 600 });
+  }
+  if (link && method === "DELETE") {
+    babLinked.delete(name);
+    return json(res, 200, { unlinked: true });
+  }
+  const linked = babLinked.has(name);
+  if (name === "telegram") return json(res, 200, { available: true, bot: "mizan_e2e_bot", linked, linked_at: null, error: "" });
+  if (name === "slack") return json(res, 200, { available: false, workspace: "", linked: false, linked_user: null, linked_at: null, error: "" });
+  if (name === "email") return json(res, 200, { available: true, address: "mizan@example.org", linked, linked_address: linked ? "tester@example.org" : null, error: "" });
+  return json(res, 200, { available: false, number: "", linked: false, linked_number: null, region: null, mode: null, error: "" });
 }
 
 // Calendar (docs/calendar.md): one ICS feed, MIZAN's own calendar and a to-do list, placed
@@ -1178,8 +1310,14 @@ const server = http.createServer(async (req, res) => {
   if (path === "/api/e2e/automation/reset" && method === "POST") {
     jobCopies = freshJobCopies();
     scheduledJobs = freshScheduledJobs();
+    nextJob = 3;
+    watchers = freshWatchers();
+    appAgentChoice.clear();
+    babLinked = new Set(["email"]);
     return json(res, 200, { ok: true });
   }
+  if (path === "/api/bab/agents" || path.startsWith("/api/bab/")) return babApi(req, res, path, method);
+  if (path.startsWith("/api/muraqabah/watchers/")) return watcherApi(req, res, path, method);
   if (path === "/api/automation/jobs" || path.startsWith("/api/automation/jobs/") || path === "/api/automation/webhooks") return automationApi(req, res, url, method);
   if (path === "/api/e2e/calendar/reset" && method === "POST") {
     const body = await readBody(req);
@@ -1237,7 +1375,7 @@ const server = http.createServer(async (req, res) => {
   if (path === "/api/knowledge/sources") return json(res, 200, { sources: [] });
   if (path === "/api/muraqabah") {
     return json(res, 200, {
-      place: null, today: null, watchers: [], delivered_today: 0, budget: 6, attention: {},
+      place: null, today: null, watchers, delivered_today: 0, budget: 6, attention: {},
       session_id: "muraqabah-u1", methods: ["MuslimWorldLeague", "Karachi"],
     });
   }

@@ -30,6 +30,7 @@ import { PreviewableCode } from "../features/chat/CodePreview";
 import { MessageArtifacts } from "../features/chat/MessageArtifacts";
 import { SourcesAndChecks } from "../features/chat/SourcesAndChecks";
 import { RunTimeline } from "../features/chat/RunTimeline";
+import { WatcherCard, isWatcherCard } from "../features/chat/WatcherCard";
 import type { ThinkingTrace } from "../types/ruh";
 // MORPH-FEAT: Arabic word tap-to-explore
 import { useMorphology } from "../hooks/useMorphology";
@@ -849,6 +850,9 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
               </p>
             )}
             {msg.held && <HeldActions items={msg.held} />}
+            {isWatcherCard(msg.meta?.watcher) && (
+              <WatcherCard watcher={msg.meta.watcher} agentName={agents?.find((agent) => agent.id === msg.meta?.watcher?.agent_id)?.name} />
+            )}
             <SourcesAndChecks meta={msg.meta} cognitive={msg.cognitive} debug={debug} />
             {cta && (
               <Button className="mt-2" onClick={() => onNavigateTab?.(cta.tab)}>
