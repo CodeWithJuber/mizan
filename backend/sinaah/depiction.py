@@ -171,9 +171,75 @@ _LETTERING = {
 }
 
 
+# Words that ask for a picture of something, in every script MIZAN reads. A request that
+# holds one is a request for a picture of what it names, quotation marks or not.
+_PICTURE_WORDS = {
+    "portrait",
+    "picture",
+    "pictures",
+    "draw",
+    "drawing",
+    "drawn",
+    "paint",
+    "painting",
+    "photo",
+    "photograph",
+    "image",
+    "illustration",
+    "sketch",
+    "depict",
+    "depiction",
+    "render",
+    "face",
+    "figure",
+    "likeness",
+    "statue",
+    "cartoon",
+    "realistic",
+    "show",
+    "tasveer",
+    "tasvir",
+    "tasweer",
+    "chitra",
+    "banao",
+    "banaiye",
+    "banana",
+    "khaka",
+    "\u0924\u0938\u094d\u0935\u0940\u0930",
+    "\u091a\u093f\u0924\u094d\u0930",
+    "\u092b\u094b\u091f\u094b",
+    "\u092c\u0928\u093e\u0913",
+    "\u092c\u0928\u093e\u0907\u090f",
+    "\u091a\u0947\u0939\u0930\u093e",
+    "\u092e\u0942\u0930\u094d\u0924\u093f",
+    "\u062a\u0635\u0648\u06cc\u0631",
+    "\u062e\u0627\u06a9\u06c1",
+    "\u0628\u0646\u0627\u0624",
+    "\u0628\u0646\u0627\u0648",
+    "\u0686\u06c1\u0631\u06c1",
+    "\u0645\u062c\u0633\u0645\u06c1",
+    "\u067e\u06cc\u0646\u0679\u0646\u06af",
+    "\u0635\u0648\u0631\u0629",
+    "\u0631\u0633\u0645",
+    "\u0627\u0631\u0633\u0645",
+    "\u0644\u0648\u062d\u0629",
+    "\u0648\u062c\u0647",
+    "\u062a\u0645\u062b\u0627\u0644",
+}
+
+
+def asks_for_a_picture(text: str) -> bool:
+    """Whether any word of ``text``, a quoted one too, asks for a picture."""
+    return bool(set(_tokens(text)) & set(_tokens(" ".join(_PICTURE_WORDS))))
+
+
 def visible(text: str) -> str:
     """``text`` without the quoted words of a title, caption or sign: lettering is not a
-    picture of what it names. A quotation with no such word beside it stays."""
+    picture of what it names. A quotation with no such word beside it stays, and so does
+    every quotation in a request that asks for a picture (a portrait of "Prophet
+    Muhammad", text) or has any picture word: the words are then what the picture shows."""
+    if asks_for_a_picture(text):
+        return text
     pieces: list[str] = []
     last = 0
     for match in _QUOTED.finditer(text):
