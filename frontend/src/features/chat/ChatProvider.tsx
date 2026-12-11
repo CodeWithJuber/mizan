@@ -213,7 +213,8 @@ export interface ChatActions {
   answerElicitation: (id: string, action: ElicitationAction, content?: Record<string, unknown>) => Promise<void>;
   /** A new chat; `agentId` makes that agent answer it ("Chat with this agent"). */
   startNewSession: (agentId?: string) => void;
-  /** Resolves false when the server does not know the chat (gone, or another person's: both 404). */
+  /** Resolves false when the server does not know the chat (gone, or another person's: both 404)
+   * and no message was sent into it while its history loaded. */
   switchSession: (sessionId: string) => Promise<boolean>;
   deleteSession: (sessionId: string) => Promise<boolean>;
   reloadHistory: () => void;
@@ -421,6 +422,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const sendControllerRef = useRef<AbortController | null>(null);
   const activeMessageIdRef = useRef<string>("");
   const activeRequestIdRef = useRef<string>("");
+  // The chat a message was sent into since the last switch: a 404 for its history then
+  // no longer makes it a chat to leave, since the person's message and its run are there.
+  const sentIntoRef = useRef<string>("");
   const chatEventHandlerRef = useRef<(data: Record<string, unknown>) => void>(() => {});
   const stopFallbackRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const startNewSessionRef = useRef<(() => void) | null>(null);
@@ -1223,6 +1227,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       sendControllerRef.current?.abort();
       activeRequestIdRef.current = "";
       activeMessageIdRef.current = "";
+      sentIntoRef.current = "";
       streamBufferRef.current?.discard();
       streamBufferRef.current = null;
       streamingRef.current = false;
@@ -1264,7 +1269,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         },
         onMissing: () => { missing = true; },
       });
-      return !missing;
+      // A message sent while the history loaded stays: its answer, or the server's refusal
+      // in its own words, comes into this chat.
+      return !missing || sentIntoRef.current === sid;
     },
     [loadChatHistory, persistActiveDraft, recovery.begin, recovery.reset, historyLoads, resetActivity],
   );
@@ -1519,6 +1526,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       ...(documents.length ? { documents: documents.map((file) => ({ name: file.name })) } : {}),
     };
     setMessages((prev) => [...prev, userMsg]);
+    sentIntoRef.current = sessionIdRef.current;
     streamingRef.current = true;
     setStreaming(true);
     setLiveText("");

@@ -18,7 +18,8 @@ open.
 - **Your tasks**, grouped by what they need. Each row opens its chat at `/chat/<id>`,
   and the address stays there while that chat loads, so a reload opens it again. A chat
   that is gone, or not yours, is replaced by a new chat at `/chat`, unless you have
-  already left the chat page.
+  already left the chat page or sent a message in it while it loaded: that message stays,
+  with its answer or the server's refusal in its own words.
   - **Needs you**: a run waiting for your approval or your answer.
   - **Working**: any other run still going (working, waiting on a sub-agent, quiet,
     blocked).

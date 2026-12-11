@@ -8,6 +8,8 @@ interface Call { path: string; method: string }
 const calls: Call[] = [];
 /** Saved history per chat; a chat not listed is new (no messages), `404` is one the server does not know. */
 let histories: Record<string, unknown> = {};
+/** How the server answers a message sent: refused at once, or a run that is still going. */
+let sendAnswer: "refused" | "running" = "refused";
 
 const reply = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -20,6 +22,11 @@ function serve(url: string, init?: RequestInit): Response {
   if (path === "/debug/status") return reply({ enabled: false });
   if (path === "/agents") return reply({ agents: [] });
   if (/^\/chat\/[^/?]+\/run-state/.test(path)) return reply({ state: "idle", request: null });
+  // A message sent into a chat the server does not know: refused in the server's own words
+  // (another person's chat), or taken and still running (one's own, deleted elsewhere).
+  if (path === "/chat/stream" && method === "POST" && sendAnswer === "refused") {
+    return reply({ detail: "Session not found", error: { code: "not_found", status: 404, message: "Session not found" } }, 404);
+  }
   const chat = /^\/chat\/([^/?]+)$/.exec(path);
   if (chat && method === "GET") {
     const saved = histories[chat[1]];
@@ -56,6 +63,8 @@ vi.mock("react-router-dom", async (importOriginal) => ({
 vi.mock("../../utils/authFetch", () => ({
   authFetch: vi.fn(async (url: string, init?: RequestInit) => {
     const answer = serve(url, init);
+    // A run still going: its stream has not answered yet.
+    if (url.endsWith("/chat/stream") && sendAnswer === "running") return new Promise<Response>(() => {});
     await held[/\/chat\/([^/?]+)$/.exec(url)?.[1] ?? ""];
     return answer;
   }),
@@ -66,16 +75,23 @@ vi.mock("./ChatHeader", () => ({ ChatHeader: () => null }));
 vi.mock("./Composer", () => ({ Composer: () => null }));
 
 import { createMemoryRouter, Outlet, RouterProvider } from "react-router-dom";
-import { ChatProvider, useChatState } from "./ChatProvider";
+import { ChatProvider, useChatActions, useChatState } from "./ChatProvider";
 import ChatPage from "./ChatPage";
 
-/** The open chat as the provider holds it, shown on every page. */
+/** The open chat as the provider holds it, shown on every page, and a way to send into it. */
 function Probe() {
   const state = useChatState();
+  const { sendMessage } = useChatActions();
   return (
     <div>
       <output data-testid="session">{state.sessionId}</output>
-      <ul data-testid="messages">{state.messages.map((message) => <li key={String(message.id)}>{message.content}</li>)}</ul>
+      <output data-testid="streaming">{state.streaming ? "yes" : "no"}</output>
+      <ul data-testid="messages">
+        {state.messages.map((message) => (
+          <li key={String(message.id)}>{message.content}{message.error && <span>{message.error.message}</span>}</li>
+        ))}
+      </ul>
+      <button type="button" onClick={() => void sendMessage("hello there")}>Send hello</button>
     </div>
   );
 }
@@ -111,6 +127,7 @@ describe("ChatPage's address", () => {
     localStorage.setItem("mizan_chat_session_id", "session_a");
     histories = { "chat-cut": { messages: [{ id: "c1", role: "user", content: "Check the three invoices" }] } };
     held = {};
+    sendAnswer = "refused";
     gate = Promise.resolve();
   });
 
@@ -189,5 +206,49 @@ describe("ChatPage's address", () => {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
     expect(app.state.location.pathname).toBe("/tasks");
     expect(screen.getByText("Your tasks")).toBeTruthy();
+  });
+
+  it("a message sent while a chat the server does not know is still loading stays, and its run goes on", async () => {
+    histories["chat-gone"] = 404;
+    sendAnswer = "running";
+    const answer = holdHistory("chat-gone");
+    const app = renderApp("/tasks");
+    await waitFor(() => expect(historyReads("session_a")).toHaveLength(1));
+
+    await act(async () => { await app.navigate("/chat/chat-gone"); });
+    await waitFor(() => expect(historyReads("chat-gone")).toHaveLength(1));
+    // Sent before the 404 arrives (the server takes it: one's own chat, deleted elsewhere).
+    await act(async () => { screen.getByRole("button", { name: "Send hello" }).click(); });
+    expect(await shown().findByText("hello there")).toBeTruthy();
+    await waitFor(() => expect(calls.filter((call) => call.path === "/chat/stream")).toHaveLength(1));
+
+    answer();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
+    expect(shown().getByText("hello there")).toBeTruthy();
+    expect(screen.getByTestId("streaming").textContent).toBe("yes");
+    expect(session()).toBe("chat-gone");
+    expect(app.state.location.pathname).toBe("/chat/chat-gone");
+  });
+
+  it("a message sent while a chat the server does not know is still loading stays, with the server's words", async () => {
+    histories["chat-gone"] = 404;
+    const answer = holdHistory("chat-gone");
+    const app = renderApp("/tasks");
+    await waitFor(() => expect(historyReads("session_a")).toHaveLength(1));
+
+    await act(async () => { await app.navigate("/chat/chat-gone"); });
+    await waitFor(() => expect(historyReads("chat-gone")).toHaveLength(1));
+    // Sent before the 404 arrives: the server refuses it in its own words.
+    await act(async () => { screen.getByRole("button", { name: "Send hello" }).click(); });
+    expect(await shown().findByText("hello there")).toBeTruthy();
+    expect(await shown().findByText("Session not found")).toBeTruthy();
+
+    answer();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 200)); });
+    // The person's message and the refusal are still what the page shows, in that chat.
+    expect(shown().getByText("hello there")).toBeTruthy();
+    expect(shown().getByText("Session not found")).toBeTruthy();
+    expect(session()).toBe("chat-gone");
+    expect(app.state.location.pathname).toBe("/chat/chat-gone");
   });
 });
