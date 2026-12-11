@@ -183,19 +183,38 @@ sorted form fields with the auth token) and its `AccountSid` is the configured o
   forged text asked for. Links are found in the answer as a phone reads it, one
   character for one (`inbound._as_read`): full-width letters, colons and slashes as
   their plain ones, and an ideographic, full-width or half-width full stop (`。`,
-  `．`, `｡`) as a dot where it joins the labels of a host (`inbound._host_dot`):
-  after a label, before the host's last label when that is a top-level name (Latin
-  letters in lower case, an `xn--` form, or a common Chinese, Japanese or Korean one
-  such as `中国`, `香港`, `台灣`, `한국`), or before labels that a path, query,
-  fragment or port ends. So `evil。example/pay`, `例子。中国` and `例子。テスト:8080/x`
-  go, while a sentence's end (`今天下雨。明天晴。`, `好的。OK`, or one just before a
-  link, of which only the link goes) is left, and the words kept stay as written.
-  What it cannot catch: a host with no path whose last label is an upper-case Latin
-  name (`EVIL。COM`) or a Chinese, Japanese or Korean top-level name not on its list;
-  and what it takes too: a Chinese or Japanese sentence followed with no space by a
-  lower-case Latin word (`好的。ok`), or a sentence that is only a listed name
-  (`…。中国。`), which reads as a host. A word joined to the next by a dot with no space (`main.py`)
-  reads as a host name too. The chat keeps the answer as written.
+  `．`, `｡`) as a dot where it joins the labels of a host (`inbound._host_dot`,
+  D-0249). That is after a label, and either before the host's last label when that
+  is a top-level name, or before labels that a path, query, fragment or port ends.
+  - A top-level name is one of IANA's 151 internationalised ones, as its a-label or
+    u-label in any case (`phone/tlds.py`, from IANA's list version 2026121100, read
+    on 11 Dec 2026): `中国`, `台灣`, `한국`, `рф`, `भारत` and so on. `日本` is not one.
+  - Or it is ASCII letters shaped like a top-level name: 2 to 18 of them, the bounds
+    of that list. After a Latin label any case counts (`EVIL。COM`). After a word in
+    another script only lower case counts, because there a capital starts an English
+    sentence (`好的。OK`).
+  - A label's vowel signs are part of it (`उदाहरण.भारत`, `ตัวอย่าง。ไทย`).
+
+  So `evil。example/pay`, `EVIL。COM`, `例子。中国`, `例子。中国。` and
+  `例子。テスト:8080/x` go. A sentence's end is left: `今天下雨。明天晴。`,
+  `好的。OK`, `我爱日本。日本。`, or one just before a link, of which only the link
+  goes. The words kept stay as written.
+
+  What it cannot catch:
+  - A top-level name added to the root zone after that version. A host ending in one
+    after a wide full stop, with no path, keeps its link until `phone/tlds.py` is
+    refreshed from a newer IANA file.
+  - A host with no path whose last label is an upper-case Latin name after a label in
+    another script (`例子。COM`).
+
+  What it takes too:
+  - A Chinese or Japanese sentence followed with no space by a lower-case Latin word
+    (`好的。ok`), and two Latin words joined by a wide stop (`Done。Next`).
+  - A sentence that is only a top-level name (`…。中国。`). It reads like a host at
+    a sentence's end (`例子。中国。`), which must go.
+  - A word joined to the next by a dot with no space (`main.py`, Hindi `है.आप`).
+
+  The chat keeps the answer as written.
 
 ## What is kept, and forgetting
 

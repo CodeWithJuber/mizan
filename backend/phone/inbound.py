@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qsl
 
-from phone import numbers, service, store, twilio
+from phone import numbers, service, store, tlds, twilio
 
 logger = logging.getLogger("mizan.phone")
 
@@ -161,16 +161,35 @@ def notice(owner: str, refused: str) -> str:
     )
 
 
+def _mark_ranges() -> str:
+    """The combining marks of the Basic Multilingual Plane (Mn, Mc, Me) as the body of
+    a character class. Python's ``\\w`` leaves them out, so a label written in an Indic
+    script or Thai (भारत, ไทย) would end at its first vowel sign."""
+    spans: list[list[int]] = []
+    for point in range(0x300, 0x10000):
+        if unicodedata.category(chr(point)).startswith("M"):
+            if spans and spans[-1][1] == point - 1:
+                spans[-1][1] = point
+            else:
+                spans.append([point, point])
+    return "".join(f"\\u{first:04x}-\\u{last:04x}" for first, last in spans)
+
+
+_MARKS = _mark_ranges()
+
 # Whatever a phone may open as a link: a markdown link (its words kept), any scheme,
 # an e-mail address, www., a host name with a dotted top-level name (Unicode or
-# punycode) and an IPv4 address with a port or path.
+# punycode; a label's vowel signs are part of it) and an IPv4 address with a port or
+# path.
 _MARKDOWN_LINK = re.compile(r"\[([^\]\n]{0,300})\]\([^)\s]*\)")
 _LINK = re.compile(
     r"<?(?:[a-z][a-z0-9+.-]*://\S*"
     r"|\b(?:mailto|sms|smsto|tel|data|javascript|intent):\S+"
     r"|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
     r"|\bwww\.\S+"
-    r"|\b(?:[\w-]+\.)+(?:xn--[a-z0-9-]+|[^\W\d_]{2,24})\b(?::\d+)?(?:[/?#]\S*)?"
+    rf"|\b(?:[\w{_MARKS}-]+\.)+"
+    rf"(?:xn--[a-z0-9-]+\b|[^\W\d_](?:[^\W\d_]|[{_MARKS}]){{1,23}}(?![\w{_MARKS}]))"
+    r"(?::\d+)?(?:[/?#]\S*)?"
     r"|\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+|[/?#])\S*)>?",
     re.IGNORECASE,
 )
@@ -187,46 +206,61 @@ def _plain(char: str) -> str:
     return folded if len(folded) == 1 else char
 
 
-# Top-level names in Chinese, Japanese and Korean script (common ones of the root
-# zone; their xn-- forms read as Latin letters). After a wide full stop one of these
-# ends a host even with no path.
-_WIDE_TLDS = frozenset(
-    "中国 中國 香港 台湾 台灣 澳門 澳门 新加坡 公司 网络 網絡 网址 在线 中文网 商城 "
-    "商标 网店 网站 手机 我爱你 游戏 企业 娱乐 信息 集团 世界 购物 移动 政府 政务 "
-    "八卦 健康 机构 餐厅 食品 谷歌 みんな コム ストア セール クラウド ポイント "
-    "グーグル 한국 닷컴 닷넷 삼성".split()
-)
-_LABEL = re.compile(r"[\w-]+")
-# In lower case: after a wide full stop a capital starts an English sentence
-# ("好的。OK"); a link's top-level name is written small.
-_LATIN_TLD = re.compile(r"[a-z]{2,24}|xn--[a-z0-9-]+", re.ASCII)
+_LABEL = re.compile(rf"[\w{_MARKS}-]+")
+# An ASCII top-level name by its shape: letters only, as long as the shortest and the
+# longest in IANA's list (phone/tlds.py), compared in lower case.
+_LATIN_NAME = re.compile(rf"[a-z]{{{tlds.LATIN_LETTERS[0]},{tlds.LATIN_LETTERS[1]}}}", re.ASCII)
 
 
-def _host_dot(line: str, at: int) -> bool:
+def _top_level(name: str, before: str) -> bool:
+    """Whether ``name``, the last label after a wide full stop, is a top-level name:
+    one of IANA's internationalised ones (:data:`tlds.NAMES`, a-label or u-label, any
+    case) or Latin letters of a top-level name's shape. After a word in another script
+    a capital starts an English sentence ("好的。OK"), so there only a name written in
+    lower case counts; after a Latin label ``before`` ("EVIL。COM") any case does."""
+    folded = name.casefold()
+    if folded in tlds.NAMES:
+        return True
+    return bool(_LATIN_NAME.fullmatch(folded)) and (name == folded or before.isascii())
+
+
+def _host_dot(line: str, at: int, ends: dict[int, bool]) -> bool:
     """Whether the wide full stop at ``at`` of ``line`` (folded, wide stops as
     written) joins two labels of a host: a label before it, and after it either the
-    host's last label, a top-level name (Latin letters, an xn-- form or one of
-    :data:`_WIDE_TLDS`), or labels joined by wide stops that a path, query, fragment
-    or port ends. A sentence's end before other words, or before a link with its own
-    dots or scheme, is left a full stop."""
-    if not (at and _LABEL.fullmatch(line[at - 1])):
-        return False
+    host's last label, a top-level name (:func:`_top_level`), or labels joined by
+    wide stops that a path, query, fragment or port ends. A sentence's end before
+    other words, or before a link with its own dots or scheme, is left a full stop.
+    ``ends`` keeps what each run of labels ends in, so a long run of stops is read
+    once (time linear in the answer). D-0249."""
+    start = at
+    while start and _LABEL.fullmatch(line[start - 1]):
+        start -= 1
     label = _LABEL.match(line, at + 1)
-    if label is None:
+    if start == at or label is None:
         return False
     following = line[label.end() : label.end() + 1]
-    if following not in (".", ":") and (
-        _LATIN_TLD.fullmatch(label.group(0)) or label.group(0) in _WIDE_TLDS
-    ):
+    if following not in (".", ":") and _top_level(label.group(0), line[start:at]):
         return True
-    end = label.end()
-    while end < len(line) and line[end] in _DOTS:
-        more = _LABEL.match(line, end + 1)
+    return _ends_in_address(line, label.end(), ends)
+
+
+def _ends_in_address(line: str, end: int, ends: dict[int, bool]) -> bool:
+    """Whether the labels from ``end`` on, joined by wide full stops, end in a path,
+    a query, a fragment or a port; each position is worked out once."""
+    passed: list[int] = []
+    while end not in ends:
+        passed.append(end)
+        more = _LABEL.match(line, end + 1) if line[end : end + 1] in _DOTS else None
         if more is None:
+            tail = line[end : end + 2]
+            ends[end] = bool(tail[:1]) and (
+                tail[:1] in "/?#" or (tail[:1] == ":" and tail[1:].isdigit())
+            )
             break
         end = more.end()
-    tail = line[end : end + 2]
-    return bool(tail[:1]) and (tail[:1] in "/?#" or (tail[:1] == ":" and tail[1:].isdigit()))
+    for position in passed:
+        ends[position] = ends[end]
+    return ends[end]
 
 
 def _as_read(text: str) -> str:
@@ -236,8 +270,9 @@ def _as_read(text: str) -> str:
     full stop that joins the labels of a host (:func:`_host_dot`) as a dot. One that
     ends a Chinese or Japanese sentence is left, so no sentence reads as a host."""
     line = "".join(char if char in _DOTS else _plain(char) for char in text)
+    ends: dict[int, bool] = {}
     return "".join(
-        "." if char in _DOTS and _host_dot(line, at) else part
+        "." if char in _DOTS and _host_dot(line, at, ends) else part
         for at, (char, part) in enumerate(zip(text, line, strict=True))
     )
 

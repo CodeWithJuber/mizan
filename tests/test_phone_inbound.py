@@ -11,6 +11,7 @@ from __future__ import annotations
 import base64
 import logging
 import secrets
+import time
 from urllib.parse import urlencode
 
 import pytest
@@ -274,6 +275,10 @@ def test_a_host_joined_by_a_wide_stop_loses_its_link(host, dot):
         # link is written in lower case.
         "\u597d\u7684{dot}OK",  # 好的。OK
         "\u4eca\u5929\u4e0b\u96e8{dot}Tomorrow is fine.",
+        # A name that is not a top-level domain is a word: 日本 and 未知 are not on
+        # IANA's list.
+        "\u6211\u7231\u65e5\u672c{dot}\u65e5\u672c{dot}",  # 我爱日本。日本。
+        "\u4f8b\u5b50{dot}\u672a\u77e5",  # 例子。未知
     ],
 )
 def test_chinese_and_japanese_sentences_keep_their_full_stops(answer, dot):
@@ -291,6 +296,81 @@ def test_a_sentence_end_before_a_link_keeps_the_sentence(link, dot):
     body = inbound.reply_text(sentence + link, [])
     assert body.startswith(sentence) and "evil" not in body and "http" not in body
     assert body[len(sentence) :].strip() == inbound._pointer(sentence + link)
+
+
+def test_the_top_level_names_are_ianas_151_and_each_a_label_decodes_to_its_u_label():
+    from phone import tlds
+
+    assert len(tlds.IDN) == 151
+    assert len({a for a, _ in tlds.IDN}) == len({u for _, u in tlds.IDN}) == 151
+    for a_label, u_label in tlds.IDN:
+        # Python's own IDNA codec reads each a-label, so a mistyped one fails here.
+        assert a_label.startswith("xn--") and a_label == a_label.lower(), a_label
+        assert a_label.encode("ascii").decode("idna") == u_label, a_label
+    assert {name for pair in tlds.IDN for name in pair} == tlds.NAMES
+    for name in ("中国", "中國", "香港", "台灣", "台湾", "한국", "新加坡", "公司", "网络"):
+        assert name in tlds.NAMES, name
+    assert "日本" not in tlds.NAMES and "未知" not in tlds.NAMES
+
+
+@pytest.mark.parametrize("dot", (".", *_WIDE_STOPS))
+@pytest.mark.parametrize(
+    "host",
+    [
+        # A host whose last label is a top-level name, in any script and with no path,
+        # is an address a phone may open (IANA's list, phone/tlds.py).
+        "\u043f\u0440\u0438\u043c\u0435\u0440{dot}\u0440\u0444",  # пример。рф
+        "\u041f\u0420\u0418\u041c\u0415\u0420{dot}\u0420\u0424",  # ПРИМЕР。РФ
+        "\u0909\u0926\u093e\u0939\u0930\u0923{dot}\u092d\u093e\u0930\u0924",  # उदाहरण。भारत
+        "\u0e15\u0e31\u0e27\u0e2d\u0e22\u0e48\u0e32\u0e07{dot}\u0e44\u0e17\u0e22",  # ตัวอย่าง。ไทย
+        # எடுத்துக்காட்டு。இந்தியா: the label before ends in a vowel sign
+        "\u0b8e\u0b9f\u0bc1\u0ba4\u0bcd\u0ba4\u0bc1\u0b95\u0bcd\u0b95\u0bbe\u0b9f\u0bcd\u0b9f\u0bc1"
+        "{dot}\u0b87\u0ba8\u0bcd\u0ba4\u0bbf\u0baf\u0bbe",
+        "\u0645\u062b\u0627\u0644{dot}\u0645\u0635\u0631",  # مثال。مصر
+        "\u4f8b\u5b50{dot}\u65b0\u52a0\u5761",  # 例子。新加坡
+        "\u4f8b\u5b50{dot}\u516c\u53f8",  # 例子。公司
+        "\u4f8b\u5b50{dot}\u7f51\u7edc",  # 例子。网络
+        "\u4f8b\u5b50{dot}\u53f0\u7063",  # 例子。台灣
+        "\u4f8b\u5b50{dot}XN--FIQS8S",  # an a-label in capitals
+        # Latin labels on both sides: a wide stop joins them in any case.
+        "EVIL{dot}COM",
+        "evil{dot}com",
+    ],
+)
+def test_a_host_ending_in_a_top_level_name_loses_its_link(host, dot):
+    body = inbound.reply_text(f"Done. Pay the deposit at {host.format(dot=dot)} today.", [])
+    assert body == "Done. Pay the deposit at (open MIZAN to see the link) today."
+
+
+@pytest.mark.parametrize("dot", _WIDE_STOPS)
+def test_a_host_at_a_sentences_end_loses_its_link_and_keeps_the_full_stop(dot):
+    # 例子。中国 then the sentence's own full stop: a top-level name followed by a full
+    # stop is still a host, so a sentence that is only a listed name (…。中国。) reads as
+    # one too (a known false removal; keeping it would keep this link).
+    body = inbound.reply_text(f"Pay at \u4f8b\u5b50{dot}\u4e2d\u56fd{dot}", [])
+    assert body == f"Pay at (open MIZAN to see the link){dot}"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # Vowel signs are part of a label; a sentence's full stop followed by a space,
+        # or a danda, is not a host.
+        "\u092f\u0939 \u0920\u0940\u0915 \u0939\u0948. \u0906\u092a \u0915\u0948\u0938\u0947 \u0939\u0948\u0902?",
+        "\u092f\u0939 \u0920\u0940\u0915 \u0939\u0948\u0964 \u0906\u092a \u0915\u0948\u0938\u0947 \u0939\u0948\u0902?",
+        "\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u0e04\u0e23\u0e31\u0e1a. \u0e02\u0e2d\u0e1a\u0e04\u0e38\u0e13",
+    ],
+)
+def test_sentences_with_vowel_signs_are_left_as_written(answer):
+    assert inbound.reply_text(answer, []) == answer
+
+
+def test_many_wide_full_stops_are_read_in_time_linear_in_the_answer():
+    # Each stop looks ahead through the labels after it; a long run of them must not
+    # make every stop read the whole rest of the answer again.
+    started = time.perf_counter()
+    inbound.without_links("a\u3002" * 10_000, "(link)")
+    assert time.perf_counter() - started < 2.0
 
 
 @pytest.mark.parametrize(
