@@ -1,0 +1,43 @@
+[package]
+name = "mizan-helper"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "AGPL-3.0-only"
+description = "MIZAN's desktop helper: MIZAN sees your screen and uses your mouse and keyboard, every action shown, Stop at any time."
+publish = false
+
+[lib]
+name = "mizan_helper"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mizan-helper"
+path = "src/main.rs"
+required-features = ["net"]
+
+[features]
+default = ["net", "x11"]
+# Pairing and the device socket (https/wss; plain http/ws only to this machine).
+net = ["dep:tungstenite", "dep:rustls", "dep:webpki-roots", "dep:ureq"]
+# Linux X11: screenshots, XTEST input and the Stop hot key.
+x11 = ["dep:x11rb"]
+
+[dependencies]
+base64 = "0.23.1"
+png = "0.18.1"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.154"
+rustls = { version = "0.23.46", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
+tungstenite = { version = "0.30.0", optional = true, default-features = false, features = ["handshake"] }
+# ureq's own "rustls" feature brings aws-lc-rs; ring is installed as the process default instead.
+ureq = { version = "3.5.2", optional = true, default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "json"] }
+webpki-roots = { version = "1.0.12", optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.14.0", optional = true, features = ["xtest", "shape"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

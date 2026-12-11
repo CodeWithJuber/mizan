@@ -5,8 +5,8 @@ folder and tell me what's new" or "fill in this form in the app I have open". MI
 takes screenshots of your screen and uses your mouse and keyboard. It asks you first,
 it never types into a password field, and Stop on your computer ends it at once.
 
-This page covers what MIZAN checks before each action. The helper's own checks, its
-screens and its permissions per system come with the helper.
+This page covers what MIZAN checks before each action, the desktop helper that runs on
+your computer, and what each system needs.
 
 ## The tool
 
@@ -81,6 +81,102 @@ a ticket lets a step reach your computer. A field the model writes for itself
   `private/<sha256(owner)>/computer.sqlite3` names them, and an image no other chat
   holds is erased.
 
+## The desktop helper
+
+The helper (`desktop/helper`) is one small program, about 2 MB, that connects your
+computer to MIZAN. It runs on Linux with X11 today. On macOS and Windows it pairs, but
+using the screen there is not built yet (see Not built yet, below).
+
+### Pair, run, status, disconnect
+
+1. In MIZAN, open Settings → Devices → Connect your computer and copy the one-time code.
+2. On your computer:
+
+   ```bash
+   mizan-helper pair --server https://your-mizan.example --name "My laptop"
+   ```
+
+   Type the code when asked. The helper keeps this computer's credential in a file only
+   you can read (mode 0600): `~/.config/mizan-helper/config.json` on Linux,
+   `~/Library/Application Support/MIZAN Helper/config.json` on macOS,
+   `%APPDATA%\MIZAN Helper\config.json` on Windows, or the path in `MIZAN_HELPER_CONFIG`.
+3. `mizan-helper run` connects and answers MIZAN while it runs. Close it (Ctrl+C) and
+   MIZAN can no longer use the computer.
+4. `mizan-helper status` shows the server, this computer's name and whether MIZAN
+   accepts it. `mizan-helper disconnect` deletes the credential from this computer;
+   remove the computer under Settings → Devices too.
+
+The address must be `https://`. Plain `http://` works only to this same computer
+(`localhost`, `127.0.0.1`, `::1`), for development. The credential is sent in a header
+when the helper connects, never in an address. A credential MIZAN no longer accepts
+ends `run` with "pair it again". If the connection drops, the helper connects again
+after 1 s, then waits longer each time, up to 30 s.
+
+### While MIZAN works
+
+- **The overlay** shows every action as it happens: a gold ring where MIZAN clicks,
+  drags or scrolls, and a caption at the bottom of the screen ("Typing “…”", "Pressing
+  ctrl+s", "Taking a screenshot"). Typed text of up to 24 characters is shown whole;
+  longer text shows its first 20 characters and the count. Text for a password field
+  shows only dots.
+- **The log**: `run` prints one line per step (time in UTC, the action, the app, where,
+  and how it ended). Typed text appears in the log as it does on the overlay.
+- **Stop** works at any time, with the **Stop** button at the top right of the screen
+  or with the hot key:
+
+  | System | Stop hot key |
+  |--------|--------------|
+  | Linux (X11) | Ctrl+Alt+Shift+S |
+  | macOS (when its layer lands) | Ctrl+Option+Shift+S |
+  | Windows (when its layer lands) | Ctrl+Alt+Shift+S |
+
+  After Stop, every step is refused, including one already waiting, holding a key or
+  part-way through typing. MIZAN is told you stopped it. To let MIZAN go on, press the
+  Stop button again: the hot key only stops. If another app already holds the hot key,
+  the helper says so when it starts, and the button still works.
+
+### What the helper checks itself
+
+The helper checks each step again on your computer, after MIZAN's checks:
+
+- after Stop, nothing runs;
+- a step MIZAN checked against one app is refused when another app is now at that
+  point, or in focus for typing ("the app changed");
+- it never types into a field your system reports as a password field;
+- a screenshot for a run you are not watching is refused unless you started the helper
+  with `mizan-helper run --away-screenshots`;
+- a message from the server that is too large (over 64 KiB) or malformed is answered
+  with an error and never acted on.
+
+### What each system needs
+
+- **Linux, X11**: nothing to allow. The helper uses the X server's standard XTEST and
+  SHAPE extensions. X11 does not report which field is a password field, so on Linux the
+  helper cannot see one and blurs nothing: the first ask per app and the ask-every-time
+  keys above are what guard typing there. The app is named by its window class
+  (`WM_CLASS`, for example `Firefox`).
+- **Linux, Wayland**: not supported yet. Wayland lets no program read the screen or
+  move the pointer without the desktop's permission portals (`org.freedesktop.portal.
+  ScreenCast` and `RemoteDesktop`), which the helper does not use yet. In a Wayland
+  session with no X display the helper stops with this message. Choose an X11 session
+  at login ("GNOME on Xorg", "Plasma (X11)") to use it today.
+- **macOS** (when its layer lands): allow the helper under System Settings → Privacy &
+  Security → **Screen Recording** (screenshots) and → **Accessibility** (mouse,
+  keyboard, and which field is a password field).
+- **Windows** (when its layer lands): nothing to allow. An app running as
+  administrator cannot be used by a helper that is not.
+
+### Not built yet
+
+- The macOS layer (ScreenCaptureKit, CGEvent, the Accessibility API) and the Windows
+  layer (Windows Graphics Capture, SendInput, UI Automation, which reports password
+  fields).
+- Password fields on Linux through AT-SPI, and the portals for Wayland.
+- Signed downloads for each system (GitHub Releases) and a settings window.
+- Your system's own certificate store (the helper trusts the public web's certificate
+  authorities only, so a server with a private certificate authority cannot be paired
+  yet) and the system keychain for the credential.
+
 ## Errors
 
 | Code | Meaning |
@@ -114,3 +210,18 @@ a ticket lets a step reach your computer. A field the model writes for itself
   `computer.configure(channel)` sets it; until then `devices.channel` is used if it
   offers that interface.
 - Tests: `tests/test_my_computer.py`, with a fake channel.
+- Helper: `desktop/helper` (Rust 1.85 or later). `src/executor.rs` runs steps against
+  the `Desktop` trait (`src/os.rs`), `src/x11.rs` is the Linux layer and the overlay,
+  `src/client.rs` pairs and holds the socket (`{"id","step"}` →
+  `{"id","ok","result"|"error"}`), `src/main.rs` is the command line.
+
+  ```bash
+  cd desktop/helper
+  cargo test                     # executor, keys, image, protocol, client (OS faked)
+  xvfb-run -a -s "-screen 0 1280x800x24" cargo test --test xvfb_e2e -- --ignored
+  cargo build --release          # target/release/mizan-helper
+  ```
+
+  The end-to-end test pairs against a fake MIZAN, then on a test window takes a
+  screenshot, clicks a button, types text, is refused a step for another app and an
+  away screenshot, and is stopped by the hot key and the button.
