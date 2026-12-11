@@ -348,6 +348,8 @@ export interface MessageUsageMeta {
   context?: { used: number; window?: number };
   /** The run's Katib record: Settings → Oversight opens it at ?run=<id>. */
   run_record?: string;
+  /** Wide research tables this answer proposed: each one's card shows under it. */
+  wide_runs?: string[];
   /** Application wall-clock intervals; agent time excludes API preparation/persistence. */
   timings?: {
     queue_wait_ms?: number;

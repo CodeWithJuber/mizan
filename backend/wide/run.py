@@ -24,6 +24,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -189,6 +190,23 @@ def brief(item: dict, columns: list[dict]) -> str:
         "```json\n" + json.dumps({"row": example}, ensure_ascii=False) + "\n```",
     ]
     return "\n".join(lines)
+
+
+_RUN_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def proposed_runs(tool_results: Any) -> list[str]:
+    """The runs an answer's ``wide_research`` calls proposed, in order, each once: kept
+    in its usage so the chat shows each run's card, also when opened again."""
+    found: list[str] = []
+    for entry in tool_results or []:
+        if not isinstance(entry, dict) or entry.get("name") != "wide_research":
+            continue
+        result = entry.get("result")
+        run_id = str(result.get("run_id") or "") if isinstance(result, dict) else ""
+        if _RUN_ID.fullmatch(run_id) and run_id not in found:
+            found.append(run_id)
+    return found
 
 
 def live(owner: str, run_id: str) -> bool:

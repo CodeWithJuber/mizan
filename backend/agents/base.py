@@ -5024,6 +5024,13 @@ Match the requested depth and self-correct errors."""
             ):
                 if key in result:
                     result["usage"][key] = result[key]
+            from wide.run import proposed_runs
+
+            # Tables this answer proposed: the chat shows each one's card under it
+            # (docs/wide-research.md), also once the chat is opened again.
+            wide_runs = proposed_runs(getattr(self, "_last_tool_results", None))
+            if wide_runs:
+                result["usage"]["wide_runs"] = wide_runs
             # The user's words from other chats the model was shown, so the
             # answer says what it drew on (MIZAN's own recipes do not use them).
             recalled = (context or {}).get("conversation_memory") or []

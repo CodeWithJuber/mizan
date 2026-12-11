@@ -564,6 +564,35 @@ async def test_the_agent_run_hands_a_wide_request_to_the_run(data_dir, monkeypat
         outcome = await agent.execute("Wide research: founders")
     assert seen == [(type(agent), OWNER, "r" * 32, True)]
     assert outcome["usage"]["wide"] == {"state": "done"}
+    assert "wide_runs" not in outcome["usage"]  # it proposed no table
+
+
+async def test_an_answer_that_proposed_a_table_names_its_run_for_the_card(data_dir, monkeypatch):
+    # The answer's usage is saved with it, so its card shows again when the chat is
+    # opened later; only what the wide_research tool itself returned counts.
+    from agents.base import run_of
+    from agents.specialized import create_agent
+    from skills.registry import SkillRegistry
+
+    monkeypatch.setattr("agents.base.create_provider", lambda **kwargs: None)
+    agent = create_agent("general", skill_registry=SkillRegistry())
+    proposed, again, other = "a" * 32, "c" * 32, "b" * 32
+
+    async def impl(task, context, *_args, **_kwargs):
+        # As the model loop leaves them on the run (agents/base.py, _agentic_loop).
+        run_of(agent)._last_tool_results = [
+            {"name": "wide_research", "result": {"run_id": proposed, "state": "proposed"}},
+            {"name": "wide_research", "result": {"error": "Give the person's request"}},
+            {"name": "wide_research", "result": {"run_id": "../../not-a-run"}},
+            {"name": "mcp__x__wide_research", "result": {"run_id": other}},
+            {"name": "wide_research", "result": {"run_id": again}},
+            {"name": "wide_research", "result": {"run_id": proposed}},
+        ]
+        return {"success": True, "result": "Proposed: 3 items x 2 columns."}
+
+    monkeypatch.setattr(agent, "_execute_impl", impl)
+    outcome = await agent.execute("Find the founders of Stripe, Plaid and Ramp")
+    assert outcome["usage"]["wide_runs"] == [proposed, again]
 
 
 def test_a_wide_run_in_hybrid_mode_gives_each_item_a_real_read_only_helper(data_dir, monkeypatch):

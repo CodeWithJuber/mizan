@@ -180,7 +180,10 @@ cannot be read, nothing is priced or started (503 `wide_unavailable`).
 **The tool:** `wide_research` (`{request, items, columns}`) is found through
 `mizan_discover_tools` and never pinned into an ordinary chat. It only proposes a run in
 your own store, bound to the chat, and starts nothing, so it does not ask for approval
-(`approvals.READ_ONLY_TOOLS`): you start the run yourself.
+(`approvals.READ_ONLY_TOOLS`): you start the run yourself. The answer's usage lists
+the runs its `wide_research` calls proposed (`wide_runs`, each once, only ids the tool
+itself returned) and is saved with the answer, so the chat can show each run's card
+under it, also when the chat is opened again.
 
 ## Settings
 
