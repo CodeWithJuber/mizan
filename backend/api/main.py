@@ -121,7 +121,7 @@ from security.auth import (
     set_request_roles,
     verify_password,
 )
-from security.client_address import ClientAddress
+from security.client_address import ClientAddress, limit_key
 from security.izn import IznPermission
 from security.validation import InputValidator
 from security.wali import RateLimiter, SecurityConfig, WaliGuardian
@@ -1356,7 +1356,7 @@ async def login(req: LoginRequest, request: Request):
     """Authenticate and get JWT token"""
     from security import accounts
 
-    client = request.client.host if request.client else "unknown"
+    client = limit_key(request.client.host) if request.client else "unknown"
     keys = (f"ip:{client}", f"user:{req.username.casefold()}")
     for key in keys:
         if _login_failures.peek(key) < 1:
@@ -1437,7 +1437,9 @@ def _signup_mode() -> str:
 
 
 def _client_key(request: Request, prefix: str) -> str:
-    return f"{prefix}:{request.client.host if request.client else 'unknown'}"
+    """The key of an account limit (sign-ups, recovery tries): the client's address,
+    an IPv6 client's /64."""
+    return f"{prefix}:{limit_key(request.client.host) if request.client else 'unknown'}"
 
 
 def _limited(limiter: RateLimiter, key: str, message: str) -> None:
@@ -1912,25 +1914,35 @@ async def delete_account(
 
 
 async def _erase_account(record: UserRecord, user: TokenPayload) -> dict:
+    import sqlite3
+
     from security import erasure
 
     wali.audit.log("account_deletion_started", {"user_id": record.id})
     try:
-        removed, failed = await erasure.run(
-            erasure.Targets(
-                user_id=record.id,
-                memory=memory,
-                private=await _own_memory(user),
-                scheduler=scheduler,
-                triggers=trigger_manager,
-                task_queue=task_queue,
-                delete_agents=_delete_user_agents,
-                drop_live=_drop_live_state,
-                forget_session=_forget_session,
-            )
+        # Opened before any step runs: when the person's own memory (read by the chats
+        # step) cannot be opened, nothing is erased and the answer names that step.
+        targets = erasure.Targets(
+            user_id=record.id,
+            memory=memory,
+            private=await _own_memory(user),
+            scheduler=scheduler,
+            triggers=trigger_manager,
+            task_queue=task_queue,
+            delete_agents=_delete_user_agents,
+            drop_live=_drop_live_state,
+            forget_session=_forget_session,
         )
-    except erasure.Refused:
-        raise HTTPException(409, "Your account is already being deleted.") from None
+    except (OSError, sqlite3.Error) as exc:
+        logger.warning(
+            "Account deletion could not open the person's memory: %s", type(exc).__name__
+        )
+        removed, failed = {}, ["chats"]
+    else:
+        try:
+            removed, failed = await erasure.run(targets)
+        except erasure.Refused:
+            raise HTTPException(409, "Your account is already being deleted.") from None
     if failed:
         wali.audit.log(
             "account_deletion_incomplete",

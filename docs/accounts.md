@@ -45,6 +45,26 @@ exposes the backend to nginx; the development compose publishes port 8000, and a
 Docker's own proxy carries there arrives from the bridge gateway, which the default trusts, so on
 a reachable host publish only nginx or set `MIZAN_TRUSTED_PROXIES` to nginx's address.
 
+An IPv6 client is counted by its /64 (`client_address.limit_key`), the network one subscriber is
+given and in which it may pick any address: sign-ups, failed sign-ins and recovery tries from
+`2001:db8:1:2::1` and `2001:db8:1:2::2` are one client. An IPv4 client is counted by its address.
+
+**Owner's step: pin the compose network.** `docker-compose.prod.yml` does not fix `mizan-net`'s
+subnet, so Docker picks one from its pools; when that falls outside `MIZAN_TRUSTED_PROXIES` (a
+daemon whose `default-address-pools` hand out `10.x` or `192.168.x`, for example), nginx is not
+trusted and every visitor counts as nginx's one address: three sign-ups a day for the whole
+site, and one person's failed sign-ins lock everyone out. MIZAN logs this once per process (a
+warning naming the peer, never a visitor's address) when a private peer outside
+`MIZAN_TRUSTED_PROXIES` sends `X-Real-IP` or `X-Forwarded-For`, and `GET /api/doctor` (administrators;
+the doctor run inside the server) shows it as the *Trusted proxies* warning;
+`mizan doctor` in a shell of its own lists only the trusted networks. The fix,
+once, on the host: give `mizan-net` a fixed subnet in a compose override (`networks: mizan-net:
+ipam: config: - subnet: 172.30.0.0/24`, or a free range of your choice), recreate the network
+(`docker compose down` then `up -d`; this restarts the stack) and set
+`MIZAN_TRUSTED_PROXIES=172.30.0.0/24` (the same range) in `.env`. The repository does not pin
+it: recreating a live network is the owner's decision, and the range must be free on that host
+([runbook.md](runbook.md#every-visitor-counts-as-one-address)).
+
 An address given at sign-up must look like one (`name@host.tld`, no spaces or line breaks;
 422 otherwise, before any account exists). The account and its codes are made first: when
 the confirmation mail cannot be sent, sign-up still answers 200 with the codes,
@@ -116,7 +136,9 @@ message, a watcher, a held decision, a schedule, a trigger or a queued task find
 for (`_owner_token`), so nothing new is written into a store after its step erased it. A request already past its sign-in check when the erasure starts is not stopped. Data goes first and
 the account last: when a step fails the others still run, the account stays so the person
 can sign in and try again, and the answer is 503 naming the steps that failed (never content).
-Every step is safe to repeat, so asking again finishes the job. Afterwards every token and API
+The person's own memory is opened before any step runs: when it cannot be opened (the data
+volume unwritable or full), nothing is erased and the answer is 503 naming `chats`, the step
+that reads it. Every step is safe to repeat, so asking again finishes the job. Afterwards every token and API
 key of theirs is refused, and a new sign-up with the same name gets a new account id and
 inherits nothing: every store below is keyed by the account id (or a hash of it), never by the
 username, which `tests/test_account_deletion.py` proves by seeding all of them.

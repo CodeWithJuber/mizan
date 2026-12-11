@@ -23,13 +23,14 @@ pre-existing (deterministic) behavior. Client errors (4xx) raise
 
 Spending: the endpoint is paid, so every call (``generate``, ``generate_sync``,
 ``generate_stream``/``stream``, the health probe) is admitted by Iqtisad before it is
-sent and settled after, priced as ``qwen3/<model>``. A refusal raises
+sent and settled after, priced as ``qwen3/<QWEN3_MODEL>`` whatever model the caller
+names (someone who is not an administrator is sent that model too). A refusal raises
 ``api.iqtisad.BudgetExhausted`` (not a Qwen3Error: running out of money is not an
 outage to fall back from silently). The routes, the sense rerank and the provider all
 go through here, so none can reach the endpoint unmetered.
 
-Container rule: stdlib + httpx only. No ``backend.*`` imports (``api.iqtisad`` is
-imported only when a call is admitted).
+Container rule: stdlib + httpx only. No ``backend.*`` imports (``api.iqtisad`` and
+``security.auth`` are imported only when a call is admitted).
 """
 
 from __future__ import annotations
@@ -278,15 +279,22 @@ class Qwen3Client:
         """Admit one paid call for the current person, or raise ``BudgetExhausted``.
 
         Returns the ticket and the options with ``max_tokens`` capped to what the
-        money left can pay for.
+        money left can pay for. Every call is priced as the server's own model
+        (``qwen3/<QWEN3_MODEL>``), whatever model the caller names: a name is not a
+        price the caller chooses. Someone who is not an administrator is also sent the
+        server's model; an administrator may name another one the endpoint serves.
         """
         from api import iqtisad  # only here: the module itself stays stdlib + httpx
+        from security.auth import request_has_role
 
-        model = opts.get("model") or self.config.model
+        configured = self.config.model
+        model = opts.get("model") or configured
+        if model != configured and not request_has_role("admin"):
+            model = configured
         ticket = iqtisad.admit(
-            f"qwen3/{model}", int(opts.get("max_tokens", 1024)), (opts.get("system"), messages)
+            f"qwen3/{configured}", int(opts.get("max_tokens", 1024)), (opts.get("system"), messages)
         )
-        return ticket, {**opts, "max_tokens": ticket.max_tokens}
+        return ticket, {**opts, "model": model, "max_tokens": ticket.max_tokens}
 
     @staticmethod
     def _settle_failed(ticket: Any, exc: BaseException, *, streamed_bytes: int = 0) -> None:

@@ -550,6 +550,35 @@ class TestSpending:
         admin = signed_in("root", ("admin",))
         assert admin.post("/v1/qwen3/chat", json=ASK).status_code == 200
 
+    @pytest.mark.parametrize("path", ["/v1/qwen3/chat", "/v1/qwen3/chat/stream"])
+    def test_a_model_the_caller_names_is_not_a_price_they_choose(
+        self, spending, fake_client, monkeypatch, path
+    ):
+        # A local runtime's free name is not the endpoint's model: a zero server
+        # ceiling refuses it like the server's own model, before anything is sent.
+        monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", "0")
+        for name in ("llama3.2", "qwen3.8", "ruh-local", "local/llama3.2"):
+            response = signed_in().post(path, json={**ASK, "model": name})
+            assert response.status_code == 402, name
+            assert response.json()["detail"]["budget"]["scope"] == "server"
+        assert fake_client.calls == []
+
+    def test_someone_not_an_administrator_is_served_the_servers_own_model(
+        self, spending, fake_client
+    ):
+        fake_client.usage = {"prompt_tokens": 10, "completion_tokens": 20}
+        response = signed_in().post("/v1/qwen3/chat", json={**ASK, "model": "llama3.2"})
+        assert response.status_code == 200
+        assert fake_client.calls[0]["model"] == "qwen3-0.6b-quran"  # the named one is ignored
+        assert spent() == pytest.approx((10 * 10 + 20 * 40) / 1e6)  # at the server's price
+        # An administrator may name another model the endpoint serves; it is still
+        # counted at the server's own model's price.
+        admin = signed_in("root", ("admin",))
+        named = {**ASK, "model": "qwen3-1.7b"}
+        assert admin.post("/v1/qwen3/chat", json=named).status_code == 200
+        assert fake_client.calls[1]["model"] == "qwen3-1.7b"
+        assert spent("root", admin=True) == pytest.approx((10 * 10 + 20 * 40) / 1e6)
+
     def test_an_administrators_own_limit_holds(self, spending, fake_client):
         admin = signed_in("root", ("admin",))
         assert admin.post("/v1/qwen3/chat", json=ASK).status_code == 200  # no limit yet

@@ -222,13 +222,13 @@ def _sdk_request_options(timeout_type) -> dict[str, Any]:
 def _admit(model: str, max_tokens: int, request: Any, *, local: bool = False, **options: Any):
     """Admit one paid call against the current user's budget (Iqtisad).
 
-    Only a local runtime's own calls (``local``) are priced as ``local/`` models, at
-    zero: the same name chosen for any other provider's model is priced as an unknown
-    model, never free.
+    Only a local runtime's own calls (``local``) are priced as local models, at zero:
+    the same name (``local/…``, ``llama3.2``) chosen for any other provider's model is
+    priced as an unknown model, never free.
     """
-    from api import iqtisad
+    from api import iqtisad, prices
 
-    if not local and model.strip().lower().startswith("local/"):
+    if not local and prices.local_only(model):
         model = f"remote/{model}"
     return iqtisad.admit(model, max_tokens, request, **options)
 
@@ -695,7 +695,11 @@ class OpenAICompatibleProvider(BaseLLMProvider):
         self.price_prefix = price_prefix
 
     def _local(self) -> bool:
-        return getattr(self, "price_prefix", "") == "local"
+        # Ollama reuses this class for its calls (OllamaProvider): its models are local.
+        return (
+            getattr(self, "price_prefix", "") == "local"
+            or getattr(self, "provider_name", "") == "ollama"
+        )
 
     def _priced(self, model: str) -> str:
         prefix = getattr(self, "price_prefix", "")
@@ -1449,8 +1453,9 @@ class Qwen3ServerlessProvider(BaseLLMProvider):
             logger.debug("qwen3 provider: ignoring %d tool definitions (unsupported)", len(tools))
         client = get_client(self.config)
         # A paid endpoint like the others: the client admits the call against the
-        # person's limits and settles it, priced as "qwen3/<model>" (BudgetExhausted
-        # passes through, as from every provider).
+        # person's limits and settles it, priced as "qwen3/<the server's model>"
+        # whatever model is named (BudgetExhausted passes through, as from every
+        # provider).
         # Named `bound` because the commit gate reads a long name given to a
         # `*_tokens` keyword as a key.
         bound = max_tokens

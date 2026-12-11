@@ -78,6 +78,39 @@ def test_the_trusted_proxies_are_a_setting(monkeypatch):
     assert echo("127.0.0.1").get("/who", headers=forged).json()["host"] == "127.0.0.1"
 
 
+def test_an_untrusted_private_proxy_is_named_once(monkeypatch, caplog):
+    """A private peer that forwards but is not trusted (nginx on a network outside the
+    default) makes everyone one client: said once per process, by the peer's address."""
+    from security import client_address
+
+    monkeypatch.setattr(client_address, "_UNTRUSTED_SENDER", None)
+    monkeypatch.setenv("MIZAN_TRUSTED_PROXIES", "10.9.0.0/16")
+    caplog.set_level("WARNING", logger="mizan.security.client_address")
+    echo(OUTSIDE).get("/who", headers={"X-Real-IP": CLIENT})  # a public peer: not a proxy
+    echo("10.9.0.5").get("/who", headers={"X-Real-IP": CLIENT})  # trusted
+    echo(PROXY).get("/who")  # sends nothing to believe
+    assert client_address.untrusted_sender() is None and caplog.records == []
+    for forwarded in ({"X-Real-IP": CLIENT}, {"X-Forwarded-For": CLIENT}):
+        assert echo(PROXY).get("/who", headers=forwarded).json()["host"] == PROXY
+    assert client_address.untrusted_sender() == PROXY
+    assert len(caplog.records) == 1
+    message = caplog.records[0].getMessage()
+    assert PROXY in message and "MIZAN_TRUSTED_PROXIES" in message
+    assert CLIENT not in message  # never the address of a person it forwarded
+
+
+def test_the_doctor_names_an_untrusted_proxy(monkeypatch):
+    from doctor import CheckStatus, check_trusted_proxies
+    from security import client_address
+
+    monkeypatch.setattr(client_address, "_UNTRUSTED_SENDER", None)
+    assert check_trusted_proxies().status == CheckStatus.PASS
+    monkeypatch.setattr(client_address, "_UNTRUSTED_SENDER", PROXY)
+    found = check_trusted_proxies()
+    assert found.status == CheckStatus.WARN
+    assert PROXY in found.message and "MIZAN_TRUSTED_PROXIES" in (found.fix_description or "")
+
+
 def test_the_scheme_comes_from_a_trusted_proxy_only():
     https = {"X-Forwarded-Proto": "https"}
     assert echo(PROXY).get("/who", headers=https).json()["scheme"] == "https"

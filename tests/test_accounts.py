@@ -542,6 +542,42 @@ def test_the_fourth_sign_up_of_a_day_from_one_address_is_refused(api, monkeypatc
     assert signup(elsewhere("203.0.113.9"))[0].status_code == 200  # another address may
 
 
+def test_an_ipv6_client_is_counted_by_its_64(api, monkeypatch):
+    import api.main as main
+    from security.wali import RateLimiter
+
+    monkeypatch.setattr(main, "_signup_attempts", RateLimiter(per_minute=30, burst=30))
+    monkeypatch.setattr(main, "_login_failures", RateLimiter(per_minute=5, burst=5))
+    # One /64 is one subscriber's network: each new address in it is the same client.
+    one = [elsewhere(f"2001:db8:1:2::{n + 1:x}") for n in range(4)]
+    assert [signup(client)[0].status_code for client in one] == [200, 200, 200, 429]
+    assert signup(elsewhere("2001:db8:1:3::1"))[0].status_code == 200  # another /64 may
+    tries = [elsewhere(f"2001:db8:5:6:{n + 1:x}::1") for n in range(6)]
+    statuses = [
+        client.post("/api/auth/login", json={"username": name(), PHRASE: strong()}).status_code
+        for client in tries
+    ]
+    assert statuses == [401] * 5 + [429]
+
+
+def test_production_compose_passes_the_sign_up_and_spending_settings():
+    """The production container sees only what the compose file passes: an owner's
+    sign-up mode and spending limits in .env must reach it, the server-wide day
+    defaulting to the application's own $20 (empty would mean no limit there)."""
+    import re
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[1]
+    compose = (repo / "docker-compose.prod.yml").read_text(encoding="utf-8")
+    passed = dict(re.findall(r"^\s+- (MIZAN_[A-Z_]+)=(\$\{[^}]*\})", compose, re.MULTILINE))
+    assert passed.get("MIZAN_SIGNUP") == "${MIZAN_SIGNUP:-open}"
+    assert passed.get("MIZAN_BUDGET_DAILY_USD") == "${MIZAN_BUDGET_DAILY_USD:-}"
+    assert passed.get("MIZAN_BUDGET_ALL_DAILY_USD") == "${MIZAN_BUDGET_ALL_DAILY_USD:-20}"
+    example = (repo / ".env.example").read_text(encoding="utf-8")
+    for setting in ("MIZAN_SIGNUP", "MIZAN_BUDGET_DAILY_USD", "MIZAN_BUDGET_ALL_DAILY_USD"):
+        assert re.search(rf"^#? ?{setting}=", example, re.MULTILINE), setting
+
+
 # ---- sign-up with an address that cannot be used --------------------------------
 
 

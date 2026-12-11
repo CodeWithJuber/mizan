@@ -8,6 +8,11 @@ Any other peer is counted by its own address, whatever headers it sends. The bun
 nginx sets both headers to ``$remote_addr``, and the production image runs uvicorn with
 ``--no-proxy-headers`` so uvicorn's own handling (which reads the left-most entry when
 every peer is trusted) never runs first.
+
+A private peer that sends those headers without being trusted (the proxy on a network
+outside ``MIZAN_TRUSTED_PROXIES``) makes every client one address; that is logged once
+per process with the peer's own address and reported by ``mizan doctor``. Limits key an
+IPv6 client by its /64 (``limit_key``), the network one subscriber is given.
 """
 
 from __future__ import annotations
@@ -69,6 +74,45 @@ def _trusted(peer: str, networks: Iterable[Network]) -> bool:
     return address is not None and any(address in network for network in networks)
 
 
+def limit_key(host: str) -> str:
+    """The client a limit counts: an IPv6 address by its /64 (one subscriber's network,
+    in which it may use any address), any other address as it is."""
+    address = _address(host)
+    if isinstance(address, ipaddress.IPv6Address):
+        return str(ipaddress.IPv6Network((address, 64), strict=False))
+    return host if address is None else str(address)
+
+
+# The first private peer seen forwarding a client without being trusted (logged once).
+_UNTRUSTED_SENDER: str | None = None
+_FORWARDING = (b"x-real-ip", b"x-forwarded-for")
+# Where a proxy on the same host or network sits (Docker's pools, a LAN, loopback).
+_PRIVATE = _parse("10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 127.0.0.0/8, ::1, fc00::/7")
+
+
+def untrusted_sender() -> str | None:
+    """A private peer that sent X-Real-IP or X-Forwarded-For but is not trusted, if one
+    did since this process started: its own address, never what it sent."""
+    return _UNTRUSTED_SENDER
+
+
+def _note_untrusted(peer: str, headers: Iterable[tuple[bytes, bytes]]) -> None:
+    global _UNTRUSTED_SENDER
+    if not _trusted(peer, _PRIVATE):
+        return  # a client on the internet sending these is ignored, not a proxy to name
+    address = _address(peer)
+    if not any(name.lower() in _FORWARDING for name, _ in headers):
+        return
+    _UNTRUSTED_SENDER = str(address)
+    logger.warning(
+        "Peer %s sent X-Real-IP or X-Forwarded-For but is not in MIZAN_TRUSTED_PROXIES, "
+        "so every client it forwards is counted as that one address (sign-up, sign-in "
+        "and recovery limits). If it is your proxy, add its network to "
+        "MIZAN_TRUSTED_PROXIES (docs/accounts.md).",
+        address,
+    )
+
+
 def forwarded_client(headers: dict[str, str]) -> str | None:
     """The client a trusted proxy wrote: X-Real-IP, else the right-most
     X-Forwarded-For entry; None when what it wrote is not an address."""
@@ -111,4 +155,6 @@ class ClientAddress:
                         scope["scheme"] = (
                             {"http": "ws", "https": "wss"}[proto] if websocket else proto
                         )
+            elif client and _UNTRUSTED_SENDER is None:
+                _note_untrusted(client[0], scope.get("headers", []))
         await self.app(scope, receive, send)

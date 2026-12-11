@@ -602,6 +602,81 @@ def test_the_qwen3_endpoint_is_admitted_and_settled(ledger, as_user, monkeypatch
     assert len(asked) == 1  # the refused call never reached the endpoint
 
 
+def answering(asked):
+    """An OpenAI-compatible endpoint that records every call it receives."""
+
+    def create(**kwargs):
+        asked.append(kwargs["model"])
+        message = SimpleNamespace(content="hi", tool_calls=None)
+        return SimpleNamespace(
+            model=kwargs["model"],
+            choices=[SimpleNamespace(finish_reason="stop", message=message)],
+            usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1),
+        )
+
+    return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+
+
+def test_a_personal_agents_model_name_is_never_a_free_local_row(ledger, as_user, monkeypatch):
+    """Someone who is not an administrator chooses their own agent's provider and
+    model. A local runtime's free name chosen for another provider is that provider's
+    model, so a zero server ceiling refuses it before anything is sent."""
+    import providers
+    from api import qwen3_client
+
+    monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", "0")
+    monkeypatch.setenv("MIZAN_PRICE_OVERRIDES", f"{PRICE},qwen3/qwen3-0.6b-quran:10/40")
+    as_user()
+    hi = [{"role": "user", "content": "hi"}]
+    asked: list = []
+
+    class Qwen3(qwen3_client.Qwen3Client):
+        """The real client with only the endpoint replaced."""
+
+        def __init__(self):
+            super().__init__(qwen3_client.Qwen3Config(enabled=True, model="qwen3-0.6b-quran"))
+
+        def _require_ready(self):
+            """This fake is the endpoint, so it is always ready."""
+
+        def _post_sync(self, messages, **options):
+            asked.append(options["model"])
+            return qwen3_client.Qwen3Result(text="ok", model=options["model"], usage={})
+
+    monkeypatch.setattr(qwen3_client, "get_client", lambda config=None: Qwen3())
+    qwen3 = providers.Qwen3ServerlessProvider(qwen3_client.Qwen3Config())
+    for name in ("llama3.2", "qwen3.8", "ruh-local", "local/llama3.2"):
+        with pytest.raises(BudgetExhausted):
+            qwen3.create(name, 100, "s", hi)
+    # The same names on an OpenAI-compatible endpoint, as each provider prices them.
+    credential = "k" * 8
+    for provider_name, name in (
+        ("xai", "llama3.2"),
+        ("meta", "qwen3.8"),
+        ("gemini", "ruh-local"),
+        ("openrouter", "llama3.2"),
+        ("openrouter", "openrouter/llama3.2"),
+        ("openrouter", "someone/llama3.2"),
+        ("openai", "ruh-local"),
+    ):
+        prefix = providers.COMPATIBLE_ENDPOINTS.get(provider_name, {}).get("price_prefix", "")
+        endpoint = providers.OpenAICompatibleProvider(
+            credential, provider_name=provider_name, price_prefix=prefix
+        )
+        endpoint._client = answering(asked)
+        with pytest.raises(BudgetExhausted):
+            endpoint.create(name, 100, "s", hi)
+    # Anthropic admits the name it is given, as it is.
+    with pytest.raises(BudgetExhausted):
+        providers._admit("llama3.2", 100, REQUEST)
+    assert asked == []  # nothing reached an endpoint
+    # Ollama is a local runtime: its own llama3.2 stays free under the same ceiling.
+    ollama = providers.OllamaProvider()
+    ollama._client = answering(asked)
+    ollama.create("llama3.2", 100, "s", hi)
+    assert asked == ["llama3.2"]
+
+
 # ── admissions at the same moment, and free models ──
 
 

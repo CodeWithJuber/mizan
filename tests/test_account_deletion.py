@@ -7,6 +7,7 @@ import base64
 import hashlib
 import os
 import secrets
+import shutil
 import sqlite3
 from pathlib import Path
 from urllib.parse import urlencode
@@ -689,6 +690,29 @@ def test_a_failing_step_keeps_the_account_and_a_second_call_finishes(api, monkey
     assert api.main.auth.get_user(mine.id) is None
     assert count_vote(api, other) == 1
     assert erasure.STEPS  # the list the docs describe
+
+
+def test_a_store_that_cannot_be_opened_is_503_naming_it_and_nothing_is_erased(api):
+    from memory import mahw
+
+    mine = Person(api)
+    seed_chat(api, mine)
+    seed_vote(api, mine)
+    folder = mahw.private_dir(mine.id)
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    folder.write_bytes(b"")  # a file where the person's own memory should be: unopenable
+    api.main._private_memories.pop(str(folder), None)
+
+    response = mine.delete()
+
+    assert response.status_code == 503, response.text
+    assert "chats" in response.json()["detail"]  # names the step, never the error
+    assert api.main.auth.get_user(mine.id) is not None  # the account stays
+    assert count_chat(api, mine) > 0 and count_vote(api, mine) == 1  # nothing half-way
+    folder.unlink()
+    assert mine.delete().status_code == 200  # asking again finishes
+    assert count_chat(api, mine) == 0 and count_vote(api, mine) == 0
 
 
 def test_after_deletion_the_token_and_the_api_key_are_refused(api):

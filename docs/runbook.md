@@ -104,6 +104,26 @@ A client must not resend the same message with a fresh `request_id` after a drop
 | "Plan mode is read-only" | The chat is in `plan` mode | Switch the chat's permission mode |
 | `error_code: budget_exhausted` | Iqtisad's daily or monthly limit is reached | Settings → Spending, or `MIZAN_BUDGET_DAILY_USD` / `MIZAN_BUDGET_MONTHLY_USD` ([iqtisad.md](iqtisad.md)) |
 
+## Every visitor counts as one address
+
+Signs: sign-ups refused after three a day for the whole site, or everyone locked out of signing in after one person's failed tries. The backend log has one warning, `Peer <address> sent X-Real-IP or X-Forwarded-For but is not in MIZAN_TRUSTED_PROXIES`, and `GET /api/doctor` (the doctor run inside the server) shows *Trusted proxies* as a warning naming that peer (`mizan doctor` in its own shell lists only the trusted networks). Nginx sits on a network outside `MIZAN_TRUSTED_PROXIES`, so MIZAN counts every visitor as nginx.
+
+1. Find the network's subnet: `docker network inspect <project>_mizan-net --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'`.
+2. Pin it in a compose override so it stays the same when the network is made again:
+
+   ```yaml
+   networks:
+     mizan-net:
+       ipam:
+         config:
+           - subnet: 172.30.0.0/24   # a free range on this host
+   ```
+
+3. Set `MIZAN_TRUSTED_PROXIES=172.30.0.0/24` (the same range) in `.env`.
+4. Recreate the network: `docker compose down` then `docker compose up -d` (this restarts the stack; do it in a quiet hour). The warning is logged once per process, so after the restart it should not come back, and *Trusted proxies* shows the range.
+
+The repository does not pin the subnet itself: the range must be free on the host, and recreating a live network is the owner's decision ([accounts.md](accounts.md)).
+
 ## Code does not run
 
 Code runs only on the runner host; the backend has no local shell fallback.
