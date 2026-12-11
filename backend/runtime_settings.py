@@ -316,10 +316,13 @@ SETTINGS: tuple[Setting, ...] = (
             "off (default): this server makes no pictures; make_image answers \"Making "
             "pictures is not turned on on this server.\" and charges nothing. Slides, "
             "spreadsheets, documents and sites are not affected. on: pictures are drawn "
-            "as before, after the scripture and depiction checks. MIZAN refuses a "
-            "picture of a person, an animal or a god, but no check of the request has "
-            "met its measured bars, so turn it on knowing a figure can still get "
-            "through (docs/files.md).", "off", ("off", "on")),
+            "after the scripture, sacred-figure and subject checks. MIZAN's rule is no "
+            "picture of a person, an animal or a god, but the check does not keep it. "
+            "Measured on a pre-registered set (11 Dec 2026): requests for such pictures "
+            "refused 62.2% against a 95% bar; ordinary requests refused 8.6% against a 5% "
+            "bar; animals 2 of 18. The picture the image model returns is not checked, so "
+            "a figure it adds on its own gets through. Turn it on only knowing this "
+            "(docs/files.md).", "off", ("off", "on")),
     Setting("MIZAN_IMAGE_MODEL", "Model", "Images: OpenRouter model", "text",
             "The OpenRouter model that draws the pictures people ask for (make_image). It "
             "is used with the OpenRouter key; without one no image is made. A model the "
