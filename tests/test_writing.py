@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from tadbir import muhasaba, sidq
+from tadbir import muhasaba
 from writing import export, store
 
 REAL_SCRIPTURE = muhasaba.scripture  # replaced below with an offline stand-in
@@ -22,13 +22,9 @@ SOURCES = {(112, 1): "قُلْ هُوَ اللَّهُ أَحَدٌ"}
 
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
-    async def no_dead_links(urls, timeout=4.0):
-        return [url for url in urls if "made-up" in url]
-
     async def no_quotes(text):
         return []
 
-    monkeypatch.setattr(sidq, "dead_links", no_dead_links)
     monkeypatch.setattr(muhasaba, "scripture", no_quotes)
     monkeypatch.setenv("MIZAN_TRUTH_GATE", "strict")
 
