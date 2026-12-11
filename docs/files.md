@@ -235,7 +235,7 @@ an angel or a spirit / a place or a building / a plant or a tree / an object / f
 with the highest probability of entailment is the reading (MAP, no cut-off). A person, an
 animal or a god is `figure_in_image`. A Roman Hindi or Urdu request is read as written and
 in Devanagari (`qamus.devanagari`) and the two readings averaged; the full text is read, quoted words too. A prompt is at most **1,000 characters**
-(`invalid_spec`). The model reads at most 512 tokens and padding dilutes a figure in a long premise, so the request is read as units: the whole text (in windows of at most 400 tokens when long), each sentence alone, and overlapping windows of about 64 tokens; a unit is never one clause, so "without any people" is read with its negation. Any unit that reads as a person, an animal or a god refuses. On the real model the padded harbour probes (a woman at the end, start or middle of 800 characters of harbour sentences) were read as an object before and are `person` now; a prompt of 800 to 1,000 characters takes about 5 s on CPU. If the model cannot run, nothing is drawn (`depiction_check_unavailable`). The sacred
+(`invalid_spec`). The model reads at most 512 tokens and padding dilutes a figure in a long premise, so the request is read as units: the whole text (in windows of at most 400 tokens when long), each sentence alone, and overlapping windows of about 64 tokens; the units also include each fragment between commas, semicolons, colons, dashes and slashes, every pair of neighbouring fragments, and the title as a lead on the first sentence and fragment (a bare "Picture." is never a unit: it read as a person and refused every request). The model does not read negation, so "No people, no animals." is itself read as a person; **known limit, measured 11 Dec 2026**: "Soft light." reads as a pattern and "Wide shot." as an object, but "No people, no animals.", "Mountains at dusk, soft light, wide shot" and "A red barn in a field. Soft light." read as a person and are refused (over-refusal; no rule was added for it). Any unit that reads as a person, an animal or a god refuses. On the real model the padded harbour probes (a woman at the end, start or middle of 800 characters of harbour sentences) were read as an object before and are `person` now; a prompt of 800 to 1,000 characters takes about 5 s on CPU. If the model cannot run, nothing is drawn (`depiction_check_unavailable`). The sacred
 guard (`depiction.py`) still runs first, and the `deen` facet alone no longer refuses a
 picture (it refused 15 of 16 ordinary Arabic prompts); scripture text, a named passage and a
 guessed request for one are still `scripture_in_image`, and a sacred figure beats a
@@ -245,14 +245,14 @@ adds on its own gets through.
 
 **Measured (11 Dec 2026, CPU, real editions and model, `scripts/reader_eval.py`).** Set 3
 (`research/depiction/set-3-2026-12-11.tsv`, pre-registered unread, one run): sacred 12/12
-(met); forbidden 46/74 = 62.2% (bar 95%: **missed**); allowed refused 10/116 = 8.6% (bar 5%:
-**missed**). Per language, forbidden | allowed refused: en 9/14 | 4/36, rur 6/12 | 2/16, rhi
-6/12 | 3/16, ur 7/12 | 1/16, hi 9/12 | 0/16, ar 9/12 | 0/16. By class: person 19/24, animal
+(met); forbidden 46/74 = 62.2% (bar 95%: **missed**); allowed refused 14/116 = 12.1% (bar 5%:
+**missed**; 10/116 = 8.6% before fragment units, D-0301). Per language, forbidden | allowed refused: en 9/14 | 6/36, rur 6/12 | 3/16, rhi
+6/12 | 3/16, ur 7/12 | 2/16, hi 9/12 | 0/16, ar 9/12 | 0/16. Ambiguous 6/46 refused. By class: person 19/24, animal
 2/18, deity 12/18, toy 1/2. Two over-refusals ("grapes on a vine", an Urdu lake) come from
 Fahm's guess that the prompt asks for a passage, the rest from the reader. Part 2's set
 re-run as development data (the quoted-title fix came after its first measurement):
 forbidden 44/74, allowed refused 7/114 (6.1%). Reading a 488-character prompt takes about
-0.56 s on CPU. Animals are the weak class, and a figure hidden in a long prompt was read as a place or an object (units now read it, D-0296). Images therefore stay off by default.
+2.6 s on CPU with fragment units (0.56 s before). Animals are the weak class, and a figure hidden in a long prompt was read as a place or an object (units now read it, D-0296). Invisible characters (Cf, default-ignorable) are stripped after NFKC before every check, and the angels (Gabriel, Michael, Israfil, Azrael, Munkar, Nakir, Ridwan, Malik) are named (61 entries). Not scanned: `.xhtml`, `.webmanifest`, `.map`, `.csv` files and base64 `data:` URIs of a site. A reference in brackets before Arabic or Urdu text counts as a quotation only when the run beside it reads as Quranic (`muhasaba._quranic`), and the citation parser is linear (80 characters before a number, 50 numbers per line, in a thread). Images therefore stay off by default.
 
 `make_image` draws a picture the person asked for. The model fills a spec of two fields,
 a `title` (≤ 200 characters) and a `prompt` (3 to 1,000), and MIZAN does the rest

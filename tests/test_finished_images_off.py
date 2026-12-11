@@ -120,9 +120,9 @@ def test_the_setting_states_the_measured_numbers_plainly():
     from runtime_settings import SETTINGS
 
     text = next(s for s in SETTINGS if s.key == "MIZAN_IMAGE_GENERATION").description
-    for needed in ("62.2%", "95%", "8.6%", "5%", "2 of 18", "not checked"):
+    for needed in ("62.2%", "95%", "12.1%", "5%", "2 of 18", "not checked", "short phrase"):
         assert needed in text, needed
     assert "MIZAN refuses a picture of a person" not in text  # it does not claim more
     docs = (Path(__file__).resolve().parent.parent / "docs" / "files.md").read_text("utf-8")
-    for number in ("62.2%", "8.6%", "2/18"):
+    for number in ("62.2%", "12.1%", "14/116", "2/18"):
         assert number in docs

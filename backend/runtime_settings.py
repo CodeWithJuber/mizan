@@ -319,8 +319,10 @@ SETTINGS: tuple[Setting, ...] = (
             "after the scripture, sacred-figure and subject checks. MIZAN's rule is no "
             "picture of a person, an animal or a god, but the check does not keep it. "
             "Measured on a pre-registered set (11 Dec 2026): requests for such pictures "
-            "refused 62.2% against a 95% bar; ordinary requests refused 8.6% against a 5% "
-            "bar; animals 2 of 18. The picture the image model returns is not checked, so "
+            "refused 62.2% against a 95% bar; ordinary requests refused 12.1% (14 of 116) "
+            "against a 5% bar; animals 2 of 18. A short phrase such as \"No people, no "
+            "animals.\" or a list of camera words can itself be read as a person and "
+            "refused. The picture the image model returns is not checked, so "
             "a figure it adds on its own gets through. Turn it on only knowing this "
             "(docs/files.md).", "off", ("off", "on")),
     Setting("MIZAN_IMAGE_MODEL", "Model", "Images: OpenRouter model", "text",
