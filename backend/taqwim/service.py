@@ -83,7 +83,7 @@ def zone_named(name: str) -> ZoneInfo:
 
 
 def place(owner: str) -> muraqabah.Place | None:
-    """The person's place from Muraqabah (Automations → Watchers), if they set one."""
+    """The person's place from Muraqabah (Tasks → Watchers), if they set one."""
     try:
         return muraqabah.default_store().place(owner)
     except (OSError, sqlite3.Error, TypeError, ValueError):

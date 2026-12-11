@@ -247,6 +247,13 @@ export interface ChatImage {
   height?: number;
 }
 
+/** A document attached to a user message (Qira'ah): its kept id and name, never its text. */
+export interface ChatDocument {
+  id?: string;
+  name: string;
+  kind?: string;
+}
+
 export interface ChatMessage {
   id: number;
   role: "user" | "assistant" | "system";
@@ -283,6 +290,8 @@ export interface ChatMessage {
   held?: HeldActionRef[];
   /** Images attached to this message (Basar). */
   images?: ChatImage[];
+  /** Documents attached to this message (Qira'ah). */
+  documents?: ChatDocument[];
   /** Artifacts saved for this answer, by id (shown as cards under it). */
   artifacts?: string[];
   /** The chat's project as it was before this user message ("Rewind" goes back to it). */

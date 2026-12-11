@@ -1,6 +1,6 @@
 # Calendar and to-dos
 
-A person's own calendars, MIZAN's calendar and their to-dos on one page, Automations →
+A person's own calendars, MIZAN's calendar and their to-dos on one page, Tasks →
 **Calendar** (`/automations/calendar`), and three agent tools. Each day shows its Hijri
 date under the Gregorian one and, when the person has set a place, the prayer times as
 quiet blocks. `backend/taqwim/` (taqwim = calendar; not `calendar/`, which would shadow
@@ -143,7 +143,7 @@ turned off, is made again under the same id when it is wanted again. So:
   before each adhan to 20 after; Friday's Dhuhr is Jumu'ah, 30 before to 60 after),
   computed on the server by adhanpy for the person's place, method and Asr school.
   They are shown, not stored. **With no place set, none is shown**, and the page links
-  to **Set your place** (Automations → Watchers).
+  to **Set your place** (Tasks → Watchers).
 - **Hijri dates** are Umm al-Qura (the calendar of Saudi Arabia), computed by hijridate
   through `tadbir/waqt.py`, the same as MIZAN's date answers. The page says so under the
   calendar: where a month begins with a local sighting of the moon, the date may differ
