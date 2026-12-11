@@ -7,13 +7,16 @@
  * Highlighting (Shiki) and math (KaTeX) are downloaded the first time an
  * answer needs them; until then a code block shows unhighlighted.
  *
- * Pictures: an answer never loads a picture from another site by itself. A
- * picture's address is written by the model, which may have read a planted
- * instruction, and the browser fetching it would send whatever the address
- * holds to that site. MIZAN's own paths and `data:` pictures show; any other
- * picture is a "Picture from <host>" control that loads that one picture on a
- * click (no referrer), never while the answer is still arriving, and nothing
- * remembers the choice. `<source srcset>` is dropped.
+ * Pictures: an answer loads by itself only a picture MIZAN stored. A picture's
+ * address is written by the model, which may have read a planted instruction,
+ * and the browser fetching it would send whatever the address holds to whoever
+ * serves it. Even a path on MIZAN's own origin can reach someone else: a
+ * project preview (`/api/workspaces/preview/…`) forwards the request to another
+ * person's sandbox and passes its redirects on. So only one of the person's
+ * stored images (`/api/media/<SHA-256>`, exactly) and a `data:` picture show;
+ * any other picture is a "Picture from <host>" control that loads that one
+ * picture on a click (no referrer), never while the answer is still arriving,
+ * and nothing remembers the choice. `<source srcset>` is dropped.
  */
 import { createContext, memo, useContext, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { ComponentProps } from "react";
@@ -91,18 +94,30 @@ const rehypePlugins = (() => {
 const urlTransform: NonNullable<ComponentProps<typeof Streamdown>["urlTransform"]> = (url, key, node) =>
   key === "src" && DATA_PICTURE.test(url) ? url : defaultUrlTransform(url, key, node);
 
-/** True for a path on MIZAN's own origin (`/api/media/…`, a preview). */
-function ownPath(src: string): boolean {
-  if (!src.startsWith("/")) return false;
+/** One of the person's images MIZAN stored (Basar): served from the store, never forwarded. */
+const STORED = /^\/api\/media\/[0-9a-f]{64}$/;
+
+/** A path on MIZAN's own origin, as the browser would request it; null otherwise. */
+function ownOrigin(src: string): URL | null {
+  if (!src.startsWith("/")) return null;
   try {
-    return new URL(src, window.location.origin).origin === window.location.origin;
+    const url = new URL(src, window.location.origin);
+    return url.origin === window.location.origin ? url : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
-/** The host of an http(s) address written with one, else null. */
-function remoteHost(src: string): string | null {
+/** True only for a stored image's exact path: no query, fragment, `..` or escapes. */
+function stored(src: string): boolean {
+  const url = ownOrigin(src);
+  return url !== null && STORED.test(src) && url.pathname === src && !url.search && !url.hash;
+}
+
+/** Who would be asked for the picture: an http(s) address's host, or MIZAN's own. */
+function pictureHost(src: string): string | null {
+  const own = ownOrigin(src);
+  if (own) return own.hostname || null;
   if (!/^https?:\/\/[^/\\\s?#@]/i.test(src)) return null;
   try {
     const url = new URL(src);
@@ -123,13 +138,13 @@ function Picture({ src, alt, width, height, title }: PictureProps) {
   const address = typeof src === "string" ? src.trim() : "";
   const words = alt ?? "";
 
-  if (DATA_PICTURE.test(address) || ownPath(address)) {
+  if (DATA_PICTURE.test(address) || stored(address)) {
     return (
       <img src={address} alt={words} width={width} height={height} title={title} loading="lazy" className="max-w-full rounded-lg" />
     );
   }
 
-  const host = remoteHost(address);
+  const host = pictureHost(address);
   if (!host) return words ? <span className="text-muted-foreground">{words}</span> : null;
 
   if (shown && !streaming) {

@@ -12,6 +12,8 @@ afterEach(cleanup);
 const REMOTE = "https://collect.example/p.png?d=alice-notes";
 // Only its form matters here: jsdom never decodes a picture.
 const DOT = `data:image/png;base64,${btoa("a picture carried in the answer")}`;
+const OWN = `/api/media/${"ab12".repeat(16)}`; // a SHA-256 digest: one of the person's stored images
+const PREVIEW = "/api/workspaces/preview/CAPX/3000/p.png?d=secret";
 
 function images(container: HTMLElement): string[] {
   return Array.from(container.querySelectorAll("img")).map((img) => img.getAttribute("src") ?? "");
@@ -53,23 +55,53 @@ describe("pictures in an answer", () => {
 
   it("shows MIZAN's own and data: pictures on their own", () => {
     const { container } = render(
-      <Markdown content={`![own](/api/media/abc123) and ![dot](${DOT})`} />,
+      <Markdown content={`![own](${OWN}) and ![dot](${DOT})`} />,
     );
-    expect(images(container)).toEqual(["/api/media/abc123", DOT]);
+    expect(images(container)).toEqual([OWN, DOT]);
     expect(screen.queryByRole("button", { name: /show picture/i })).toBeNull();
   });
 
   it("never offers an address with javascript: or without a host", () => {
     const { container } = render(
       <Markdown
-        content={'![a](javascript:alert(1)) ![b](https://) ![e](http:) <img src="javascript:alert(2)" alt="c"> ![f](//collect.example/p.png)'}
+        content={'![a](javascript:alert(1)) ![b](https://) ![e](http:) <img src="javascript:alert(2)" alt="c">'}
       />,
     );
     expect(screen.queryByRole("button", { name: /show picture/i })).toBeNull();
-    // Streamdown's harden step turns "//host/p.png" into the own path "/p.png".
-    expect(
-      images(container).filter((src) => /^(?:javascript:|https?:)/i.test(src) || src.includes("collect.example")),
-    ).toEqual([]);
+    expect(images(container)).toEqual([]);
+  });
+
+  it("asks before loading another person's preview, even on MIZAN's own address", async () => {
+    for (const streaming of [false, true]) {
+      const { container, unmount } = render(<Markdown content={`![x](${PREVIEW})`} streaming={streaming} />);
+      expect(images(container)).toEqual([]);
+      const show = screen.getByRole("button", { name: /show picture from/i });
+      await userEvent.click(show);
+      expect(images(container)).toEqual(streaming ? [] : [PREVIEW]);
+      unmount();
+    }
+  });
+
+  it("asks before loading any other address on MIZAN's own origin", () => {
+    const paths = [
+      "/sites/a/p.png",
+      "/s/abc",
+      "/api/public/p.png",
+      "/p.png",
+      `${OWN}?d=secret`,
+      "/api/media/abc123",
+      `/api/media/../workspaces/preview/CAPX/3000/p.png`,
+      `/api/media/%2e%2e/workspaces/preview/CAPX/3000/p.png`,
+    ];
+    const { container } = render(<Markdown content={paths.map((path, i) => `![p${i}](${path})`).join(" ")} />);
+    expect(images(container)).toEqual([]);
+    expect(screen.getAllByRole("button", { name: /show picture from/i })).toHaveLength(paths.length);
+  });
+
+  it("asks before loading a protocol-relative address", () => {
+    const { container } = render(<Markdown content="![f](//collect.example/p.png?d=secret)" />);
+    expect(images(container)).toEqual([]);
+    expect(screen.getByRole("button", { name: /show picture from/i })).toBeTruthy();
   });
 
   it("is reachable by keyboard and named", async () => {

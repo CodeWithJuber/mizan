@@ -33,6 +33,25 @@ describe("SourcesAndChecks", () => {
     expect(screen.queryByText("Raw metadata (debug)")).toBeNull();
   });
 
+  it("says plainly how many links the model wrote that MIZAN did not open", () => {
+    const sidq = { mode: "strict", passed: true, links: { unopened: 2 } };
+    render(<SourcesAndChecks meta={{ sidq } as unknown as MessageUsageMeta} />);
+    const row = screen.getByRole("button", { expanded: false });
+    expect(row.textContent).toContain("2 links not opened");
+    fireEvent.click(row);
+    expect(screen.getByText("2 links were written by the model. MIZAN did not open them.")).toBeTruthy();
+    expect(screen.queryByText(/actions claimed without a receipt, and links/)).toBeNull();
+    cleanup();
+    render(<SourcesAndChecks meta={{ sidq: { ...sidq, links: { unopened: 1 } } } as unknown as MessageUsageMeta} />);
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    expect(screen.getByText("1 link was written by the model. MIZAN did not open it.")).toBeTruthy();
+    cleanup();
+    const { container } = render(
+      <SourcesAndChecks meta={{ sidq: { mode: "strict", passed: true } } as unknown as MessageUsageMeta} />,
+    );
+    expect(container.innerHTML).toBe("");
+  });
+
   it("notes drift from the project's goal only when the alarm is on, and stops nothing", () => {
     const niyyah = {
       scope: "project", goal: "A todo list app", goal_source: "stated", work: 2, drift: 1, cusum: 1.3,

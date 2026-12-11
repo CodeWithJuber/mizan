@@ -47,7 +47,7 @@ Interactive version, with every component linked to its source: [`diagrams/runti
 7. **Words only.** When Fahm recognises no action, `Tadbir.handle` returns nothing, and the agent answers in words with no tools.
    - Where the model drives the agent loop instead (`hybrid`'s tool chains, `llm`, the coding hand-off), it gets harness notes that never block: a checklist turn before the final answer of a run that changed something, budget warnings, the project's context, diagnostics after an edit ([harness.md](harness.md)).
 8. **Answer checks** (for answers MIZAN did not verify).
-   - **Sidq** corrects wrong arithmetic, restores altered Quran and hadith quotes from the source, removes fabricated actions and citations, and drops dead links.
+   - **Sidq** corrects wrong arithmetic, restores altered Quran and hadith quotes from the source, removes fabricated actions and citations, and counts the links the model wrote without ever opening them.
    - **Isnad** grades every claim: sahih, hasan, da'if or mawdu'.
    - **Ahl al-Dhikr** asks the user's settled knowledge, Wikipedia and web search about factual claims, judged by a multilingual NLI model, and reports what it found under the answer, never inside it.
 9. **Streaming.** SSE events in order: `status`, `todo`, `chat_stream` (a `chat_retract` withdraws a draft the agent took back), then `chat_complete` with the answer, usage, Isnad grades, Sidq changes and receipts.

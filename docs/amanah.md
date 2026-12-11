@@ -68,24 +68,14 @@ These figures are honest about the limits:
 
 Workspace files (the user's own project) are scanned through the agent's normal flow but never rewritten, so a marker can never end up in a user's file.
 
-## Outside text in a run
-
-Besides its findings, each run's record (`amanah.bind()`, a `Record`) says whether the run **read outside text** at all, found an instruction or not: `amanah.outside(source)` marks it, `amanah.read_outside(record)` asks. A finding implies it, and with no run bound the answer is yes. It is marked where outside text enters, whoever asked for it:
-
-- every call of a tool `amanah.untrusted` names (pages, search, `http_get`, `read_file`, recall, connector tools `mcp__*`, skill files, Hugging Face reads, Shahid, calendar events, `subtask`, `delegate_task`), in `_execute_tool_safe`, the one place every call passes: the model loop, Tadbir's recipes, Majlis and replays alike;
-- `guard` and `guard_value`, which exist only for outside text (an earlier chat's hand-off, a project's conventions and file excerpts, research reports, a run record, email, documents);
-- a sub-agent's or delegated agent's report, in its parent's run;
-- the request itself: text the person pasted (`amanah.pasted`, which also reads a webhook payload's fence) and images bound to the turn;
-- Lisan's prompts that carry a page, search sources or a project's files.
-
-A plain `fence` does not mark it: MIZAN's own facts ("MIZAN's tools"), the person's own request, MIZAN's checks and a program's error output are fenced too, and a tool result fenced again (a stub, a recap, `read_result`) was marked when the tool ran. Sidq opens a link the model wrote only in a run that did not read outside text ([sidq.md](sidq.md#when-links-are-checked)).
-
 ## Answers cannot send data out by themselves
 
 An address the model writes into an answer may come from a planted instruction and carry the person's data in its path or query string. Two rules keep an answer from sending it anywhere without the person's click:
 
-- **Links are not checked after outside text.** On the server, Sidq requests a link the model wrote (to see whether it exists) only in a run that read no outside text, as above. In a run that did, no link is resolved or requested; it stays in the answer as written, and the person decides whether to open it.
-- **Pictures are not loaded, in every answer.** In the browser, an answer (`frontend/src/components/Markdown.tsx`, used by chat answers, artifacts, skills and debug mode) never loads a picture from another site by itself, whether the run read outside text or not: the browser has no way to know what the run read. A picture shows on its own only when it is MIZAN's own: a path on MIZAN's origin (`/api/media/…`, a preview) or a `data:image/` PNG, JPEG, GIF or WebP carried in the answer itself. Any other `http(s)` picture, in Markdown (`![…](…)`) or raw HTML (`<img src>`), becomes a small control, "Picture from <host>" with its alt text and a **Show** button; one click loads that one picture with `referrerPolicy="no-referrer"`. While the answer is still arriving the button is off, nothing remembers the choice across answers, and `<source srcset>` is dropped. An address with no host or another scheme (`javascript:`) shows its alt text or Streamdown's "Image blocked" note, never a control.
+- **Links the model wrote are never opened.** On the server, Sidq never resolves or requests an address the model wrote, in any run: no name lookup, no request, whatever the run read and in every mode. MIZAN cannot fully trace what a model has read (a page, a file, a skill, a connector's or a program's output, an earlier answer, a memory, pasted text), so it does not try. The link stays in the answer as written, its sentence graded mawdu' by Isnad, and the row under the answer says how many such links there are and that MIZAN did not open them ([sidq.md](sidq.md#why-links-are-not-opened)).
+- **Only pictures MIZAN itself stored load by themselves, in every answer.** In the browser, an answer (`frontend/src/components/Markdown.tsx`, used by chat answers, artifacts, skills and debug mode) shows a picture on its own only when it is `/api/media/<64 hex>` exactly (no query, no fragment, no `..`: `GET /api/media/{sha}` returns the owner's stored bytes and never forwards or redirects) or a `data:image/` PNG, JPEG, GIF or WebP carried in the answer itself. Every other address asks first, same-origin paths included: a project preview (`/api/workspaces/preview/<cap>/…` forwards the query string into a sandbox and passes its redirects through), `/sites/…`, `/s/…`, `/api/public/…`, a protocol-relative `//host/…` and any `http(s)` picture, in Markdown (`![…](…)`) or raw HTML (`<img src>`). Each becomes a small control, "Picture from <host>" with its alt text and a **Show** button; one click loads that one picture with `referrerPolicy="no-referrer"`. While the answer is still arriving the button is off, nothing remembers the choice across answers, and `<source srcset>` is dropped. An address with no host or another scheme (`javascript:`) shows its alt text or Streamdown's "Image blocked" note, never a control.
+
+**Still open.** After reading a page, the model can still choose a request of its own, such as `http_get` with the person's data in its address. That asks the person only after Amanah has found an instruction in what the run read; with no finding, in `auto` mode, it runs. This is the owner's decision for full autonomy and a separate decision from the two rules above, which cover only what an answer does by itself.
 
 ## What the user sees
 

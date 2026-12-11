@@ -16,11 +16,12 @@ shown, with the same proofs and no model call:
 - **fabricated claims** (mawdu' in the Isnad ledger): an action that has no
   receipt ("I ran the code") is removed, a citation to a source that does not
   exist loses its marker
-- **links MIZAN never found**: opened (public addresses only); a link that
-  does not open is removed. Only in a run that read no outside text
-  (``check_links``, from ``amanah.read_outside``): a page, a file or pasted text
-  can ask the model for a link carrying the person's data, and opening it would
-  deliver that data from MIZAN's own server. Such a link stays as Isnad graded it
+- **links MIZAN never found** are never opened: a page, a file, a program's
+  output or pasted text can ask the model for a link carrying the person's data,
+  and looking it up or requesting it would deliver that data from MIZAN's own
+  server; what a model has read cannot be traced completely. Such a link stays
+  as Isnad graded it (mawdu'), and the report counts it (``links.unopened``) so
+  the person is told MIZAN did not open it
 - **a hadith cited to the wrong book**: a quote given as Bukhari or Muslim that
   none of their narrations says, while another of the six books does
   (``hadith_index``), is reported with where it is
@@ -32,7 +33,6 @@ did is returned as a report, shown under the answer.
 
 from __future__ import annotations
 
-import asyncio
 import os
 import re
 from typing import Any
@@ -41,8 +41,6 @@ from . import hadith_index, muhasaba, muqabala
 from .express import phrase
 
 MODES = ("strict", "flag", "off")
-MAX_LINKS = 5
-LINKS_SKIPPED = "outside text was read"
 _LINK = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)|(https?://[^\s<>)\]]+)")
 _CITE = re.compile(r"\s?\[(\d{1,2})\]")
 _SENTENCE_END = re.compile(r"(?<=[.!?۔؟])\s+")
@@ -59,7 +57,6 @@ async def gate(
     *,
     language: str = "en",
     max_citation: int = 0,
-    check_links: bool = True,
 ) -> tuple[str, dict]:
     """The answer after the gate, and what the gate did."""
     current = mode()
@@ -118,7 +115,7 @@ async def gate(
             }
         )
 
-    unchecked: list[str] = []
+    unopened: list[str] = []
     for unit in ledger or []:
         if unit.get("grade") != "mawdu":
             continue
@@ -137,27 +134,19 @@ async def gate(
             else:
                 report["flagged"].append({"kind": "citation", "detail": sentence[:200]})
         if "did not find" in reasons:
-            unchecked += [m[1] or m[2] for m in _LINK.findall(sentence)]
+            unopened += [
+                url.rstrip(").,") for url in (m[1] or m[2] for m in _LINK.findall(sentence))
+            ]
 
-    if unchecked and not check_links:
-        # Not resolved, not requested: the report says so and why.
-        report["links"] = {"checked": 0, "skipped": LINKS_SKIPPED}
-    elif unchecked:
-        dead = await dead_links(list(dict.fromkeys(url.rstrip(").,") for url in unchecked)))
-        report["links"] = {"checked": min(len(unchecked), MAX_LINKS), "dead": dead}
-        for url in dead:
-            if strict:
-                text = _unlink(text, url)
-                report["removed"].append({"kind": "link", "detail": url})
-            else:
-                report["flagged"].append({"kind": "link", "detail": url})
+    if unopened:
+        # Never looked up or requested: the person is told how many links MIZAN did not open.
+        report["links"] = {"unopened": len(dict.fromkeys(unopened))}
 
     if not (report["corrected"] or report["removed"] or report["flagged"]):
-        skipped = report.get("links", {}).get("skipped")
         return text, {
             "mode": current,
             "passed": True,
-            **({"links": report["links"]} if skipped else {}),
+            **({"links": report["links"]} if unopened else {}),
         }
     note_key = "sidq_corrected" if report["corrected"] or report["removed"] else "sidq_flagged"
     count = len(report["corrected"]) + len(report["removed"]) + len(report["flagged"])
@@ -217,70 +206,3 @@ def _drop_citations(text: str, max_citation: int) -> tuple[str, int]:
         return ""
 
     return _CITE.sub(keep, text), dropped
-
-
-def _unlink(text: str, url: str) -> str:
-    text = re.sub(r"\[([^\]]+)\]\(" + re.escape(url) + r"\)", r"\1", text)
-    return text.replace(url, "")
-
-
-MAX_HOPS = 5  # redirects followed per link, each one checked and pinned
-
-
-async def dead_links(urls: list[str], timeout: float = 4.0) -> list[str]:
-    """The links that do not exist: the page is gone (404/410) or the host does not.
-
-    Only public addresses are opened, and every redirect hop is checked and
-    pinned to the address that was checked (no DNS rebinding); a hop to a
-    private address is not followed and the link is not judged. When MIZAN
-    cannot reach the network at all, nothing is judged dead.
-    """
-    import httpx
-
-    from connectors.net_guard import BlockedDestination, check_url, pinned_destination
-
-    async def online() -> bool:
-        try:
-            await check_url("https://quran.com/")
-            return True
-        except BlockedDestination:
-            return False
-
-    async def status(client: httpx.AsyncClient, url: str) -> tuple[int, str | None]:
-        """The page's status code, and where it redirects (if it does)."""
-        destination, host, tls_name = await pinned_destination(url)
-        headers = {"User-Agent": "MIZAN-Sidq/1.0", "Host": host}
-        extensions = {"sni_hostname": tls_name}
-        response = await client.head(destination, headers=headers, extensions=extensions)
-        if response.status_code in (403, 405, 501):
-            async with client.stream(
-                "GET", destination, headers=headers, extensions=extensions
-            ) as streamed:  # the status only; the body is never read
-                response = streamed
-        location = response.headers.get("location") if response.is_redirect else None
-        return response.status_code, location
-
-    async def missing(client: httpx.AsyncClient, url: str, reachable: bool) -> bool:
-        try:
-            await check_url(url)
-        except BlockedDestination as exc:
-            return reachable and "Cannot resolve" in str(exc)  # a host that does not exist
-        current = url
-        for _hop in range(MAX_HOPS + 1):
-            try:
-                code, location = await status(client, current)
-            except (ValueError, OSError, httpx.HTTPError):
-                return False  # unreachable or not public: not proof it never existed
-            if location is None:
-                return code in (404, 410)
-            current = str(httpx.URL(current).join(location))
-        return False  # too many redirects: not judged
-
-    reachable = await online()
-    async with httpx.AsyncClient(
-        timeout=timeout, follow_redirects=False, trust_env=False
-    ) as client:
-        results = await asyncio.gather(
-            *(missing(client, url, reachable) for url in urls[:MAX_LINKS])
-        )
-    return [url for url, gone in zip(urls[:MAX_LINKS], results, strict=True) if gone]
