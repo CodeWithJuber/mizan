@@ -49,7 +49,12 @@ def _app():
     return main
 
 
+DEVICE = "paired device (its own credential, in a header)"
+
+
 def access(main, path: str, method: str, endpoint) -> str:
+    if path in getattr(main, "_DEVICE_CREDENTIAL_API", ()):
+        return DEVICE
     if path in main._PUBLIC_API or path.startswith(main._OPEN_API_PREFIXES):
         return "public"
     if path.startswith(main._PUBLIC_API_PREFIXES):
@@ -107,8 +112,9 @@ def routes(main) -> list[dict]:
                 {
                     "method": kind,
                     "path": path,
-                    "access": "user (token in the URL)" if kind == "WEBSOCKET" else
-                    access(main, path, method, endpoint),
+                    "access": "user (token in the URL)"
+                    if kind == "WEBSOCKET" and path not in getattr(main, "_DEVICE_CREDENTIAL_API", ())
+                    else access(main, path, method, endpoint),
                     "summary": summary(endpoint),
                 }
             )  # fmt: skip

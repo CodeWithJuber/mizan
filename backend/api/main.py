@@ -11812,6 +11812,174 @@ async def extensibility_status():
     }
 
 
+# ===== DEVICES: a person's own browser or computer (docs/devices.md) =====
+# Pairing by a one-time code, the device's own credential, its socket. Registered
+# before /ws/{client_id}, which would otherwise take /ws/devices.
+
+from devices import channel as device_channel  # noqa: E402
+from devices import socket as device_socket  # noqa: E402
+from devices import store as device_store  # noqa: E402
+from devices.errors import DeviceError  # noqa: E402
+
+# A device's own credential (not a person's session) answers these: they check it in
+# the route, so the session check before the body lets them through.
+_PUBLIC_API.update({"/api/devices/claim", "/api/devices/self"})
+# Answered only with a paired device's own credential (the API reference says so).
+_DEVICE_CREDENTIAL_API = {"/api/devices/self", "/ws/devices"}
+
+_device_codes = RateLimiter(per_minute=10, burst=10)
+_device_claims = RateLimiter(per_minute=10, burst=10)
+
+DeviceKind = Literal["browser", "computer"]
+
+
+@app.exception_handler(DeviceError)
+async def device_error_handler(request: Request, exc: DeviceError):
+    return JSONResponse(status_code=exc.status, content=exc.body(), headers=exc.headers)
+
+
+class DevicePairRequest(BaseModel):
+    kind: DeviceKind = "browser"
+
+
+class DeviceClaimRequest(BaseModel):
+    code: str = Field(..., min_length=1, max_length=64)
+    kind: DeviceKind
+    name: str = Field("", max_length=200)
+    platform: str = Field("other", max_length=40)
+
+
+def _device_view(owner: str, device: dict) -> dict:
+    return {**device, "online": device_channel.is_online(owner, device["id"])}
+
+
+def _device_account(owner: str) -> str:
+    holder = auth.get_user(owner)
+    return holder.username if holder else ""
+
+
+async def require_device(authorization: str | None = Header(None)) -> device_store.Found:
+    """The paired device a request's own credential belongs to (an ``Authorization``
+    header with the Bearer scheme), for routes a device calls by itself."""
+    cred = (
+        authorization[7:].strip()
+        if authorization and authorization[:7].lower() == "bearer "
+        else ""
+    )
+    return await asyncio.to_thread(device_store.require, cred)
+
+
+@app.post("/api/devices/pair")
+async def pair_device(req: DevicePairRequest, user: TokenPayload = Depends(require_auth)):
+    """A one-time code (10 minutes, once) to pair one of your devices."""
+    key = f"user:{user.user_id}"
+    if not _device_codes.check(key):
+        raise DeviceError("rate_limited", headers=_rate_headers(_device_codes, key))
+    made = await asyncio.to_thread(device_store.new_code, user.user_id, req.kind)
+    return JSONResponse(
+        {**made, "expires_in": int(device_store.CODE_TTL.total_seconds())},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/devices/claim")
+async def claim_device(req: DeviceClaimRequest, request: Request):
+    """A device spends its code and gets its credential, given only in this answer."""
+    client = request.client.host if request.client else "unknown"
+    key = f"ip:{client}"
+    if not _device_claims.check(key):
+        raise DeviceError("rate_limited", headers=_rate_headers(_device_claims, key))
+    device, cred = await asyncio.to_thread(
+        device_store.claim, req.code, kind=req.kind, name=req.name, platform=req.platform
+    )
+    owner = device.pop("owner")
+    wali.audit.log("device_paired", {"kind": device["kind"], "platform": device["platform"]})
+    public = {k: device[k] for k in ("id", "kind", "name", "platform", "created")}
+    return JSONResponse(
+        {"device_id": device["id"], "token": cred, "device": public,
+         "account": _device_account(owner)},
+        headers={"Cache-Control": "no-store"},
+    )  # fmt: skip
+
+
+@app.get("/api/devices/self")
+async def device_self(found: device_store.Found = Depends(require_device)):
+    """Which device this credential is, and whose (the device checks it is still paired)."""
+    return {
+        "device_id": found.device_id,
+        "kind": found.kind,
+        "name": found.name,
+        "platform": found.platform,
+        "account": _device_account(found.owner),
+    }
+
+
+@app.delete("/api/devices/self")
+async def device_remove_self(found: device_store.Found = Depends(require_device)):
+    """A device disconnects itself: its credential stops working at once."""
+    await asyncio.to_thread(device_store.remove, found.owner, found.device_id)
+    device_channel.drop(found.owner, found.device_id)
+    return {"removed": True}
+
+
+@app.get("/api/devices")
+async def list_devices(
+    kind: DeviceKind | None = None,
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=10_000),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Your paired devices, newest first, with whether each is connected now."""
+    try:
+        rows, total = await asyncio.to_thread(
+            device_store.list_devices, user.user_id, kind=kind, limit=limit, offset=offset
+        )
+    except DeviceError as exc:
+        if exc.code != "store_unavailable":
+            raise
+        rows, total = [], 0
+    return {
+        "devices": [_device_view(user.user_id, row) for row in rows],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+@app.delete("/api/devices/{device_id}")
+async def remove_device(device_id: str, user: TokenPayload = Depends(require_auth)):
+    """Remove one of your devices: its credential stops working and its socket closes."""
+    if not await asyncio.to_thread(device_store.remove, user.user_id, device_id):
+        raise DeviceError("not_found")
+    device_channel.drop(user.user_id, device_id)
+    return {"removed": True}
+
+
+@app.delete("/api/devices/{device_id}/sites")
+async def remove_device_site(
+    device_id: str,
+    host: str = Query(..., min_length=1, max_length=253),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Stop MIZAN acting on one site in that browser; the browser drops its permission."""
+    if await asyncio.to_thread(device_store.get, user.user_id, device_id) is None:
+        raise DeviceError("not_found")
+    clean = device_store.clean_host(host)
+    if clean is None:
+        raise DeviceError("invalid_request", "That is not a site name such as example.com")
+    online = device_channel.notify(user.user_id, device_id, {"type": "forget_site", "host": clean})
+    removed = await asyncio.to_thread(
+        device_store.forget_site, user.user_id, device_id, clean, online=online
+    )
+    return {"removed": removed}
+
+
+@app.websocket("/ws/devices")
+async def device_socket_endpoint(websocket: WebSocket):
+    """A paired device's one socket: MIZAN's steps go out, the device's answers come back."""
+    await device_socket.serve(websocket)
+
+
 # === WEBSOCKET ===
 
 
