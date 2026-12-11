@@ -154,7 +154,7 @@ def _category(tool: str, arguments: Any, context: Any) -> str:
         if context is not None
         else False
     )
-    return tool_category(tool, read_only, params)
+    return str(tool_category(tool, read_only, params))
 
 
 async def run(agent: Any, task: str, stream_callback: Any = None) -> dict | None:
