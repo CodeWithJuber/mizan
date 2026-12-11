@@ -262,3 +262,42 @@ async def test_a_telegram_turn_is_the_web_chat_turn_with_held_actions(tmp_path, 
     saved = await chat.get_messages("telegram-abc")
     assert [m["role"] for m in saved] == ["user", "assistant"]
     assert saved[-1]["metadata"]["channel"] == "telegram" and saved[-1]["metadata"]["held"]
+
+
+async def test_a_channel_answer_names_the_agent_that_answered(tmp_path, monkeypatch):
+    # The review of PR D: channel answers were saved with no agent, so the app labelled
+    # them with whichever agent the chat had later.
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "chat.db"))
+    monkeypatch.setenv("MIZAN_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("MIZAN_OWNED_DB", str(tmp_path / "owned.sqlite3"))
+    import api.main as main
+    from memory.dhikr import DhikrMemorySystem
+    from security.auth import TokenPayload
+
+    chat = DhikrMemorySystem(str(tmp_path / "chat.db"))
+
+    class Copy:
+        # A person's private copy of their default agent: its own id, the template's kept.
+        id = "copy-of-katib"
+        _template_id = "katib"
+
+        async def execute(self, text, context):
+            return {"success": True, "result": "Done.", "usage": {}}
+
+    monkeypatch.setattr(main, "memory", chat)
+    monkeypatch.setattr(
+        main, "_owner_token", lambda owner: TokenPayload(owner, owner, ["user"], 0, 0, "t")
+    )
+    monkeypatch.setattr(
+        main, "_default_agent_for", AsyncMock(return_value=SimpleNamespace(id="katib"))
+    )
+    monkeypatch.setattr(main, "chat_agent_for", AsyncMock(return_value=Copy()))
+    monkeypatch.setattr(main, "chat_history", AsyncMock(return_value=[]))
+
+    reply, _ = await main._bab_turn("owner-1", "telegram-katib", "Summarise my notes")
+    assert reply == "Done."
+    saved = await chat.get_messages("telegram-katib")
+    assert saved[-1]["role"] == "assistant" and saved[-1]["agent_id"] == "katib"

@@ -34,8 +34,8 @@ check("a note the model wrote is kept, trimmed, empty ones dropped",
 for (let i = 0; i < 30; i++) noted = reduceActivity(noted, { type: "note", text: `n${i}` });
 check("only the last 20 notes are kept", noted.notes?.length === 20 && latestNote(noted) === "n29");
 check("activity saved before notes reads as none", latestNote(emptyActivity()) === undefined);
-check("labels are readable", toolLabel(state.tools[0]) === "Edit src/app.py");
-check("connector labels show server and tool", toolLabel({ callId: "x", name: "mcp__github__list_issues", input: {}, status: "done" }) === "github · list_issues");
+check("labels are readable", toolLabel(state.tools[0]) === "Editing src/app.py");
+check("connector labels show server and tool", toolLabel({ callId: "x", name: "mcp__github__list_issues", input: {}, status: "done" }) === "Github: list issues");
 
 const previewed = reduceActivity(state, {
   type: "approval_request", approval_id: "a2", tool: "workspace_edit", input: { path: "app.js" }, category: "edit",

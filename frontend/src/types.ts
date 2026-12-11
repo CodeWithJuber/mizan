@@ -79,6 +79,10 @@ export interface Agent {
   editable?: boolean;
   /** Answers when the person has not picked an agent. */
   is_default?: boolean;
+  /** MIZAN's own agent: answers when a chat has no agent and the person chose no default. */
+  mizan_own?: boolean;
+  /** It has no model of its own and uses MIZAN's default model. */
+  follows_default?: boolean;
   /** What the builder sets; read through `agentSettingsFrom`, never directly. */
   settings?: Partial<AgentSettings> | null;
   /** The tools it may use after its allow and deny lists. */
@@ -249,7 +253,10 @@ export interface ChatMessage {
   content: string;
   /** Sent while a run worked: waiting for the run to read it, or read by it. */
   steered?: "waiting" | "read";
+  /** The answering agent: its id from saved history, else the name a live answer carried. */
   agent?: string;
+  /** The answering agent's id, when the server said it (history, `chat_complete`). */
+  agentId?: string;
   model?: string;
   ts: string;
   cognitive?: CognitiveMetadata;
@@ -311,7 +318,7 @@ export interface MessageUsageMeta {
   finish_reason?: string;
   completion_status?: "abstained" | "unverified_answer" | "evidence_observed" | "incomplete"
     | "human_review_required" | "reviewed_memory" | "missing_receipt" | "empty_response" | "tool_request" | "failed"
-    | "verified_by_mizan";
+    | "verified_by_mizan" | "stopped";
   /** "mizan" when MIZAN's own orchestration (Tadbir) produced the answer. */
   orchestrator?: "mizan" | "language_model";
   /** What supports each claim of the answer (Isnad). */

@@ -842,31 +842,6 @@
   }
 }
 
-/* ===== Live run label: a soft light moving across the text ===== */
-.shimmer-text {
-  background: linear-gradient(
-    90deg,
-    var(--muted-foreground) 0%,
-    var(--muted-foreground) 40%,
-    var(--foreground) 50%,
-    var(--muted-foreground) 60%,
-    var(--muted-foreground) 100%
-  );
-  background-size: 200% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: shimmer-text 2.2s linear infinite;
-}
-@keyframes shimmer-text {
-  from {
-    background-position: 100% 0;
-  }
-  to {
-    background-position: -100% 0;
-  }
-}
-
 /* ===== CHAT UPGRADE: streaming block cursor ===== */
 @keyframes stream-cursor-blink {
   0%,

@@ -6,6 +6,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { useApi } from "../../hooks/useApi";
+import { useAgents } from "../agents/agents";
 import type { MessageUsageMeta } from "../../types";
 
 export type WatcherCardData = NonNullable<MessageUsageMeta["watcher"]>;
@@ -90,8 +91,11 @@ export function WatcherCardView({
 }
 
 /** The card in a chat answer: pausing it changes the watcher (`PATCH {enabled: false}`). */
-export function WatcherCard({ watcher, agentName }: { watcher: WatcherCardData; agentName?: string }) {
+export function WatcherCard({ watcher }: { watcher: WatcherCardData }) {
   const api = useApi();
+  // The watcher's agent by name, from the list the chat keeps for who answers.
+  const { data: agents } = useAgents();
+  const agentName = watcher.agent_id ? agents?.find((agent) => agent.id === watcher.agent_id)?.name : undefined;
   return (
     <WatcherCardView
       watcher={watcher}

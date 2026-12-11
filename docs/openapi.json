@@ -1305,6 +1305,83 @@
       "apiKey": []
      }
     ]
+   },
+   "delete": {
+    "summary": "Follow Default Model",
+    "description": "An agent you own (administrators: any) gives up its own model and uses MIZAN's\ndefault model again, moving when the default changes. 400 when no default is ready.",
+    "operationId": "follow_default_model_api_agents__agent_id__model_delete",
+    "parameters": [
+     {
+      "name": "agent_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Agent Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
    }
   },
   "/api/tasks": {
@@ -1810,7 +1887,7 @@
    },
    "patch": {
     "summary": "Update Chat",
-    "description": "Name one of the user's chats (the chat list shows the title and searches it),\nor bind it to one of their projects so its messages work on that project.",
+    "description": "Name one of the user's chats (the chat list shows the title and searches it),\nbind it to one of their projects so its messages work on that project, or choose the\nagent that answers its messages that name none.",
     "operationId": "update_chat_api_chat__session_id__patch",
     "parameters": [
      {
@@ -1897,7 +1974,7 @@
    },
    "get": {
     "summary": "Get Chat History",
-    "description": "Newest ``limit`` messages; pass ``before=<message id>`` to page further back.\n``workspace_id`` is the project the chat is bound to (null when none).",
+    "description": "Newest ``limit`` messages; pass ``before=<message id>`` to page further back.\n``workspace_id`` is the project the chat is bound to and ``agent_id`` the agent that\nanswers it (null when none, or when that agent is gone or no longer yours).",
     "operationId": "get_chat_history_api_chat__session_id__get",
     "parameters": [
      {
@@ -22194,6 +22271,591 @@
     ]
    }
   },
+  "/api/skills/drafts": {
+   "post": {
+    "summary": "Create Skill Draft",
+    "description": "A draft skill from one of the caller's finished runs (its Katib record).",
+    "operationId": "create_skill_draft_api_skills_drafts_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SkillDraftFromRun"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SkillDraftOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "get": {
+    "summary": "List Skill Drafts",
+    "operationId": "list_skill_drafts_api_skills_drafts_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 100,
+       "minimum": 1,
+       "default": 20,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 10000,
+       "minimum": 0,
+       "default": 0,
+       "title": "Offset"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SkillDraftPage"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/skills/recordings": {
+   "post": {
+    "summary": "Record Skill",
+    "description": "A draft skill from browser steps the caller's paired device recorded: a field\nnames its parameter, never what was typed (a ``value`` is refused, 422).",
+    "operationId": "record_skill_api_skills_recordings_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Recording"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SkillDraftOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/skills/drafts/{draft_id}": {
+   "get": {
+    "summary": "Get Skill Draft",
+    "operationId": "get_skill_draft_api_skills_drafts__draft_id__get",
+    "parameters": [
+     {
+      "name": "draft_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Draft Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SkillDraftOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "patch": {
+    "summary": "Change Skill Draft",
+    "description": "The caller's edits: name, description, when to use it, inputs (rename, label,\nremove) and steps (remove; a step that changes something always asks first).",
+    "operationId": "change_skill_draft_api_skills_drafts__draft_id__patch",
+    "parameters": [
+     {
+      "name": "draft_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Draft Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SkillDraftChange"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SkillDraftOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "delete": {
+    "summary": "Delete Skill Draft",
+    "operationId": "delete_skill_draft_api_skills_drafts__draft_id__delete",
+    "parameters": [
+     {
+      "name": "draft_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Draft Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SkillDraftDeleted"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/skills/drafts/{draft_id}/save": {
+   "post": {
+    "summary": "Save Skill Draft",
+    "description": "Write the draft as the caller's skill. One Amanah finds an instruction in waits\nfor their Trust, as any such skill does.",
+    "operationId": "save_skill_draft_api_skills_drafts__draft_id__save_post",
+    "parameters": [
+     {
+      "name": "draft_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Draft Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SkillDraftSaved"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/gateway/status": {
    "get": {
     "summary": "Gateway Status",
@@ -32061,6 +32723,11 @@
        }
       ],
       "title": "Shared"
+     },
+     "follow_default": {
+      "type": "boolean",
+      "title": "Follow Default",
+      "default": false
      }
     },
     "type": "object",
@@ -33254,11 +33921,25 @@
       ],
       "title": "Workspace Id",
       "description": "The project this chat works on; null unbinds it."
+     },
+     "agent_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 100,
+        "minLength": 1
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Agent Id",
+      "description": "The agent that answers this chat (shared or your own); null: MIZAN's own."
      }
     },
     "type": "object",
     "title": "ChatUpdate",
-    "description": "Name a chat (``title``), bind it to one of the user's projects (``workspace_id``)\nor unbind it (``workspace_id: null``): at least one of the two."
+    "description": "Name a chat (``title``), bind it to one of the user's projects (``workspace_id``)\nor unbind it (``workspace_id: null``), or choose the agent that answers it\n(``agent_id``; null: MIZAN's own): at least one of these."
    },
    "CheckpointCreate": {
     "properties": {
@@ -37193,6 +37874,112 @@
     ],
     "title": "RecordedCall"
    },
+   "RecordedClick": {
+    "properties": {
+     "do": {
+      "type": "string",
+      "const": "click",
+      "title": "Do"
+     },
+     "selector": {
+      "type": "string",
+      "maxLength": 300,
+      "minLength": 1,
+      "title": "Selector"
+     },
+     "label": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Label"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "do",
+     "selector",
+     "label"
+    ],
+    "title": "RecordedClick"
+   },
+   "RecordedFill": {
+    "properties": {
+     "do": {
+      "type": "string",
+      "const": "fill",
+      "title": "Do"
+     },
+     "selector": {
+      "type": "string",
+      "maxLength": 300,
+      "minLength": 1,
+      "title": "Selector"
+     },
+     "label": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Label"
+     },
+     "parameter": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,39}$",
+      "title": "Parameter"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "do",
+     "selector",
+     "label",
+     "parameter"
+    ],
+    "title": "RecordedFill"
+   },
+   "RecordedGoto": {
+    "properties": {
+     "do": {
+      "type": "string",
+      "const": "goto",
+      "title": "Do"
+     },
+     "url": {
+      "type": "string",
+      "pattern": "^https://[^\\s]{1,1990}$",
+      "title": "Url"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "do",
+     "url"
+    ],
+    "title": "RecordedGoto"
+   },
+   "RecordedPress": {
+    "properties": {
+     "do": {
+      "type": "string",
+      "const": "press",
+      "title": "Do"
+     },
+     "key": {
+      "type": "string",
+      "pattern": "^(Enter|Tab|Escape|ArrowDown|ArrowUp|Space|Backspace)$",
+      "title": "Key"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "do",
+     "key"
+    ],
+    "title": "RecordedPress"
+   },
    "RecordedSide": {
     "properties": {
      "status": {
@@ -37218,6 +38005,67 @@
      "tools"
     ],
     "title": "RecordedSide"
+   },
+   "Recording": {
+    "properties": {
+     "device_id": {
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._:-]+$",
+      "title": "Device Id"
+     },
+     "name": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 80
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "steps": {
+      "items": {
+       "oneOf": [
+        {
+         "$ref": "#/components/schemas/RecordedGoto"
+        },
+        {
+         "$ref": "#/components/schemas/RecordedClick"
+        },
+        {
+         "$ref": "#/components/schemas/RecordedFill"
+        },
+        {
+         "$ref": "#/components/schemas/RecordedPress"
+        }
+       ],
+       "discriminator": {
+        "propertyName": "do",
+        "mapping": {
+         "click": "#/components/schemas/RecordedClick",
+         "fill": "#/components/schemas/RecordedFill",
+         "goto": "#/components/schemas/RecordedGoto",
+         "press": "#/components/schemas/RecordedPress"
+        }
+       }
+      },
+      "type": "array",
+      "maxItems": 40,
+      "minItems": 1,
+      "title": "Steps"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "device_id",
+     "steps"
+    ],
+    "title": "Recording"
    },
    "RegisterRequest": {
     "properties": {
@@ -38590,6 +39438,320 @@
      "question"
     ],
     "title": "ShuraRequest"
+   },
+   "SkillDraftChange": {
+    "properties": {
+     "name": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 64
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "description": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 1024
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Description"
+     },
+     "when_to_use": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 500
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "When To Use"
+     },
+     "parameters": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/SkillDraftInputChange"
+        },
+        "type": "array",
+        "maxItems": 40
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Parameters"
+     },
+     "steps": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/SkillDraftStepChange"
+        },
+        "type": "array",
+        "maxItems": 100
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Steps"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "title": "SkillDraftChange"
+   },
+   "SkillDraftDeleted": {
+    "properties": {
+     "deleted": {
+      "type": "boolean",
+      "title": "Deleted"
+     }
+    },
+    "type": "object",
+    "required": [
+     "deleted"
+    ],
+    "title": "SkillDraftDeleted"
+   },
+   "SkillDraftFromRun": {
+    "properties": {
+     "run_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$",
+      "title": "Run Id"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "run_id"
+    ],
+    "title": "SkillDraftFromRun"
+   },
+   "SkillDraftInputChange": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "maxLength": 40,
+      "minLength": 1,
+      "title": "Name"
+     },
+     "rename": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 40
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Rename"
+     },
+     "label": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 80
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Label"
+     },
+     "remove": {
+      "type": "boolean",
+      "title": "Remove",
+      "default": false
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "name"
+    ],
+    "title": "SkillDraftInputChange"
+   },
+   "SkillDraftOut": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "description": {
+      "type": "string",
+      "title": "Description"
+     },
+     "when_to_use": {
+      "type": "string",
+      "title": "When To Use"
+     },
+     "source": {
+      "additionalProperties": true,
+      "type": "object",
+      "title": "Source"
+     },
+     "request": {
+      "type": "string",
+      "title": "Request"
+     },
+     "parameters": {
+      "items": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "type": "array",
+      "title": "Parameters"
+     },
+     "steps": {
+      "items": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "type": "array",
+      "title": "Steps"
+     },
+     "preview": {
+      "additionalProperties": true,
+      "type": "object",
+      "title": "Preview"
+     },
+     "findings": {
+      "items": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "type": "array",
+      "title": "Findings"
+     },
+     "created": {
+      "type": "number",
+      "title": "Created"
+     },
+     "updated": {
+      "type": "number",
+      "title": "Updated"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "description",
+     "when_to_use",
+     "source",
+     "request",
+     "parameters",
+     "steps",
+     "preview",
+     "findings",
+     "created",
+     "updated"
+    ],
+    "title": "SkillDraftOut"
+   },
+   "SkillDraftPage": {
+    "properties": {
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/SkillDraftOut"
+      },
+      "type": "array",
+      "title": "Items"
+     },
+     "total": {
+      "type": "integer",
+      "title": "Total"
+     },
+     "limit": {
+      "type": "integer",
+      "title": "Limit"
+     },
+     "offset": {
+      "type": "integer",
+      "title": "Offset"
+     }
+    },
+    "type": "object",
+    "required": [
+     "items",
+     "total",
+     "limit",
+     "offset"
+    ],
+    "title": "SkillDraftPage"
+   },
+   "SkillDraftSaved": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "digest": {
+      "type": "string",
+      "title": "Digest"
+     },
+     "held": {
+      "type": "boolean",
+      "title": "Held"
+     }
+    },
+    "type": "object",
+    "required": [
+     "name",
+     "digest",
+     "held"
+    ],
+    "title": "SkillDraftSaved"
+   },
+   "SkillDraftStepChange": {
+    "properties": {
+     "n": {
+      "type": "integer",
+      "maximum": 100.0,
+      "minimum": 1.0,
+      "title": "N"
+     },
+     "asks_first": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Asks First"
+     },
+     "remove": {
+      "type": "boolean",
+      "title": "Remove",
+      "default": false
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "n"
+    ],
+    "title": "SkillDraftStepChange"
    },
    "SkillExecuteRequest": {
     "properties": {

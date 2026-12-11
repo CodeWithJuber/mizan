@@ -88,8 +88,14 @@ export function recoveryBlocksSend(state: ChatRecoveryState | null, sessionId: s
 /** A check of a chat opened from history (no local request behind it) speaks only when
  *  the person has something to know: a run still going, an unknown outcome, or a reply
  *  that was not saved. A finished run whose reply is saved needs no notice. */
-export function recoveryWorthShowing(state: ChatRecoveryState | null): boolean {
+export function recoveryWorthShowing(state: ChatRecoveryState | null, stoppedRequestId?: string): boolean {
   if (!state) return false;
+  // After a Stop the person pressed, the stop note under the answer says what happened:
+  // only a run the server still has, an unknown outcome or an unsaved reply needs more.
+  if (stoppedRequestId && state.originRequestId === stoppedRequestId) {
+    return state.state === "active" || state.state === "unknown"
+      || (state.state === "terminal" && state.historySaved === false);
+  }
   if (state.originRequestId) return true;
   if (state.state === "active" || state.state === "unknown") return true;
   return state.state === "terminal" && state.historySaved === false;

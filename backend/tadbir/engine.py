@@ -1655,6 +1655,8 @@ class Tadbir:
                 reason = str(created.get("error") or "the project could not be created")
                 return Outcome(phrase("project_failed", u.language, reason=reason), False, {})
             workspace_id = str(created["id"])
+            # A name already used came back with a number ("todo-app 2"): say that one.
+            name = str(created.get("name") or name)
             # The chat shows (and binds) the new project at once, not only at the end.
             await emit("workspace", {"workspace_id": workspace_id, "name": name, "created": True})
         for path, content in files.items():
@@ -2046,6 +2048,7 @@ class Tadbir:
                 reason = str(made.get("error") or "the project could not be created")
                 return Outcome(phrase("project_failed", u.language, reason=reason), False, {})
             workspace_id = str(made["id"])
+            name = str(made.get("name") or name)
             binding = workspace_context.bind_workspace(workspace_id)
             await emit("workspace", {"workspace_id": workspace_id, "name": name, "created": True})
             await self._step()

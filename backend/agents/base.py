@@ -1233,6 +1233,68 @@ class BaseAgent:
             return None
 
     @staticmethod
+    def _approval_scope(tool_name: str, params: dict) -> dict:
+        """Where the action acts and whether Rewind can take it back, for the approval
+        card, read from where the tool runs: the server itself for an administrator's
+        host command; else the project it acts in (the chat's bound project; with none
+        bound the one a project tool's ``workspace_id`` names, as selected_workspace
+        takes it; with neither, the person's Scratch project for their host tools
+        (``_sandbox_project``) and ``workspace_run``) and whether this run kept a
+        checkpoint of it before its message (security.approvals.approval_scope)."""
+        from security import shell
+        from security.approvals import ON_SERVER_FOR_ADMINS, approval_scope
+
+        if tool_name in ON_SERVER_FOR_ADMINS and request_has_role("admin"):
+            return cast(dict, approval_scope(tool_name, params, on_server=True))
+        project: str | None = None
+        checkpoint = scratch = False
+        # Everyone else's host tools run in their own sandbox project.
+        sandboxed = tool_name in ON_SERVER_FOR_ADMINS
+        if sandboxed or tool_name.startswith("workspace_") or tool_name in shell.FREE_COMMAND_TOOLS:
+            try:
+                from skills.builtin.coding_workspace import SCRATCH_PROJECT
+                from workspace.context import bound_workspace_id, turn_checkpoint
+                from workspace.store import WorkspaceStore
+
+                named = params.get("workspace_id") if isinstance(params, dict) else None
+                # Only a project tool acts in the project its arguments name; a command
+                # without one runs where it always does.
+                if not tool_name.startswith("workspace_") or not isinstance(named, str):
+                    named = None
+                workspace_id = bound_workspace_id() or named
+                user_id = current_user_id()
+                if workspace_id:
+                    project = next(
+                        (
+                            str(item["name"])
+                            for item in WorkspaceStore(user_id or "").list()
+                            if item["id"] == workspace_id
+                        ),
+                        None,
+                    )
+                elif user_id and (sandboxed or tool_name == "workspace_run"):
+                    # Read, never made here: the tool makes it when it runs.
+                    scratch, project = True, SCRATCH_PROJECT
+                    workspace_id = next(
+                        (
+                            str(item["id"])
+                            for item in WorkspaceStore(user_id).list()
+                            if item.get("name") == SCRATCH_PROJECT
+                        ),
+                        None,
+                    )
+                checkpoint = bool(project) and turn_checkpoint(workspace_id) is not None
+            except Exception:  # noqa: BLE001 - the card then names no project
+                logger.debug("Approval scope: the project could not be read", exc_info=True)
+                project, checkpoint, scratch = None, False, False
+        return cast(
+            dict,
+            approval_scope(
+                tool_name, params, project=project, checkpoint=checkpoint, scratch=scratch
+            ),
+        )
+
+    @staticmethod
     def _connector_schemas() -> list[dict]:
         try:
             from connectors.tools import user_tool_schemas
@@ -1287,15 +1349,17 @@ class BaseAgent:
         cls, approvals: Any, rule: str | None, tool_name: str, read_only: bool, params: dict
     ) -> bool:
         """The permission mode wants a person for this call. A project's allow rule
-        stands in for the mode, except for a tool the admin made always ask, and for a
-        command the shell computes or redirects outside auto mode (a rule cannot vouch
-        for text it never saw)."""
+        stands in for the mode, except for a tool the admin made always ask, a change
+        while a recorded skill replays, and a command the shell computes or redirects
+        outside auto mode (a rule cannot vouch for text it never saw)."""
         if rule != "allow":
             return bool(approvals.needs_approval(tool_name, read_only, params))
-        from security.approvals import always_ask_tools
+        from security.approvals import always_ask_tools, asks_first
 
-        return tool_name in always_ask_tools() or (
-            approvals.mode != "auto" and cls._opaque(tool_name, params)
+        return (
+            tool_name in always_ask_tools()
+            or asks_first(tool_name, read_only, params)
+            or (approvals.mode != "auto" and cls._opaque(tool_name, params))
         )
 
     @staticmethod
@@ -3812,6 +3876,7 @@ class BaseAgent:
                     params,
                     reason=reason,
                     preview=self._approval_preview(tool_name, params),
+                    scope=self._approval_scope(tool_name, params),
                 )
                 if decision == "deny":
                     # The person's reason is their own words: the agent changes course by it.

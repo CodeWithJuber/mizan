@@ -18,7 +18,9 @@ groups (`backend/runtime_settings.py`) are:
   default 4, read at each run: [automation.md](automation.md)). `MIZAN_REPLAY` (`on` by default, `off` in tests) lets a request repeated in the same
   form be answered by running the tool steps of earlier verified runs again, with no model call,
   only when every argument has a known source and the evidence clears its bar; an irreversible
-  step is never replayed ([automatic-learning.md](automatic-learning.md#athar-replay-of-verified-runs))
+  step is never replayed ([automatic-learning.md](automatic-learning.md#athar-replay-of-verified-runs)).
+  `MIZAN_SKILL_REPLAY` (`on`) runs a skill a person recorded and saved again when a request gives
+  every input, every change asked first ([skill-recorder.md](skill-recorder.md))
 - Agents: the default permission mode of a chat that sends none
   (`MIZAN_DEFAULT_PERMISSION_MODE`, `auto`), tools that ask a person in every mode
   (`MIZAN_ALWAYS_ASK_TOOLS`, empty), the package check before installs

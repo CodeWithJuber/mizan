@@ -66,4 +66,15 @@ check("a run still going, an unknown outcome or an unsaved reply is shown",
 check("recovering a request sent from this browser always shows its state",
   recoveryWorthShowing({ ...background, originRequestId: "r1", state: "checking" })
   && recoveryWorthShowing({ ...background, originRequestId: "r1", state: "terminal", historySaved: true }));
+const stopped = { ...background, originRequestId: "r1" };
+check("after a Stop the person made, an ended run shows no notice: the stop note says it",
+  !recoveryWorthShowing({ ...stopped, state: "idle" }, "r1")
+  && !recoveryWorthShowing({ ...stopped, state: "terminal", historySaved: true }, "r1")
+  && !recoveryWorthShowing({ ...stopped, state: "checking" }, "r1"));
+check("after a Stop, a run the server still has, an unknown outcome or an unsaved reply is shown",
+  recoveryWorthShowing({ ...stopped, state: "active" }, "r1")
+  && recoveryWorthShowing({ ...stopped, state: "unknown" }, "r1")
+  && recoveryWorthShowing({ ...stopped, state: "terminal", historySaved: false }, "r1"));
+check("a Stop of another request leaves this one's notice",
+  recoveryWorthShowing({ ...stopped, state: "idle" }, "r2"));
 console.log(`${checks} recovery checks passed`);

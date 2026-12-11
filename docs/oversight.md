@@ -124,6 +124,11 @@ is marked **sound** or **flawed** with a note (`GET /api/runs`, `GET /api/runs/{
 listed (`GET /api/runs?verdict=flawed`) as a candidate for an Ibrah regression task;
 turning one into a task needs a scoring rule a person writes, so none is made by itself.
 
+**Saving a run as a skill.** A run of yours that finished well shows **Save as skill**: it
+makes a draft skill from the record (each tool call a step, your values as inputs, every
+change asking first), reviewed on Skills → Drafts before it is ever used
+([skill-recorder.md](skill-recorder.md)).
+
 **From an answer to its run.** A top-level run returns its record's id as
 `usage.run_record` (none for a stateless run or a sub-agent). **Sources and checks**
 under the answer links to Settings → Oversight `?run=<id>`, which opens that run first,

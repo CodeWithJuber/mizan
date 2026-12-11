@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { WatcherCardView, isWatcherCard } from "./WatcherCard";
+import { WatcherCard, WatcherCardView, isWatcherCard } from "./WatcherCard";
+
+// The chat's card reads the agent list the chat keeps (GET /api/agents) and the API client.
+vi.mock("../agents/agents", () => ({ useAgents: () => ({ data: [{ id: "agent-2", name: "Katib" }] }) }));
+vi.mock("../../hooks/useApi", () => ({ useApi: () => ({ patch: vi.fn(async () => undefined) }) }));
 
 const card = {
   id: "w1",
@@ -23,6 +27,26 @@ function show(onPause = vi.fn(async () => undefined), agentName?: string, watche
 }
 
 describe("WatcherCard", () => {
+  it("names the watcher's own agent from the chat's agent list", () => {
+    const { container } = render(
+      <MemoryRouter>
+        <WatcherCard watcher={{ ...card, agent_id: "agent-2" }} />
+      </MemoryRouter>,
+    );
+    expect(container.textContent).toContain("Katib");
+    expect(container.textContent).not.toContain("Your default agent");
+  });
+
+  it("says the default agent when the watcher names none", () => {
+    const { container } = render(
+      <MemoryRouter>
+        <WatcherCard watcher={card} />
+      </MemoryRouter>,
+    );
+    expect(container.textContent).toContain("Your default agent");
+    expect(container.textContent).not.toContain("Katib");
+  });
+
   afterEach(cleanup);
 
   it("says what the watcher does, when, and which agent", () => {

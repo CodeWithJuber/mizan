@@ -299,6 +299,13 @@ SETTINGS: tuple[Setting, ...] = (
             "connector tool that is not read-only is never replayed. off always asks the "
             "model (docs/automatic-learning.md).",
             "on", ("on", "off")),
+    Setting("MIZAN_SKILL_REPLAY", "Model", "Replay of skills you recorded (Tadwin)", "choice",
+            "on: a request that asks for a skill the person recorded from a run and saved, "
+            "and gives every input, runs its recorded steps again with no model call; every "
+            "step that changes something asks the person first, in every mode, and a failing "
+            "step hands the rest to the model with the skill active. off: the skill is only "
+            "activated for the model to follow (docs/skill-recorder.md).",
+            "on", ("on", "off")),
     Setting("MIZAN_TADQIQ", "Model", "Audit of MIZAN's own answers (Tadqiq)", "choice",
             "on: a random sample of the answers MIZAN gave with no model call is asked of the "
             "model afterwards, in the background, without showing it MIZAN's answer, and the "
