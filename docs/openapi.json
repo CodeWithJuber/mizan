@@ -13813,6 +13813,338 @@
     ]
    }
   },
+  "/api/files/slides": {
+   "post": {
+    "summary": "Make Slides File",
+    "description": "Make a slide deck from a spec: a .pptx and a self-contained HTML deck.",
+    "operationId": "make_slides_file_api_files_slides_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/FileSlidesRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/files/{file_id}": {
+   "get": {
+    "summary": "File Card",
+    "description": "What one of your files is: its title, type, size and the forms it comes in.",
+    "operationId": "file_card_api_files__file_id__get",
+    "parameters": [
+     {
+      "name": "file_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "File Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "delete": {
+    "summary": "Delete File",
+    "description": "Delete one of your files and its kept bytes.",
+    "operationId": "delete_file_api_files__file_id__delete",
+    "parameters": [
+     {
+      "name": "file_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "File Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/files/{file_id}/download": {
+   "get": {
+    "summary": "Download File",
+    "description": "One of your files, in its own form or another it was made in (``form``).",
+    "operationId": "download_file_api_files__file_id__download_get",
+    "parameters": [
+     {
+      "name": "file_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "File Id"
+      }
+     },
+     {
+      "name": "form",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string",
+         "pattern": "^(pptx|html)$"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Form"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/providers": {
    "get": {
     "summary": "List Providers",
@@ -32735,6 +33067,55 @@
     ],
     "title": "CalendarSourceIn"
    },
+   "Chart": {
+    "properties": {
+     "kind": {
+      "type": "string",
+      "enum": [
+       "bar",
+       "column",
+       "line",
+       "pie"
+      ],
+      "title": "Kind"
+     },
+     "title": {
+      "type": "string",
+      "maxLength": 120,
+      "title": "Title",
+      "default": ""
+     },
+     "categories": {
+      "items": {
+       "type": "string",
+       "maxLength": 60,
+       "minLength": 1
+      },
+      "type": "array",
+      "maxItems": 50,
+      "minItems": 1,
+      "title": "Categories"
+     },
+     "series": {
+      "items": {
+       "$ref": "#/components/schemas/Series"
+      },
+      "type": "array",
+      "maxItems": 6,
+      "minItems": 1,
+      "title": "Series"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "kind",
+     "categories",
+     "series"
+    ],
+    "title": "Chart",
+    "description": "A native chart: one value per category in every series, as given."
+   },
    "ChatPreferenceValue": {
     "properties": {
      "value": {
@@ -33703,6 +34084,44 @@
     "title": "DecisionCreate",
     "description": "A decision, in the person's own words; scoped to a chat, a project or an agent."
    },
+   "Deck": {
+    "properties": {
+     "title": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Title"
+     },
+     "subtitle": {
+      "type": "string",
+      "maxLength": 300,
+      "title": "Subtitle",
+      "default": ""
+     },
+     "lang": {
+      "type": "string",
+      "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$",
+      "title": "Lang",
+      "default": "en"
+     },
+     "slides": {
+      "items": {
+       "$ref": "#/components/schemas/Slide"
+      },
+      "type": "array",
+      "maxItems": 40,
+      "minItems": 1,
+      "title": "Slides"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "title",
+     "slides"
+    ],
+    "title": "Deck"
+   },
    "DeepResearchRequest": {
     "properties": {
      "query": {
@@ -34431,6 +34850,18 @@
     ],
     "title": "FileRename"
    },
+   "FileSlidesRequest": {
+    "properties": {
+     "spec": {
+      "$ref": "#/components/schemas/Deck"
+     }
+    },
+    "type": "object",
+    "required": [
+     "spec"
+    ],
+    "title": "FileSlidesRequest"
+   },
    "FileSource": {
     "properties": {
      "type": {
@@ -35087,6 +35518,28 @@
     ],
     "title": "ImagePart",
     "description": "An image part."
+   },
+   "ImageSlot": {
+    "properties": {
+     "sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "title": "Sha"
+     },
+     "alt": {
+      "type": "string",
+      "maxLength": 300,
+      "title": "Alt",
+      "default": ""
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "sha"
+    ],
+    "title": "ImageSlot",
+    "description": "One of the person's own kept images (a chat image or one MIZAN made), by id."
    },
    "ImtihanABRequest": {
     "properties": {
@@ -38052,6 +38505,32 @@
     ],
     "title": "SenseAlternativeOut"
    },
+   "Series": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "maxLength": 80,
+      "minLength": 1,
+      "title": "Name"
+     },
+     "values": {
+      "items": {
+       "type": "number"
+      },
+      "type": "array",
+      "maxItems": 50,
+      "minItems": 1,
+      "title": "Values"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "name",
+     "values"
+    ],
+    "title": "Series"
+   },
    "ServiceRequest": {
     "properties": {
      "port": {
@@ -38292,6 +38771,83 @@
      "description"
     ],
     "title": "SkillWrite"
+   },
+   "Slide": {
+    "properties": {
+     "title": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Title"
+     },
+     "bullets": {
+      "items": {
+       "type": "string",
+       "maxLength": 300
+      },
+      "type": "array",
+      "maxItems": 12,
+      "title": "Bullets"
+     },
+     "notes": {
+      "type": "string",
+      "maxLength": 3000,
+      "title": "Notes",
+      "default": ""
+     },
+     "chart": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/Chart"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "image": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ImageSlot"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "quran": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 60,
+        "minLength": 1
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Quran"
+     },
+     "hadith": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 60,
+        "minLength": 1
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Hadith"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "title"
+    ],
+    "title": "Slide"
    },
    "SpendingLimits": {
     "properties": {

@@ -17,6 +17,13 @@ const seeded = { ...current, versions: [{ version: 1, content: "stale", created_
 const merged = mergeSessionArtifacts("chat-b", [saved], [seeded]);
 check("server HTTP version survives older streamed seed", artifactVersion(merged[0]) === 3);
 check("merge deduplicates persisted and live artifact", merged.length === 1);
+
+// A finished file (a slide deck) is shown as a card with downloads under its answer,
+// not in the panel: the server lists it as kind "file", the stream may call it markdown.
+const deckListed = { ...current, id: "deck", kind: "file" } as unknown as Artifact;
+const deckStreamed: Artifact = { ...current, id: "deck", kind: "markdown" };
+const panel = mergeSessionArtifacts("chat-b", [current, deckListed], [deckStreamed]);
+check("a finished file stays out of the artifacts panel", panel.length === 1 && panel[0].id === "current");
 check("image JPEG download preserves actual format", artifactDownloadName(current, "data:image/jpeg;base64,AAAA") === "Graph.jpg");
 check("image WebP download preserves actual format", artifactDownloadName(current, "data:image/webp;base64,AAAA") === "Graph.webp");
 for (const [language, extension] of [["javascript", "js"], ["typescript", "ts"], ["python", "py"], ["bash", "sh"]]) {

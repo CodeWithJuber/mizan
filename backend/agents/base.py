@@ -1354,6 +1354,10 @@ class BaseAgent:
 
         if allows_user_calendar_tool(tool_name, self.skill_registry, native_tools=self.tools):
             return True
+        from skills.builtin.sinaah_files import allows_user_files_tool
+
+        if allows_user_files_tool(tool_name, self.skill_registry, native_tools=self.tools):
+            return True
         if tool_name.startswith("mcp__"):
             # Only the signed-in user's own connector tools, never another source.
             from connectors.tools import is_user_tool

@@ -72,6 +72,8 @@ dependencies = [
     # Writing: Markdown to HTML for export, then the HTML sanitised (docs/writing.md)
     "markdown-it-py>=4.3.0,<5",
     "nh3>=0.3.8,<0.4",
+    # Finished files a person downloads: slide decks (sinaah/, docs/files.md)
+    "python-pptx>=1.0.2,<2",
     # AG-UI 1.0 events and inputs (POST /api/agui, docs/agui.md); pinned by the owner's choice
     "ag-ui-protocol==1.0.0",
 ]

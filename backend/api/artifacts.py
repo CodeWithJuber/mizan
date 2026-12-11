@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import os
 import sqlite3
 import sys
@@ -143,6 +144,11 @@ def _init_tables(conn: sqlite3.Connection) -> None:
         );
         """
     )
+    # Finished files (sinaah/, docs/files.md) carry their media type and size.
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(artifacts)")}
+    for column, kind in (("content_type", "TEXT"), ("size", "INTEGER")):
+        if column not in columns:
+            conn.execute(f"ALTER TABLE artifacts ADD COLUMN {column} {kind}")
 
 
 # ---------------------------------------------------------------------------
@@ -213,6 +219,70 @@ def create_artifact(
     return {"id": artifact_id, "version": 1}
 
 
+def create_file_artifact(
+    *,
+    user_id: str,
+    session_id: str,
+    title: str,
+    content_type: str,
+    size: int,
+    content: str,
+) -> dict:
+    """Index a finished file (``sinaah/store.py``): kind ``file``, its media type
+    and size, and the JSON naming its kept forms as the only version."""
+    artifact_id = uuid.uuid4().hex
+    now = _utcnow()
+    conn = _connect()
+    try:
+        _init_tables(conn)
+        conn.execute(
+            """
+            INSERT INTO artifacts
+                (id, user_id, session_id, title, kind, language,
+                 current_version, created_at, updated_at, content_type, size)
+            VALUES (?, ?, ?, ?, 'file', NULL, 1, ?, ?, ?, ?)
+            """,
+            (artifact_id, user_id, session_id, title, now, now, content_type, size),
+        )
+        conn.execute(
+            """
+            INSERT INTO artifact_versions
+                (artifact_id, version, user_id, title, content, created_at)
+            VALUES (?, 1, ?, ?, ?, ?)
+            """,
+            (artifact_id, user_id, title, content, now),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return {"id": artifact_id, "version": 1, "created_at": now}
+
+
+def delete_artifact(*, user_id: str, artifact_id: str) -> bool:
+    """Delete one of the user's artifacts with its versions; False if missing/unowned."""
+    conn = _connect()
+    try:
+        _init_tables(conn)
+        row = conn.execute(
+            "SELECT id FROM artifacts WHERE id = ? AND user_id = ?", (artifact_id, user_id)
+        ).fetchone()
+        if row is None:
+            return False
+        conn.execute("DELETE FROM artifact_versions WHERE artifact_id = ?", (artifact_id,))
+        conn.execute("DELETE FROM artifacts WHERE id = ? AND user_id = ?", (artifact_id, user_id))
+        conn.commit()
+    finally:
+        conn.close()
+    return True
+
+
+def _file_fields(row: sqlite3.Row) -> dict:
+    """A finished file's media type and size (only artifacts of kind ``file``)."""
+    if row["kind"] != "file":
+        return {}
+    return {"content_type": row["content_type"], "size": row["size"]}
+
+
 def add_artifact_version(
     *,
     user_id: str,
@@ -231,6 +301,11 @@ def add_artifact_version(
         ).fetchone()
         if row is None:
             return None
+        if row["kind"] == "file":
+            # A finished file is made once by MIZAN; its index is never rewritten.
+            raise HTTPException(
+                409, {"code": "file_immutable", "message": "A file is not edited; make a new one."}
+            )
         if row["kind"] == "image":
             validate_image(content)
         new_version = int(row["current_version"]) + 1
@@ -282,7 +357,24 @@ def get_artifact(*, user_id: str, artifact_id: str) -> dict | None:
         "content": ver["content"] if ver else "",
         "created_at": art["created_at"],
         "updated_at": art["updated_at"],
+        **_file_fields(art),
+        **_file_forms(art, ver["content"] if ver else ""),
     }
+
+
+def _file_forms(row: sqlite3.Row, content: str) -> dict:
+    """The forms a finished file can be downloaded in, for the chat's file card."""
+    if row["kind"] != "file":
+        return {}
+    try:
+        index = json.loads(content)
+        forms = index.get("forms") or {}
+        primary = str(index.get("primary") or "")
+        names = {form: str(known.get("filename") or "") for form, known in forms.items()}
+    except (ValueError, AttributeError):
+        primary, names = "", {}
+    ordered = sorted(names, key=lambda form: form != primary)
+    return {"forms": ordered, "filename": names.get(primary, "")}
 
 
 def list_artifact_versions(*, user_id: str, artifact_id: str) -> list[dict] | None:
@@ -342,6 +434,7 @@ def list_artifacts(*, user_id: str, session_id: str | None = None, limit: int = 
             "version": int(r["current_version"]),
             "created_at": r["created_at"],
             "updated_at": r["updated_at"],
+            **_file_fields(r),
         }
         for r in rows
     ]

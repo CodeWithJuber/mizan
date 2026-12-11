@@ -498,6 +498,7 @@ async function stream(req, res) {
     active.delete(sid);
     return;
   }
+  if (/slide deck/i.test(content)) return fileTurn(chat, send, res, rid, sid);
   if (/todo app|dark mode|approved plan/i.test(content) || body.fix) {
     const { project, turn, text } = await codingTurn(body, chat, send, run);
     for (const chunk of text.match(/[^\n]+\n*|\n+/g) ?? [text]) {
@@ -571,6 +572,65 @@ async function stream(req, res) {
   }
   res.end();
 }
+
+// === Finished files (docs/files.md) ===
+// "make a slide deck …" runs make_slides: the deck is saved as an artifact of kind
+// "file", announced, named by the answer's chat_complete, and read back through
+// GET /api/files/{id} (what it is) and /download?form= (its bytes, under its own name).
+const files = new Map();
+const PPTX_BYTES = Buffer.from("PK\u0003\u0004 mock deck: the server renders the real one", "latin1");
+const DECK_HTML = Buffer.from("<!doctype html><title>Patience in the Quran</title><h1>Patience in the Quran</h1>", "utf8");
+const FILE_ANSWER = "Your deck is ready: 4 slides, with speaker notes. Download it below.";
+
+async function fileTurn(chat, send, res, rid, sid) {
+  await sleep(120);
+  send("tool_start", { call_id: "f1", name: "make_slides", input: { title: "Patience in the Quran" } });
+  await sleep(150);
+  const file = {
+    id: randomUUID().replaceAll("-", ""), title: "Patience in the Quran", kind: "file", format: "slides",
+    session_id: sid, created_at: new Date().toISOString(), content_type:
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    size: PPTX_BYTES.length, filename: "Patience in the Quran.pptx", forms: ["pptx", "html"],
+    sizes: { pptx: PPTX_BYTES.length, html: DECK_HTML.length },
+  };
+  files.set(file.id, file);
+  send("tool_result", { call_id: "f1", ok: true, summary: "Slide deck made", duration_ms: 140 });
+  send("artifact", { artifact: { id: file.id, session_id: sid, title: file.title, kind: "file", version: 1, created_at: file.created_at } });
+  for (const chunk of FILE_ANSWER.match(/\S+\s*/g) ?? [FILE_ANSWER]) {
+    send("stream", { chunk, message_id: "m-" + rid });
+    await sleep(30);
+  }
+  active.delete(sid);
+  chat.messages.push({
+    id: nextId++, role: "assistant", content: FILE_ANSWER, created_at: new Date().toISOString(),
+    metadata: { request_id: rid, message_id: "m-" + rid, artifacts: [file.id] },
+  });
+  send("chat_complete", {
+    response: FILE_ANSWER, agent: "Khalifah", message_id: "m-" + rid, artifacts: [file.id],
+    usage: { model: "mock-model", input_tokens: 600, output_tokens: 80, cost_usd: 0.001, cost_estimated: true },
+  });
+  res.end();
+}
+
+function filesApi(res, url, method) {
+  const match = /^\/api\/files\/([0-9a-f]{32})(\/download)?$/.exec(url.pathname);
+  const file = match && files.get(match[1]);
+  const missing = { detail: { code: "file_not_found", message: "No file with that id is yours." } };
+  if (!file || method !== "GET") return json(res, 404, missing);
+  if (!match[2]) return json(res, 200, { file });
+  const form = url.searchParams.get("form") || "pptx";
+  if (!file.forms.includes(form)) return json(res, 404, missing);
+  const bytes = form === "html" ? DECK_HTML : PPTX_BYTES;
+  const name = `${file.title}.${form}`;
+  res.writeHead(200, {
+    "Content-Type": form === "html" ? "text/html; charset=utf-8" : file.content_type,
+    "Content-Disposition": `attachment; filename="${name}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+    "Content-Length": bytes.length,
+    "Cache-Control": "private, no-store",
+  });
+  res.end(bytes);
+}
+// === end Finished files ===
 
 // Connectors: two to start with (one signed in with a held and a new tool,
 // one local server that failed), presets, and a registry page.
@@ -1163,6 +1223,7 @@ const server = http.createServer(async (req, res) => {
   if (path === "/api/debug/status") return json(res, 200, { enabled: true });
   if (path === "/api/agent-skills") return json(res, 200, { skills: [{ name: "tafsir-notes", description: "Notes from tafsir", enabled: true }], shadowed: [] });
   if (path === "/api/chat/stream" && method === "POST") return stream(req, res);
+  if (path.startsWith("/api/files/")) return filesApi(res, url, method);
   if (path === "/api/workspaces" || path.startsWith("/api/workspaces/")) return workspaces(req, res, url);
   if (path === "/api/connectors" || path.startsWith("/api/connectors/")) return connectorsApi(req, res, url);
   if (path === "/api/e2e/connectors/reset" && method === "POST") {

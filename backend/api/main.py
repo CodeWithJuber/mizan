@@ -876,15 +876,18 @@ async def security_headers_middleware(request: Request, call_next):
     # Strict transport security (HTTPS only)
     response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
 
-    # Content Security Policy (the API's docs page loads Swagger UI from jsDelivr)
+    # Content Security Policy (the API's docs page loads Swagger UI from jsDelivr).
+    # A route that serves a document sets a stricter one of its own (a Writing
+    # export, a finished file's page: default-src 'none'), which is kept.
     cdn = " https://cdn.jsdelivr.net" if request.url.path == "/api/docs" else ""
-    response.headers["Content-Security-Policy"] = (
-        f"default-src 'self'; script-src 'self' 'unsafe-inline'{cdn}; "
-        f"style-src 'self' 'unsafe-inline'{cdn}; img-src 'self' data:{cdn and ' https://fastapi.tiangolo.com'}"
-    )
+    if "content-security-policy" not in response.headers:
+        response.headers["Content-Security-Policy"] = (
+            f"default-src 'self'; script-src 'self' 'unsafe-inline'{cdn}; "
+            f"style-src 'self' 'unsafe-inline'{cdn}; img-src 'self' data:{cdn and ' https://fastapi.tiangolo.com'}"
+        )
 
-    # Referrer policy
-    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    # Referrer policy (a route may set a stricter one, as no-referrer)
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
 
     # Permissions policy
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
@@ -3030,6 +3033,10 @@ async def _chat_turn(
                 "artifact", artifact={k: v for k, v in artifact.items() if k != "content"}
             )
 
+        from sinaah import FILE_TOOLS
+
+        artifact_tools = ("workspace_artifact", *FILE_TOOLS)
+
         def published_artifacts():
             # This request's own run of the agent: the base agent may still hold
             # another run's tool results.
@@ -3037,7 +3044,7 @@ async def _chat_turn(
 
             for receipt in getattr(run_of(agent), "_last_tool_results", []) or []:
                 tool_result = receipt.get("result")
-                if receipt.get("name") == "workspace_artifact" and isinstance(tool_result, dict):
+                if receipt.get("name") in artifact_tools and isinstance(tool_result, dict):
                     yield tool_result.get("artifact", tool_result)
 
         async def stream_cb(chunk: str, **kwargs):
@@ -7852,6 +7859,96 @@ async def upload_file(
         "file_uploaded", {"file_id": file_id, "filename": file.filename, "size": len(content)}
     )
     return {"file_id": file_id, "filename": file.filename, "size": len(content), "path": str(dest)}
+
+
+# === FINISHED FILES (Sina'ah - صناعة, docs/files.md) ===
+# The model fills a typed spec; MIZAN checks it, renders it on the server and keeps
+# it for its owner as an artifact of kind "file" (sinaah/). Listed by GET /api/files.
+
+from sinaah.spec import Deck as SlideDeck  # noqa: E402  (a request body model)
+
+_FILE_FORMS = "^(pptx|html)$"
+
+
+class FileSlidesRequest(BaseModel):
+    spec: SlideDeck
+
+
+def _file_error(status: int, code: str, message: str) -> HTTPException:
+    return HTTPException(status, {"code": code, "message": message})
+
+
+@app.post("/api/files/slides", status_code=201)
+async def make_slides_file(req: FileSlidesRequest, user: TokenPayload = Depends(require_auth)):
+    """Make a slide deck from a spec: a .pptx and a self-contained HTML deck."""
+    from sinaah import scripture, service, store
+    from sinaah.spec import SpecError
+
+    try:
+        made = await service.make_slides(user.user_id, req.spec)
+    except SpecError as exc:
+        raise _file_error(422, exc.code, exc.message) from None
+    except scripture.SourceUnavailable as exc:
+        raise _file_error(503, exc.code, exc.message) from None
+    except store.TooLarge as exc:
+        raise _file_error(413, exc.code, str(exc)) from None
+    except OSError:
+        raise _file_error(503, "storage_unavailable", "File storage is unavailable") from None
+    return {"file": made}
+
+
+@app.get("/api/files/{file_id}")
+async def file_card(file_id: str, user: TokenPayload = Depends(require_auth)):
+    """What one of your files is: its title, type, size and the forms it comes in."""
+    from sinaah import store
+
+    try:
+        found = await asyncio.to_thread(store.entry, user.user_id, file_id)
+    except store.Missing:
+        raise _file_error(404, "file_not_found", "No such file of yours") from None
+    return {"file": {key: value for key, value in found.items() if key not in ("index", "primary")}}
+
+
+@app.get("/api/files/{file_id}/download")
+async def download_file(
+    file_id: str,
+    form: str | None = Query(None, pattern=_FILE_FORMS),
+    user: TokenPayload = Depends(require_auth),
+):
+    """One of your files, in its own form or another it was made in (``form``)."""
+    from sinaah import FORMS, store
+    from writing import export
+
+    try:
+        found = await asyncio.to_thread(store.entry, user.user_id, file_id)
+        chosen = form or found["primary"]
+        data = await asyncio.to_thread(store.read, user.user_id, file_id, chosen)
+    except store.Missing:
+        raise _file_error(404, "file_not_found", "No such file of yours") from None
+    headers = {
+        "Content-Disposition": export.filename(found["title"], chosen),
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, no-store",
+        "Referrer-Policy": "no-referrer",
+    }
+    if chosen == "html":
+        # Opened on its own, the page runs nothing and reaches nothing outside itself.
+        headers["Content-Security-Policy"] = (
+            "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox"
+        )
+    return Response(data, media_type=FORMS[chosen], headers=headers)
+
+
+@app.delete("/api/files/{file_id}")
+async def delete_file(file_id: str, user: TokenPayload = Depends(require_auth)):
+    """Delete one of your files and its kept bytes."""
+    from sinaah import store
+
+    try:
+        removed = await asyncio.to_thread(store.remove, user.user_id, file_id)
+    except store.Missing:
+        raise _file_error(404, "file_not_found", "No such file of yours") from None
+    return {"removed": removed}
 
 
 # === PROVIDERS (Ruh al-Ilm - روح العلم) ===

@@ -574,6 +574,10 @@ def _erase_chat_rows(
         artifacts_db, "artifact_versions", "artifact_id", artifacts
     )
     removed["artifacts"] = _delete_in(artifacts_db, "artifacts", "id", artifacts)
+    # The bytes of finished files the chat made (sinaah/), unless another file names them.
+    from sinaah import store as files
+
+    removed["files"] = files.sweep(owner, artifacts_db)
     if held_db:
         removed["held actions"] = _run(
             held_db, "DELETE FROM held WHERE owner_id = ? AND session_id = ?", (owner, session_id)

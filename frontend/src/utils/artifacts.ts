@@ -17,9 +17,17 @@ export function mergeSessionArtifacts(
   incoming: Artifact[],
 ): Artifact[] {
   const byId = new Map<string, Artifact>();
+  // Finished files (docs/files.md) get a card with downloads under their answer, not a
+  // panel entry; the server lists them as kind "file", which the stream does not keep.
+  const files = new Set(
+    listed
+      .filter((artifact) => (artifact.kind as string) === "file")
+      .map((artifact) => artifact.id),
+  );
   for (const artifact of [...listed, ...incoming]) {
     // An old publish/stream request can finish after the active chat changes.
     if (artifact.session_id !== sessionId) continue;
+    if (files.has(artifact.id)) continue;
     const previous = byId.get(artifact.id);
     byId.set(artifact.id, {
       ...previous,

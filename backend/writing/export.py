@@ -85,9 +85,14 @@ def html(title: str, markdown: str) -> str:
     )
 
 
+def plain_name(title: str) -> str:
+    """The title as an ASCII file name (without its extension)."""
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", title or "").strip("-.")[:80] or "document"
+
+
 def filename(title: str, extension: str) -> str:
     """A Content-Disposition value: an ASCII name for every client, and the title
     itself (percent-encoded, RFC 6266) for those that read ``filename*``."""
-    plain = re.sub(r"[^A-Za-z0-9._-]+", "-", title or "").strip("-.")[:80] or "document"
+    plain = plain_name(title)
     full = quote(f"{(title or 'document')[:120]}.{extension}", safe="")
     return f"attachment; filename=\"{plain}.{extension}\"; filename*=UTF-8''{full}"

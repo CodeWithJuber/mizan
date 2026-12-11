@@ -145,6 +145,17 @@ installs them from PyPI (pyproject.toml), MIZAN imports them unmodified, and
 anyone may replace them with another version.
 
 
+Libraries that render finished files
+------------------------------------
+
+python-pptx (Steve Canny and contributors, MIT License;
+https://github.com/scanny/python-pptx) writes slide decks (backend/sinaah/,
+docs/files.md), and XlsxWriter (John McNamara, BSD-2-Clause;
+https://github.com/jmcnamara/XlsxWriter), which python-pptx installs, writes
+the data sheets of their charts. Neither is part of this repository: pip
+installs them from PyPI (pyproject.toml), and MIZAN imports them unmodified.
+
+
 Downloaded when MIZAN runs
 --------------------------
 
