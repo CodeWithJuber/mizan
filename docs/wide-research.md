@@ -110,7 +110,11 @@ a person is held).
 - **The row:** the helper ends with a fenced JSON block, `{"row": {<column key>: {"value",
   "source", "quote"}}}`. MIZAN checks it against a JSON schema built from the columns
   (`additionalProperties: false`, so a page cannot add a column). A row that does not
-  match fails, with the reason in fixed words.
+  match fails, with the reason in fixed words. A column's key is its name's letters and
+  digits in any script, lower-cased ("Founders" is `founders`, "المؤسسون" is
+  `المؤسسون`, "संस्थापक" is `संस्थापक`), or `column_<n>` by its place when the name has
+  none; before this, every non-Latin name was keyed `column`, so a second one was
+  refused. A run stored with its keys keeps them: they are never recomputed.
 - **The helper proposes, MIZAN decides** (`plan.evidence`). A cell needs a value, a link
   the helper itself fetched in this run, and a quote. The quote only says where to look:
   MIZAN splits the fetched page's text into its own sentences (Ahl al-Dhikr's split:

@@ -208,13 +208,22 @@ def clean_items(raw: list[dict]) -> tuple[list[dict], int]:
 # ── columns ──────────────────────────────────────────────────────────────
 
 
-def _key(name: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "_", name.casefold()).strip("_")[:40] or "column"
+def _key(name: str, position: int = 1) -> str:
+    """A column's key: its name's letters and digits in any script (marks kept, so a
+    Devanagari or Arabic word stays whole), anything else one underscore, 40 characters
+    at most; ``column_<n>`` by its place when the name has none. Keys already stored with
+    a run are never recomputed."""
+    folded = unicodedata.normalize("NFKC", name).casefold()
+    kept = "".join(
+        char if char.isalnum() or unicodedata.category(char).startswith("M") else "_"
+        for char in folded
+    )
+    return re.sub(r"_+", "_", kept).strip("_")[:40] or f"column_{position}"
 
 
 def check_columns(raw: Any) -> list[dict]:
     """1-12 columns, each a name (1-60 characters), a type and a one-line description;
-    keyed by its name (``Founders`` → ``founders``). Raises ``Invalid``."""
+    keyed by its name in any script (``Founders`` → ``founders``). Raises ``Invalid``."""
     if not isinstance(raw, list) or not raw:
         raise Invalid("columns", "Give at least one column")
     if len(raw) > MAX_COLUMNS:
@@ -236,7 +245,7 @@ def check_columns(raw: Any) -> list[dict]:
                 "columns",
                 f"Column {name!r}: the description is at most {DESCRIPTION_CAP} characters",
             )
-        key = _key(name)
+        key = _key(name, n)
         if key in keys:
             raise Invalid("columns", f"Two columns are both called {name!r}")
         keys.add(key)

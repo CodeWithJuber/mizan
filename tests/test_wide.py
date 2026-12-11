@@ -148,6 +148,46 @@ def test_columns_are_checked_and_keyed():
             plan.check_columns(raw)
 
 
+def test_columns_named_in_other_scripts_each_keep_their_own_key():
+    names = ["المؤسسون", "التمويل", "संस्थापक", "फंडिंग"]
+    columns = plan.check_columns([{"name": n, "type": "text", "description": ""} for n in names])
+    keys = [c["key"] for c in columns]
+    assert len(set(keys)) == 4 and "column" not in keys
+    # A name is its own key, as plain Latin names are ("Founders" is "founders").
+    assert keys == [n.casefold() for n in names]
+    # A name with no letter at all is keyed by its place, and never twice the same.
+    odd = plan.check_columns(
+        [{"name": n, "type": "text", "description": ""} for n in ("???", "!!")]
+    )
+    assert [c["key"] for c in odd] == ["column_1", "column_2"]
+    # Two spellings of one name are still one column.
+    with pytest.raises(plan.Invalid):
+        plan.check_columns([{"name": n, "type": "text", "description": ""} for n in ("التمويل", "التمويل!")])  # fmt: skip
+    # A row keyed by them is checked cell by cell.
+    page = {research.normal(STRIPE): STRIPE_PAGE}
+    row = {key: cell(None) for key in keys}
+    row[keys[0]] = cell("Patrick and John Collison", STRIPE, "Stripe was founded by Patrick and John Collison.")  # fmt: skip
+    cells = plan.check_row(report(row), columns, page, item="Stripe")["cells"]
+    assert cells[keys[0]]["found"] and not cells[keys[1]]["found"]
+
+
+async def test_a_run_stored_with_the_old_key_for_a_non_latin_column_still_loads_and_works(
+    data_dir,
+):
+    """Before this change every non-Latin name was keyed "column": a stored run keeps its
+    keys (they are stored with it), and its rows read back as they were written."""
+    old = [{"key": "column", "name": "المؤسسون", "type": "text", "description": ""}]
+    made = store.create(
+        OWNER, chat_id="chat-1", request="Find the founders", items=person("Stripe"),
+        columns=old, model="test-model",
+    )  # fmt: skip
+    store.start(OWNER, made["id"], cap=2.0, estimate={"estimate_usd": 0.0})
+    row = {"column": stripe_row()["founders"]}
+    await work(Helpers({"Stripe": row}), made["id"])
+    [stored] = store.rows(OWNER, made["id"], 9, 0)
+    assert stored["cells"]["column"]["found"] and store.get(OWNER, made["id"])["columns"] == old
+
+
 def fenced(value) -> str:
     return "```json\n" + json.dumps(value) + "\n```"
 
