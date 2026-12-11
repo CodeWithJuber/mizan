@@ -57,7 +57,7 @@ history, cache) outlives it.
 ## What you can check afterwards
 
 Each step is a signed receipt in your Sakk chain (`/api/sakk`). A receipt holds,
-each as a keyed digest under your own key (D-0265), never the words themselves:
+each as a keyed digest under your own key (D-0411), never the words themselves:
 - the full address, fragment included;
 - the SHA-256 of the page's accessibility snapshot, its text and the screenshot;
 - what was held and what you approved.

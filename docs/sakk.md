@@ -26,7 +26,7 @@ Code: `backend/security/sakk.py`, the `/api/sakk*` and `/api/public/*` routes in
 **What a receipt holds:**
 - **Every receipt:** version, owner, sequence number, time, kind, and `prev` (the previous receipt's hash).
 - **Tool receipts also:** the tool name, the outcome, and **HMAC-SHA256 digests** of the parameters and the result. A tool you connected (`mcp__<server>__<tool>`, a name you chose) is written `connector`, its name as a keyed digest in `named`; MIZAN's own tool names stay as they are.
-- **Your words and addresses** that a receipt names (a pause's reason, a browsed address and what a page showed or held, a held action's fingerprint, an Ollama tag) are in its hashed body only as keyed digests; `keyed` lists those fields (D-0265).
+- **Your words and addresses** that a receipt names (a pause's reason, a browsed address and what a page showed or held, a held action's fingerprint, an Ollama tag) are in its hashed body only as keyed digests; `keyed` lists those fields (D-0411).
 
 Its `hash` is SHA-256 over the receipt's RFC 8785 canonical JSON ([`rfc8785`](https://github.com/trailofbits/rfc8785.py), Apache-2.0).
 
@@ -40,18 +40,20 @@ The short display line ("bash · held", "Shahid goto https://…") is outside th
 
 ## When an account is deleted
 
-The chain stays, because signed checkpoints cover it (D-0217), but it is closed (`Sakk.close`, D-0265):
+The chain stays, because signed checkpoints cover it (D-0217), but it is closed (`Sakk.close`, D-0411):
 
-- receipts written before keyed digests (D-0265) held the words above in plain text. Those fields are taken out, with the id or digest beside them that nobody could guess (a pause's id, a held action's id, a tool's keyed digests, a page's digests); without it the hash kept for the chain cannot be used to test a guess of the words. The receipt keeps `erased`, the names of the fields that went;
+- receipts written before keyed digests (D-0411) held the words above in plain text. Those fields are taken out, with the id or digest beside them that nobody could guess (a pause's id, a held action's id, a tool's keyed digests, a page's digests); without it the hash kept for the chain cannot be used to test a guess of the words. The receipt keeps `erased`, the names of the fields that went;
 - every display line of the chain is cleared;
 - one last `account_erased` receipt counts the receipts erased;
 - the digest key is deleted, so no keyed digest can be tested against a guess again, and an export gives `digest_key: null` (it never makes a key again).
 
 An erased receipt can no longer be recomputed, so it is checked by its links: its place, its owner and the previous hash. Its own hash is pinned by the next receipt's link and by the signed head. The chain may hold no more erased receipts than the closing receipt counts, so nothing else can be hidden as "erased". `GET /api/sakk/verify` and `scripts/verify_sakk.py` report them (`erased with their owner: N`).
 
+A closed chain takes no more receipts: one from a run that finishes after the deletion is refused (`ChainClosed`; no row, no new key, a log line with no content), so the deleted key is never made again.
+
 What a closed chain still holds: the account id, each receipt's kind, time, outcome and sequence, tool names of MIZAN's own tools, ids, fixed words (`pause`, `allow`, `web`), and digests under a key that no longer exists. Two kinds of receipt written before keyed digests hold nothing unguessable beside the erased words: an Ollama pull (the tag) and a browse step that recorded no page (a refused or failed address). For those, the kept hash still lets someone with the database confirm a guessed tag or address together with the receipt's time. Rewriting the chain to remove that would break checkpoints already published, so it is not done.
 
-Bytes that a version before `secure_delete` (D-0264) freed or moved can stay in a page that no later delete reaches. The runbook's one-time compaction after upgrading ([runbook.md](runbook.md), Data and backups) removes them from `sakk.db` too.
+Bytes that a version before `secure_delete` (D-0410) freed or moved can stay in a page that no later delete reaches. The runbook's one-time compaction after upgrading ([runbook.md](runbook.md), Data and backups) removes them from `sakk.db` too.
 
 ## Checking
 

@@ -149,12 +149,14 @@ desktop and phone, with axe).
 - **Links from mail**: `/login?confirm=1#k=<code>` confirms an address
   (`POST /api/auth/email/confirm`, sent once); `/login?reset=1#k=<code>` asks for a new
   password (`POST /api/auth/reset`). The code is after the `#`, which a browser never sends,
-  so no access log, proxy or Referer header holds a code that works for 30 minutes (D-0266).
+  so no access log, proxy or Referer header holds a code that works for 30 minutes (D-0412).
   The page reads the code once and replaces the address (history `replaceState` through the
   router) so the code is in neither the address bar nor the history; it is never logged. A
   link mailed before this change, `?confirm=1&k=<code>`, still works until it expires (30
   minutes for a reset): the page reads it the same way and removes it at once, and both nginx
-  configs mask `k=` in their access log, so its code is not written there either. An expired or used link gets a plain sentence and a way to
+  configs mask `k=` in their access log, so its code is not written there either. Before this deploy,
+  a link mailed with `?k=` may also appear in the nginx error log and in the frontend
+  container's own access log until it expires (30 minutes); those two are not masked. An expired or used link gets a plain sentence and a way to
   ask again: for a confirmation, add the address again under Settings → Account; for a reset,
   **Ask for a new link**. A link works even when signed in; a reset signs this browser out
   too, because the server ended every session.
@@ -179,7 +181,7 @@ desktop and phone, with axe).
   WhatsApp, and what MIZAN learned), so they keep those and show the same state where the
   administrators' part would be (the channel bot cards, the agent, halaqah, knowledge and
   leaderboard tabs). The Developer pages still send a person to their own settings. One list,
-  keyed on the paths (`app/adminOnly.tsx`), and a test holds the router to it (D-0269).
+  keyed on the paths (`app/adminOnly.tsx`), and a test holds the router to it (D-0415).
 - **Settings → Developer → Security** (`/settings/developer/accounts`, administrators only;
   others are sent to Settings → Account): the console that used to be Settings → Account
   (the overview, tokens and the audit log) and, when `MIZAN_SIGNUP=invite`, **Invite
@@ -269,7 +271,7 @@ checks the other's is untouched.
 27. **recovery codes and email**: recovery codes, the sealed address, confirmation and reset links.
 28. **erase receipts**: their Mahw receipts (the step before only wrote them for chats).
 29. **receipt chain**: closed, not removed (below).
-30. **write-ahead logs** (D-0264): a database in write-ahead-log mode (`sakk.db`, and any
+30. **write-ahead logs** (D-0410): a database in write-ahead-log mode (`sakk.db`, and any
     shared one found with a log) can still hold a deleted row's old page in its log, so each
     one with a log is checkpointed (`PRAGMA wal_checkpoint(TRUNCATE)`) in a worker thread,
     waiting at most 2 seconds for another writer; when one stays busy this step fails like
@@ -293,7 +295,7 @@ stores already did) sets `PRAGMA secure_delete = ON`, so whatever a delete or an
 is overwritten with zeros as it goes, while the person uses MIZAN and while they are erased. A
 database in rollback-journal mode deletes its journal when each change commits; one in
 write-ahead-log mode is checkpointed by the last step. No step rewrites a whole database
-(D-0264 replaced D-0241's `VACUUM`, which held each shared database, and with it the one server
+(D-0410 replaced D-0241's `VACUUM`, which held each shared database, and with it the one server
 process, for as long as copying the file took): each step's deletes run in a worker thread, as
 do the password check and the first opening of the person's own memory, so the server goes on
 answering everyone while an account is erased, and another person's chat that writes meanwhile
@@ -336,7 +338,7 @@ apart); the mail MIZAN already sent (reset links, notices) and copies pushed to 
 another service; what a connector's remote service holds; spans a telemetry endpoint
 received; copies of the data volume (backups) made before the deletion.
 
-### The receipt chain (D-0217, D-0265)
+### The receipt chain (D-0217, D-0411)
 
 Signed Merkle checkpoints cover every chain's head, so deleting rows would break checkpoints
 already published. The chain is kept under a tombstone, closed (`Sakk.close`):
@@ -351,6 +353,10 @@ already published. The chain is kept under a tombstone, closed (`Sakk.close`):
   `erased`;
 - every display line is cleared, one last `account_erased` receipt counts the erased receipts,
   and the digest key is deleted, so no digest can be tested against a guess again.
+
+Once a chain is closed nothing more is written for that person: a receipt from a run that
+finishes after the deletion is refused (no row, and no new digest key), and the refusal is
+logged without its content (D-0416).
 
 The chain still verifies, online and offline with `scripts/verify_sakk.py`: an erased receipt
 by its links (the next receipt and the signed head pin its hash), and never more of them than

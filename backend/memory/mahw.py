@@ -67,7 +67,7 @@ def _connect(path: str | Path) -> sqlite3.Connection | None:
         return None
     conn = sqlite3.connect(str(path), timeout=10)
     # What a delete frees is overwritten with zeros as it goes, so an erased sentence
-    # does not stay readable in a freed page of a shared database (D-0264).
+    # does not stay readable in a freed page of a shared database (D-0410).
     conn.execute("PRAGMA secure_delete = ON")
     return conn
 

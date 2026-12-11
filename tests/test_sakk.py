@@ -353,6 +353,50 @@ def test_closing_a_chain_takes_out_old_words_and_still_verifies(store):
     assert not verify_export(forged)["ok"]
 
 
+def test_nothing_is_written_for_an_owner_whose_chain_is_closed(store, caplog):
+    """A run that finishes after its owner's account was deleted writes no receipt: no row,
+    no new key (the digest key was deleted on purpose), no readable address in a display
+    line. The refusal is logged without a word of what it would have held."""
+    import logging
+
+    store.record_tool("zed", "web_search", {"q": 1}, {"ok": True})
+    store.close("zed")
+
+    def rows():
+        with sqlite3.connect(store.path) as conn:
+            return (
+                conn.execute("SELECT COUNT(*) FROM receipts WHERE owner = 'zed'").fetchone()[0],
+                conn.execute("SELECT COUNT(*) FROM keys WHERE owner = 'zed'").fetchone()[0],
+                conn.execute(
+                    "SELECT COUNT(*) FROM receipts WHERE display LIKE '%secret%'"
+                ).fetchone()[0],
+            )
+
+    before = rows()
+    assert before[1] == 0
+    secret = "https://secret.example/late"
+    with caplog.at_level(logging.DEBUG):
+        store.record(
+            "zed", "browse", {"do": "goto", "url": secret}, f"Shahid goto {secret}", keyed=("url",)
+        )
+        assert store.record_tool("zed", "web_search", {"q": secret}, {"ok": True}) is None
+        sakk.record("zed", "browse", {"url": secret}, f"Shahid goto {secret}", keyed=("url",))
+    assert rows() == before
+    assert "secret.example" not in caplog.text and "late" not in caplog.text
+    assert "chain is closed" in caplog.text
+    from security.sakk import ChainClosed
+
+    with pytest.raises(ChainClosed):
+        store.append("zed", "tool", {"tool": "x"})
+    with pytest.raises(ChainClosed):
+        store.mac("zed", secret)  # nobody makes the key again
+    assert rows() == before
+    assert store.verify("zed")["ok"]
+    # another person's chain is untouched, and a closed owner may be closed again (a retry)
+    store.record_tool("bob", "web_search", {}, {})
+    assert store.receipts("bob") and store.close("zed")["erased"] == 0
+
+
 def test_a_new_checkpoint_is_signed_when_a_chain_moves(tmp_path):
     from security import sakk
 

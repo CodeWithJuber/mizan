@@ -421,7 +421,7 @@ async def _write_ahead_logs(t: Targets) -> int:
     database in rollback-journal mode deletes its journal at commit; only a database in
     WAL mode can still hold the deleted rows, in its log. Each shared one with a log is
     checkpointed in a worker thread: no rewrite of a whole database runs in a request,
-    and none waits on the event loop (D-0264)."""
+    and none waits on the event loop (D-0410)."""
     from security import sakk
 
     paths = set(_shared_databases(t)) | {str(sakk.store().path)}
@@ -440,7 +440,7 @@ async def _receipt_chain(t: Targets) -> int:
     """The chain holds digests, and signed checkpoints cover it, so it stays under a
     tombstone (D-0217), closed: words older receipts held in plain text go, the display
     lines are cleared, one last receipt counts what went, and the digest key is deleted,
-    so nothing can link the digests to content again (D-0265)."""
+    so nothing can link the digests to content again (D-0411)."""
     from security import sakk
 
     closed = await asyncio.to_thread(sakk.store().close, t.user_id)

@@ -17,7 +17,7 @@ fields, so it can carry the readable words and be cleared.
 When a person deletes their account their chain is closed (``close``): words
 that receipts written before keyed digests held in plain text are taken out,
 every display line is cleared, a last receipt counts what was taken out, and
-the key is deleted (D-0265).
+the key is deleted (D-0411).
 
 Once a day MIZAN signs, with an Ed25519 key of its own, the Merkle root of
 every chain's latest receipt (RFC 6962 leaf and node hashing). The roots and
@@ -44,6 +44,12 @@ import rfc8785
 
 logger = logging.getLogger("mizan.sakk")
 
+
+class ChainClosed(Exception):
+    """The owner's chain ends in ``account_erased``: their account was deleted, and nothing
+    more is written for them (no receipt, no new digest key)."""
+
+
 GENESIS = "0" * 64
 VERSION = 1
 # A tool a person connected is named by them (``mcp__<server>__<tool>``), so its name is
@@ -52,7 +58,7 @@ CONNECTOR = "mcp__"
 # What receipts written before keyed digests held of a person's words in plain text, by
 # kind, and the fields that go with them when the chain is closed: an id or a digest no
 # one can guess, without which the hash kept for the chain cannot test a guess of the
-# words (D-0265). A ``tool`` field holds words only when it names a connector.
+# words (D-0411). A ``tool`` field holds words only when it names a connector.
 OLD_WORDS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "waqf": (("reason",), ("pause",)),
     "browse": (
@@ -257,10 +263,24 @@ class Sakk:
         self._keys[owner] = key
         return key
 
+    def closed(self, owner: str) -> bool:
+        """Whether the owner's chain was closed by a deletion (its last receipt)."""
+        with self._connect() as conn:
+            return self._closed(conn, owner)
+
+    @staticmethod
+    def _closed(conn: sqlite3.Connection, owner: str) -> bool:
+        row = conn.execute(
+            "SELECT kind FROM receipts WHERE owner = ? ORDER BY seq DESC LIMIT 1", (owner,)
+        ).fetchone()
+        return row is not None and row["kind"] == "account_erased"
+
     def _owner_key(self, owner: str) -> bytes:
         key = self._stored_key(owner)
         if key is not None:
             return key
+        if self.closed(owner):
+            raise ChainClosed(owner)  # the key was deleted on purpose: never made again
         from connectors.secrets import seal
 
         key = secrets.token_bytes(32)
@@ -327,8 +347,12 @@ class Sakk:
         self, owner: str, kind: str, fields: dict, display: str = "", keyed: tuple[str, ...] = ()
     ) -> dict:
         owner = owner or "system"
+        if self.closed(owner):
+            raise ChainClosed(owner)
         sealed = self._sealed(owner, fields, keyed)
         with self._lock, self._connect() as conn:
+            if self._closed(conn, owner):  # closed while this receipt was being sealed
+                raise ChainClosed(owner)
             return self._insert(conn, owner, kind, sealed, display)
 
     def close(self, owner: str, by: str = "owner") -> dict:
@@ -376,6 +400,9 @@ class Sakk:
                 },
                 f"{tool} · {state}",
             )
+        except ChainClosed:
+            logger.warning("[SAKK] tool receipt refused: the owner's chain is closed")
+            return None
         except Exception:  # noqa: BLE001 - a receipt failure must not undo an action
             logger.exception("[SAKK] receipt not written for %s", tool)
             return None
@@ -388,6 +415,8 @@ class Sakk:
         key (the readable words may go in ``display``, which closing the chain clears)."""
         try:
             self.append(owner, kind, fields, display, keyed)
+        except ChainClosed:
+            logger.warning("[SAKK] %s receipt refused: the owner's chain is closed", kind)
         except Exception:  # noqa: BLE001
             logger.exception("[SAKK] %s receipt not written", kind)
 
