@@ -2419,6 +2419,25 @@ def test_a_devanagari_spelling_of_quran_is_the_quran_column_word(name):
     assert plan.asks_for_scripture({"name": name, "type": "text", "description": ""}), name
 
 
+# The wrong number nearest the column word (fifth review, low): the unit settles it.
+UNIT_CELLS = [  # (column, description, value, sentence, right)
+    ("Funding", "", 8000, "Stripe funding: 8,000 employees and $9.4 billion raised.", False),
+    ("Funding", "", 9_400_000_000, "Stripe funding: 8,000 employees and $9.4 billion raised.", True),
+    ("Employees", "", 8000, "Stripe employees: 14 offices and 8,000 staff.", True),
+    ("Funding", "", 8000, "Stripe raised funds while its 8,000 employees worked; total $9.4 billion.", False),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("name", "description", "value", "sentence", "right"), UNIT_CELLS)
+def test_a_number_beside_its_column_word_with_the_wrong_unit_is_not_hasan(
+    name, description, value, sentence, right
+):
+    got = _number_grade(name, description, value, sentence)
+    assert got["found"] is True
+    if not right:
+        assert got["grade"] == "daif"
+
+
 # ── storage and erasure ───────────────────────────────────────────────────
 
 

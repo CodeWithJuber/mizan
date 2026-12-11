@@ -507,10 +507,34 @@ def _stands_for(value: Any, column: dict | None, sentence: str) -> bool:
             for cand in (*wanted, *(t for ts in translated.values() for t in ts))
         )
     ]
+    candidates = (*wanted, *(t for ts in translated.values() for t in ts))
+
+    def elsewhere(index: int) -> bool:
+        """A bare number (no currency sign, scale or percent) directly followed by an
+        informative word that is none of the column's ("8,000 employees" for a Funding
+        column) is counted in that word's unit, not this column's. Only when the
+        sentence holds another number: a lone figure has no rival, and its unit word
+        may be a currency's ("9,400,000,000 dollars"), which no table here lists."""
+        if len(spans) < 2:
+            return False
+        start, end, _read = spans[index]
+        if any(c.isalpha() or c == "%" for c in text[start:end]) or (
+            start and text[start - 1] in "$€£¥₹"
+        ):
+            return False
+        following = re.match(r"\s+([^\W\d_]+)", text[end:])
+        if not following or not _informative([following[1].casefold()]):
+            return False
+        return not any(_same_word(following[1].casefold(), cand) for cand in candidates)
+
     numbered = [place for place, (kind, _w) in enumerate(tokens) if kind == "n"]
     for place in where:
         nearest = min(abs(place - other) for other in numbered)
-        if any(tokens[other][1] in mine for other in numbered if abs(place - other) == nearest):
+        if any(
+            tokens[other][1] in mine and not elsewhere(int(tokens[other][1]))
+            for other in numbered
+            if abs(place - other) == nearest
+        ):
             return True
     return False
 

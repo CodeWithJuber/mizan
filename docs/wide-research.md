@@ -168,7 +168,15 @@ a person is held).
     dropped. Not caught: a wrong number nearest to a column word by chance ("Funding" of
     "raised $9.4B in 2010" when the question is the year); a sentence with two numbers
     equally near the column word keeps both as hasan.
-    A date column is unchanged.
+    A date column is unchanged. **Unit** (fifth review): a bare number (no currency
+    sign, scale word or percent) directly followed by an informative word that is none
+    of the column's ("8,000 employees" beside "$9.4 billion raised") is counted in that
+    word's unit and never the column's value, when the sentence holds another number
+    (a lone figure has no rival; its unit word may be a currency's). Re-measured on the
+    same 30 cells: 0 wrong hasan, 13 of 17 right hasan, 4 right as readings, 0
+    dropped (unchanged); the wrong cell "Stripe funding: 8,000 employees and $9.4
+    billion raised." is now a reading. Not caught: a wrong number whose unit word is
+    the column's own, or a lone wrong number.
   - **The sentence must be about the row's item**: it names the item (Ahl al-Dhikr's
     `about`: most of the name's distinctive information), or it follows a sentence that
     names the item and neither of them names another item of the table. "It is based in
