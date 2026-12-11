@@ -3,6 +3,9 @@ import { ApiError } from "../../hooks/useApi";
 import {
   accountErrorMessage,
   deleteConfirmed,
+  DELETE_ERASES,
+  DELETE_KEPT,
+  DELETE_NOT_ERASED,
   looksLikeEmail,
   parseSignupInfo,
   passwordHints,
@@ -169,5 +172,32 @@ describe("welcomeTarget", () => {
   it("waits for the role only when setup is unfinished", () => {
     expect(welcomeTarget({ setupDone: false, loading: true, admin: false })).toBe("wait");
     expect(welcomeTarget({ setupDone: true, loading: true, admin: false })).toBe("shell");
+  });
+});
+
+describe("what the delete dialog says", () => {
+  it("names each thing that stays, with the reason, in plain words", () => {
+    const kept = DELETE_KEPT.map((item) => item.what);
+    expect(kept).toHaveLength(3);
+    const text = DELETE_KEPT.map((item) => `${item.what} ${item.why}`).join(" ");
+    expect(text).toMatch(/record of what MIZAN did/i);
+    expect(text).toMatch(/no word you typed/i);
+    expect(text).toMatch(/no address you browsed/i);
+    expect(text).toMatch(/record that an account was deleted/i);
+    expect(text).toMatch(/counts only/i);
+    expect(text).toMatch(/old sign-in tokens refused/i);
+    for (const item of DELETE_KEPT) {
+      expect(item.why.length).toBeGreaterThan(20);
+      expect(item.what).not.toMatch(/sakk|mahw|revocation|\.db|\.json/i); // plain words first
+    }
+  });
+
+  it("says what is not erased, and what is erased", () => {
+    const text = DELETE_NOT_ERASED.join(" ");
+    expect(text).toMatch(/mail MIZAN already sent/i);
+    expect(text).toMatch(/other services/i);
+    expect(text).toMatch(/backups/i);
+    expect(text).toMatch(/administrator/i);
+    expect(DELETE_ERASES.length).toBeGreaterThanOrEqual(5);
   });
 });

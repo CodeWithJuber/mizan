@@ -29,7 +29,16 @@ import {
 } from "../features/account/api";
 import { PasswordRules } from "../features/account/PasswordRules";
 import { RecoveryCodes } from "../features/account/RecoveryCodes";
-import { accountErrorMessage, DEFAULT_MIN_LENGTH, deleteConfirmed, looksLikeEmail, passwordHints } from "../features/account/logic";
+import {
+  accountErrorMessage,
+  DEFAULT_MIN_LENGTH,
+  DELETE_ERASES,
+  DELETE_KEPT,
+  DELETE_NOT_ERASED,
+  deleteConfirmed,
+  looksLikeEmail,
+  passwordHints,
+} from "../features/account/logic";
 
 function Section({ id, title, description, children }: { id: string; title: string; description: ReactNode; children: ReactNode }) {
   return (
@@ -313,14 +322,6 @@ function SignOutSection() {
   );
 }
 
-const ERASED = [
-  "Every chat, and what MIZAN learned from it",
-  "Your agents, projects, watchers, scheduled jobs and queued tasks",
-  "Your notes, memory, documents, writing, calendar, inbox accounts and images",
-  "Your connectors, linked channels and saved keys",
-  "Your recovery codes and email address",
-];
-
 function DeleteSection({ username }: { username: string }) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
@@ -354,22 +355,31 @@ function DeleteSection({ username }: { username: string }) {
   };
 
   return (
-    <Section id="delete" title="Delete your account" description="Erase everything of yours on this server, then the account. It cannot be undone.">
+    <Section id="delete" title="Delete your account" description="Erase your chats, files and settings on this server, then the account. Three small records stay, and the dialog says which. It cannot be undone.">
       <div>
         <Button variant="destructive" onClick={() => setOpen(true)}>Delete my account</Button>
       </div>
       <Dialog open={open} onOpenChange={(next) => !next && !busy && close()}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Delete your account?</DialogTitle>
             <DialogDescription>This erases, from this server:</DialogDescription>
           </DialogHeader>
           <ul className="list-disc space-y-1 ps-5 text-sm">
-            {ERASED.map((line) => <li key={line}>{line}</li>)}
+            {DELETE_ERASES.map((line) => <li key={line}>{line}</li>)}
           </ul>
-          <p className="text-sm text-muted-foreground">
-            Then the account itself. Mail already sent, and what other services hold, stay where they are.
-          </p>
+          <p className="text-sm font-medium">Then the account itself. What stays, and why:</p>
+          <ul className="list-disc space-y-2 ps-5 text-sm" aria-label="What stays after deletion">
+            {DELETE_KEPT.map((item) => (
+              <li key={item.doc}>
+                {item.what} <span className="text-muted-foreground">{item.why}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="text-sm font-medium">Outside MIZAN's reach:</p>
+          <ul className="list-disc space-y-1 ps-5 text-sm text-muted-foreground">
+            {DELETE_NOT_ERASED.map((line) => <li key={line}>{line}</li>)}
+          </ul>
           <form
             className="space-y-4"
             onSubmit={(event) => {

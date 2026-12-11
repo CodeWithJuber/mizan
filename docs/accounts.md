@@ -165,7 +165,10 @@ desktop and phone, with axe).
   can send mail): add an address ("Waiting for confirmation") or remove it. The server has no
   route that reads the address back, so the page shows only what happened on this visit.
   **Sign out everywhere** (`POST /api/auth/logout` with `everywhere`), then the sign-in page.
-  **Delete my account**: a dialog that lists what is erased, asks for the username typed and
+  **Delete my account**: a dialog that lists what is erased, then the three things that stay and
+  why (the receipt chain, the record of the deletion, the revocation: the list under "Kept, and
+  why" below, in plain words) and what is outside MIZAN's reach (mail sent, other services,
+  backups, an administrator's shared notes), asks for the username typed and
   the password again, and shows a 409 or 503 in the server's words; on success the person is
   signed out and sent to `/login`.
 - **Settings → Developer → Security** (`/settings/developer/accounts`, administrators only;

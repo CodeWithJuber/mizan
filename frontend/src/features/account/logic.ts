@@ -139,3 +139,41 @@ export function welcomeTarget({ setupDone, loading, admin }: { setupDone: boolea
   if (loading) return "wait";
   return admin ? "welcome" : "shell";
 }
+
+/**
+ * What the delete dialog says, in one place so a test can hold it to docs/accounts.md
+ * ("What deleting your account erases", "Kept, and why", "Not erased, and why").
+ */
+export const DELETE_ERASES = [
+  "Every chat, and what MIZAN learned from it",
+  "Your agents, projects, watchers, scheduled jobs and queued tasks",
+  "Your notes, memory, documents, writing, calendar, inbox accounts and images",
+  "Your connectors, linked channels and saved keys",
+  "Your recovery codes and email address",
+];
+
+/** Each thing that stays: in plain words, why, and the file docs/accounts.md names for it. */
+export const DELETE_KEPT = [
+  {
+    what: "A record of what MIZAN did for your account: when, what kind of action, and how it ended.",
+    why: "Signed checkpoints that were already published cover it, so it cannot be removed without breaking them. It holds no word you typed and no address you browsed.",
+    doc: "sakk.db",
+  },
+  {
+    what: "A record that an account was deleted, with counts only.",
+    why: "Administrators can see that deletions happen and how big they were. It has no name, no words and no content.",
+    doc: "mahw.db",
+  },
+  {
+    what: "A line that keeps your old sign-in tokens refused.",
+    why: "It holds your account id until the last of those tokens would have expired (a day by default), so nobody can use one after the account is gone.",
+    doc: "revocations.json",
+  },
+];
+
+/** What is outside MIZAN's reach, or cannot be told apart. */
+export const DELETE_NOT_ERASED = [
+  "Mail MIZAN already sent, and copies sent to other services such as Telegram.",
+  "What a connector's own service holds, and backups of the server made before today.",
+  "If you are an administrator: your notes and knowledge in the store administrators share, which cannot be told apart from the others'.",
+];

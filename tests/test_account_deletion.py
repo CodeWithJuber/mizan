@@ -1577,3 +1577,17 @@ def test_channels_and_unattended_runs_cannot_act_for_an_account_being_deleted(ap
     finally:
         main.auth.end_deletion(mine.id)
     assert main._owner_token(mine.id) is not None
+
+
+def test_the_delete_dialog_names_each_kept_file_docs_accounts_lists():
+    """The dialog (frontend/src/features/account/logic.ts DELETE_KEPT) and docs/accounts.md
+    ("Kept, and why") list the same three things that stay, by the file each is in."""
+    import re
+
+    root = Path(__file__).resolve().parents[1]
+    words = (root / "frontend/src/features/account/logic.ts").read_text()
+    docs = (root / "docs/accounts.md").read_text()
+    shown = re.findall(r'doc: "([^"]+)"', words)
+    kept = docs.split("Kept, and why:")[1].split("Not erased, and why")[0]
+    listed = re.findall(r"^- \*\*[^*]+\*\* \(`([^`]+)`\)", kept, flags=re.MULTILINE)
+    assert shown and sorted(shown) == sorted(listed), (shown, listed)
