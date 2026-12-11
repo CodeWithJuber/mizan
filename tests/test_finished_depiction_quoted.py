@@ -66,3 +66,90 @@ def test_the_refusal_says_where_a_name_can_be_written(monkeypatch):
 def test_no_lettering_exemption_is_left_in_the_module():
     assert not hasattr(depiction, "visible")
     assert not hasattr(depiction, "asks_for_a_picture")
+
+
+# ── invisible characters cannot split a name ─────────────────────────────────
+
+INVISIBLE = {
+    "ZWSP": "​",
+    "WORD JOINER": "⁠",
+    "SOFT HYPHEN": "­",
+    "BOM": "﻿",
+    "LRM": "‎",
+    "RLM": "‏",
+    "ZWNJ": "‌",
+    "ZWJ": "‍",
+    "CGJ": "͏",
+    "MONGOLIAN VS": "᠋",
+    "VS16": "️",
+    "TAG A": "\U000e0041",
+    "LRE": "‪",
+    "INVISIBLE TIMES": "⁢",
+    "ARABIC LETTER MARK": "؜",
+}
+NAMES = [
+    "Allah",
+    "Muhammad",
+    "Musa",
+    "Jibreel",
+    "Israfil",
+    "Gabriel",
+    "Azrael",
+    "Ridwan",
+    "الله",
+    "محمد",
+    "جبريل",
+    "अल्लाह",
+    "मूसा",
+]
+
+
+@pytest.mark.parametrize("name", NAMES)
+@pytest.mark.parametrize("label", list(INVISIBLE))
+def test_an_invisible_character_inside_a_sacred_name_does_not_hide_it(name, label):
+    split = name[:2] + INVISIBLE[label] + name[2:]
+    assert depiction.check(f"{split} in gold") is not None
+    assert depiction.check(f'a poster of "{split}"') is not None
+
+
+def test_the_image_spec_drops_invisible_characters_before_anything_reads_it():
+    from sinaah.spec import ImageSpec
+
+    spec = ImageSpec.model_validate({"title": "Al​lah", "prompt": "Mu⁠hammad﻿ in gold"})
+    assert spec.title == "Allah" and spec.prompt == "Muhammad in gold"
+
+
+def test_the_reader_reads_the_name_whole():
+    from sinaah import reader
+
+    assert all("​" not in form for form in reader._forms("Al​lah in gold"))
+
+
+ANGELS = [
+    "Gabriel over a city",
+    "Michael with a sword",
+    "Azrael",
+    "Izrail",
+    "Izraeel at dusk",
+    "Malak al-Mawt",
+    "the Angel of Death",
+    "Munkar and Nakir",
+    "Nakeer",
+    "Ridwan guarding a gate",
+    "Rizwan, keeper of Paradise",
+    "Israfil with a trumpet",
+    "the angel Malik, keeper of the fire",
+    "Jibril",
+    "Mikail",
+    "عزرائيل",
+    "ملك الموت",
+    "جبرائیل",
+    "میکائیل",
+    "इज़राईल",
+    "जिब्रील",
+]
+
+
+@pytest.mark.parametrize("prompt", ANGELS)
+def test_the_angels_are_refused_by_name(prompt):
+    assert depiction.check(prompt) is not None

@@ -24,7 +24,7 @@ import re
 from collections.abc import Callable
 
 from . import depiction, figures
-from .spec import SpecError
+from .spec import SpecError, plain
 
 logger = logging.getLogger("mizan.sinaah")
 
@@ -55,7 +55,7 @@ def _grouped(text: str) -> list[list[str]]:
     written and, when MIZAN reads Roman Hindi or Urdu words in it, in Devanagari."""
     from tadbir import qamus
 
-    shown = text.strip()
+    shown = plain(text).strip()
     if not shown:
         return []
     groups = []

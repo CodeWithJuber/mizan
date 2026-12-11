@@ -5,6 +5,7 @@ is finite, and text holds no control characters."""
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -20,6 +21,26 @@ from pydantic import (
 # C0 controls other than tab and newline, DEL, C1 controls and lone surrogates
 # cannot be written into an Office file or a page as text.
 _UNWRITABLE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff]")
+
+
+# Characters a reader does not see (format characters, joiners, variation selectors, tags)
+# that can split a name so no word list reads it: "Al\u200blah" is Allah.
+_IGNORABLE = frozenset(
+    [0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0]
+    + list(range(0x180B, 0x1810))
+    + list(range(0xFE00, 0xFE10))
+    + list(range(0xE0000, 0xE1000))
+)
+
+
+def plain(text: str) -> str:
+    """``text`` in NFKC without any invisible character (every format character and the
+    default-ignorable code points): what a picture check reads, so a name cannot be cut
+    in two by a character nobody sees."""
+    folded = unicodedata.normalize("NFKC", text)
+    return "".join(
+        c for c in folded if ord(c) not in _IGNORABLE and unicodedata.category(c) != "Cf"
+    )
 
 
 class SpecError(ValueError):
@@ -253,6 +274,12 @@ class ImageSpec(_Spec):
 
     title: Title
     prompt: Annotated[str, Field(min_length=3), AfterValidator(_writable)]
+
+    @field_validator("title", "prompt", mode="before")
+    @classmethod
+    def _seen(cls, value):
+        """Invisible characters are dropped before anything reads the text."""
+        return plain(value) if isinstance(value, str) else value
 
     @field_validator("prompt")
     @classmethod

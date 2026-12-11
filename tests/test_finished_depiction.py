@@ -100,7 +100,11 @@ def test_companions_need_a_title_or_an_epithet():
     assert depiction.check("Hazrat Ali with a sword") is not None
     assert depiction.check("the Caliph Umar") is not None
     assert depiction.check("Abu Bakr al-Siddiq") is not None
-    assert depiction.check("Michael Jordan dunking") is None
+    # Michael and Gabriel are no longer "weak" names (D-0300: an angel's name is refused
+    # wherever it stands; over-refusing the ordinary name is accepted, a picture of a person
+    # is refused by the layer below anyway). A name that is plainly a person's still passes
+    # this layer: "a man named Michael".
+    assert depiction.check("Michael Jordan dunking") is not None
     assert depiction.check("Michael with wings") is not None
 
 

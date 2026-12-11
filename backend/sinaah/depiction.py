@@ -40,7 +40,7 @@ from pathlib import Path
 from tadbir import qamus, quran
 
 from .scripture import SourceUnavailable
-from .spec import SpecError
+from .spec import SpecError, plain
 
 logger = logging.getLogger(__name__)
 
@@ -289,7 +289,8 @@ def check(text: str) -> Found | None:
     """What ``text`` asks a picture of, or None. Raises
     :class:`DepictionUnavailable` when the words or the reader are not loaded."""
     table = _ready()
-    lowered = unicodedata.normalize("NFKC", text).lower()
+    text = plain(text)
+    lowered = text.lower()
     for tag in _PAREN.findall(lowered):
         if tag.replace(".", "") in table.paren:
             return Found("honorific")
@@ -321,7 +322,7 @@ def check(text: str) -> Found | None:
         if kind in _NAMES:
             if weak and not (in_text & table.contexts):
                 continue
-            if kind == "prophet" and _named(table, tokens, start, end):
+            if kind in {"prophet", "angel"} and _named(table, tokens, start, end):
                 continue
             return Found(kind)
         if kind == "companion" and (in_text & table.cues):
