@@ -1823,6 +1823,63 @@ async def fetch_compatible_models(provider: str, *, transport: Any = None) -> li
     return list(models)
 
 
+def model_family(model: str) -> str | None:
+    """The provider a model's name belongs to, whatever keys are set (None: no rule
+    reads the name). Claude models belong to Anthropic even when they go through
+    OpenRouter (``model_route``)."""
+    if model.startswith("hf.co/"):
+        # A GGUF Ollama pulls from Hugging Face (hf.co/<repo>:<quant>), not OpenRouter.
+        return "ollama"
+    if "/" in model:
+        # Namespaced IDs are OpenRouter IDs, including anthropic/claude-*.
+        # A native Anthropic key must not silently change this route.
+        return "openrouter"
+    if model.startswith("claude-"):
+        return "anthropic"
+    if model.startswith(("gpt-", "o1", "o3", "o4", "chatgpt")):
+        return "openai"
+    if model.startswith("ruh"):
+        return "ruh"
+    for prefix, name in (("grok", "xai"), ("muse", "meta"), ("gemini", "gemini")):
+        if model.startswith(prefix):
+            return name
+    if model.startswith(("llama", "mistral", "phi", "gemma", "qwen", "codellama", "inkling")):
+        # Local models (Inkling 2 Mini: inkling-2-mini on Ollama).
+        return "ollama"
+    return None
+
+
+def model_route(model: str) -> str | None:
+    """The provider ``create_provider`` sends this model to by its name, given the keys
+    set; None when no name rule applies or its provider has no key (then the provider
+    chosen by keys, ``key_provider``, gets it)."""
+    family = model_family(model)
+    if family == "anthropic":
+        # Claude models: prefer Anthropic if key exists, else route via OpenRouter
+        if os.getenv("ANTHROPIC_API_KEY", "").startswith("sk-ant-"):
+            return "anthropic"
+        return "openrouter" if os.getenv("OPENROUTER_API_KEY", "") else None
+    if family in {"xai", "meta", "gemini"} and not compatible_key(family):
+        return None
+    return family
+
+
+def key_provider() -> str:
+    """The provider chosen by the keys set, when the model's name does not choose one."""
+    if os.getenv("ANTHROPIC_API_KEY", "").startswith("sk-ant-"):
+        return "anthropic"
+    if os.getenv("OPENROUTER_API_KEY", ""):
+        return "openrouter"
+    if os.getenv("OPENAI_API_KEY", ""):
+        return "openai"
+    for name in ("xai", "meta", "gemini"):
+        if compatible_key(name):
+            return name
+    # A local runtime whose URL is set: llama.cpp, vLLM, LM Studio.
+    local = next((name for name in LOCAL_RUNTIMES if compatible_configured(name)), "")
+    return local or "anthropic"  # fallback
+
+
 def configured_provider_name() -> str | None:
     """The operator's ``LLM_PROVIDER``; empty or ``auto`` means auto-detect."""
     name = os.getenv("LLM_PROVIDER", "").strip().lower()
@@ -1854,51 +1911,11 @@ def create_provider(
 
     # Auto-detect provider from model name, verifying keys exist
     if not provider and model:
-        if model.startswith("hf.co/"):
-            # A GGUF Ollama pulls from Hugging Face (hf.co/<repo>:<quant>), not OpenRouter.
-            provider = "ollama"
-        elif "/" in model:
-            # Namespaced IDs are OpenRouter IDs, including anthropic/claude-*.
-            # A native Anthropic key must not silently change this route.
-            provider = "openrouter"
-        elif model.startswith("claude-"):
-            # Claude models: prefer Anthropic if key exists, else route via OpenRouter
-            if os.getenv("ANTHROPIC_API_KEY", "").startswith("sk-ant-"):
-                provider = "anthropic"
-            elif os.getenv("OPENROUTER_API_KEY", ""):
-                provider = "openrouter"
-        elif model.startswith(("gpt-", "o1", "o3", "o4", "chatgpt")):
-            provider = "openai"
-        elif model.startswith("ruh"):
-            provider = "ruh"
-        elif model.startswith("grok") and compatible_key("xai"):
-            provider = "xai"
-        elif model.startswith("muse") and compatible_key("meta"):
-            provider = "meta"
-        elif model.startswith("gemini") and compatible_key("gemini"):
-            provider = "gemini"
-        elif model.startswith(("llama", "mistral", "phi", "gemma", "qwen", "codellama", "inkling")):
-            # Local models (Inkling 2 Mini: inkling-2-mini on Ollama).
-            provider = "ollama"
+        provider = model_route(model)
 
     # Auto-detect from available API keys
     if not provider:
-        if os.getenv("ANTHROPIC_API_KEY", "").startswith("sk-ant-"):
-            provider = "anthropic"
-        elif os.getenv("OPENROUTER_API_KEY", ""):
-            provider = "openrouter"
-        elif os.getenv("OPENAI_API_KEY", ""):
-            provider = "openai"
-        elif compatible_key("xai"):
-            provider = "xai"
-        elif compatible_key("meta"):
-            provider = "meta"
-        elif compatible_key("gemini"):
-            provider = "gemini"
-        elif local := next((name for name in LOCAL_RUNTIMES if compatible_configured(name)), ""):
-            provider = local  # a local runtime whose URL is set: llama.cpp, vLLM, LM Studio
-        else:
-            provider = "anthropic"  # fallback
+        provider = key_provider()
 
     # Create the provider
     if provider == "mizan-minimind":
@@ -2377,6 +2394,7 @@ async def refresh_model_limits() -> int:
                     )
                     if model_id:
                         _OPENROUTER_CATALOG[model_id] = {
+                            "name": str(entry.get("name") or model_id),
                             "free": model_id.endswith(":free"),
                             "tools": "tools" in (entry.get("supported_parameters") or []),
                             "context": int(entry.get("context_length") or 0),
