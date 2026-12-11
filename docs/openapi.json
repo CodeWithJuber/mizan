@@ -29999,6 +29999,105 @@
     ]
    }
   },
+  "/api/connectors/{server_id}/openapi/refresh": {
+   "post": {
+    "tags": [
+     "connectors"
+    ],
+    "summary": "Refresh Openapi",
+    "description": "Read an API connector's document again (from its address, or a new file).\nOperations whose description, schema or method changed are held until trusted;\nnew ones are offered and ask first; the address the calls go to never moves.",
+    "operationId": "refresh_openapi_api_connectors__server_id__openapi_refresh_post",
+    "parameters": [
+     {
+      "name": "server_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Server Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "anyOf": [
+         {
+          "$ref": "#/components/schemas/OpenApiSource"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "title": "Body"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/connectors/{server_id}/oauth/status": {
    "get": {
     "tags": [
@@ -33479,7 +33578,8 @@
        "http",
        "sse",
        "stdio",
-       "agui"
+       "agui",
+       "openapi"
       ],
       "title": "Transport"
      },
@@ -33544,6 +33644,16 @@
         "type": "null"
        }
       ]
+     },
+     "openapi": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/OpenApiSource"
+       },
+       {
+        "type": "null"
+       }
+      ]
      }
     },
     "type": "object",
@@ -33587,7 +33697,8 @@
          "http",
          "sse",
          "stdio",
-         "agui"
+         "agui",
+         "openapi"
         ]
        },
        {
@@ -36566,6 +36677,39 @@
      "source"
     ],
     "title": "Observation"
+   },
+   "OpenApiSource": {
+    "properties": {
+     "spec_url": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 500,
+        "minLength": 1
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Spec Url"
+     },
+     "document": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 2000000,
+        "minLength": 1
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Document"
+     }
+    },
+    "type": "object",
+    "title": "OpenApiSource",
+    "description": "Where an API connector's OpenAPI document comes from: its address, or the\ndocument itself (a file the person chose)."
    },
    "OwnPauseRequest": {
     "properties": {
