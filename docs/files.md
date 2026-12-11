@@ -113,8 +113,21 @@ tried again after two minutes. When they cannot be read (switched off, not downl
 not fetchable, or still being read), no deck, sheet or image is made: the tool answers
 `scripture_check_unavailable` and the routes 503, in plain words, and the reason goes to
 the server's log for the administrator. A passage given by reference is inserted only when
-its source can be read (503 `quran_unavailable` or `hadith_unavailable`). A person's own
-Writing document is not checked (below).
+its source can be read (503 `quran_unavailable` or `hadith_unavailable`). A published site
+is checked the same way (below); a person's own Writing document is never changed, only
+listed (below).
+
+### Sites: every page's text is checked before publishing
+
+`POST` publish reads each `.html`/`.htm` page of the draft (text nodes plus `alt`, `title`,
+`aria-label` and `placeholder` values; script and style are skipped) with the same check
+the decks use (`muhasaba.scripture`): a passage given under a Quran or hadith reference
+whose Arabic differs from MIZAN's source refuses the publish, 422 `site_quote_altered`,
+naming the page and the reference, and the site stays a draft. With the indexes not
+loaded the answer is 503 `scripture_check_unavailable` ("Nothing was published.") and no
+receipt is written. Limits: the check is Arabic only (a passage needs four Arabic words;
+a translation given under a reference is not compared), and it reads pages, not scripts
+that build text at run time.
 
 ## Slide decks
 
@@ -417,8 +430,13 @@ message to search, and it states what the picture cost.
 
 A person's own document in Writing downloads as `.docx` or `.pdf` from the editor's
 Export menu (`GET /api/writing/{id}/export?format=docx|pdf`). The document is theirs, so
-nothing is checked for scripture: an ayah they inserted with **Insert an ayah** is the
-source's text, and the `.docx` keeps it to the code point. Arabic and Urdu read right to
+their words are never changed: an ayah they inserted with **Insert an ayah** is the
+source's text, and the `.docx` keeps it to the code point. A passage they typed under a
+reference that differs from the source is listed instead: `GET /api/writing/{id}/quotes`
+returns `{"altered": [{reference, source, given, lines, status, changed}]}` (owner only),
+a Word or PDF export carries the references in the `X-Altered-Quotes` header, and the
+editor shows each with the source's text before exporting; the person chooses **Replace
+with the source** or **Export as it is**. Nothing is replaced unless they press Replace. Arabic and Urdu read right to
 left in both forms, and both are made in a bounded process of their own. How each is
 made, its limits and its error codes are in `docs/writing.md` (Export). These downloads
 are not kept as files: each export is made fresh from the document as it is.

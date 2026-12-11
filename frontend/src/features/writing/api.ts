@@ -6,6 +6,7 @@
 import { config } from "../../config";
 import { apiErrorMessage } from "../../hooks/useApi";
 import { authFetch } from "../../utils/authFetch";
+import type { AlteredQuote } from "./quotes";
 
 export interface WritingDoc {
   id: string;
@@ -124,6 +125,8 @@ export const writingApi = {
     call<WritingDoc>(`/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}/restore`, { method: "POST" }),
   assist: (id: string, request: { action: WritingAction; selection: string; before?: string; after?: string }) =>
     call<WritingSuggestion>(`/${encodeURIComponent(id)}/assist`, json("POST", request)),
+  /** Quotations that differ from the source: listed, never changed. */
+  quotes: (id: string) => call<{ altered: AlteredQuote[] }>(`/${encodeURIComponent(id)}/quotes`),
   ayah: (ref: string) => call<{ markdown: string; reference: string }>("/insert/quran", json("POST", { ref })),
   fromChat: (chatId: string, messageId: string) =>
     call<WritingDoc>("/from-chat", json("POST", { chat_id: chatId, message_id: messageId })),

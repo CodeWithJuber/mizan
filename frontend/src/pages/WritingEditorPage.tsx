@@ -16,6 +16,8 @@ import { confirmDialog } from "@/components/ui/confirm";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { addToast } from "../components/Toast";
+import { QuotesDialog } from "../features/writing/QuotesDialog";
+import { needsChoice, replaceWithSource, type AlteredQuote } from "../features/writing/quotes";
 import { exportDocument, writingApi, WritingError, type ExportFormat, type WritingAction, type WritingDoc, type WritingVersion } from "../features/writing/api";
 import { Autosave, statusWords, type SaveState } from "../features/writing/autosave";
 import { AyahDialog } from "../features/writing/AyahDialog";
@@ -216,13 +218,28 @@ function DocumentEditor({ doc }: { doc: WritingDoc }) {
     }
   };
 
-  const download = async (format: ExportFormat) => {
+  const [quotes, setQuotes] = useState<{ format: ExportFormat; altered: AlteredQuote[] } | null>(null);
+
+  const download = async (format: ExportFormat, checked = false) => {
     await autosave.flush();
     try {
+      if (!checked && (format === "docx" || format === "pdf")) {
+        // Passages that differ from the source are shown first; the export keeps the person's words.
+        const { altered } = await writingApi.quotes(doc.id).catch(() => ({ altered: [] as AlteredQuote[] }));
+        if (needsChoice(format, altered)) {
+          setQuotes({ format, altered });
+          return;
+        }
+      }
       await exportDocument(doc.id, format, titleRef.current);
     } catch (error) {
       addToast({ type: "error", title: "The export did not work", description: error instanceof Error ? error.message : "Network error" });
     }
+  };
+
+  const replaceQuote = (quote: AlteredQuote) => {
+    editor.commands.setContent(replaceWithSource(editor.getMarkdown(), quote), { contentType: "markdown" });
+    setQuotes((now) => (now ? { ...now, altered: now.altered.filter((other) => other !== quote) } : now));
   };
 
   const remove = async () => {
@@ -327,6 +344,18 @@ function DocumentEditor({ doc }: { doc: WritingDoc }) {
 
       {panel === "versions" && (
         <VersionsSheet docId={doc.id} unsaved={save.status !== "saved"} onRestore={restore} onClose={() => setPanel(null)} />
+      )}
+      {quotes && (
+        <QuotesDialog
+          altered={quotes.altered}
+          onReplace={replaceQuote}
+          onClose={() => setQuotes(null)}
+          onExport={() => {
+            const format = quotes.format;
+            setQuotes(null);
+            void download(format, true);
+          }}
+        />
       )}
       {panel === "ayah" && <AyahDialog onInsert={insertAyah} onClose={() => setPanel(null)} />}
     </div>

@@ -20,6 +20,7 @@ publish and each unpublish of a published site is a Sakk receipt.
 from __future__ import annotations
 
 import hashlib
+import html.parser
 import json
 import logging
 import math
@@ -393,6 +394,57 @@ def preview(owner: str, workspace_id: str, site_id: str) -> tuple[str, int, dict
             left = max(1, int((row["expires"] or 0) - now()))
             row = conn.execute("SELECT * FROM sites WHERE id = ?", (site_id,)).fetchone()
     return token, left, _public(row)
+
+
+class _Words(html.parser.HTMLParser):
+    """The words a page shows: its text nodes and the alt, title and label text of its
+    elements, one per line; never a script or a style."""
+
+    _SHOWN = ("alt", "title", "aria-label", "placeholder")
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.lines: list[str] = []
+        self._silent = 0
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        if tag in ("script", "style"):
+            self._silent += 1
+        for name, value in attrs:
+            if name in self._SHOWN and value and value.strip():
+                self.lines.append(value.strip())
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in ("script", "style") and self._silent:
+            self._silent -= 1
+
+    def handle_data(self, data: str) -> None:
+        if not self._silent and data.strip():
+            self.lines.append(data.strip())
+
+
+def text_of(page: bytes) -> str:
+    """The words of one HTML page (``_Words``), a line each."""
+    reader = _Words()
+    reader.feed(page.decode("utf-8", "replace"))
+    reader.close()
+    return "\n".join(reader.lines)
+
+
+def page_texts(owner: str, workspace_id: str, site_id: str) -> dict[str, str]:
+    """The words of each HTML page of one of the owner's drafts, by path."""
+    key = _key(owner)
+    with _lock(key):
+        conn, row = _mine(key, workspace_id, site_id)
+        with closing(conn), conn:
+            _open_draft(row)
+            manifest = json.loads(row["manifest"])
+    folder = _blobs(key)
+    found: dict[str, str] = {}
+    for path, entry in sorted(manifest.items()):
+        if Path(path).suffix.lower() in (".html", ".htm"):
+            found[path] = text_of((folder / str(entry["sha"])).read_bytes())
+    return found
 
 
 def _intact(key: str, manifest: dict) -> bool:

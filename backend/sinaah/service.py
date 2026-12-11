@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import io
 
-from . import depiction, formulas, images, reader, scripture, sheets, slides, store
+from . import depiction, formulas, images, reader, scripture, sheets, sites, slides, store
 from .spec import Deck, ImageSpec, SpecError, Workbook
 
 # Computed cells a result names per sheet; the file holds every one.
@@ -166,3 +166,21 @@ async def make_image(
         }
 
     return await asyncio.to_thread(keep)
+
+
+async def check_site_scripture(owner: str, workspace_id: str, site_id: str) -> None:
+    """Refuse a publish when a page quotes the Quran or a hadith differently from MIZAN's
+    source (``SpecError("site_quote_altered")``, naming the page and the reference), and
+    publish nothing when the check cannot run (``SourceUnavailable``)."""
+    from tadbir import muhasaba
+
+    await scripture._checked()  # the indexes must be loaded: else nothing is published
+    pages = await asyncio.to_thread(sites.page_texts, owner, workspace_id, site_id)
+    for path, text in pages.items():
+        for found in await muhasaba.scripture(text):
+            raise SpecError(
+                "site_quote_altered",
+                f"The page {path} quotes {found['reference']} differently from MIZAN's "
+                "source, so nothing was published. Change the page to the source's words "
+                "(or remove the quotation), build the project again and publish a new draft.",
+            )

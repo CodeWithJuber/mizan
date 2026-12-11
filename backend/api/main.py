@@ -7509,6 +7509,38 @@ async def restore_writing(doc_id: str, version_id: str, user: TokenPayload = Dep
     return restored
 
 
+async def _altered_quotes(markdown: str) -> list[dict]:
+    """Passages of a document given under a Quran or hadith reference that differ from
+    MIZAN's source: the reference, the source's text, what the document gives and where.
+    Nothing is changed; an unreadable source proves nothing, so it lists nothing."""
+    from tadbir import muhasaba
+
+    lines = markdown.splitlines()
+    with muhasaba.sources():
+        findings = await muhasaba.scripture(markdown)
+    return [
+        {
+            "reference": found["reference"],
+            "source": found["source"],
+            "given": "\n".join(lines[i] for i in found["lines"] if i < len(lines)),
+            "lines": found["lines"],
+            "status": found["status"],
+            "changed": found["changed"],
+        }
+        for found in findings
+        if found.get("kind") == "quote"
+    ]
+
+
+@app.get("/api/writing/{doc_id}/quotes")
+async def writing_quotes(doc_id: str, user: TokenPayload = Depends(require_auth)):
+    """The passages of your document that quote the Quran or a hadith otherwise than
+    MIZAN's source does, each with the source's text so you can choose to replace it.
+    Nothing is replaced for you."""
+    doc = await _own_writing(user.user_id, doc_id)
+    return {"altered": await _altered_quotes(doc["markdown"])}
+
+
 @app.get("/api/writing/{doc_id}/export")
 async def export_writing(
     doc_id: str,
@@ -7527,6 +7559,12 @@ async def export_writing(
     if format == "md":
         return Response(doc["markdown"], media_type="text/markdown; charset=utf-8", headers=headers)
     if format in printer.MEDIA_TYPES:  # made in a bounded process of its own
+        # The person's own words are exported as they are; a quotation that differs from the
+        # source is named in a header (and listed by GET .../quotes), never changed.
+        altered = await _altered_quotes(doc["markdown"])
+        if altered:
+            labels = "; ".join(dict.fromkeys(found["reference"] for found in altered))
+            headers["X-Altered-Quotes"] = labels.encode("ascii", "ignore").decode()
         try:
             made = await printer.made(format, doc["title"], doc["markdown"], owner=user.user_id)
         except printer.TooLong as exc:
@@ -8051,6 +8089,26 @@ async def _site_call(owner: str, workspace_id: str, work, *args):
         raise _file_error(503, "storage_unavailable", "Site storage is unavailable") from None
 
 
+async def _check_site_scripture(owner: str, workspace_id: str, site_id: str) -> None:
+    """A page that quotes the Quran or a hadith otherwise than the source refuses the
+    publish; without the indexes nothing is published."""
+    from sinaah import scripture, service, sites
+    from sinaah.spec import SpecError
+
+    try:
+        await service.check_site_scripture(owner, workspace_id, site_id)
+    except SpecError as exc:
+        raise _file_error(422, exc.code, exc.message) from None
+    except scripture.SourceUnavailable as exc:
+        raise _file_error(
+            503,
+            exc.code,
+            f"{exc.message} Nothing was published.",
+        ) from None
+    except sites.SiteError as exc:
+        raise _file_error(exc.status, exc.code, exc.message) from None
+
+
 def _site_editor(user: TokenPayload = Depends(require_auth)) -> TokenPayload:
     from api.coding_workspace import require_editor
 
@@ -8093,6 +8151,7 @@ async def publish_site(
         raise _file_error(
             403, "click_required", "Only you, signed in, can publish a site, by clicking Publish"
         )
+    await _check_site_scripture(user.user_id, workspace_id, site_id)
     published = await _site_call(
         user.user_id, workspace_id, sites.publish, site_id, req.digest, req.indexable
     )
