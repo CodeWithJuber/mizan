@@ -9,8 +9,12 @@ import { AgentModal } from "./AgentModal";
 vi.mock("./Toast", () => ({ addToast: vi.fn() }));
 
 // Neutral model ids: the dialog lists models by name and never needs an id typed.
+// Every model of the Anthropic provider is a Claude model to the dialog (isClaudeModel).
 const responses: Record<string, Record<string, unknown>> = {
-  "/providers": { active: "ollama", default_model: "small-1", providers: [{ name: "ollama", display: "Ollama", configured: true }] },
+  "/providers": {
+    active: "ollama", default_model: "small-1",
+    providers: [{ name: "ollama", display: "Ollama", configured: true }, { name: "anthropic", display: "Anthropic", configured: true }],
+  },
   "/connectors": { connectors: [{ id: "c1", name: "GitHub", slug: "github", enabled: true }] },
   "/agent-skills": { skills: [{ name: "tafsir-notes", description: "Notes", enabled: true }] },
 };
@@ -20,6 +24,7 @@ function api(): ApiClient {
     if (path.startsWith("/providers/ollama/models")) {
       return { models: [{ id: "small-1", name: "Small" }, { id: "large-2", name: "Large" }], total: 2 };
     }
+    if (path.startsWith("/providers/anthropic/models")) return { models: [{ id: "fast-1", name: "Fast" }], total: 1 };
     return responses[path] ?? {};
   });
   const write = vi.fn(async () => ({}));
@@ -129,6 +134,44 @@ describe("AgentModal (the agent builder)", () => {
       tools_allow: ["web_search"], connectors: ["github"], skills: ["tafsir-notes"], learn_skills: false,
     });
     expect(settings.tools_deny).toEqual(expect.arrayContaining(["bash", "python_exec", "workspace_run"]));
+  });
+
+  it("sends a Claude model no temperature, and leaves it to other models", async () => {
+    const onSave = vi.fn(async (_data: AgentFormData) => undefined);
+    open({ onSave });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Steady" } });
+    advanced();
+    const model = screen.getByLabelText("Model") as HTMLSelectElement;
+    const temperature = () => screen.getByLabelText("Temperature") as HTMLInputElement;
+    await waitFor(() => expect(within(model).getByRole("option", { name: "Large" })).toBeTruthy());
+    fireEvent.change(model, { target: { value: JSON.stringify(["ollama", "large-2"]) } });
+    expect(temperature().disabled).toBe(false);
+
+    fireEvent.change(screen.getByLabelText("Models from"), { target: { value: "anthropic" } });
+    await waitFor(() => expect(within(model).getByRole("option", { name: "Fast" })).toBeTruthy());
+    fireEvent.change(model, { target: { value: JSON.stringify(["anthropic", "fast-1"]) } });
+    expect(temperature().disabled).toBe(true);
+    expect(screen.getByText(/no temperature is sent to them/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Create agent" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    const saved = onSave.mock.calls[0][0];
+    expect(saved).toMatchObject({ followDefault: false, provider: "anthropic", model: "fast-1" });
+    expect(saved.settings.temperature).toBeNull();
+  });
+
+  it("drops an empty starter prompt when it saves", async () => {
+    const onSave = vi.fn(async (_data: AgentFormData) => undefined);
+    open({ onSave });
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Planner" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add starter prompt" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add starter prompt" }));
+    fireEvent.change(screen.getByLabelText("Starter prompt 1"), { target: { value: "Plan my week" } });
+    expect((screen.getByLabelText("Starter prompt 2") as HTMLInputElement).value).toBe("");
+
+    fireEvent.click(screen.getByRole("button", { name: "Create agent" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+    expect(onSave.mock.calls[0][0].settings.starter_prompts).toEqual(["Plan my week"]);
   });
 
   it("names what is missing instead of saving", async () => {
