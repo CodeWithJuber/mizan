@@ -8,7 +8,7 @@ import { ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ahlHeadline, ahlLines, isAhl, type AhlReport } from "../../utils/ahl";
 import { amanahHeadline, isAmanah, kindLabels } from "../../utils/amanah";
-import { isSidq, sidqHeadline, sidqLines } from "../../utils/sidq";
+import { isSidq, sidqHeadline, sidqLines, sidqLinksNote } from "../../utils/sidq";
 import type { WritingFindings, WritingSource } from "./api";
 
 const web = (url: string) => /^https?:\/\//i.test(url);
@@ -20,6 +20,8 @@ export function findingsView(findings: WritingFindings, sources: WritingSource[]
   if (findings.truncated) headlines.push("The answer reached its length limit");
   if (isSidq(findings.sidq)) {
     headlines.push(sidqHeadline(findings.sidq));
+    const note = sidqLinksNote(findings.sidq);
+    if (note) lines.push({ text: note });
     lines.push(...sidqLines(findings.sidq).map((text) => ({ text })));
   }
   if (isAmanah(findings.amanah)) {

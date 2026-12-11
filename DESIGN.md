@@ -59,8 +59,9 @@ go down (`npm run lint` checks it).
   fails contrast (3.98:1 light, 4.45:1 dark): new UI puts normal text on a tint. Older
   red-on-red spots not yet changed: the `destructive` badge (`ui/badge.tsx`), connector
   `ToneBadge`, Standup's blocked chip, run-record marks, and the error boxes in Knowledge,
-  chat messages, the agent dialog and the project workspace. Sizes `xs` 24px, `sm` 28px, `default` 32px, `lg`
-  36px. States come from the component: hover, `focus-visible` ring, `disabled` at 50%.
+  the agent dialog and the project workspace (a chat's error boxes put foreground text on
+  the tint, and the approval card's Deny is the outline button). Sizes `xs` 24px, `sm`
+  28px, `default` 32px, `lg` 36px. States come from the component: hover, `focus-visible` ring, `disabled` at 50%.
 - **Status:** `ToneBadge`-style pills with the semantic tokens (success, warning,
   destructive, info, muted), always with a word, never colour alone.
 - **Heavy parts load on demand:** CodeMirror, xterm, Sandpack, recharts, Shiki, KaTeX and
@@ -83,7 +84,9 @@ go down (`npm run lint` checks it).
   emoji.
 - Don't use raw Tailwind palette classes or hex values in components.
 - Don't pulse or animate status; motion is short (≤ 200 ms) and stops under
-  `prefers-reduced-motion`.
+  `prefers-reduced-motion`. A run that waits for the person shows a still icon and
+  words ("Waiting for your approval", the sidebar's "Needs you"), never a spinner or
+  shimmering text; a spinner is only for a step that is working.
 - Don't put an uppercase, letter-spaced label where a sentence-case one reads.
 
 ## Accessibility baseline
@@ -93,8 +96,11 @@ exists so gold text passes on the light page); a visible `focus-visible` ring on
 interactive element; tap targets at least 24×24 px; a label on every input; alt text on
 images; keyboard reachable menus and dialogs; `aria-live="polite"` for run status (the
 run timeline, the composer) and toasts. axe runs in the Playwright specs for agents,
-coding, connectors, the smoke pages, Standup, the Cookbook (contrast included) and
-Writing, on desktop and phone.
+coding, connectors, the smoke pages, Standup, the Cookbook and Writing, on desktop and
+phone; colour contrast is checked in the Cookbook, the chat page, the project view, the
+coding home and the agent-run spec (`e2e/agent-run.spec.ts`: a waiting approval, a stopped
+and a failed run, a plan's choices), and with the composer's "+" menu and connectors panel
+open (`e2e/composer.spec.ts`).
 
 ## References
 

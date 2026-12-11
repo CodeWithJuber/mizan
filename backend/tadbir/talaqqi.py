@@ -53,7 +53,7 @@ from fsrs import Rating
 from memory import tadhkir
 
 from .ahl_dhikr import Finding, Passage, about, host_of, judge, sentences
-from .hifz import _numbers
+from .hifz import _numbers, _reading
 from .taallum import _ASKING, content_words
 
 MAX_KEPT = 200
@@ -134,6 +134,8 @@ def keep(
     tokens = content_words(question)
     if not supported or not tokens or any(f.verdict == "contradicted" for f in findings):
         return False
+    if _reading():
+        return False
     answer = lesson(findings)
     if len(answer) > MAX_ANSWER or not about(question, answer):
         return False
@@ -192,7 +194,7 @@ def keep(
 def recall(store: Any, user_id: str, question: str, language: str) -> dict | None:
     """The kept answer to this question, if one fits it closely enough to give."""
     words = content_words(question)
-    if not words:
+    if not words or _reading():
         return None
     best, best_overlap = None, 0.0
     for item in _load(store, user_id):

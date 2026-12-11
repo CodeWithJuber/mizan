@@ -1257,6 +1257,68 @@ class BaseAgent:
             return None
 
     @staticmethod
+    def _approval_scope(tool_name: str, params: dict) -> dict:
+        """Where the action acts and whether Rewind can take it back, for the approval
+        card, read from where the tool runs: the server itself for an administrator's
+        host command; else the project it acts in (the chat's bound project; with none
+        bound the one a project tool's ``workspace_id`` names, as selected_workspace
+        takes it; with neither, the person's Scratch project for their host tools
+        (``_sandbox_project``) and ``workspace_run``) and whether this run kept a
+        checkpoint of it before its message (security.approvals.approval_scope)."""
+        from security import shell
+        from security.approvals import ON_SERVER_FOR_ADMINS, approval_scope
+
+        if tool_name in ON_SERVER_FOR_ADMINS and request_has_role("admin"):
+            return cast(dict, approval_scope(tool_name, params, on_server=True))
+        project: str | None = None
+        checkpoint = scratch = False
+        # Everyone else's host tools run in their own sandbox project.
+        sandboxed = tool_name in ON_SERVER_FOR_ADMINS
+        if sandboxed or tool_name.startswith("workspace_") or tool_name in shell.FREE_COMMAND_TOOLS:
+            try:
+                from skills.builtin.coding_workspace import SCRATCH_PROJECT
+                from workspace.context import bound_workspace_id, turn_checkpoint
+                from workspace.store import WorkspaceStore
+
+                named = params.get("workspace_id") if isinstance(params, dict) else None
+                # Only a project tool acts in the project its arguments name; a command
+                # without one runs where it always does.
+                if not tool_name.startswith("workspace_") or not isinstance(named, str):
+                    named = None
+                workspace_id = bound_workspace_id() or named
+                user_id = current_user_id()
+                if workspace_id:
+                    project = next(
+                        (
+                            str(item["name"])
+                            for item in WorkspaceStore(user_id or "").list()
+                            if item["id"] == workspace_id
+                        ),
+                        None,
+                    )
+                elif user_id and (sandboxed or tool_name == "workspace_run"):
+                    # Read, never made here: the tool makes it when it runs.
+                    scratch, project = True, SCRATCH_PROJECT
+                    workspace_id = next(
+                        (
+                            str(item["id"])
+                            for item in WorkspaceStore(user_id).list()
+                            if item.get("name") == SCRATCH_PROJECT
+                        ),
+                        None,
+                    )
+                checkpoint = bool(project) and turn_checkpoint(workspace_id) is not None
+            except Exception:  # noqa: BLE001 - the card then names no project
+                logger.debug("Approval scope: the project could not be read", exc_info=True)
+                project, checkpoint, scratch = None, False, False
+        return cast(
+            dict,
+            approval_scope(
+                tool_name, params, project=project, checkpoint=checkpoint, scratch=scratch
+            ),
+        )
+
+    @staticmethod
     def _connector_schemas() -> list[dict]:
         try:
             from connectors.tools import user_tool_schemas
@@ -1311,15 +1373,17 @@ class BaseAgent:
         cls, approvals: Any, rule: str | None, tool_name: str, read_only: bool, params: dict
     ) -> bool:
         """The permission mode wants a person for this call. A project's allow rule
-        stands in for the mode, except for a tool the admin made always ask, and for a
-        command the shell computes or redirects outside auto mode (a rule cannot vouch
-        for text it never saw)."""
+        stands in for the mode, except for a tool the admin made always ask, a change
+        while a recorded skill replays, and a command the shell computes or redirects
+        outside auto mode (a rule cannot vouch for text it never saw)."""
         if rule != "allow":
             return bool(approvals.needs_approval(tool_name, read_only, params))
-        from security.approvals import always_ask_tools
+        from security.approvals import always_ask_tools, asks_first
 
-        return tool_name in always_ask_tools() or (
-            approvals.mode != "auto" and cls._opaque(tool_name, params)
+        return (
+            tool_name in always_ask_tools()
+            or asks_first(tool_name, read_only, params)
+            or (approvals.mode != "auto" and cls._opaque(tool_name, params))
         )
 
     @staticmethod
@@ -3635,6 +3699,14 @@ class BaseAgent:
         denied = harness.denied_by(agent_settings.of(getattr(self, "config", None)), tool_name)
         if denied is not None:
             return harness.refusal(tool_name, denied)
+        # A connector the person switched off in this chat is refused before anyone is
+        # asked to approve it, wherever the call comes from (connectors.switches).
+        if tool_name.startswith("mcp__"):
+            from connectors import switches
+
+            switched_off = switches.refusal(current_user_id() or "", tool_name)
+            if switched_off is not None:
+                return switched_off
         from tadbir import trace
 
         # The AGI test's injected faults and fixed pages (bound only during a test run).
@@ -3836,6 +3908,7 @@ class BaseAgent:
                     params,
                     reason=reason,
                     preview=self._approval_preview(tool_name, params),
+                    scope=self._approval_scope(tool_name, params),
                 )
                 if decision == "deny":
                     # The person's reason is their own words: the agent changes course by it.
@@ -4506,13 +4579,17 @@ Match the requested depth and self-correct errors."""
         if context_blocks:
             messages.append({"role": "user", "content": "\n\n".join(context_blocks)})
         # Keep the task opaque and last; context must not masquerade as a later request.
-        # Images the user attached to this turn go with it (Basar).
-        from perception import basar
+        # Images the user attached to this turn go with it (Basar), and the documents,
+        # fenced as outside data after the person's words (Qira'ah).
+        from perception import basar, qiraah
 
+        request = qiraah.attach(task)
         messages.append(
             {
                 "role": "user",
-                "content": basar.content(f"{CURRENT_REQUEST_START}\n{task}\n{CURRENT_REQUEST_END}"),
+                "content": basar.content(
+                    f"{CURRENT_REQUEST_START}\n{request}\n{CURRENT_REQUEST_END}"
+                ),
             }
         )
 
@@ -4826,6 +4903,12 @@ Match the requested depth and self-correct errors."""
         from workspace.context import bind_chat_session, reset_chat_session
 
         session_binding = bind_chat_session((context or {}).get("session_id"))
+        from connectors import switches as _switches
+        from security.auth import current_user_id as _run_owner
+
+        # The chat whose connector switches this run obeys; a nested run that names no
+        # chat (a sub-agent, a delegate) keeps its parent's.
+        switch_binding = _switches.bind_run(_run_owner() or "", (context or {}).get("session_id"))
         language_binding = _language_only.set(False)
         workspace_binding = _workspace_only.set(None)
         # The agent's own settings for this run: who directs the work and how much
@@ -4857,6 +4940,7 @@ Match the requested depth and self-correct errors."""
         # MIZAN_SUBAGENTS_MAX as it is now: never shared with another run or chat.
         self._subtask_slots = subagents.pool()
         from api import iqtisad
+        from perception import qiraah
         from tadbir import amanah
 
         # Pasted text that tries to instruct the AI is known before the model
@@ -4865,7 +4949,8 @@ Match the requested depth and self-correct errors."""
         held_back = (
             stream_callback is not None
             and isinstance(task, str)
-            and bool(amanah.scan_message(task))
+            # The turn's documents are pasted material too (Qira'ah).
+            and bool(amanah.scan_message(qiraah.attach(task)))
         )
         # Nazm: a request that asks for a form MIZAN can count ("exactly three
         # sentences", "as JSON") is answered whole once the form is checked, for
@@ -5044,6 +5129,7 @@ Match the requested depth and self-correct errors."""
                 "nazm",
                 "talaqqi",
                 "research",
+                "watcher",
             ):
                 if key in result:
                     result["usage"][key] = result[key]
@@ -5204,6 +5290,7 @@ Match the requested depth and self-correct errors."""
             if self.state in {"acting", "thinking"}:
                 self.state = "resting"
             reset_chat_session(session_binding)
+            _switches.reset(switch_binding)
             _language_only.reset(language_binding)
             _workspace_only.reset(workspace_binding)
             _agent_mode.reset(mode_binding)
@@ -5478,10 +5565,12 @@ Match the requested depth and self-correct errors."""
             logger.debug("[HAWA] scan skipped: %s", hawa_err)
 
         # Amanah: text the user pasted (an email, a page, a review) may carry an
-        # instruction aimed at the AI. It is material to work on, not a request.
+        # instruction aimed at the AI. It is material to work on, not a request, and so
+        # is a document attached to the turn (Qira'ah).
+        from perception import qiraah
         from tadbir import amanah
 
-        pasted_findings = amanah.scan_message(str(task))
+        pasted_findings = amanah.scan_message(qiraah.attach(str(task)))
         if pasted_findings:
             amanah.taint(pasted_findings)
             self._faculty_guidance = (

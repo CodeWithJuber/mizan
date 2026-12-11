@@ -65,7 +65,7 @@ test("a project opens beside its chat, and a reply's changes can be undone or re
   await expect(editor.getByRole("insertion").filter({ hasText: "import Todo" })).toBeVisible();
   await editor.getByRole("button", { name: "Accept" }).first().click();
   await editor.getByRole("button", { name: "Reject" }).first().click();
-  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("src/App.jsx saved")).toBeVisible();
   // Compared with before the message, only the imports are new now.
   await expect(editor.getByRole("insertion").filter({ hasText: "import Todo" })).toBeVisible();
@@ -74,7 +74,7 @@ test("a project opens beside its chat, and a reply's changes can be undone or re
 
   // Reject all, save: nothing is left changed.
   await page.getByRole("button", { name: "Reject all" }).click();
-  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("No changes since this checkpoint.")).toBeVisible();
 });
 
@@ -85,7 +85,7 @@ test("an edit asks with its diff, Always is listed, and can be taken back", asyn
   await page.getByLabel("Message MIZAN").fill("Build a todo app in React");
   await page.getByLabel("Message MIZAN").press("Enter");
 
-  const prompt = page.getByRole("alert").filter({ hasText: "Allow Write files?" });
+  const prompt = page.getByRole("alert").filter({ hasText: "Write src/Todo.jsx" });
   await expect(prompt.getByText("New file")).toBeVisible();
   await expect(prompt.getByText("export default function Todo")).toBeVisible();
   await prompt.getByRole("button", { name: "Always in this chat" }).click();
@@ -127,11 +127,12 @@ test("a plan for the project runs only from its button", async ({ page }) => {
   await send(page, "Add a dark mode");
   await expect(page.getByText("Nothing has changed yet.")).toBeVisible();
 
-  await page.getByRole("button", { name: "Approve plan and run" }).click();
+  await page.getByRole("button", { name: /^Approve and auto-accept edits · Auto edits/ }).click();
   await expect(page.getByText("Carried out the approved plan")).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByRole("button", { name: "Approve plan and run" })).toHaveCount(0);
-  // The run left plan mode: no mode chip under the composer.
+  await expect(page.getByRole("region", { name: "Approve the plan" })).toHaveCount(0);
+  // The run left plan mode for the mode its choice named.
   await expect(page.getByRole("button", { name: "Remove Plan" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Auto edits", exact: true })).toBeVisible();
 });
 
 test("the project view has no serious accessibility problems", async ({ page }) => {
@@ -141,7 +142,8 @@ test("the project view has no serious accessibility problems", async ({ page }) 
   await page.getByRole("button", { name: "Create" }).click();
   await expect(page.getByRole("heading", { name: "a11y" })).toBeVisible();
   await page.waitForLoadState("networkidle");
-  const results = await new AxeBuilder({ page }).disableRules(["color-contrast"]).analyze();
+  // Colour contrast included.
+  const results = await new AxeBuilder({ page }).analyze();
   const serious = results.violations.filter((v) => v.impact === "critical" || v.impact === "serious");
   expect(serious.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`)).toEqual([]);
 });

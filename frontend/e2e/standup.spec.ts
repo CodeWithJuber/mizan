@@ -63,14 +63,14 @@ test("a run replays step by step with the moments worth a look", async ({ page }
 
 test("an interrupted run is continued from its chat only when the person says so", async ({ page }) => {
   await signIn(page);
-  await page.goto(`/chat/chat-cut?continue=${"b".repeat(32)}`);
+  await page.goto(`/chat/chat-resume?continue=${"e".repeat(32)}`);
   const banner = page.getByRole("region", { name: "Interrupted run" });
   await expect(banner).toContainText("Check the three invoices");
   await expect(banner).toContainText("after 1 tool call");
   const sent = page.waitForRequest((request) => request.url().includes("/api/chat/stream") && request.method() === "POST");
   await banner.getByRole("button", { name: "Continue the run" }).click();
   const body = (await sent).postDataJSON();
-  expect(body.continue_run).toBe("b".repeat(32));
+  expect(body.continue_run).toBe("e".repeat(32));
   expect(body.content).toBe("Check the three invoices");
   await expect(banner).toHaveCount(0);
 });

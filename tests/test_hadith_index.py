@@ -86,7 +86,7 @@ async def test_the_truth_gate_reports_it_under_the_answer_without_changing_it(bo
         'The Prophet said, "The martyr has six distinctions with Allah: he is forgiven at the '
         'first drop of blood" (Sahih al-Bukhari).'
     )
-    text, report = await sidq.gate(answer, check_links=False)
+    text, report = await sidq.gate(answer)
     assert text == answer
     (flag,) = report["flagged"]
     assert flag["kind"] == "hadith_source" and "Tirmidhi 1663" in flag["detail"]

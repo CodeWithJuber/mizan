@@ -28,8 +28,10 @@ from fastapi import HTTPException
 
 from .context import (
     authorize_owned_workspace,
+    bind_turn_checkpoint,
     bind_workspace,
     claimed,
+    reset_turn_checkpoint,
     reset_workspace,
     running_in,
 )
@@ -44,7 +46,14 @@ _COPY_SUFFIX = re.compile(r" \(job \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\)\Z")
 
 
 class ProjectUnavailable(RuntimeError):
-    """The job's project cannot be used for this run; nothing was touched."""
+    """The job's project cannot be used for this run; nothing was touched. Its message
+    is written for the job's owner, so a run's history and chat say it as it is."""
+
+    code = "project_unavailable"
+
+    @property
+    def public(self) -> str:
+        return str(self)
 
 
 def copy_name(source: str, when: datetime | None = None) -> str:
@@ -71,7 +80,9 @@ def _unavailable(exc: HTTPException, what: str) -> ProjectUnavailable:
         return ProjectUnavailable(
             "The job's project is no longer available (deleted, or not yours): not run"
         )
-    return ProjectUnavailable(f"{what}: {exc.detail}")
+    # A typed refusal ({code, message}) says its message, never its dict.
+    detail = exc.detail.get("message") if isinstance(exc.detail, dict) else exc.detail
+    return ProjectUnavailable(f"{what}: {detail}")
 
 
 def _drop_unstarted(store: WorkspaceStore, target: str, started: Callable[[], bool]) -> None:
@@ -136,7 +147,7 @@ async def bound(
         stack.callback(reset_workspace, token)
         stack.enter_context(iqtisad.project_cap(settings["run_usd"]))
         try:
-            await asyncio.to_thread(
+            saved = await asyncio.to_thread(
                 store.checkpoint,
                 target,
                 f"Before a background job ({origin})",
@@ -145,6 +156,10 @@ async def bound(
             )
         except Exception:  # noqa: BLE001 - as a chat turn: reported, and the run goes on
             logger.warning("Checkpoint before a %s job failed for %s", origin, target)
+        else:
+            # What an approval of this run may promise Rewind goes back to.
+            kept = bind_turn_checkpoint(target, saved["id"])
+            stack.callback(reset_turn_checkpoint, kept)
         started = True
         yield project
 

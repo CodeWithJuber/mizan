@@ -232,6 +232,12 @@ MIZAN proposes one of its own only from evidence:
   it `earned`). Earning never makes it trusted, and a later change holds it
   again.
 
+Itqan proposes a skill from evidence; you may also make one yourself from a single run
+that finished well: **Save as skill** on its record ([skill-recorder.md](skill-recorder.md)).
+That is your decision, not learning: the draft waits for your review, and a saved
+recorded skill is replayed (ahead of Athar's traces, every change asked first) whatever
+`MIZAN_REPLAY` and `learning` say.
+
 ## Athar: replay of verified runs
 
 `tadbir/athar.py` ("so they went back, retracing their footsteps", 18:64),

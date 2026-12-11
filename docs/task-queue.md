@@ -4,7 +4,7 @@ MIZAN's background work runs on its own priority queue (`backend/task_queue/`): 
 SQLite table (`QUEUE_DB_PATH`, default `/data/mizan_queue.db`) and one worker in the
 server process (`TaskWorker`, `MIZAN_QUEUE_CONCURRENCY` tasks at a time: 1–8, default 3,
 read when MIZAN starts, System settings → Model). An administrator adds an agent's
-task with `POST /api/queue/tasks` or the form on Automations → Queue; MIZAN's own
+task with `POST /api/queue/tasks` or the form on Tasks → Queue (a tab only administrators see); MIZAN's own
 features (such as document processing) submit theirs in code with
 `task_queue.submit(...)`.
 

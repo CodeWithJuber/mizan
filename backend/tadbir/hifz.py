@@ -60,12 +60,22 @@ def _save(store: Any, user_id: str, items: list[dict]) -> None:
         pass
 
 
+def _reading() -> bool:
+    """A document is read with this request (Qira'ah): its program depends on the file,
+    which the request's words do not name, so it is neither kept nor given back."""
+    from perception import qiraah
+
+    return bool(qiraah.current())
+
+
 def _same(item: dict, words: list[str], language: str) -> bool:
     return bool(item["tokens"] == words and item["language"] == language)
 
 
 def recall(store: Any, user_id: str, message: str, language: str) -> dict | None:
     """The kept program for this request, if one fits it exactly enough to reuse."""
+    if _reading():
+        return None
     words = content_words(message)
     items = [item for item in _load(store, user_id) if item.get("language") == language]
     if not words or not items:
@@ -102,7 +112,7 @@ def keep(
     """Keep a program MIZAN verified for this request. ``checked``: an
     independent program agreed with its result (Tathabbut)."""
     words = content_words(message)
-    if not 2 <= len(words) <= 60 or not code.strip():
+    if not 2 <= len(words) <= 60 or not code.strip() or _reading():
         return
     items = [item for item in _load(store, user_id) if not _same(item, words, language)]
     items.append(
@@ -533,7 +543,7 @@ def template(store: Any, user_id: str, message: str, language: str) -> dict | No
     or None. Python programs only (their syntax tree is read). The form's slots
     are the request's numbers, and spans of its words where the requests of
     the form differ in words."""
-    if language.lower() not in {"python", "py"}:
+    if language.lower() not in {"python", "py"} or _reading():
         return None
     return _by_numbers(store, user_id, message, language) or _by_words(
         store, user_id, message, language

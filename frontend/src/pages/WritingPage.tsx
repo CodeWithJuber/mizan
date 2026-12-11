@@ -69,7 +69,7 @@ export default function WritingPage() {
         {list.data && total === 0 && (
           <div className="flex flex-col items-start gap-3 py-4">
             <p className="text-sm text-muted-foreground">
-              No documents yet. Start one here, or keep a Deep research answer with “Save as document” under it in a chat.
+              No documents yet. Start one here, or keep any answer with “Save as document” under it in a chat.
             </p>
             {newButton}
           </div>

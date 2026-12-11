@@ -396,7 +396,7 @@
         </div>
         <div class="card">
           <h4>Nothing unsupported</h4>
-          <p>Quran and hadith are quoted from source. Sidq corrects arithmetic, quotes and links, Isnad grades every claim, and Ahl al-Dhikr asks sources.</p>
+          <p>Quran and hadith are quoted from source. Sidq corrects arithmetic and quotes and never opens a link the model wrote, Isnad grades every claim, and Ahl al-Dhikr asks sources.</p>
         </div>
         <div class="card">
           <h4>Yours</h4>
@@ -599,7 +599,7 @@ make dev</code></pre>
       <h3>Words-only Answers</h3>
       <p>When the model answers in words, the answer is checked before it is shown:</p>
       <ul>
-        <li>Sidq corrects arithmetic, Quran and hadith quotes, and links;</li>
+        <li>Sidq corrects arithmetic and Quran and hadith quotes, removes fabricated actions and citations, and counts the links the model wrote without opening them;</li>
         <li>Isnad grades each claim;</li>
         <li>Ahl al-Dhikr asks sources about factual claims.</li>
       </ul>
@@ -699,7 +699,7 @@ make dev</code></pre>
           <tr><td><strong>Hudud</strong></td><td>Programs MIZAN runs may write only the files the request names</td></tr>
           <tr><td><strong>Sakk receipts</strong></td><td>Every tool call, held decision, approval and erase is a hash-chained receipt with Ed25519-signed checkpoints</td></tr>
           <tr><td><strong>Iqtisad</strong></td><td>Hard daily and monthly spending limits, admitted before each paid call</td></tr>
-          <tr><td><strong>SSRF and links</strong></td><td><code>net_guard</code> for connectors and fetches; Sidq drops links that do not exist</td></tr>
+          <tr><td><strong>SSRF and links</strong></td><td><code>net_guard</code> for connectors and fetches; Sidq never opens a link the model wrote</td></tr>
         </tbody>
       </table>
       <img src="diagrams/trust-layers.svg" alt="Layers a request passes before an answer is shown" style="width:100%; border-radius:8px; margin-top: 16px;">

@@ -58,6 +58,13 @@ MAX_TRACE_BYTES = 16_000
 SHOWN_PER_STEP = 1500
 
 
+def _reading() -> bool:
+    """A document is read with this request (Qira'ah): its steps depend on the file."""
+    from perception import qiraah
+
+    return bool(qiraah.current())
+
+
 def enabled() -> bool:
     return os.getenv("MIZAN_REPLAY", "on").strip().lower() not in {"off", "0", "false", "no"}
 
@@ -381,6 +388,8 @@ def learn(
     """One verified run: first test the family's prediction for it, then learn from it."""
     if not steps or len(steps) > MAX_STEPS or any(s.get("outcome") != "done" for s in steps):
         return None
+    if _reading():
+        return None  # the steps followed a document the request's words do not name
     kept = [{"tool": s["tool"], "params": s.get("params") or {}} for s in steps]
     # A trace with an irreversible step never replays, so it is not kept either:
     # its raw arguments (a shell command, a message) have no reason to stay.
@@ -429,6 +438,8 @@ def decide(store: Any, request: str, owner: str = "", scope: str = "") -> dict:
     learned, ``scope_of``): the plan, or why not."""
     from core.adaptive import anytime_lower
 
+    if _reading():
+        return {"replay": False, "reason": "document"}
     best: dict = {"replay": False, "reason": "no_family"}
     for family in _load(store):
         if family.get("scope", "") != scope:
@@ -511,11 +522,18 @@ def render(steps: list[dict], results: list[Any]) -> str:
 
 
 async def replay(agent: Any, task: str, stream_callback: Any = None) -> dict | None:
-    """Answer a repeated request from a verified trace, or None (the agent runs)."""
+    """Answer a repeated request from a skill the person recorded and saved, else from
+    a verified trace, or None (the agent runs)."""
+    from agent_skills import replay as recorded
     from memory import stateless
     from security.auth import current_user_id
     from tadbir import khatimah, trace
 
+    # A recorded skill the person saved is their own decision, not learning: it runs
+    # whatever MIZAN_REPLAY says, asking before each change (docs/skill-recorder.md).
+    answered: dict | None = await recorded.run(agent, task, stream_callback)
+    if answered is not None:
+        return answered
     if not enabled() or stateless.active() or not stateless.learns() or not isinstance(task, str):
         return None
     owner = current_user_id() or ""

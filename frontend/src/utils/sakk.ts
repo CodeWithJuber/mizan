@@ -28,6 +28,9 @@ export const KIND_LABELS: Record<string, string> = {
   approval: "Approval",
   erase: "Deletion",
   scorecard: "Published result",
+  share: "Link shared",
+  share_update: "Shared link updated",
+  share_revoke: "Shared link turned off",
 };
 
 export function isReceipts(value: unknown): value is { receipts: Receipt[]; public_key: string } {

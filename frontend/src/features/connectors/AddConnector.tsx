@@ -1,7 +1,8 @@
 /**
  * Add a connector: a ready preset, a server from the official MCP Registry,
- * or one typed by hand. Choosing a preset or a registry entry fills the
- * Custom form so the person sees and can change everything before adding.
+ * an API from its OpenAPI document, or one typed by hand. Choosing a preset or
+ * a registry entry fills the Custom form so the person sees and can change
+ * everything before adding.
  */
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ExternalLink, LoaderCircle, Search, X } from "lucide-react";
@@ -19,6 +20,13 @@ import { OfficialBadge, ToneBadge } from "./parts";
 import type { Capabilities, Connector, Preset, RegistryServer } from "./types";
 
 const AUTH_LABEL: Record<Preset["auth"], string> = { oauth: "OAuth sign-in", headers: "API key", none: "No sign-in" };
+
+/** How a preset's sign-in is set up, in plain words. */
+export const REGISTRATION_LABEL: Record<NonNullable<Preset["registration"]>, string> = {
+  dcr: "Signs in by itself",
+  cimd: "Signs in by itself",
+  client: "Needs a client you make first",
+};
 
 function ExternalLinkText({ href, children, label }: { href: string; children: string; label: string }) {
   return (
@@ -62,6 +70,7 @@ function PresetGallery({ capabilities, onPick }: { capabilities: Capabilities; o
             <p className="flex flex-wrap gap-1.5">
               <ToneBadge tone="muted">{AUTH_LABEL[preset.auth]}</ToneBadge>
               <ToneBadge tone="muted">{TRANSPORT_LABEL[preset.transport]}</ToneBadge>
+              {preset.registration && <ToneBadge tone={preset.registration === "client" ? "warning" : "muted"}>{REGISTRATION_LABEL[preset.registration]}</ToneBadge>}
             </p>
             {preset.description && <p className="line-clamp-3 flex-1 text-xs text-muted-foreground">{preset.description}</p>}
             <div className="mt-auto flex flex-wrap items-center gap-3">
@@ -78,7 +87,7 @@ function PresetGallery({ capabilities, onPick }: { capabilities: Capabilities; o
   );
 }
 
-function RegistryCard({ server, stdioBlocked, onPick }: {
+export function RegistryCard({ server, stdioBlocked, onPick }: {
   server: RegistryServer; stdioBlocked: string | null; onPick: (draft: Draft) => void;
 }) {
   const title = server.title || server.name;
@@ -182,12 +191,16 @@ interface Props {
   onClose?: () => void;
   /** Move focus to the panel when it opens (the person pressed Add connector). */
   focusOnOpen?: boolean;
+  /** Open on the Custom form filled with this (an app or server chosen from the page's search). */
+  initialDraft?: Draft;
 }
 
-export function AddConnector({ capabilities, onCreated, onClose, focusOnOpen = false }: Props) {
+export function AddConnector({ capabilities, onCreated, onClose, focusOnOpen = false, initialDraft }: Props) {
   const actions = useConnectorActions();
-  const [tab, setTab] = useState<string>("presets");
-  const [draft, setDraft] = useState<Draft>(() => emptyDraft());
+  const [tab, setTab] = useState<string>(initialDraft ? "custom" : "presets");
+  const [draft, setDraft] = useState<Draft>(() => initialDraft ?? emptyDraft());
+  const [apiDraft, setApiDraft] = useState<Draft>(() => emptyDraft("openapi"));
+  const [apiKey, setApiKey] = useState(0);
   const [formKey, setFormKey] = useState(0);
   const [busy, setBusy] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -201,12 +214,17 @@ export function AddConnector({ capabilities, onCreated, onClose, focusOnOpen = f
     setTab("custom");
   };
 
-  const add = async () => {
+  const add = async (from: Draft, kind: "api" | "custom") => {
     setBusy(true);
     try {
-      const created = await actions.create(createBody(draft));
-      setDraft(emptyDraft());
-      setFormKey((key) => key + 1);
+      const created = await actions.create(createBody(from));
+      if (kind === "api") {
+        setApiDraft(emptyDraft("openapi"));
+        setApiKey((key) => key + 1);
+      } else {
+        setDraft(emptyDraft());
+        setFormKey((key) => key + 1);
+      }
       setTab("presets");
       onCreated(created);
     } catch (problem) {
@@ -221,7 +239,9 @@ export function AddConnector({ capabilities, onCreated, onClose, focusOnOpen = f
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
           <h3 id="add-connector-title" ref={heading} tabIndex={-1} className="font-semibold outline-none">Add a connector</h3>
-          <p className="text-sm text-muted-foreground">Start from a preset, find a server in the MCP Registry, or enter one yourself.</p>
+          <p className="text-sm text-muted-foreground">
+            Start from a preset, find a server in the MCP Registry, add an API from its OpenAPI document, or enter one yourself.
+          </p>
         </div>
         {onClose && (
           <Button variant="ghost" size="icon-sm" aria-label="Close add connector" onClick={onClose}>
@@ -233,6 +253,7 @@ export function AddConnector({ capabilities, onCreated, onClose, focusOnOpen = f
         <TabsList aria-label="Ways to add a connector" className="max-w-full overflow-x-auto">
           <TabsTrigger value="presets">Presets</TabsTrigger>
           <TabsTrigger value="registry">Registry</TabsTrigger>
+          <TabsTrigger value="api">API (OpenAPI)</TabsTrigger>
           <TabsTrigger value="custom">Custom</TabsTrigger>
         </TabsList>
         <TabsContent value="presets">
@@ -240,6 +261,24 @@ export function AddConnector({ capabilities, onCreated, onClose, focusOnOpen = f
         </TabsContent>
         <TabsContent value="registry">
           <RegistrySearch capabilities={capabilities} onPick={fill} />
+        </TabsContent>
+        <TabsContent value="api">
+          <ConnectorForm
+            key={`api-${apiKey}`}
+            idPrefix="add-api"
+            mode="create"
+            draft={apiDraft}
+            onChange={setApiDraft}
+            capabilities={capabilities}
+            busy={busy}
+            submitLabel="Add API"
+            onSubmit={() => void add(apiDraft, "api")}
+            onCancel={() => {
+              setApiDraft(emptyDraft("openapi"));
+              setApiKey((key) => key + 1);
+            }}
+            cancelLabel="Clear"
+          />
         </TabsContent>
         <TabsContent value="custom">
           <ConnectorForm
@@ -251,7 +290,7 @@ export function AddConnector({ capabilities, onCreated, onClose, focusOnOpen = f
             capabilities={capabilities}
             busy={busy}
             submitLabel="Add connector"
-            onSubmit={() => void add()}
+            onSubmit={() => void add(draft, "custom")}
             onCancel={() => {
               setDraft(emptyDraft());
               setFormKey((key) => key + 1);

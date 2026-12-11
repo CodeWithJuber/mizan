@@ -79,6 +79,10 @@ export interface Agent {
   editable?: boolean;
   /** Answers when the person has not picked an agent. */
   is_default?: boolean;
+  /** MIZAN's own agent: answers when a chat has no agent and the person chose no default. */
+  mizan_own?: boolean;
+  /** It has no model of its own and uses MIZAN's default model. */
+  follows_default?: boolean;
   /** What the builder sets; read through `agentSettingsFrom`, never directly. */
   settings?: Partial<AgentSettings> | null;
   /** The tools it may use after its allow and deny lists. */
@@ -243,13 +247,23 @@ export interface ChatImage {
   height?: number;
 }
 
+/** A document attached to a user message (Qira'ah): its kept id and name, never its text. */
+export interface ChatDocument {
+  id?: string;
+  name: string;
+  kind?: string;
+}
+
 export interface ChatMessage {
   id: number;
   role: "user" | "assistant" | "system";
   content: string;
   /** Sent while a run worked: waiting for the run to read it, or read by it. */
   steered?: "waiting" | "read";
+  /** The answering agent: its id from saved history, else the name a live answer carried. */
   agent?: string;
+  /** The answering agent's id, when the server said it (history, `chat_complete`). */
+  agentId?: string;
   model?: string;
   ts: string;
   cognitive?: CognitiveMetadata;
@@ -276,6 +290,8 @@ export interface ChatMessage {
   held?: HeldActionRef[];
   /** Images attached to this message (Basar). */
   images?: ChatImage[];
+  /** Documents attached to this message (Qira'ah). */
+  documents?: ChatDocument[];
   /** Artifacts saved for this answer, by id (shown as cards under it). */
   artifacts?: string[];
   /** The chat's project as it was before this user message ("Rewind" goes back to it). */
@@ -311,7 +327,7 @@ export interface MessageUsageMeta {
   finish_reason?: string;
   completion_status?: "abstained" | "unverified_answer" | "evidence_observed" | "incomplete"
     | "human_review_required" | "reviewed_memory" | "missing_receipt" | "empty_response" | "tool_request" | "failed"
-    | "verified_by_mizan";
+    | "verified_by_mizan" | "stopped";
   /** "mizan" when MIZAN's own orchestration (Tadbir) produced the answer. */
   orchestrator?: "mizan" | "language_model";
   /** What supports each claim of the answer (Isnad). */
@@ -328,6 +344,18 @@ export interface MessageUsageMeta {
   niyyah?: NiyyahNote;
   /** The one question MIZAN asked before acting on a guess (Tabayyun). */
   tabayyun?: { asked: number; tool: string; argument: string; outcome: string };
+  /** A watcher this answer made (Muraqabah), shown as a card with Open and Pause. */
+  watcher?: {
+    id: string;
+    title: string;
+    does: string;
+    when: string;
+    next: string | null;
+    agent_id: string | null;
+    enabled: boolean;
+    /** False when MIZAN does it itself (the brief, the ayah, a reminder): no agent runs it. */
+    by_agent?: boolean;
+  };
   task_verified?: boolean;
   answer_delivered?: boolean;
   error_code?: string;
@@ -472,6 +500,8 @@ export interface ScheduledJob {
   workspace_id?: string | null;
   /** Each run works on a new copy of that project. */
   fresh_copy?: boolean;
+  /** The IANA time zone its cron is read in; none: UTC (a job saved before jobs kept one). */
+  tz?: string | null;
 }
 
 export interface Webhook {
