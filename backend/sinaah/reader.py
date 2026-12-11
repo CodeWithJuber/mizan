@@ -51,7 +51,7 @@ _FRAGMENT = re.compile(r"[\n,;:—–/·،.!?؟।。]+")
 FORBIDDEN = frozenset({"person", "animal", "god"})
 
 
-def _grouped(text: str) -> list[list[str]]:
+def _grouped(text: str, lead: str = "") -> list[list[str]]:
     """The request as the model reads it, unit by unit (see ``_units``): each unit as
     written and, when MIZAN reads Roman Hindi or Urdu words in it, in Devanagari."""
     from tadbir import qamus
@@ -60,14 +60,14 @@ def _grouped(text: str) -> list[list[str]]:
     if not shown:
         return []
     groups = []
-    for unit in _units(shown):
+    for unit in _units(shown, plain(lead).strip()):
         written = qamus.devanagari(unit)
         groups.append([unit] if written == unit else [unit, written])
     return groups
 
 
-def _forms(text: str) -> list[str]:
-    return [form for group in _grouped(text) for form in group]
+def _forms(text: str, lead: str = "") -> list[str]:
+    return [form for group in _grouped(text, lead) for form in group]
 
 
 def _count(text: str) -> int:
@@ -99,7 +99,7 @@ def _windows(text: str, size: int = WINDOW, overlap: int = OVERLAP) -> list[str]
     return windows
 
 
-def _units(text: str) -> list[str]:
+def _units(text: str, lead: str = "") -> list[str]:
     """What the model reads: the whole request (in windows when it is long), each fragment
     alone (a fragment ends at a full stop or any clause punctuation: ``, ; : — – / ·``, a
     newline or the Arabic comma), every pair of neighbouring fragments, and short
@@ -107,9 +107,14 @@ def _units(text: str) -> list[str]:
     premise cannot dilute it in a fragment of its own. Cost, measured (docs/files.md): the
     model reads "Soft light." or "No people, no animals." as a person, so such prompts are
     refused; pictures stay off by default."""
-    units = _windows(text)
+    units = _windows(f"{lead}. {text}" if lead else text)
     sentences = [part.strip() for part in _SENTENCE.split(text) if part.strip()]
     fragments = [part.strip() for part in _FRAGMENT.split(text) if part.strip()]
+    if lead:
+        # The request's title ("Picture") is read only joined to the words it titles: a
+        # title alone has no subject and the model reads it as a person.
+        sentences[:1] = [f"{lead}. {sentences[0]}"] if sentences else []
+        fragments[:1] = [f"{lead}, {fragments[0]}"] if fragments else []
     if (
         len(sentences) > 1
     ):  # with its full stop: the model reads "A tiger walks by." and not the bare words
@@ -122,10 +127,10 @@ def _units(text: str) -> list[str]:
     return list(dict.fromkeys(units))
 
 
-async def subject(text: str, infer: Callable | None = None) -> str | None:
+async def subject(text: str, infer: Callable | None = None, lead: str = "") -> str | None:
     """The most probable subject of the request (a key of ``CLASSES``), or None when it
     has no visible words. Raises ``DepictionUnavailable`` when the model cannot run."""
-    groups = _grouped(text)
+    groups = _grouped(text, lead)
     if not groups:
         return None
     from tadbir import ahl_dhikr
@@ -155,9 +160,9 @@ async def subject(text: str, infer: Callable | None = None) -> str | None:
     return first
 
 
-async def verdict(text: str) -> tuple[str, str] | None:
+async def verdict(text: str, lead: str = "") -> tuple[str, str] | None:
     """(code, message) when the request is mainly of a person, an animal or a god."""
-    found = await subject(text)
+    found = await subject(text, lead=lead)
     if found in FORBIDDEN:
         logger.info("image refused: figure (%s)", found)
         return "figure_in_image", figures.message(text)
@@ -165,10 +170,10 @@ async def verdict(text: str) -> tuple[str, str] | None:
 
 
 async def refuse(spec) -> None:
-    """Raise ``SpecError("figure_in_image")`` when the image spec asks for one. The title
-    and the prompt are read together as one request: a title alone ("Picture") is too
-    short to have a subject."""
-    request = ". ".join(line for _where, lines in spec.texts() for line in lines if line.strip())
-    refused = await verdict(request)
+    """Raise ``SpecError("figure_in_image")`` when the image spec asks for one. The title is
+    the lead of the request, read joined to the prompt and never alone: a title ("Picture")
+    is too short to have a subject."""
+    body = ". ".join(line for line in spec.prompt.splitlines() if line.strip())
+    refused = await verdict(body, lead=spec.title.strip())
     if refused is not None:
         raise SpecError(*refused)

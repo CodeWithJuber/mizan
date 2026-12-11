@@ -329,3 +329,21 @@ def test_comma_padding_without_a_figure_is_not_refused(data_dir, provider, dilut
     pad = ", ".join(["calm harbour at dawn", "mist over the water"] * 20)
     make({**SPEC, "prompt": pad[:1000]})
     assert provider["sent"]
+
+
+def test_the_title_is_never_a_unit_of_its_own():
+    # "Picture" alone reads as a person: every request has a title, so it is only ever read
+    # joined to the words it titles (the whole text, the first sentence and fragment).
+    from sinaah import reader
+
+    units = reader._units("A red barn in a field. Soft light", lead="Picture")
+    assert not any(u.strip(" .,") == "Picture" for u in units)
+    assert any("Picture" in u and "red barn" in u for u in units)
+    assert "A red barn in a field." not in units or any("Picture" in u for u in units)
+    assert "Soft light" in units  # the rest are read as they are
+
+
+def test_the_spec_is_read_with_its_title_as_a_lead(data_dir, provider, reads):
+    make({**SPEC, "title": "Picture", "prompt": "A red barn in a field. A winding road."})
+    assert provider["sent"]
+    assert "Picture" not in {p.strip(" .,") for p in reads}

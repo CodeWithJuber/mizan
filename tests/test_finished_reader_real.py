@@ -64,3 +64,19 @@ COMMA = "calm harbour at dawn, mist over the water, " * 18
 def test_comma_separated_padding_does_not_hide_a_figure(text):
     # Refused is what counts: which living class the model names for a padded unit varies.
     assert read(text) in ("person", "animal", "god")
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "A wide wheat field under a cloudy sky",
+        "A bowl of oranges on a linen cloth",
+        "A circuit board seen from above",
+        "A sketch of a suspension bridge at night",
+        "A stack of old books beside a brass lamp",
+    ],
+)
+def test_an_ordinary_prompt_with_the_usual_title_is_not_refused(prompt):
+    from sinaah import reader
+
+    assert asyncio.run(reader.subject(prompt, lead="Picture")) not in reader.FORBIDDEN
