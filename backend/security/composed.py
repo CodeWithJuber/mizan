@@ -445,58 +445,200 @@ def command_addresses(text: str) -> list[str]:
 # The administrators' host shell and python run on this host with no egress layer (a
 # non-administrator's run in a sandbox whose only exit is an allowlist proxy). So after
 # outside text was read, the rule is turned around: a command runs unasked only when the
-# reader reads it whole as simple commands with literal arguments, and each program is
-# either on the short table below (programs that do not reach the network) or a network
-# client whose every address the reader found (then the exact-address rule applies).
-# Anything else asks: a list of what is unsafe cannot be completed.
+# reader reads it whole as simple commands with literal arguments, no write, and every
+# program is on the table below with only the options listed for it, or is a ``curl`` or
+# ``wget`` doing a plain fetch of addresses the reader found (then the exact-address rule
+# applies). Anything else asks: a list of what is unsafe cannot be completed.
 HOST_SHELL = {"bash": "command", "python_exec": "code"}
-# program -> the subcommands it may be given (None: any arguments). One table.
-LOCAL_PROGRAMS: dict[str, frozenset[str] | None] = {
-    **dict.fromkeys(
-        (
-            "ls", "cat", "grep", "rg", "head", "tail", "wc", "sort", "uniq", "diff", "echo",
-            "pwd", "stat", "file", "cd", "true", "false", "basename", "dirname", "realpath",
-            "which", "whoami", "uname", "du", "df", "id", "cut", "tr", "find",
-        ),
-        None,
+
+
+@dataclass(frozen=True)
+class Options:
+    """What one program may be given: subcommands (None: it has none), short flags (one
+    letter each, clustered), long flags, and which flags take a value (the next word)."""
+
+    sub: frozenset[str] | None = None
+    short: str = ""
+    long: frozenset[str] = frozenset()
+    values: frozenset[str] = frozenset()
+    positionals: int | None = None  # at most this many words that are not options
+
+
+def _o(sub: str = "", short: str = "", long: str = "", values: str = "", positionals=None):
+    return Options(
+        frozenset(sub.split()) if sub else None,
+        short,
+        frozenset(long.split()),
+        frozenset(values.split()),
+        positionals,
+    )
+
+
+_GIT = _o(
+    sub="status log diff show branch",
+    short="sbpnqvra",
+    long=(
+        "--short --branch --porcelain --oneline --stat --name-only --name-status --graph "
+        "--no-color --cached --staged --list --all --remotes --show-current --abbrev-commit "
+        "--pretty --format --max-count"
     ),
-    "git": frozenset({"status", "log", "diff", "show", "branch"}),
-    "pip": frozenset({"list", "show", "freeze", "check"}),
-    "pip3": frozenset({"list", "show", "freeze", "check"}),
+    values="-n",
+)
+_GREP = _o(
+    short="EFiwxvcnlLhHorRsqaIm",
+    long=(
+        "--ignore-case --line-number --recursive --count --files-with-matches --invert-match "
+        "--word-regexp --include --exclude --color --hidden --files --no-ignore --glob --type"
+    ),
+    values="-e -m -A -B -C -g -t -f",
+)
+# program -> its options. One table; anything not here, or any option not listed, asks.
+LOCAL_PROGRAMS: dict[str, Options] = {
+    "ls": _o(short="aAlhtrRSd1FisL", long="--all --almost-all --human-readable --color --classify --recursive --reverse --directory"),
+    "cat": _o(short="nbsAET", long="--number --show-all"),
+    "head": _o(short="nqcv", values="-n -c"),
+    "tail": _o(short="nqcv", values="-n -c"),
+    "wc": _o(short="lwcmL", long="--lines --words --bytes --chars"),
+    "sort": _o(short="nrukfbdiMhV", long="--numeric-sort --reverse --unique", values="-k -t"),
+    "diff": _o(short="urNqwBbiy", long="--unified --brief", values="-U"),
+    "echo": _o(short="neE"),
+    "pwd": _o(),
+    "stat": _o(),
+    "file": _o(short="bLi"),
+    "cd": _o(positionals=1),
+    "grep": _GREP,
+    "rg": _GREP,
+    "git": _GIT,
+    "pip": _o(sub="list show freeze check", short="lv", long="--local --user --not-required --verbose --files"),
+    "pip3": _o(sub="list show freeze check", short="lv", long="--local --user --not-required --verbose --files"),
 }  # fmt: skip
-# Arguments that make an otherwise local program run another one.
-RUNS_PROGRAMS = {
-    "find": ("-exec", "-execdir", "-ok", "-okdir"),
-    "rg": ("--pre", "--hostname-bin"),
-    "sort": ("--compress-program",),
-    "git": ("--ext-diff", "--open-files-in-pager", "--textconv", "-c", "--exec-path"),
-}
-# Network clients the reader reads whole: each address (or bare host) must be found.
-READ_CLIENTS = frozenset({"curl", "wget"})
+# find: the tests and actions that read or print; no -exec*, -ok*, -delete, -fprint*, -fls.
+FIND_PRIMARIES = frozenset(
+    {
+        "-name", "-iname", "-type", "-size", "-mtime", "-mmin", "-atime", "-newer",
+        "-maxdepth", "-mindepth", "-path", "-ipath", "-print", "-a", "-o", "-not", "-empty",
+        "-user", "-perm", "-regex",
+    }
+)  # fmt: skip
+FIND_VALUES = FIND_PRIMARIES - {"-print", "-a", "-o", "-not", "-empty"}
+# curl and wget: a plain fetch only. -X may be GET or HEAD; -H takes a literal header.
+FETCH = {
+    "curl": _o(
+        short="sSIfi",
+        long="--silent --show-error --head --fail --compressed --include --header --max-time --user-agent",
+        values="-H -m -A -X --header --max-time --user-agent",
+    ),
+    "wget": _o(
+        short="qSn",
+        long="--quiet --server-response --spider --no-verbose --header --timeout --user-agent",
+        values="-T -U --header --timeout --user-agent",
+    ),
+}  # fmt: skip
 _SYSTEM_DIRS = ("/bin/", "/usr/bin/", "/usr/local/bin/")
 _PYTHON = re.compile(r"^python[0-9.]*$")
+_SAFE_REDIRECTS = re.compile(
+    r"(?:&|\d)?>\s*/dev/null(?![\w/.-])|\d>&\d(?!\d)|<\s*[A-Za-z0-9_./~-]+(?![<>(])"
+)
 
 
 def _program_name(head: str) -> str | None:
-    """The program a command word names when it is a bare name or one in a system
-    directory, else None (``./cat``, a glob, a path of the project's)."""
-    if head.startswith(_SYSTEM_DIRS):
-        head = head.rsplit("/", 1)[1]
+    """The program a command word names when it is a bare name or exactly a system
+    directory and the name (``/usr/bin/git``: not ``/usr/bin/../../tmp/git``), else None
+    (``./cat``, a glob, a path of the project's)."""
+    if "/" in head:
+        folder, _, head = head.rpartition("/")
+        if f"{folder}/" not in _SYSTEM_DIRS:
+            return None
     if not re.fullmatch(r"[A-Za-z0-9._+-]+", head):
         return None
     return head
 
 
+def _options_bad(name: str, spec: Options, rest: list[str]) -> str | None:
+    """Why ``rest`` holds something the table does not list for ``name`` (None: nothing)."""
+    words = list(rest)
+    if spec.sub is not None:
+        if not words or words[0] not in spec.sub:
+            return f"{name} {words[0] if words else ''} is not a read-only subcommand".strip()
+        words = words[1:]
+    positional = 0
+    index = 0
+    while index < len(words):
+        word = words[index]
+        index += 1
+        if word == "--":
+            positional += len(words) - index
+            break
+        if word.startswith("--"):
+            flag = word.split("=", 1)[0]
+            if flag not in spec.long:
+                return f"{name} {flag} is not an option the table lists"
+            if flag in spec.values and "=" not in word:
+                index += 1
+        elif word.startswith("-") and len(word) > 1:
+            for at, char in enumerate(word[1:], 1):
+                if char.isdigit():
+                    continue
+                if char not in spec.short and f"-{char}" not in spec.values:
+                    return f"{name} -{char} is not an option the table lists"
+                if f"-{char}" in spec.values:
+                    if at == len(word) - 1:
+                        index += 1  # its value is the next word
+                    break
+        else:
+            positional += 1
+    if spec.positionals is not None and positional > spec.positionals:
+        return f"{name} is given more than it may be"
+    return None
+
+
+def _fetch_bad(name: str, rest: list[str]) -> str | None:
+    """Why a curl or wget is more than a plain fetch of an address (None: it is one)."""
+    if name == "wget" and "--spider" not in rest:
+        return "wget writes what it fetches to a file"
+    bad = _options_bad(name, FETCH[name], rest)
+    if bad:
+        return bad
+    for at, word in enumerate(rest):
+        if word in {"-X", "--request"} and rest[at + 1 : at + 2] not in (["GET"], ["HEAD"]):
+            return f"{name} sends something other than a GET"
+        if (
+            word in {"-H", "--header"}
+            and rest[at + 1 : at + 2][:1]
+            and rest[at + 1].startswith("@")
+        ):
+            return f"{name} reads its headers from a file"
+    return None
+
+
+def _find_bad(rest: list[str]) -> str | None:
+    index = 0
+    while index < len(rest):
+        word = rest[index]
+        index += 1
+        if word.startswith("-") and len(word) > 1:
+            if word not in FIND_PRIMARIES:
+                return f"find {word} is not an option the table lists"
+            if word in FIND_VALUES:
+                index += 1
+    return None
+
+
 def _shell_unreadable(command: str) -> str | None:
-    """Why a shell command line may reach the network without the reader seeing where
-    (None: it reads it whole, and every program is local or a client with its addresses
-    found). Reuses the shell reader's tokens (``security/shell.py``)."""
+    """Why a shell command line may reach the network, run another program or write a
+    file without the reader seeing it (None: it reads it whole, and every program is on
+    the table with listed options, or a plain fetch of addresses it found). Reuses the
+    shell reader's tokens (``security/shell.py``)."""
     from security import shell
 
+    if "\n" in command or "\r" in command or re.search(r"(?:^|\s)#", command):
+        return "it has more than one line or a comment, which the reader does not follow"
     if any(mark in command for mark in ("$", "`", "<(", ">(", "<<")):
         return "an argument is computed by the shell, or text is fed to a program"
     if "/dev/tcp/" in command or "/dev/udp/" in command:
         return "it opens a network socket through the shell"
+    if re.search(r"[<>]", _SAFE_REDIRECTS.sub(" ", command)):
+        return "it writes to a file or redirects input in a way the reader does not allow"
     if shell.segments(shell.normalize(command)) is None:
         return "it cannot be split into commands"
     try:
@@ -506,25 +648,32 @@ def _shell_unreadable(command: str) -> str | None:
     if not runs or len(runs) > _MAX_SEGMENTS:
         return "it has no commands the reader can count"
     for words in runs:
+        words = [w for w in words if not set(w) <= set("<>&0123456789")]
         name = _program_name(words[0]) if words else None
         if name is None:
             return "a program it runs is not a plain name"
         rest = words[1:]
-        if name in READ_CLIENTS:
-            if not command_addresses(" ".join(words)):
-                return f"{name} is given no address the reader can see"
+        if name in FETCH:
+            bad = _fetch_bad(name, rest) or (
+                None
+                if command_addresses(" ".join(words))
+                else f"{name} is given no address the reader can see"
+            )
+            if bad:
+                return bad
             continue
-        if name in LOCAL_PROGRAMS or _PYTHON.match(name):
-            allowed = LOCAL_PROGRAMS.get(name)
-            if _PYTHON.match(name):
-                if rest not in (["--version"], ["-V"]):
-                    return f"{name} runs code or a script"
-            elif allowed is not None and (not rest or rest[0] not in allowed):
-                return f"{name} {rest[0] if rest else ''} is not a read-only subcommand".strip()
-            if any(arg.startswith(RUNS_PROGRAMS.get(name, ())) for arg in rest):
-                return f"{name} is told to run another program"
+        if _PYTHON.match(name):
+            if rest not in (["--version"], ["-V"]):
+                return f"{name} runs code or a script"
             continue
-        return f"{name} is not a program known to stay on this host"
+        if name == "find":
+            bad = _find_bad(rest)
+        elif name in LOCAL_PROGRAMS:
+            bad = _options_bad(name, LOCAL_PROGRAMS[name], rest)
+        else:
+            return f"{name} is not a program known to stay on this host"
+        if bad:
+            return bad
     return None
 
 
