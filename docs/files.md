@@ -1,9 +1,9 @@
 # Finished files (Sina'ah - صناعة)
 
-A person asks for a file and gets a real one to download: a slide deck now; a
-spreadsheet, a Word or PDF document, an image and a hosted site are the later steps of
-this work. `backend/sinaah/`, the `make_slides` tool, the `/api/files/*` routes in
-`backend/api/main.py`, and the card under the answer
+A person asks for a file and gets a real one to download: a slide deck or a
+spreadsheet now; a Word or PDF document, an image and a hosted site are the later steps
+of this work. `backend/sinaah/`, the `make_slides` and `make_spreadsheet` tools, the
+`/api/files/*` routes in `backend/api/main.py`, and the card under the answer
 (`frontend/src/features/files/FileCard.tsx`).
 
 ## The model fills a spec; MIZAN renders the file
@@ -30,7 +30,8 @@ renders the file on the server:
 
 A spec MIZAN will not render is refused with a typed code and a message the model and
 the person can act on: `invalid_spec` (the tool) or 422 (the route), `scripture_written`,
-`image_not_found`, `hadith_not_found`, `not_a_reference`.
+`image_not_found`, `hadith_not_found`, `not_a_reference`, `formula_cycle`,
+`formula_too_large`.
 
 ## Quran and hadith only from the source
 
@@ -41,7 +42,8 @@ translation, the reference and where to read it, exactly as the source gives the
 hadith comes with its grade.
 
 Before anything is rendered, `sinaah/scripture.refuse_written` reads every line the
-model wrote (titles, bullets, notes, chart labels, alt text) and refuses the whole spec
+model wrote (titles, bullets, notes, chart labels, alt text, a workbook's headers, text
+cells and formulas) and refuses the whole spec
 with `scripture_written` when:
 
 - it uses letters only the mushaf writes (`muqabala.MUSHAF_ONLY`);
@@ -72,6 +74,51 @@ goes ahead unattended) and `POST /api/files/slides` render one deck spec into tw
   `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:;
   sandbox`, so a deck opened in the browser can run nothing.
 
+## Spreadsheets
+
+`make_spreadsheet` (found and approved like `make_slides`) and
+`POST /api/files/spreadsheet` render one workbook spec into an **Excel file (`.xlsx`)**
+with openpyxl (`sinaah/sheets.py`):
+
+- A workbook has a title, a language tag and 1 to 10 sheets; at most 100,000 cells in
+  all, counted before any cell is read. A sheet has a name (Excel's rules: 1 to 31
+  characters, none of `[ ] : * ? / \`), 1 to 50 column headers (shown bold on a quiet
+  fill, the first row frozen) and up to 2,000 rows of no more cells than headers.
+- A cell is a number (written exactly as given), `true`/`false`, text (≤ 1,000
+  characters), empty (`null`) or a formula, `{"formula": "=SUM(B2:B9)"}`.
+- **Text is always text.** A text cell that starts with `=`, `+`, `-` or `@` (or a tab
+  or carriage return) is written as a string with Excel's quote prefix, so it stays
+  text when edited and never runs as a formula: outside text such as
+  `=HYPERLINK("http://…")` can never become one.
+- **Formulas come from an allow-list** (`sinaah/formulas.py`): `SUM`, `AVERAGE`, `MIN`,
+  `MAX`, `COUNT`, `ROUND`, `IF`; numbers, `TRUE`/`FALSE`, quoted text (≤ 100
+  characters); cells and ranges of the formula's own sheet; `+ - * / ^`, a sign, the
+  comparisons `= <> < > <= >=`, parentheses. No other function (`HYPERLINK`,
+  `WEBSERVICE`, `INDIRECT` …), no other sheet or workbook (`!`, `[`, `'`), no DDE (`|`),
+  no arrays, no names; ranges only inside the five functions that take them; at most
+  300 characters and 20 levels of nesting. The model's text is read by a character
+  loop and a hand-written parser, never a regular expression, and what is written
+  into the file is MIZAN's own spelling of the parsed formula.
+- **MIZAN computes every formula itself** as a spreadsheet would (blank and text cells
+  left out of ranges, `ROUND` half away from zero, `#DIV/0!`, `#VALUE!`, `#NUM!`, numbers
+  shown to 15 significant digits), in dependency order, reading only the sheet's own
+  cells, at most 1,000,000 cell reads per workbook (`formula_too_large` beyond). A
+  circular reference is refused with `formula_cycle`, naming the cells. The tool's
+  result and the route's answer carry `computed` (sheet → cell → value, the first 200
+  cells of each sheet), so the answer states the numbers MIZAN computed. The file is
+  marked to compute on opening (`fullCalcOnLoad`).
+- A sheet may have one **native chart** (`bar`, `column`, `line`, `pie`) of its own
+  columns, named by header (`categories`, 1 to 6 `series`, optionally only the first
+  `rows`), placed beside the table in the brand's chart colours.
+- A workbook in a right-to-left language (`ar`, `ur`, `fa`, `he` …) or with a
+  right-to-left title has its sheets right to left.
+- The file holds no macro, external link, connection or DDE: openpyxl writes none and
+  nothing in the spec can ask for one.
+
+The sandbox image (`docker/Dockerfile.workspace-runtime`) pins pandas 3.1.2 and openpyxl
+3.1.5 (with et-xmlfile 2.0.0) and checks their versions when built, so a person's own
+code can read and write tables and `.xlsx` files there too.
+
 ## Where files are kept
 
 - The bytes of each form are kept per person, content-addressed:
@@ -99,8 +146,9 @@ id that is not a file, is 404 `file_not_found`.
 | Route | What it does |
 |-------|--------------|
 | `POST /api/files/slides` | `{spec}` → 201 with the file's card |
-| `GET /api/files/{id}` | The card: title, `format` (`slides`), chat, time, `content_type`, `size`, `filename`, `forms` (its own first), `sizes` |
-| `GET /api/files/{id}/download?form=pptx\|html` | The bytes, `Content-Disposition: attachment` with the title as the name, `Cache-Control: private, no-store`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff` |
+| `POST /api/files/spreadsheet` | `{spec}` → 201 with the file's card and `computed` |
+| `GET /api/files/{id}` | The card: title, `format` (`slides`, `spreadsheet`), chat, time, `content_type`, `size`, `filename`, `forms` (its own first), `sizes` |
+| `GET /api/files/{id}/download?form=pptx\|html\|xlsx` | The bytes, `Content-Disposition: attachment` with the title as the name, `Cache-Control: private, no-store`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff` |
 | `DELETE /api/files/{id}` | `{removed: true\|false}` |
 
 The security-headers middleware keeps a route's own `Content-Security-Policy` and
@@ -108,10 +156,11 @@ The security-headers middleware keeps a route's own `Content-Security-Policy` an
 
 ## In the chat
 
-When `make_slides` saves a file during a chat, the answer carries its id like any
-artifact. Under the answer, `MessageArtifacts` asks `GET /api/files/{id}` once and shows
+When `make_slides` or `make_spreadsheet` saves a file during a chat, the answer carries
+its id like any artifact. Under the answer, `MessageArtifacts` asks `GET /api/files/{id}` once and shows
 a card: what was made and its size ("Slide deck · 44.5 KB") and one download button per
-form ("Download … as PowerPoint (.pptx)", "… as Web page (.html)"). The bytes are
+form ("Download … as PowerPoint (.pptx)", "… as Web page (.html)", "… as Excel
+(.xlsx)"). The bytes are
 fetched with the person's own credentials and saved under the server's name; a failed
 download says why and that the Files page has it too. Finished files stay out of the
 artifacts panel (`utils/artifacts.ts`).

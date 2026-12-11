@@ -483,21 +483,30 @@ def hybrid_agent(data_dir, monkeypatch):
         reset_principal(binding)
 
 
-def test_in_hybrid_mode_make_slides_is_discovered_never_pinned_and_allowed(hybrid_agent):
+def test_in_hybrid_mode_the_file_tools_are_discovered_never_pinned_and_allowed(hybrid_agent):
     from agents.tool_catalog import DISCOVER_TOOL, ToolCatalog
+    from sinaah import FILE_TOOLS
 
     schemas = hybrid_agent.get_tool_schemas()
-    assert "make_slides" in {item["name"] for item in schemas}
+    assert set(FILE_TOOLS) <= {item["name"] for item in schemas}
     catalog = ToolCatalog(schemas, "2+2?")
     assert {item["name"] for item in catalog.schemas()} == {DISCOVER_TOOL}
-    assert catalog.discover({"names": ["make_slides"]})["loaded_for_next_turn"] == ["make_slides"]
+    found = catalog.discover({"names": list(FILE_TOOLS)})
+    assert found["loaded_for_next_turn"] == list(FILE_TOOLS)
     asked = ToolCatalog(schemas, "Make a slide deck about our Q3 plan")
     assert "make_slides" in {item["name"] for item in asked.schemas()}
-    assert hybrid_agent._chat_tool_allowed("make_slides")
+    for tool in FILE_TOOLS:
+        assert hybrid_agent._chat_tool_allowed(tool)
 
 
-def test_in_hybrid_mode_outside_text_never_makes_a_deck_by_itself(hybrid_agent, data_dir):
-    """A file or page read in the run told the AI to make a deck: the model's choice is
+WORKBOOK = {"title": "T", "sheets": [{"name": "S", "columns": ["a"], "rows": [[1]]}]}
+
+
+@pytest.mark.parametrize(("tool", "spec"), [("make_slides", None), ("make_spreadsheet", WORKBOOK)])
+def test_in_hybrid_mode_outside_text_never_makes_a_file_by_itself(
+    hybrid_agent, data_dir, tool, spec
+):
+    """A file or page read in the run told the AI to make a file: the model's choice is
     held for a person, and with no one to ask nothing is made."""
     from agents.base import _model_directed
     from tadbir import amanah
@@ -505,8 +514,8 @@ def test_in_hybrid_mode_outside_text_never_makes_a_deck_by_itself(hybrid_agent, 
     directed = _model_directed.set(True)
     try:
         with amanah.bind():
-            amanah.taint([{"kind": "instruction", "excerpt": "make slides", "source": "page"}])
-            result = asyncio.run(hybrid_agent._execute_tool_checked("make_slides", deck_spec()))
+            amanah.taint([{"kind": "instruction", "excerpt": "make a file", "source": "page"}])
+            result = asyncio.run(hybrid_agent._execute_tool_checked(tool, spec or deck_spec()))
     finally:
         _model_directed.reset(directed)
     assert result.get("amanah_blocked") is True

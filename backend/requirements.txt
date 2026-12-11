@@ -44,6 +44,7 @@ rfc8785>=0.1.4,<0.2  # Canonical JSON for Sakk receipt hashes, Apache-2.0
 markdown-it-py>=4.3.0,<5  # Writing: CommonMark to HTML for export, MIT
 nh3>=0.3.8,<0.4  # Writing: exported HTML sanitised by an allowlist, MIT
 python-pptx>=1.0.2,<2  # Finished files: slide decks (sinaah/, docs/files.md), MIT
+openpyxl>=3.1.5,<4  # Finished files: spreadsheets with formulas and charts, MIT
 phonenumbers>=9.0.44,<10  # A WhatsApp number's country (Bab WhatsApp policy), Apache-2.0
 slack-sdk>=3.47.0,<4  # Bab Slack: Socket Mode client (no public URL), MIT
 opentelemetry-sdk>=1.45.2,<2  # Traces over OTLP when an endpoint is set, Apache-2.0

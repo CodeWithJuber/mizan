@@ -1,8 +1,10 @@
 """Finished-file tools, for every signed-in user (docs/files.md).
 
-``make_slides`` takes a typed deck spec (``sinaah/spec.py``): the model fills
-fields, MIZAN checks them, renders the deck on the server and keeps it for the
-person in the chat they asked in. Quran and hadith passages are given by
+``make_slides`` and ``make_spreadsheet`` take a typed spec (``sinaah/spec.py``):
+the model fills fields, MIZAN checks them, renders the file on the server and keeps
+it for the person in the chat they asked in. A workbook's formulas come from an
+allow-list MIZAN parses and computes itself (``sinaah/formulas.py``); the result
+gives the computed values, so the answer states MIZAN's numbers. Quran and hadith passages are given by
 reference and inserted from MIZAN's sources; text the model wrote that is a
 passage is refused. Saving a file in the person's own store is an edit
 (``security/approvals.EDIT_TOOLS``).
@@ -16,7 +18,7 @@ from security.auth import current_user_id
 
 from ..base import SkillBase, SkillManifest
 
-_METHODS = {"make_slides": "make_slides"}
+_METHODS = {"make_slides": "make_slides", "make_spreadsheet": "make_spreadsheet"}
 
 
 def allows_user_files_tool(tool_name: str, registry, *, native_tools: dict | None = None) -> bool:
@@ -48,9 +50,9 @@ class SinaahFilesSkill(SkillBase):
     manifest = SkillManifest(
         name="sinaah_files",
         version="1.0.0",
-        description="Make finished files (a slide deck) the person can download.",
+        description="Make finished files (a slide deck, a spreadsheet) the person can download.",
         permissions=["files:write"],
-        tags=["files", "slides", "pptx", "sinaah"],
+        tags=["files", "slides", "pptx", "spreadsheet", "xlsx", "sinaah"],
     )
 
     def __init__(self, config: dict | None = None):
@@ -67,23 +69,36 @@ class SinaahFilesSkill(SkillBase):
 
     async def make_slides(self, params: dict) -> dict:
         """Render a deck spec to .pptx and an HTML deck, saved in this chat."""
-        from sinaah import scripture, service, store
-        from sinaah.spec import Deck, SpecError
+        from sinaah import service
+        from sinaah.spec import Deck
+
+        return await self._make(Deck, service.make_slides, params, "deck")
+
+    async def make_spreadsheet(self, params: dict) -> dict:
+        """Render a workbook spec to .xlsx, saved in this chat."""
+        from sinaah import service
+        from sinaah.spec import Workbook
+
+        return await self._make(Workbook, service.make_spreadsheet, params, "workbook")
+
+    async def _make(self, model, make, params: dict, what: str) -> dict:
+        from sinaah import scripture, store
+        from sinaah.spec import SpecError
         from workspace.context import current_chat_session
 
         owner = current_user_id()
         if not owner:
             return {"error": "Authentication required"}
         try:
-            deck = Deck.model_validate(params)
+            spec = model.model_validate(params)
         except ValidationError as exc:
             return {
-                "error": f"The deck spec is not valid: {_problems(exc)}",
+                "error": f"The {what} spec is not valid: {_problems(exc)}",
                 "code": "invalid_spec",
             }
         session_id = current_chat_session() or ""
         try:
-            made = await service.make_slides(owner, deck, session_id=session_id)
+            made = await make(owner, spec, session_id=session_id)
         except SpecError as exc:
             return {"error": exc.message, "code": exc.code}
         except scripture.SourceUnavailable as exc:
@@ -98,10 +113,12 @@ class SinaahFilesSkill(SkillBase):
         }
 
     def get_tool_schemas(self) -> list[dict]:
-        from sinaah.spec import Deck
+        from sinaah.spec import Deck, Workbook
 
         schema = Deck.model_json_schema()
         schema.pop("title", None)
+        book = Workbook.model_json_schema()
+        book.pop("title", None)
         return [
             {
                 "name": "make_slides",
@@ -116,5 +133,21 @@ class SinaahFilesSkill(SkillBase):
                     "refuses a deck that holds it."
                 ),
                 "input_schema": schema,
-            }
+            },
+            {
+                "name": "make_spreadsheet",
+                "description": (
+                    "Make a spreadsheet the person can download as .xlsx. Fill the "
+                    "fields: a title, then 1-10 sheets, each with a name, column "
+                    "headers and rows of cells: a number exactly as given or computed, "
+                    "text, true/false, empty (null) or a formula as "
+                    '{"formula": "=SUM(B2:B9)"}. Formulas may use only SUM, AVERAGE, '
+                    "MIN, MAX, COUNT, ROUND, IF, arithmetic and comparisons over cells "
+                    "of their own sheet. A sheet may have one chart of its columns, "
+                    "named by their headers. The result gives each formula's value as "
+                    "MIZAN computed it: state those numbers. Never write Quran or "
+                    "hadith text into a cell."
+                ),
+                "input_schema": book,
+            },
         ]

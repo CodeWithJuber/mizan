@@ -13893,6 +13893,86 @@
     ]
    }
   },
+  "/api/files/spreadsheet": {
+   "post": {
+    "summary": "Make Spreadsheet File",
+    "description": "Make a spreadsheet from a spec: an .xlsx whose formulas come from MIZAN's\nallow-list, with each formula's value as MIZAN computed it (``computed``).",
+    "operationId": "make_spreadsheet_file_api_files_spreadsheet_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/FileSpreadsheetRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/files/{file_id}": {
    "get": {
     "summary": "File Card",
@@ -14072,7 +14152,7 @@
        "anyOf": [
         {
          "type": "string",
-         "pattern": "^(pptx|html)$"
+         "pattern": "^(pptx|html|xlsx)$"
         },
         {
          "type": "null"
@@ -34905,6 +34985,18 @@
     "title": "FileSource",
     "description": "Bytes already at the provider, named by a handle the provider issued: an\nOpenAI or Anthropic file id, a Gemini file URI, a storage URL only that\nprovider can read. No bytes travel and nothing is fetched. Only the\nprovider that minted the handle can resolve it; a peer that cannot drops\nthe part as it drops any part it cannot use."
    },
+   "FileSpreadsheetRequest": {
+    "properties": {
+     "spec": {
+      "$ref": "#/components/schemas/Workbook"
+     }
+    },
+    "type": "object",
+    "required": [
+     "spec"
+    ],
+    "title": "FileSpreadsheetRequest"
+   },
    "FileWrite": {
     "properties": {
      "path": {
@@ -34937,6 +35029,23 @@
      "content"
     ],
     "title": "FileWrite"
+   },
+   "Formula": {
+    "properties": {
+     "formula": {
+      "type": "string",
+      "maxLength": 301,
+      "minLength": 1,
+      "title": "Formula"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "formula"
+    ],
+    "title": "Formula",
+    "description": "A formula from the allow-list (``formulas.py``); written into the file as\nMIZAN re-spells its parsed tree, never as the model's text."
    },
    "FunctionCall": {
     "properties": {
@@ -38643,6 +38752,129 @@
     ],
     "title": "SettingsUpdate"
    },
+   "Sheet": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "columns": {
+      "items": {
+       "type": "string",
+       "maxLength": 120,
+       "minLength": 1
+      },
+      "type": "array",
+      "maxItems": 50,
+      "minItems": 1,
+      "title": "Columns"
+     },
+     "rows": {
+      "items": {
+       "items": {
+        "anyOf": [
+         {
+          "type": "boolean"
+         },
+         {
+          "type": "number"
+         },
+         {
+          "type": "string",
+          "maxLength": 1000
+         },
+         {
+          "$ref": "#/components/schemas/Formula"
+         },
+         {
+          "type": "null"
+         }
+        ]
+       },
+       "type": "array"
+      },
+      "type": "array",
+      "maxItems": 2000,
+      "title": "Rows"
+     },
+     "chart": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/SheetChart"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "name",
+     "columns"
+    ],
+    "title": "Sheet"
+   },
+   "SheetChart": {
+    "properties": {
+     "kind": {
+      "type": "string",
+      "enum": [
+       "bar",
+       "column",
+       "line",
+       "pie"
+      ],
+      "title": "Kind"
+     },
+     "title": {
+      "type": "string",
+      "maxLength": 120,
+      "title": "Title",
+      "default": ""
+     },
+     "categories": {
+      "type": "string",
+      "maxLength": 120,
+      "minLength": 1,
+      "title": "Categories"
+     },
+     "series": {
+      "items": {
+       "type": "string",
+       "maxLength": 120,
+       "minLength": 1
+      },
+      "type": "array",
+      "maxItems": 6,
+      "minItems": 1,
+      "title": "Series"
+     },
+     "rows": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "maximum": 2000.0,
+        "minimum": 1.0
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Rows"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "kind",
+     "categories",
+     "series"
+    ],
+    "title": "SheetChart",
+    "description": "A native chart of the sheet's own cells, named by their column headers."
+   },
    "ShuraRequest": {
     "properties": {
      "question": {
@@ -40521,6 +40753,38 @@
     },
     "type": "object",
     "title": "WebhookUpdateRequest"
+   },
+   "Workbook": {
+    "properties": {
+     "title": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Title"
+     },
+     "lang": {
+      "type": "string",
+      "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$",
+      "title": "Lang",
+      "default": "en"
+     },
+     "sheets": {
+      "items": {
+       "$ref": "#/components/schemas/Sheet"
+      },
+      "type": "array",
+      "maxItems": 10,
+      "minItems": 1,
+      "title": "Sheets"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "title",
+     "sheets"
+    ],
+    "title": "Workbook"
    },
    "WorkspaceCreate": {
     "properties": {

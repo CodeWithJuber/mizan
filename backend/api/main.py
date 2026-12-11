@@ -7866,26 +7866,30 @@ async def upload_file(
 # it for its owner as an artifact of kind "file" (sinaah/). Listed by GET /api/files.
 
 from sinaah.spec import Deck as SlideDeck  # noqa: E402  (a request body model)
+from sinaah.spec import Workbook as SheetWorkbook  # noqa: E402
 
-_FILE_FORMS = "^(pptx|html)$"
+_FILE_FORMS = "^(pptx|html|xlsx)$"
 
 
 class FileSlidesRequest(BaseModel):
     spec: SlideDeck
 
 
+class FileSpreadsheetRequest(BaseModel):
+    spec: SheetWorkbook
+
+
 def _file_error(status: int, code: str, message: str) -> HTTPException:
     return HTTPException(status, {"code": code, "message": message})
 
 
-@app.post("/api/files/slides", status_code=201)
-async def make_slides_file(req: FileSlidesRequest, user: TokenPayload = Depends(require_auth)):
-    """Make a slide deck from a spec: a .pptx and a self-contained HTML deck."""
-    from sinaah import scripture, service, store
+async def _made_file(making) -> dict:
+    """A file made from a spec, or the typed error that says why not."""
+    from sinaah import scripture, store
     from sinaah.spec import SpecError
 
     try:
-        made = await service.make_slides(user.user_id, req.spec)
+        made = await making
     except SpecError as exc:
         raise _file_error(422, exc.code, exc.message) from None
     except scripture.SourceUnavailable as exc:
@@ -7895,6 +7899,25 @@ async def make_slides_file(req: FileSlidesRequest, user: TokenPayload = Depends(
     except OSError:
         raise _file_error(503, "storage_unavailable", "File storage is unavailable") from None
     return {"file": made}
+
+
+@app.post("/api/files/slides", status_code=201)
+async def make_slides_file(req: FileSlidesRequest, user: TokenPayload = Depends(require_auth)):
+    """Make a slide deck from a spec: a .pptx and a self-contained HTML deck."""
+    from sinaah import service
+
+    return await _made_file(service.make_slides(user.user_id, req.spec))
+
+
+@app.post("/api/files/spreadsheet", status_code=201)
+async def make_spreadsheet_file(
+    req: FileSpreadsheetRequest, user: TokenPayload = Depends(require_auth)
+):
+    """Make a spreadsheet from a spec: an .xlsx whose formulas come from MIZAN's
+    allow-list, with each formula's value as MIZAN computed it (``computed``)."""
+    from sinaah import service
+
+    return await _made_file(service.make_spreadsheet(user.user_id, req.spec))
 
 
 @app.get("/api/files/{file_id}")

@@ -1,10 +1,14 @@
-# Runtime-only plotting/image stack, resolved from PyPI binary wheels on CPython 3.13.
+# Runtime-only plotting/image/table stack, resolved from PyPI binary wheels on CPython 3.13.
 # Keep transitive dependencies pinned with the top-level libraries.
 matplotlib==3.11.2
 numpy==2.5.4
 Pillow==13.0.0
+# Tables and .xlsx files in a person's own code (docs/files.md).
+pandas==3.1.2
+openpyxl==3.1.5
 contourpy==1.4.0
 cycler==0.12.1
+et-xmlfile==2.0.0
 fonttools==4.69.1
 kiwisolver==1.5.1
 packaging==26.4

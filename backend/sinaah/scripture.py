@@ -12,6 +12,7 @@ those words unchanged and never check them again.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Protocol
 
 from tadbir import hadith, iqtibas, muqabala, quran
 
@@ -73,10 +74,16 @@ def _written(lines: list[str], index: iqtibas.Quotes | None) -> str | None:
     return None
 
 
-def refuse_written(deck: Deck) -> None:
+class Written(Protocol):
+    """A spec whose own words can be read part by part (a deck, a workbook)."""
+
+    def texts(self) -> list[tuple[str, list[str]]]: ...
+
+
+def refuse_written(spec: Written) -> None:
     """Raise ``SpecError("scripture_written")`` when the model wrote a passage."""
     index = _index()
-    for where, lines in deck.texts():
+    for where, lines in spec.texts():
         why = _written(lines, index)
         if why is not None:
             raise SpecError("scripture_written", f"The {where} was not made: {why}. {_HOW}")

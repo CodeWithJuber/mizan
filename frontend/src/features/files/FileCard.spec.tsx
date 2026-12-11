@@ -27,6 +27,8 @@ describe("file logic", () => {
     expect(describeFile(deck)).toBe("Slide deck · 44.5 KB");
     expect(formLabel("pptx")).toBe("PowerPoint (.pptx)");
     expect(formLabel("html")).toBe("Web page (.html)");
+    expect(formLabel("xlsx")).toBe("Excel (.xlsx)");
+    expect(describeFile({ ...deck, format: "spreadsheet", size: 6_200 })).toBe("Spreadsheet · 6.1 KB");
     expect(readableSize(0)).toBe("0 B");
     expect(readableSize(999)).toBe("999 B");
     expect(readableSize(5 * 1024 * 1024)).toBe("5.0 MB");

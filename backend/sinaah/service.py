@@ -6,8 +6,11 @@ from __future__ import annotations
 import asyncio
 import io
 
-from . import scripture, slides, store
-from .spec import Deck, SpecError
+from . import formulas, scripture, sheets, slides, store
+from .spec import Deck, SpecError, Workbook
+
+# Computed cells a result names per sheet; the file holds every one.
+SHOWN_COMPUTED = 200
 
 
 def plain_name(title: str, extension: str) -> str:
@@ -61,5 +64,28 @@ async def make_slides(owner: str, deck: Deck, *, session_id: str = "") -> dict:
                 "html": (page, plain_name(deck.title, "html")),
             },
         )
+
+    return await asyncio.to_thread(render)
+
+
+async def make_spreadsheet(owner: str, book: Workbook, *, session_id: str = "") -> dict:
+    """A workbook as ``.xlsx``, kept for ``owner``, with every formula's value as
+    MIZAN computed it (``computed``: sheet → cell → value), so the answer states
+    those numbers and not the model's."""
+    scripture.refuse_written(book)
+
+    def render() -> dict:
+        computed = {sheet.name: formulas.compute(sheet) for sheet in book.sheets}
+        made = store.put(
+            owner,
+            title=book.title,
+            kind="spreadsheet",
+            session_id=session_id,
+            forms={"xlsx": (sheets.xlsx(book), plain_name(book.title, "xlsx"))},
+        )
+        shown = {
+            name: dict(list(cells.items())[:SHOWN_COMPUTED]) for name, cells in computed.items()
+        }
+        return {**made, "computed": shown}
 
     return await asyncio.to_thread(render)

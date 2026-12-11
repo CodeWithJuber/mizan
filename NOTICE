@@ -152,8 +152,14 @@ python-pptx (Steve Canny and contributors, MIT License;
 https://github.com/scanny/python-pptx) writes slide decks (backend/sinaah/,
 docs/files.md), and XlsxWriter (John McNamara, BSD-2-Clause;
 https://github.com/jmcnamara/XlsxWriter), which python-pptx installs, writes
-the data sheets of their charts. Neither is part of this repository: pip
-installs them from PyPI (pyproject.toml), and MIZAN imports them unmodified.
+the data sheets of their charts. openpyxl (Eric Gazoni, Charlie Clark and
+contributors, MIT License; https://foss.heptapod.net/openpyxl/openpyxl) writes
+spreadsheets, with et-xmlfile (MIT License). None is part of this repository:
+pip installs them from PyPI (pyproject.toml), and MIZAN imports them unmodified.
+
+The sandbox image (docker/Dockerfile.workspace-runtime) also installs pandas
+(the pandas development team, BSD-3-Clause; https://github.com/pandas-dev/pandas)
+and openpyxl from PyPI for a person's own code; they are not in this repository.
 
 
 Downloaded when MIZAN runs

@@ -127,8 +127,10 @@ the service returns. Generated regular files are exported back to the project;
 symlinks, device files and oversized exports are rejected. A concurrent editor
 change prevents generated files from overwriting the editor's work.
 
-The isolated runtime image includes Matplotlib 3.11.2, NumPy 2.5.4 and Pillow
-13.0.0, with their resolved dependencies pinned in
+The isolated runtime image includes Matplotlib 3.11.2, NumPy 2.5.4, Pillow
+13.0.0, pandas 3.1.2 and openpyxl 3.1.5 (tables and `.xlsx` files in a person's own
+code; MIZAN's own spreadsheets are made on the server, `docs/files.md`), with their
+resolved dependencies pinned in
 `docker/workspace-runtime-requirements.txt`. These packages are installed while
 building the image; a job has no network and does not install packages. Plotting
 uses the noninteractive Agg backend, a writable cache in `/tmp`, and one BLAS

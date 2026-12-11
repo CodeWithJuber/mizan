@@ -89,6 +89,7 @@ EDIT_TOOLS = frozenset(
         "workspace_artifact",
         # A finished file saved in the person's own store (sinaah/, docs/files.md).
         "make_slides",
+        "make_spreadsheet",
     }
 )
 

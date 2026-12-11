@@ -12,7 +12,7 @@ export interface FileInfo {
   id: string;
   title: string;
   kind: "file";
-  /** What was made: "slides" (more kinds come with later steps). */
+  /** What was made: "slides" or "spreadsheet" (more kinds come with later steps). */
   format: string;
   session_id: string;
   created_at: string;
@@ -27,11 +27,13 @@ export interface FileInfo {
 
 const FORMATS: Record<string, string> = {
   slides: "Slide deck",
+  spreadsheet: "Spreadsheet",
 };
 
 const FORMS: Record<string, string> = {
   pptx: "PowerPoint (.pptx)",
   html: "Web page (.html)",
+  xlsx: "Excel (.xlsx)",
 };
 
 export function formLabel(form: string): string {
