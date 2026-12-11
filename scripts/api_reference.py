@@ -55,7 +55,11 @@ def access(main, path: str, method: str, endpoint) -> str:
     if path.startswith(main._PUBLIC_API_PREFIXES):
         return "capability URL"
     admin = path.startswith(main._ADMIN_PREFIXES) or path == "/api/version"
-    if method not in {"GET", "HEAD", "OPTIONS"} and path.startswith(_WRITES_NEED_ADMIN):
+    if (
+        method not in {"GET", "HEAD", "OPTIONS"}
+        and path.startswith(_WRITES_NEED_ADMIN)
+        and not path.startswith(getattr(main, "_OWNER_WRITES", ()))
+    ):
         admin = True
     try:
         source = inspect.getsource(endpoint)

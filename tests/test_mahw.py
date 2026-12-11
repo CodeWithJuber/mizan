@@ -402,6 +402,38 @@ async def test_the_chats_run_records_go_too(stores, monkeypatch):
     assert [run["session"] for run in katib.runs(OWNER)] == ["chat-kept"]
 
 
+async def test_the_skill_drafts_from_the_chats_runs_go_too(stores, monkeypatch):
+    """Skill Recorder (docs/skill-recorder.md): drafts made from the erased chat's runs
+    are deleted; a skill the person saved from one stays theirs and the receipt says so."""
+    from agent_skills import drafts, recorder
+    from security import katib
+
+    monkeypatch.delenv("MIZAN_RUN_RECORD", raising=False)
+    chat, private, folder = stores
+    await seed_chat(chat, private, folder, "chat-secret", SECRET)
+    made = []
+    for session in ("chat-secret", "chat-secret", "chat-kept"):
+        with katib.recording(OWNER, session, "general", "search the zakat rate") as handle:
+            katib.tool("web_search", {"query": "zakat rate"}, {"results": []}, None)
+            katib.finish(handle, "Found.", "complete")
+        katib.flush()
+        made.append(drafts.create(OWNER, recorder.from_run(OWNER, handle["id"])))
+    drafts.save(OWNER, drafts.update(OWNER, made[1]["id"], {"name": "zakat-rate"})["id"])
+
+    receipt = await mahw.erase_chat(
+        chat_db=chat.db_path,
+        artifacts_db=chat.db_path,
+        private=private,
+        owner=OWNER,
+        session_id="chat-secret",
+    )
+
+    assert receipt["removed"]["skill drafts"] == 1
+    assert [item["id"] for item in drafts.page(OWNER)[0]] == [made[2]["id"]]
+    assert any("skill(s) you saved" in line for line in receipt["kept"])
+    assert "chat" not in drafts.recipe(OWNER, "zakat-rate")["source"]
+
+
 async def test_the_cases_handed_to_an_administrator_about_the_chat_go_too(stores):
     """Escalation (docs/oversight.md): the person's cases about the erased chat, its runs
     or its held actions are deleted; a case about another chat is kept."""

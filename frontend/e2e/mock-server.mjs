@@ -871,6 +871,59 @@ function interrupted() {
   };
 }
 
+// Skill Recorder (docs/skill-recorder.md): "Save as skill" on run aaaa… makes a draft,
+// reviewed and saved on Skills → Drafts; a saved skill is listed under Agent skills.
+let skillDrafts = [];
+let savedSkills = [];
+function skillDraft(id) {
+  const now = Date.now() / 1000;
+  const month = { $: "param", name: "month" };
+  return {
+    id, name: "weekly-report", description: "Makes the weekly report for a month and saves it.",
+    when_to_use: "When you ask for the weekly report again.",
+    source: { kind: "run", run: "a".repeat(32), chat: "chat-old" },
+    request: "Make the weekly report for March and save it",
+    parameters: [{ name: "month", label: "Month", example: "March", kind: "month" }],
+    steps: [
+      { n: 1, tool: "web_search", arguments: { query: { $: "text", parts: ["weekly report ", month] } }, effect: "read", asks_first: false, replayable: true },
+      { n: 2, tool: "http_get", arguments: { url: { $: "result", step: 1, path: ["results", 0, "url"] } }, effect: "read", asks_first: false, replayable: true },
+      { n: 3, tool: "workspace_write", arguments: { path: { $: "text", parts: ["reports/", { ...month, case: "lower" }, ".md"] }, content: { $: "written", chars: 640 } }, effect: "write", asks_first: true, replayable: false },
+    ],
+    preview: { description: "Makes the weekly report for a month and saves it.", body: "# weekly-report\n\n## Inputs\n\n- month (Month)\n\n## Steps\n\n1. web_search\n2. http_get\n3. **Asks first:** workspace_write\n" },
+    findings: [], created: now, updated: now,
+  };
+}
+async function skillDraftsApi(req, res, path, method) {
+  if (path === "/api/skills/drafts" && method === "POST") {
+    const { run_id: run } = await readBody(req);
+    if (run !== "a".repeat(32)) return json(res, 404, { detail: { code: "not_found", message: "No such run of yours." } });
+    const draft = skillDraft("d".repeat(32));
+    skillDrafts = [draft, ...skillDrafts.filter((d) => d.id !== draft.id)];
+    return json(res, 200, draft);
+  }
+  if (path === "/api/skills/drafts") return json(res, 200, { items: skillDrafts, total: skillDrafts.length, limit: 20, offset: 0 });
+  const match = /^\/api\/skills\/drafts\/([0-9a-f]{32})(\/save)?$/.exec(path);
+  const draft = match && skillDrafts.find((d) => d.id === match[1]);
+  if (!draft) return json(res, 404, { detail: { code: "not_found", message: "No such draft of yours." } });
+  if (match[2] && method === "POST") {
+    if (savedSkills.some((s) => s.name === draft.name)) return json(res, 409, { detail: { code: "name_taken", message: "You already have a skill with this name: choose another." } });
+    skillDrafts = skillDrafts.filter((d) => d !== draft);
+    savedSkills.push({ name: draft.name, description: draft.description, scope: "user", directory: "", license: "", compatibility: "", metadata: {}, files: ["SKILL.md"], diagnostics: [], enabled: true, held: false });
+    return json(res, 200, { name: draft.name, digest: "e".repeat(64), held: false });
+  }
+  if (method === "PATCH") {
+    const change = await readBody(req);
+    for (const key of ["name", "description", "when_to_use"]) if (typeof change[key] === "string") draft[key] = change[key];
+    draft.updated = Date.now() / 1000;
+    return json(res, 200, draft);
+  }
+  if (method === "DELETE") {
+    skillDrafts = skillDrafts.filter((d) => d !== draft);
+    return json(res, 200, { deleted: true });
+  }
+  return json(res, 200, draft);
+}
+
 // Standup: one run per status, a sub-agent under its caller; the admin view has no words.
 function standup(own) {
   const now = Date.now() / 1000;
@@ -1267,6 +1320,17 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { models: [{ id: "claude-haiku-5-5", name: "Claude Haiku 5.5" }, { id: "claude-opus-5-5", name: "Claude Opus 5.5" }], total: 2 });
   }
   if (path === "/api/debug/status") return json(res, 200, { enabled: true });
+  if (path === "/api/e2e/skills/reset" && method === "POST") {
+    skillDrafts = [];
+    savedSkills = [];
+    return json(res, 200, { ok: true });
+  }
+  if (path === "/api/skills/drafts" || path.startsWith("/api/skills/drafts/")) return skillDraftsApi(req, res, path, method);
+  if (path === "/api/agent-skills" && savedSkills.length) {
+    // Full rows, as the backend lists them: the Agent skills panel reads files and diagnostics.
+    const bundled = { name: "tafsir-notes", description: "Notes from tafsir", scope: "bundled", directory: "", license: "", compatibility: "", metadata: {}, files: [], diagnostics: [], enabled: true, held: false };
+    return json(res, 200, { skills: [bundled, ...savedSkills], shadowed: [] });
+  }
   if (path === "/api/agent-skills") return json(res, 200, { skills: [{ name: "tafsir-notes", description: "Notes from tafsir", enabled: true }], shadowed: [] });
   if (path === "/api/chat/stream" && method === "POST") return stream(req, res);
   if (path === "/api/workspaces" || path.startsWith("/api/workspaces/")) return workspaces(req, res, url);

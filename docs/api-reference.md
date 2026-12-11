@@ -4,7 +4,7 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-440 routes in 76 areas.
+447 routes in 76 areas.
 
 Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [calendar](#calendar) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [inbox](#inbox) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [todos](#todos) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [writing](#writing) · [yaqin](#yaqin)
 
@@ -639,8 +639,15 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | Method | Path | Who | What it does |
 |---|---|---|---|
 | GET | `/api/skills` | user | List all available skills |
+| GET | `/api/skills/drafts` | user | List skill drafts |
+| POST | `/api/skills/drafts` | user | A draft skill from one of the caller's finished runs (its Katib record). |
+| DELETE | `/api/skills/drafts/{draft_id}` | user | Delete skill draft |
+| GET | `/api/skills/drafts/{draft_id}` | user | Get skill draft |
+| PATCH | `/api/skills/drafts/{draft_id}` | user | The caller's edits: name, description, when to use it, inputs (rename, label, remove) and steps (remove; a step that changes something always asks first). |
+| POST | `/api/skills/drafts/{draft_id}/save` | user | Write the draft as the caller's skill. One Amanah finds an instruction in waits for their Trust, as any such skill does. |
 | POST | `/api/skills/execute` | admin | Execute a skill action — routes to the appropriate built-in skill |
 | POST | `/api/skills/install` | admin | Install a skill |
+| POST | `/api/skills/recordings` | user | A draft skill from browser steps the caller's paired device recorded: a field names its parameter, never what was typed (a ``value`` is refused, 422). |
 | POST | `/api/skills/uninstall` | admin | Uninstall a skill |
 
 ## standup
