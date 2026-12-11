@@ -6,9 +6,16 @@ document** under any answer.
 
 ## The Tasks home (`/tasks`)
 
-Open it from **Your tasks** in the Automations header, or go to `/tasks`. It has no place of
-its own in the sidebar, which keeps its six places: Automations stays highlighted while it is
-open.
+Open it from **Tasks** in the sidebar (the fifth of its six places), or go to `/tasks`.
+A row of tabs at its top, the same on every automations page, leads to **Watchers**,
+**Calendar** and **Schedules** in one click, and back to **Tasks** in one more.
+Administrators also see **Background jobs** (`/automations/tasks`: a job for one agent
+over the live connection) and **Queue** (`/automations/queue`); no one else does, as only
+administrators may use them. Tasks stays highlighted in the sidebar on all of these pages,
+and every `/automations/*` address works as before (bookmarks, an old saved tab, links in
+notifications). On a phone the sidebar is a drawer behind the menu button, and the tab row
+wraps onto a second line rather than scroll sideways (`app/TasksSection.tsx`,
+`app/SidebarPlaces.tsx`).
 
 - **The task box.** Type what MIZAN should do and press **Start** (or Ctrl/⌘ + Enter).
   A new chat opens and the task is sent as its first message, once. The task travels in

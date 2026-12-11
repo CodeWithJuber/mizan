@@ -9,7 +9,6 @@ import { type ReactNode, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, CheckCircle2, Hand, ListTodo, Loader2 } from "lucide-react";
-import { PageHeader } from "../app/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -99,8 +98,9 @@ export default function TasksHome() {
 
   return (
     <div className="page-wrapper">
-      <PageHeader title="Tasks" description="Give MIZAN a task, answer what needs you, and open what it finished." />
+      {/* The Tasks section above holds the title and the tab row. */}
       <div className="mx-auto w-full max-w-3xl flex-1 space-y-8 overflow-y-auto px-4 py-6 sm:px-6">
+        <p className="page-description">Give MIZAN a task, answer what needs you, and open what it finished.</p>
         <form
           aria-label="Start a task"
           className="space-y-3 rounded-xl border bg-card p-3 sm:p-4"

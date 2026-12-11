@@ -6,8 +6,7 @@ import { useDeferredValue, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
-  Bot, CircleDot, Code2, Ellipsis, Hand, Library, LogOut, MessageSquare, Monitor, Moon, PencilLine,
-  Settings, SquarePen, Sun, Trash2, Workflow,
+  CircleDot, Ellipsis, Hand, LogOut, Monitor, Moon, PencilLine, Settings, SquarePen, Sun, Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -30,16 +29,7 @@ import { useChatSummary } from "../features/chat/liveStore";
 import { chatTitle, groupChats, useChatSessions, type ChatSessionRow } from "../features/chat/sessions";
 import { RenameDialog } from "../features/chat/RenameDialog";
 import { chatMarker, type LiveState, statusWord, useLiveRuns } from "../features/code/sessions";
-
-const PLACES = [
-  { to: "/chat", label: "Chat", icon: MessageSquare, match: "/chat" },
-  { to: "/code", label: "Code", icon: Code2, match: "/code" },
-  { to: "/agents", label: "Agents", icon: Bot, match: "/agents" },
-  { to: "/library/memory", label: "Library", icon: Library, match: "/library" },
-  // The Tasks home has no place of its own (six places, DESIGN.md): Automations links to it.
-  { to: "/automations/watchers", label: "Automations", icon: Workflow, match: "/automations", also: "/tasks" },
-  { to: "/settings/account", label: "Settings", icon: Settings, match: "/settings" },
-];
+import { SidebarPlaces } from "./SidebarPlaces";
 
 /** A chat's live run in words, with a still icon (status never pulses). */
 function RunMarker({ status }: { status: LiveState }) {
@@ -231,7 +221,6 @@ function AccountMenu() {
 }
 
 export function AppSidebar() {
-  const { pathname } = useLocation();
   const navigate = useNavigate();
   const actions = useChatActions();
   const current = useChatSummary((state) => state.sessionId);
@@ -266,23 +255,10 @@ export function AppSidebar() {
       </SidebarHeader>
       <SidebarContent>
         <SidebarGroup>
-          <SidebarMenu>
-            {PLACES.map((place) => {
-              const to = place.to === "/chat" && hasMessages ? `/chat/${encodeURIComponent(current)}` : place.to;
-              return (
-                <SidebarMenuItem key={place.to}>
-                  <SidebarMenuButton
-                    tooltip={place.label}
-                    isActive={pathname.startsWith(place.match) || (!!place.also && pathname.startsWith(place.also))}
-                    render={<NavLink to={to} onClick={() => setOpenMobile(false)} />}
-                  >
-                    <place.icon />
-                    <span>{place.label}</span>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              );
-            })}
-          </SidebarMenu>
+          <SidebarPlaces
+            chatTo={hasMessages ? `/chat/${encodeURIComponent(current)}` : "/chat"}
+            onPick={() => setOpenMobile(false)}
+          />
         </SidebarGroup>
         <ChatHistory />
       </SidebarContent>

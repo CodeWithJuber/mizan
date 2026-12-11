@@ -12,6 +12,7 @@ import { RequireAdmin, RequireAuth } from "./RequireAuth";
 import { useIsAdmin } from "./auth";
 import { RouteError } from "./ErrorBoundary";
 import { SectionLayout } from "./SectionLayout";
+import { TasksSection } from "./TasksSection";
 import { SettingsLayout } from "./SettingsLayout";
 import { PageFallback } from "./PageFallback";
 import { takeLegacyTab } from "./legacyTabs";
@@ -153,7 +154,6 @@ export const router = createBrowserRouter([
       { path: "chat/:sessionId?", element: <ChatPage /> },
       { path: "code/:projectId?", element: <CodePage /> },
       { path: "code/:projectId/settings", element: <ProjectSettingsPage /> },
-      { path: "tasks", element: <TasksHome /> },
       {
         path: "agents",
         element: <SectionLayout title="Agents" tabs={[{ to: "/agents", label: "Your agents", end: true }, { to: "/agents/standup", label: "Standup" }, { to: "/agents/majlis", label: "Majlis" }]} />,
@@ -194,31 +194,22 @@ export const router = createBrowserRouter([
         ],
       },
       {
-        path: "automations",
-        element: (
-          <SectionLayout
-            title="Automations"
-            tabs={[
-              { to: "/automations/watchers", label: "Watchers" },
-              { to: "/automations/calendar", label: "Calendar" },
-              { to: "/automations/schedules", label: "Schedules & webhooks" },
-              { to: "/automations/tasks", label: "Tasks" },
-              { to: "/automations/queue", label: "Queue" },
-            ]}
-            actions={
-              <Link to="/tasks" className="rounded-md px-2 py-1 text-sm text-brand underline-offset-4 hover:underline focus-ring">
-                Your tasks
-              </Link>
-            }
-          />
-        ),
+        // The Tasks section: the Tasks home and the automations pages share one title and
+        // tab row; the automations pages keep their addresses.
+        element: <TasksSection />,
         children: [
-          { index: true, element: <Navigate to="watchers" replace /> },
-          { path: "watchers", ...page(<WithApi page={WatchersPage} />) },
-          { path: "calendar", element: <CalendarPage /> },
-          { path: "schedules", ...page(<WithApi page={AutomationPage} />) },
-          { path: "tasks", element: <TasksPage /> },
-          { path: "queue", element: <QueuePage /> },
+          { path: "tasks", element: <TasksHome /> },
+          {
+            path: "automations",
+            children: [
+              { index: true, element: <Navigate to="watchers" replace /> },
+              { path: "watchers", ...page(<WithApi page={WatchersPage} />) },
+              { path: "calendar", element: <CalendarPage /> },
+              { path: "schedules", ...page(<WithApi page={AutomationPage} />) },
+              { path: "tasks", element: <TasksPage /> },
+              { path: "queue", element: <QueuePage /> },
+            ],
+          },
         ],
       },
       {

@@ -2,6 +2,8 @@ import { expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
 // Long tasks with a result (docs/tasks-and-files.md), against the mock API:
+// - Tasks is the sidebar's fifth place, and its tab row leads to the automations pages
+//   and back in one click;
 // - the Tasks home groups the person's runs (needs you, working, done), each opening its
 //   chat, and its task box starts a chat with the task, sent once;
 // - Library → Files lists what agents made and the documents saved, previews a web page
@@ -47,21 +49,74 @@ async function attach(page: Page, file: { name: string; mimeType: string; buffer
   await (await chooser).setFiles(file);
 }
 
+/** Opens the phone's sidebar drawer; on a desktop the sidebar is always there. */
+async function openSidebar(page: Page) {
+  if (test.info().project.name !== "desktop") await page.getByRole("button", { name: "Toggle Sidebar" }).first().click();
+}
+
+/** The sidebar's Tasks place, lit (desktop: on a phone the drawer closes once a place is picked). */
+async function expectTasksLit(page: Page) {
+  if (test.info().project.name !== "desktop") return;
+  await expect(page.locator('[data-sidebar="menu-button"]', { hasText: /^Tasks$/ })).toHaveAttribute("data-active", "");
+}
+
+test("Tasks is a place in the sidebar: one click from the chat, Watchers one more, and back", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/chat");
+  await openSidebar(page);
+  await page.getByRole("link", { name: "Tasks", exact: true }).click();
+  await expect(page).toHaveURL(/\/tasks$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Tasks", exact: true })).toBeVisible();
+  await expectTasksLit(page);
+
+  // One row of tabs the automations pages share; the mock signs in an administrator, so
+  // their pages are in it too, none of them called Tasks.
+  const tabs = page.getByRole("navigation", { name: "Tasks pages" });
+  await expect(tabs.getByRole("link")).toHaveText(["Tasks", "Watchers", "Calendar", "Schedules", "Background jobs", "Queue"]);
+  await expect(tabs.getByRole("link", { name: "Tasks", exact: true })).toHaveAttribute("aria-current", "page");
+  // Each tab a target of at least 24 px; the row wraps rather than scrolls, and the page
+  // never scrolls sideways.
+  for (const box of await tabs.getByRole("link").evaluateAll((links) => links.map((link) => link.getBoundingClientRect()))) {
+    expect(box.height).toBeGreaterThanOrEqual(24);
+    expect(box.width).toBeGreaterThanOrEqual(24);
+  }
+  expect(await tabs.evaluate((row) => row.scrollWidth <= row.clientWidth)).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  // The tabs are reached from the keyboard, with a visible ring.
+  await tabs.getByRole("link", { name: "Watchers" }).focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(tabs.getByRole("link", { name: "Watchers" })).toBeFocused();
+  expect(
+    await tabs.getByRole("link", { name: "Watchers" }).evaluate((link) => getComputedStyle(link).boxShadow),
+  ).not.toBe("none");
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    const scan = await new AxeBuilder({ page }).analyze();
+    expect(serious(scan.violations), scheme).toEqual([]);
+  }
+  await page.emulateMedia({ colorScheme: "light" });
+
+  await tabs.getByRole("link", { name: "Watchers" }).click();
+  await expect(page).toHaveURL(/\/automations\/watchers$/);
+  await expect(tabs.getByRole("link", { name: "Watchers" })).toHaveAttribute("aria-current", "page");
+  await expectTasksLit(page);
+  const scan = await new AxeBuilder({ page }).include("header").analyze();
+  expect(serious(scan.violations)).toEqual([]);
+
+  await tabs.getByRole("link", { name: "Tasks", exact: true }).click();
+  await expect(page).toHaveURL(/\/tasks$/);
+  await expect(page.getByLabel("What should MIZAN do?")).toBeVisible();
+});
+
 test("the Tasks home groups runs by what they need and opens their chats", async ({ page }) => {
   await signIn(page);
-  // Reached from Automations' header.
-  await page.goto("/automations/watchers");
-  await page.getByRole("link", { name: "Your tasks" }).click();
+  await page.goto("/chat");
+  await openSidebar(page);
+  await page.getByRole("link", { name: "Tasks", exact: true }).click();
   await expect(page).toHaveURL(/\/tasks$/);
   await expect(page.getByRole("heading", { name: "Tasks", exact: true })).toBeVisible();
-  // The sidebar keeps its six places (DESIGN.md): Automations, which links here, stays lit.
-  // On a phone the sidebar is a closed sheet.
-  if (test.info().project.name === "desktop") {
-    await expect(page.locator('[data-sidebar="menu-button"]', { hasText: "Automations" })).toHaveAttribute(
-      "data-active",
-      "",
-    );
-  }
+  await expectTasksLit(page);
 
   const needsYou = page.getByRole("region", { name: /^Needs you/ });
   await expect(needsYou.getByRole("link")).toHaveCount(1);
