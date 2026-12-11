@@ -121,6 +121,55 @@ fresh token for this one. Recovery with a code and a reset link end every sessio
 API key too. `POST /api/auth/logout` with `everywhere` refuses every API key made before it
 (a key records when it was made); keys made afterwards work.
 
+## The screens
+
+What each screen of the web app does. Code: `frontend/src/pages/LoginPage.tsx`,
+`frontend/src/pages/AccountPage.tsx` and `frontend/src/features/account/` (logic in
+`logic.ts`, tested by `logic.spec.ts`; the screens by `frontend/e2e/accounts.spec.ts` on
+desktop and phone, with axe).
+
+- **Sign in** (`/login`): username and password, and a **Forgot password?** link. Below it,
+  what `GET /api/auth/signup` says: **Create an account**, or when sign-up is closed only the
+  sentence "Sign-up is closed on this server. Ask an administrator for an account."
+- **Create an account**: username, password, confirm password, the 16-or-older box and, by
+  the server's mode, an **Invite code** field (`invite`) and an optional **Email** field
+  (only when the server can send mail). The password rule is shown as the person types: at
+  least 10 characters and not the username are checked in the page; "not a common password"
+  reads "checked when you save", because only the server decides. Refusals are the
+  server's own sentences.
+- **Recovery codes after sign-up**: the eight codes are shown once, with **Copy codes** and an
+  **I saved them** box; **Continue** is enabled only once it is ticked, and only then is the
+  person signed in, so leaving earlier keeps no half-made session. A non-administrator then
+  lands in the chat; only an administrator who has not finished setup is sent to `/welcome`.
+- **Forgot password?**: a recovery code (username, code, new password: `POST /api/auth/recover`)
+  or, when the server can send mail, **Email me a link** (`POST /api/auth/forgot`). The
+  answers never say whether a name or an address exists: a refused code gets the server's one
+  sentence, and a sent link reads the same for every address. Without mail: "Lost your codes
+  too? Ask an administrator of this server."
+- **Links from mail**: `/login?confirm=1&k=<code>` confirms an address
+  (`POST /api/auth/email/confirm`, sent once); `/login?reset=1&k=<code>` asks for a new
+  password (`POST /api/auth/reset`). The page reads the code once and replaces the address
+  (history `replaceState` through the router) so the code is in neither the address bar nor
+  the history; it is never logged. An expired or used link gets a plain sentence and a way to
+  ask again: for a confirmation, add the address again under Settings → Account; for a reset,
+  **Ask for a new link**. A link works even when signed in; a reset signs this browser out
+  too, because the server ended every session.
+- **Settings → Account** (`/settings/account`, everyone): "Signed in as <name>"; **Change
+  password** (the fresh token replaces the stored one: "Your other sessions were signed out;
+  this one goes on."); **Make a new set** of recovery codes (password again, then the codes
+  once, as at sign-up, with "Your old codes stopped working."); **Email** (only when the server
+  can send mail): add an address ("Waiting for confirmation") or remove it. The server has no
+  route that reads the address back, so the page shows only what happened on this visit.
+  **Sign out everywhere** (`POST /api/auth/logout` with `everywhere`), then the sign-in page.
+  **Delete my account**: a dialog that lists what is erased, asks for the username typed and
+  the password again, and shows a 409 or 503 in the server's words; on success the person is
+  signed out and sent to `/login`.
+- **Settings → Developer → Security** (`/settings/developer/accounts`, administrators only;
+  others are sent to Settings → Account): the console that used to be Settings → Account
+  (the overview, tokens and the audit log) and, when `MIZAN_SIGNUP=invite`, **Invite
+  codes**: **Make an invite code** shows a new code once (`POST /api/admin/invites`), to copy
+  and give to one person; it works once, for 7 days.
+
 ## Delete my account
 
 `DELETE /api/auth/account` with `{"password": ...}`: the person's password again (a wrong one
