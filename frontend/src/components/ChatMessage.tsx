@@ -32,6 +32,7 @@ import { SourcesAndChecks } from "../features/chat/SourcesAndChecks";
 import { RunTimeline } from "../features/chat/RunTimeline";
 import { runOutcome } from "../features/chat/runOutcome";
 import { StopNote } from "../features/chat/StopNote";
+import { WatcherCard, isWatcherCard } from "../features/chat/WatcherCard";
 import type { ThinkingTrace } from "../types/ruh";
 // MORPH-FEAT: Arabic word tap-to-explore
 import { useMorphology } from "../hooks/useMorphology";
@@ -837,6 +838,9 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
               <StopNote msg={msg} rewindPoint={rewindPoint} onRewind={onRewind} />
             )}
             {msg.held && <HeldActions items={msg.held} />}
+            {isWatcherCard(msg.meta?.watcher) && (
+              <WatcherCard watcher={msg.meta.watcher} />
+            )}
             <SourcesAndChecks meta={msg.meta} cognitive={msg.cognitive} debug={debug} />
             {cta && (
               <Button className="mt-2" onClick={() => onNavigateTab?.(cta.tab)}>

@@ -241,6 +241,14 @@ with none. The header, the empty chat and the Agents page use plain words with t
 Arabic term as a tooltip (role names, the level for Nafs, Lessons for Hikmah, your
 record for Daftar).
 
+An agent named for work done while the person is away (a watcher's `agent_id`, a
+scheduled job's `agent_id`, the agent chosen for a messaging app,
+`PUT /api/bab/agents/{channel}`) is checked twice: when it is saved (one the person may
+use, else 404) and at each run (`_chosen_agent` in `api/main.py`). Gone or no longer
+theirs by then, MIZAN's own agent does the work and says so in the notice, the job's
+answer or the reply ([automation.md](automation.md#schedules-for-everyone)). Naming none
+means the default agent.
+
 ## Starter agents
 
 Agents → **From a starter** offers eight plain starting points (`agents/starters.py`):

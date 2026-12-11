@@ -354,6 +354,12 @@ class Tadbir:
                 if isinstance(outcome.facts, dict) and outcome.facts.get("workspace_id")
                 else {}
             ),
+            # A watcher made from the chat: the answer shows it as a card (Open, Pause).
+            **(
+                {"watcher": outcome.facts["card"]}
+                if isinstance(outcome.facts, dict) and outcome.facts.get("card")
+                else {}
+            ),
             "orchestration": {
                 "by": "mizan",
                 "mode": mode,
@@ -2952,12 +2958,14 @@ class Tadbir:
 
     async def _watch(self, task: str, u: fahm.Understanding) -> Outcome:
         """A standing request: MIZAN saves a watcher (Muraqabah) and says when it runs."""
-        from automation import muraqabah
+        from automation import muraqabah, qadr
         from security.auth import current_user_id
 
         owner = current_user_id()
-        if not owner or muraqabah.inside_watcher():
-            raise Defer  # a watcher's own task never creates watchers
+        if not owner or muraqabah.inside_watcher() or qadr.running_job():
+            # A watcher's or a scheduled job's own task never creates watchers: a task
+            # that reads like a schedule would otherwise make one on every run.
+            raise Defer
         from memory import stateless
 
         if stateless.evaluating():
@@ -2988,7 +2996,18 @@ class Tadbir:
             else "—"
         )  # fmt: skip
         text = phrase("watch_created", u.language, title=watcher["title"], when=watcher["when"], next=upcoming)  # fmt: skip
-        return Outcome(text, True, {"watcher": watcher["id"], "when": watcher["when"]}, tool_backed=False)  # fmt: skip
+        card = {
+            "id": watcher["id"],
+            "title": watcher["title"],
+            "does": muraqabah.does(watcher["task"]),
+            "when": watcher["when"],
+            "next": due,
+            "agent_id": watcher.get("agent_id"),  # none: the person's default agent runs it
+            "enabled": bool(watcher.get("enabled", True)),
+            "by_agent": muraqabah.by_agent(watcher),
+        }
+        facts = {"watcher": watcher["id"], "when": watcher["when"], "card": card}
+        return Outcome(text, True, facts, tool_backed=False)
 
     async def _salah(self, task: str, u: fahm.Understanding) -> Outcome:
         """Prayer times computed by MIZAN for the user's place (or a city named in the message)."""

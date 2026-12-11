@@ -232,6 +232,23 @@ SETTINGS: tuple[Setting, ...] = (
             "instructions aimed at the AI. evidence adds a model trained on licensed "
             "prompt-injection datasets to the patterns; rules uses the patterns alone.",
             "evidence", ("evidence", "rules")),
+    Setting("MIZAN_AUTOMATION_MAX_JOBS", "Model", "Scheduled jobs per person", "int",
+            "How many scheduled jobs (Automations → Schedules) each person may keep. Each "
+            "runs as its owner, under their spending limit.",
+            "20", minimum=1, maximum=500),
+    Setting("MIZAN_AUTOMATION_MIN_INTERVAL_MINUTES", "Model", "Least time between runs", "int",
+            "The fewest minutes between two runs of one person's scheduled job, checked when "
+            "it is saved and again at each run, so raising it holds jobs saved before "
+            "(administrators' jobs are not held to it). 60 is at most once an hour.",
+            "60", minimum=1, maximum=1440),
+    Setting("MIZAN_AUTOMATION_RUNS_PER_PERSON", "Model", "Scheduled runs at once per person",
+            "int",
+            "How many of one person's scheduled jobs run at the same time; the rest wait "
+            "their turn while other people's jobs go ahead.",
+            "2", minimum=1, maximum=8),
+    Setting("MIZAN_AUTOMATION_RUNS_AT_ONCE", "Model", "Scheduled runs at once", "int",
+            "How many scheduled jobs run at the same time on this server.",
+            "4", minimum=1, maximum=32),
     Setting("MIZAN_MURAQABAH", "Model", "Watchers (Muraqabah)", "choice",
             "Each user's watchers run on schedule (daily, around prayers, on Hijri days, or "
             "when a page changes), quiet during salah, within a daily attention budget.",

@@ -46,7 +46,14 @@ _COPY_SUFFIX = re.compile(r" \(job \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\)\Z")
 
 
 class ProjectUnavailable(RuntimeError):
-    """The job's project cannot be used for this run; nothing was touched."""
+    """The job's project cannot be used for this run; nothing was touched. Its message
+    is written for the job's owner, so a run's history and chat say it as it is."""
+
+    code = "project_unavailable"
+
+    @property
+    def public(self) -> str:
+        return str(self)
 
 
 def copy_name(source: str, when: datetime | None = None) -> str:
@@ -73,7 +80,9 @@ def _unavailable(exc: HTTPException, what: str) -> ProjectUnavailable:
         return ProjectUnavailable(
             "The job's project is no longer available (deleted, or not yours): not run"
         )
-    return ProjectUnavailable(f"{what}: {exc.detail}")
+    # A typed refusal ({code, message}) says its message, never its dict.
+    detail = exc.detail.get("message") if isinstance(exc.detail, dict) else exc.detail
+    return ProjectUnavailable(f"{what}: {detail}")
 
 
 def _drop_unstarted(store: WorkspaceStore, target: str, started: Callable[[], bool]) -> None:

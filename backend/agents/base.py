@@ -5073,6 +5073,7 @@ Match the requested depth and self-correct errors."""
                 "nazm",
                 "talaqqi",
                 "research",
+                "watcher",
             ):
                 if key in result:
                     result["usage"][key] = result[key]

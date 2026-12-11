@@ -26,6 +26,7 @@ Two judgements decide when a notice reaches the user:
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import hashlib
 import json
@@ -53,7 +54,9 @@ METHODS = (
     "MOON_SIGHTING_COMMITTEE", "NORTH_AMERICA", "KUWAIT", "QATAR", "SINGAPORE", "UOIF",
 )  # fmt: skip
 TRIGGERS = ("daily", "prayer", "hijri", "page")
-BUILT_IN_TASKS = ("ayah_of_the_day",)
+BUILT_IN_TASKS = ("ayah_of_the_day", "morning_brief")
+MORNING_BRIEF = "morning_brief"  # today's calendar, to-dos, prayer times, what waited overnight
+RUNS_KEPT = 10  # each watcher's history: its last firings only
 REMIND = "remind:"  # a task that is only a reminder: its text, no model call
 MAX_WATCHERS = 30
 DEFAULT_BUDGET = 6
@@ -360,6 +363,26 @@ def next_due(
     return None
 
 
+def does(task: str) -> str:
+    """What a watcher's task does, in words a person reads on its card."""
+    if task == MORNING_BRIEF:
+        return "Today's calendar, open to-dos, prayer times and what waited overnight"
+    if task == "ayah_of_the_day":
+        return "One ayah a day, in order, with its translation"
+    if task.startswith(REMIND):
+        return "Reminds you: " + task[len(REMIND) :].strip()
+    return task
+
+
+def by_agent(watcher: dict) -> bool:
+    """Whether an agent runs this watcher's task. The brief, the ayah, a reminder and a
+    page check are MIZAN's own, with no agent and no model."""
+    task = str(watcher.get("task", ""))
+    if (watcher.get("trigger") or {}).get("kind") == "page":
+        return False
+    return task not in BUILT_IN_TASKS and not task.startswith(REMIND)
+
+
 def describe(trigger: dict) -> str:
     kind = trigger["kind"]
     if kind == "daily":
@@ -411,6 +434,21 @@ def _insert_notice(
     return notice_id
 
 
+def _record_run(conn: sqlite3.Connection, watcher: dict, now: datetime, outcome: str,
+                notice_id: str | None, note: str | None) -> None:  # fmt: skip
+    conn.execute(
+        "INSERT INTO runs (owner_id, watcher_id, at, outcome, notice_id, note) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (watcher["owner_id"], watcher["id"], _utc(now), outcome, notice_id,
+         (note or None) and str(note)[:300]),
+    )  # fmt: skip
+    conn.execute(
+        "DELETE FROM runs WHERE watcher_id = ? AND id NOT IN "
+        "(SELECT id FROM runs WHERE watcher_id = ? ORDER BY id DESC LIMIT ?)",
+        (watcher["id"], watcher["id"], RUNS_KEPT),
+    )
+
+
 def _clear_spent(conn: sqlite3.Connection) -> None:
     """Fired `once` reminders an earlier version kept (it only cleared their next time):
     their notices take their priority, then they go, as one fired now does."""
@@ -458,6 +496,11 @@ class Store:
                 CREATE TABLE IF NOT EXISTS attention (
                     owner_id TEXT NOT NULL, kind TEXT NOT NULL, alpha REAL NOT NULL,
                     beta REAL NOT NULL, PRIMARY KEY (owner_id, kind));
+                CREATE TABLE IF NOT EXISTS runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id TEXT NOT NULL,
+                    watcher_id TEXT NOT NULL, at TEXT NOT NULL, outcome TEXT NOT NULL,
+                    notice_id TEXT, note TEXT);
+                CREATE INDEX IF NOT EXISTS idx_runs_watcher ON runs(owner_id, watcher_id, id);
                 CREATE INDEX IF NOT EXISTS idx_watchers_due ON watchers(enabled, next_due);
                 CREATE INDEX IF NOT EXISTS idx_notices_owner ON notices(owner_id, status);
                 """
@@ -585,8 +628,22 @@ class Store:
 
     def remove(self, owner: str, watcher_id: str) -> bool:
         found = self.watcher(owner, watcher_id) is not None
-        self._run("DELETE FROM watchers WHERE owner_id = ? AND id = ?", (owner, watcher_id))
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM watchers WHERE owner_id = ? AND id = ?", (owner, watcher_id))
+            conn.execute(
+                "DELETE FROM runs WHERE owner_id = ? AND watcher_id = ?", (owner, watcher_id)
+            )
         return found
+
+    def runs(self, owner: str, watcher_id: str, limit: int = RUNS_KEPT) -> list[dict]:
+        """A watcher's last firings, newest first, each with what became of its notice."""
+        rows = self._run(
+            "SELECT r.at, r.outcome, r.notice_id, r.note, n.status AS notice_status "
+            "FROM runs r LEFT JOIN notices n ON n.id = r.notice_id "
+            "WHERE r.owner_id = ? AND r.watcher_id = ? ORDER BY r.id DESC LIMIT ?",
+            (owner, watcher_id, max(0, limit)),
+        )
+        return [dict(row) for row in rows]
 
     def cancel(self, owner: str, watcher_id: str) -> bool:
         """Stop a reminder that is no longer wanted (its to-do done, its reminder turned
@@ -621,6 +678,9 @@ class Store:
             found = conn.execute(
                 "DELETE FROM watchers WHERE owner_id = ? AND id = ?", (owner, watcher_id)
             ).rowcount
+            conn.execute(
+                "DELETE FROM runs WHERE owner_id = ? AND watcher_id = ?", (owner, watcher_id)
+            )
         return bool(found)
 
     def due(self, now: datetime) -> list[dict]:
@@ -636,11 +696,14 @@ class Store:
         now: datetime,
         state: dict | None = None,
         notice: tuple[str, dict | None] | None = None,
+        outcome: str | None = None,
+        note: str | None = None,
     ) -> str | None:
         """A watcher has fired, with the notice it left (text, meta), in one transaction.
         A `once` watcher is then spent and deleted: its place and its title free. Its
         notice carries the priority on its own, and erasing the watcher's id still finds
-        it. Returns the notice's id."""
+        it. A recurring watcher's firing joins its run history (``outcome``: notice,
+        quiet, held or failed; its last ``RUNS_KEPT`` kept). Returns the notice's id."""
         once = watcher["trigger"]["kind"] == "once"
         due = None if once else next_due(watcher["trigger"], self.place(watcher["owner_id"]),
                                          now, _utc(now))  # fmt: skip
@@ -650,12 +713,15 @@ class Store:
                 notice_id = _insert_notice(conn, watcher["owner_id"], watcher, *notice)
             if once:
                 conn.execute("DELETE FROM watchers WHERE id = ?", (watcher["id"],))
+                conn.execute("DELETE FROM runs WHERE watcher_id = ?", (watcher["id"],))
             else:
                 conn.execute(
                     "UPDATE watchers SET last_fired = ?, next_due = ?, state = ? WHERE id = ?",
                     (_utc(now), _utc(due) if due else None,
                      json.dumps(state if state is not None else watcher["state"]), watcher["id"]),
                 )  # fmt: skip
+                _record_run(conn, watcher, now, outcome or ("notice" if notice_id else "quiet"),
+                            notice_id, note)  # fmt: skip
         return notice_id
 
     # notices
@@ -795,6 +861,72 @@ async def ayah_text(day: date, language: str = "en") -> str:
     return "\n".join(lines)
 
 
+_PRAYER_LABELS = {"fajr": "Fajr", "dhuhr": "Dhuhr", "asr": "Asr", "maghrib": "Maghrib",
+                  "isha": "Isha"}  # fmt: skip
+
+
+async def morning_brief(store: Store, owner: str, now: datetime) -> str:
+    """One notice for the start of the day, from what MIZAN already holds, with no model
+    call: today's calendar, open to-dos, prayer times for the person's place, and the
+    notices that waited overnight for the evening digest (taken into the brief, so the
+    digest does not send them again)."""
+    from taqwim import service as calendar
+
+    place = store.place(owner)
+    zone = place.zone if place else ZoneInfo("UTC")
+    local = now.astimezone(zone)
+    start = datetime.combine(local.date(), time(0), zone)
+    end = start + timedelta(days=1)
+    lines: list[str] = [f"_{local.strftime('%A %d %B %Y')}_", ""]
+
+    lines.append("**Today**")
+    try:
+        found = (await calendar.events(owner, start, end, zone))["events"]
+    except Exception:  # noqa: BLE001 - one unreadable calendar must not stop the brief
+        logger.warning("[MURAQABAH] the morning brief could not read a calendar")
+        found, lines = [], [*lines, "- Your calendar could not be read just now."]
+    for event in found[:12]:
+        if event.get("all_day"):
+            when = "All day"
+        else:
+            moment = datetime.fromisoformat(str(event["start"]).replace("Z", "+00:00"))
+            when = moment.astimezone(zone).strftime("%H:%M")
+        lines.append(f"- {when} {event.get('title') or '(no title)'}")
+    if not found and lines[-1] == "**Today**":
+        lines.append("- Nothing on your calendar today.")
+
+    lines += ["", "**To-dos**"]
+    try:
+        todos = (await asyncio.to_thread(calendar.list_todos, owner, False, 10))["todos"]
+    except Exception:  # noqa: BLE001 - an unread list is not an empty one
+        logger.warning("[MURAQABAH] the morning brief could not read the to-dos")
+        lines.append("- Your to-dos could not be read just now.")
+        todos = None
+    for todo in todos or []:
+        due = f" (due {todo['due']})" if todo.get("due") else ""
+        lines.append(f"- {todo['title']}{due}")
+    if todos == []:
+        lines.append("- No open to-dos.")
+
+    lines += ["", "**Prayer times**"]
+    if place is not None:
+        times = prayer_times(place, local.date())
+        lines.append(" · ".join(
+            f"{_PRAYER_LABELS.get(name, name.title())} {moment.astimezone(zone).strftime('%H:%M')}"
+            for name, moment in times.items()
+        ) + f" ({place.label})")  # fmt: skip
+    else:
+        lines.append("- Set your city in Automations → Watchers to see them here.")
+
+    waited = store.notices(owner, "digest", limit=20)
+    if waited:
+        lines += ["", f"**While you were away** ({len(waited)})"]
+        for item in reversed(waited):
+            lines += ["", item["text"]]
+            store.mark(item["id"], "delivered", delivered=_utc(now))
+    return "\n".join(lines)
+
+
 RunTask = Callable[[str, str], Awaitable[str]]
 Deliver = Callable[[str, str, dict], Awaitable[None]]
 ReadPage = Callable[[str, str], Awaitable[str | None]]
@@ -807,6 +939,7 @@ async def fire(
     state = dict(watcher["state"])
     text: str | None
     held: list[dict] = []
+    notes: list[str] = []
     if watcher["trigger"]["kind"] == "page":
         page = await read_page(owner, watcher["trigger"]["url"])
         digest = hashlib.sha256((page or "").encode()).hexdigest()
@@ -817,6 +950,8 @@ async def fire(
             state["digest"] = digest
     elif watcher["task"].startswith(REMIND):
         text = f"**{watcher['title']}**\n\n{watcher['task'][len(REMIND) :].strip()}"
+    elif watcher["task"] == MORNING_BRIEF:
+        text = f"**{watcher['title']}**\n\n" + await morning_brief(store, owner, now)
     elif watcher["task"] in BUILT_IN_TASKS:
         place = store.place(owner)
         local = now.astimezone(place.zone if place else ZoneInfo("UTC")).date()
@@ -825,11 +960,13 @@ async def fire(
         from security.approvals import collecting_held
 
         token = _agent.set(watcher.get("agent_id"))
+        noted = _notes.set(notes)
         try:
             with collecting_held() as found, watching(watcher):
                 result = await run_task(owner, watcher["task"])
         finally:
             _agent.reset(token)
+            _notes.reset(noted)
         held = found
         if held:
             waiting = ", ".join(sorted({item["tool"] for item in held}))
@@ -837,7 +974,10 @@ async def fire(
                 f"{result}\n\n" if result else ""
             ) + f"_Waiting for your approval: {waiting}._"
         text = f"**{watcher['title']}**\n\n{result}" if result else None
-    store.fired(watcher, now, state, (text, {"held": held} if held else None) if text else None)
+    store.fired(
+        watcher, now, state, (text, {"held": held} if held else None) if text else None,
+        outcome="held" if held else None, note=" ".join(dict.fromkeys(notes)) or None,
+    )  # fmt: skip
 
 
 async def deliver_waiting(store: Store, now: datetime, deliver: Deliver,
@@ -898,16 +1038,21 @@ def _missed(watcher: dict) -> tuple[str, dict | None] | None:
 
 
 async def tick(store: Store, now: datetime, *, run_task: RunTask, deliver: Deliver,
-               read_page: ReadPage) -> dict[str, int]:  # fmt: skip
-    """One pass: fire what is due, then deliver, hold or digest what waits."""
+               read_page: ReadPage,
+               owner_active: Callable[[str], bool] | None = None) -> dict[str, int]:  # fmt: skip
+    """One pass: fire what is due, then deliver, hold or digest what waits. A watcher
+    whose owner is not ``owner_active`` (the account is gone or switched off) is not
+    fired and stays due: it runs again only once its owner may sign in again."""
     fired = 0
     for watcher in store.due(now):
+        if owner_active is not None and not owner_active(str(watcher["owner_id"])):
+            continue
         try:
             await fire(store, watcher, now, run_task, read_page)
             fired += 1
         except Exception:  # noqa: BLE001 - one watcher must not stop the others
             logger.exception("[MURAQABAH] watcher %s failed", watcher["id"])
-            store.fired(watcher, now, notice=_missed(watcher))
+            store.fired(watcher, now, notice=_missed(watcher), outcome="failed")
     counts = await deliver_waiting(store, now, deliver)
     counts["digests"] = await send_digests(store, now, deliver)
     counts["fired"] = fired
@@ -917,6 +1062,7 @@ async def tick(store: Store, now: datetime, *, run_task: RunTask, deliver: Deliv
 _STORES: dict[str, Store] = {}
 _inside: ContextVar[bool] = ContextVar("mizan_inside_watcher", default=False)
 _agent: ContextVar[str | None] = ContextVar("mizan_watcher_agent", default=None)
+_notes: ContextVar[list[str] | None] = ContextVar("mizan_watcher_notes", default=None)
 _watching: ContextVar[dict | None] = ContextVar("mizan_watching", default=None)
 
 
@@ -944,6 +1090,13 @@ def inside_watcher() -> bool:
 def current_watcher_agent() -> str | None:
     """The agent the running watcher names (None: the owner's default agent)."""
     return _agent.get()
+
+
+def note_run(note: str) -> None:
+    """A note for the running watcher's run history (its agent was not the chosen one)."""
+    notes = _notes.get()
+    if notes is not None and note:
+        notes.append(str(note))
 
 
 @contextmanager
