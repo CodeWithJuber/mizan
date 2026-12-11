@@ -9,8 +9,9 @@ Code: `backend/sharing/` (`store.py` keeps links, `snapshot.py` builds what a li
 the `/api/shares*` and `/api/public/share/*` routes in `backend/api/main.py`, and in the web
 app `features/share/` (the dialog and the snapshot view), `pages/SharedLinksPage.tsx`
 (Library → Shared links, `/library/shared`) and `pages/SharePage.tsx` (the public page at
-`/s/<code>`, rendered by `main.tsx` outside the app). Decisions D-0087 to D-0091 and D-0093 to
-D-0097 in `.forge/decisions.md` (D-0093 replaces D-0092).
+`/s/<code>`, rendered by `main.tsx` outside the app). Decisions D-0160 to D-0164 and D-0166 to
+D-0176 in `.forge/decisions.md` (D-0166 replaces D-0165; D-0171, D-0174 and D-0175 each name
+the earlier rule they replace).
 
 ## What a link shows, and what it never shows
 

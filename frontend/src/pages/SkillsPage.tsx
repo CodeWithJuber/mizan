@@ -8,6 +8,8 @@ import { PageProps, Skill } from "../types";
 import { SkeletonCard } from "../components/Skeleton";
 import { useToast } from "../components/Toast";
 import AgentSkillsPanel from "../components/AgentSkillsPanel";
+import SkillDrafts from "../features/skills/SkillDrafts";
+import { useSearchParams } from "react-router-dom";
 import { confirmDialog } from "@/components/ui/confirm";
 
 /** Readable names for agent-type slugs shown under "Best For". */
@@ -165,7 +167,19 @@ const PERMISSION_LABELS: Record<string, string> = {
 export default function SkillsPage({ api, addTerminalLine }: PageProps) {
   const { addToast } = useToast();
   const [skills, setSkills] = useState<Skill[]>(BUILTIN_SKILLS);
-  const [activeTab, setActiveTab] = useState<string>("installed");
+  const [search, setSearch] = useSearchParams();
+  // "Save as skill" on a run record opens this page at ?tab=drafts&draft=<id>.
+  const [activeTab, setActiveTab] = useState<string>(() => (search.get("tab") === "drafts" ? "drafts" : "installed"));
+  const chooseTab = (id: string) => {
+    setActiveTab(id);
+    const next = new URLSearchParams(search);
+    if (id === "drafts") next.set("tab", "drafts");
+    else {
+      next.delete("tab");
+      next.delete("draft");
+    }
+    setSearch(next, { replace: true });
+  };
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(true);
   const [expandedSkill, setExpandedSkill] = useState<string | null>(null);
@@ -269,17 +283,18 @@ export default function SkillsPage({ api, addTerminalLine }: PageProps) {
         wisdom has certainly been given much good" — Quran 2:269
       </div>
 
-      <div className="tab-bar">
+      <div className="tab-bar" role="tablist" aria-label="Kinds of skills">
         {[
           { id: "installed", label: "Added" },
           { id: "available", label: "Available" },
           { id: "all", label: "All Skills" },
           { id: "agent", label: "Agent Skills (SKILL.md)" },
+          { id: "drafts", label: "Drafts" },
         ].map((tab) => (
           <button
             key={tab.id}
             className={`tab ${activeTab === tab.id ? "active" : ""}`}
-            onClick={() => setActiveTab(tab.id)}
+            onClick={() => chooseTab(tab.id)}
             aria-selected={activeTab === tab.id}
             role="tab"
           >
@@ -289,8 +304,9 @@ export default function SkillsPage({ api, addTerminalLine }: PageProps) {
       </div>
 
       {activeTab === "agent" && <AgentSkillsPanel api={api} />}
+      {activeTab === "drafts" && <SkillDrafts onSaved={() => chooseTab("agent")} />}
 
-      {activeTab !== "agent" && loading && (
+      {activeTab !== "agent" && activeTab !== "drafts" && loading && (
         <div className="p-5" aria-live="polite">
           <div className="card-grid">
             <SkeletonCard count={4} />
@@ -298,7 +314,7 @@ export default function SkillsPage({ api, addTerminalLine }: PageProps) {
         </div>
       )}
 
-      <div className={`flex-1 overflow-y-auto p-5 ${activeTab === "agent" ? "hidden" : ""}`}>
+      <div className={`flex-1 overflow-y-auto p-5 ${activeTab === "agent" || activeTab === "drafts" ? "hidden" : ""}`}>
         <div className="card-grid">
           {filteredSkills.map((skill) => {
             const cat = CATEGORY_STYLES[skill.category] || {

@@ -152,15 +152,16 @@ def tool_allowed(settings: dict[str, Any], name: str) -> bool:
     """Whether the agent's own allow/deny lists and connector choice let it offer a tool.
 
     ``tools_deny`` applies to every tool. A connector tool (``mcp__<server>__<tool>``)
-    is offered when ``connectors`` is empty or names its server (or the tool is in
-    ``tools_allow``); any other tool when ``tools_allow`` is empty or matches it."""
+    is offered when ``connectors`` is empty or names its server: ``tools_allow`` never
+    reaches past that list (D-0093). Any other tool is offered when ``tools_allow`` is
+    empty or matches it."""
     if _matches(name, settings.get("tools_deny") or []):
         return False
-    allow = settings.get("tools_allow") or []
     if name.startswith("mcp__"):
         connectors = settings.get("connectors") or []
         server = name[5:].split("__", 1)[0]
-        return not connectors or server in connectors or _matches(name, allow)
+        return not connectors or server in connectors
+    allow = settings.get("tools_allow") or []
     return not allow or _matches(name, allow)
 
 

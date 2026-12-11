@@ -45,6 +45,7 @@ const QueuePage = lazy(() => import("../pages/QueuePage"));
 const SecurityPage = lazy(() => import("../pages/SecurityPage"));
 const AppearancePage = lazy(() => import("../pages/AppearancePage"));
 const ChannelsPage = lazy(() => import("../pages/ChannelsPage"));
+const ConnectedAppsPage = lazy(() => import("../pages/ConnectedAppsPage"));
 const ConnectorsPage = lazy(() => import("../pages/ConnectorsPage"));
 const SkillsPage = lazy(() => import("../pages/SkillsPage"));
 const SpendingPanel = lazy(() => import("../components/SpendingPanel"));
@@ -218,6 +219,7 @@ export const router = createBrowserRouter([
           { path: "account", ...page(<WithApi page={SecurityPage} />) },
           { path: "appearance", element: <AppearancePage /> },
           { path: "channels", ...page(<WithApi page={ChannelsPage} />) },
+          { path: "apps", ...page(<WithApi page={ConnectedAppsPage} />) },
           { path: "connectors", ...page(<WithApi page={ConnectorsPage} />) },
           { path: "skills", ...page(<WithApi page={SkillsPage} />) },
           { path: "spending", element: <SpendingRoute /> },

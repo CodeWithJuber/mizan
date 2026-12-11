@@ -10,11 +10,15 @@ export interface AgentSettingsSource {
   system_prompt?: string;
   settings?: unknown;
   shared?: boolean;
+  /** It has no model of its own: it uses MIZAN's default model (older servers: absent, read as pinned). */
+  follows_default?: boolean;
 }
 
 export interface AgentFormData {
   name: string;
   type: string;
+  /** Use MIZAN's default model and move with it; `model`/`provider` are then not sent. */
+  followDefault: boolean;
   model: string;
   provider: string;
   system_prompt: string;
@@ -205,6 +209,126 @@ export function agentToolCatalog(
   return [...all].sort((a, b) => a.localeCompare(b));
 }
 
+/**
+ * Tools in groups a person can switch on or off, each with a plain sentence. A group is
+ * saved as names (and `*` patterns, matched like the server's fnmatch) in the same
+ * `tools_deny`/`tools_allow` lists: the server has no group of its own (D-0089). Tools in
+ * no group (the harness's own, such as `read_result`) are only in "Choose single tools".
+ */
+export interface ToolGroup {
+  id: string;
+  title: string;
+  sentence: string;
+  tools: readonly string[];
+}
+
+export const TOOL_GROUPS: readonly ToolGroup[] = [
+  {
+    id: "web", title: "Search and read the web", sentence: "Looks things up and reads pages, without sending anything.",
+    tools: ["web_search", "search_web", "web_browse", "browse_url", "navigate", "extract_content", "take_screenshot", "http_get",
+      "shahid_read", "arxiv_search", "fact_check", "synthesize_sources", "hf_repos", "hf_files", "hf_preview"],
+  },
+  {
+    id: "send", title: "Send and submit", sentence: "Sends requests, fills in forms, posts notices and opens pull requests for you.",
+    tools: ["http_post", "fill_form", "click_element", "shahid_submit", "send_webhook", "send_notification", "workspace_pull_request"],
+  },
+  {
+    id: "files", title: "Read and change files", sentence: "Reads and edits the files of your project.",
+    tools: ["read_file", "list_files", "write_file", "workspace_read", "workspace_edit", "workspace_write", "workspace_glob",
+      "workspace_grep", "workspace_lsp", "workspace_impact", "workspace_docs_check", "hf_import"],
+  },
+  {
+    id: "code", title: "Run code and commands", sentence: "Runs programs, tests and shell commands in your own sandbox.",
+    tools: ["bash", "python_exec", "workspace_run", "workspace_verify", "workspace_sandbox", "run_tests", "lint_code",
+      "install_package", "git_operation"],
+  },
+  {
+    id: "memory", title: "Remember", sentence: "Recalls what you told it before and keeps your decisions.",
+    tools: ["recall_memory", "query_knowledge", "record_decision"],
+  },
+  {
+    id: "helpers", title: "Helper agents", sentence: "Hands parts of a task to helper agents, and may make a new agent.",
+    tools: ["subtask", "delegate_task", "create_agent"],
+  },
+  {
+    id: "skills", title: "Skills", sentence: "Uses your skills, and may save a new one when learning skills is on.",
+    tools: ["activate_skill", "read_skill_file", "skill_write"],
+  },
+  {
+    id: "calendar", title: "Calendar, to-dos and email", sentence: "Reads your calendar and mail; adds an event or a to-do only after you say yes.",
+    tools: ["calendar_*", "todo_add", "check_email"],
+  },
+  {
+    id: "apps", title: "Connected apps", sentence: "Uses the apps you connected, such as GitHub or Google Drive.",
+    tools: ["mcp__*"],
+  },
+];
+
+const globCache = new Map<string, RegExp>();
+/** fnmatchcase over the names the server accepts (letters, digits, _ - . and the wildcards * ?). */
+function globMatch(name: string, pattern: string): boolean {
+  let regex = globCache.get(pattern);
+  if (!regex) {
+    const body = Array.from(pattern, (char) => (char === "*" ? ".*" : char === "?" ? "." : char.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))).join("");
+    regex = new RegExp(`^${body}$`);
+    globCache.set(pattern, regex);
+  }
+  return regex.test(name);
+}
+
+const matchesAny = (name: string, patterns: readonly string[]) => patterns.some((pattern) => globMatch(name, pattern));
+
+/** The group a tool belongs to (the first that names it), if any. */
+export function toolGroupOf(tool: string): ToolGroup | undefined {
+  return TOOL_GROUPS.find((group) => matchesAny(tool, group.tools));
+}
+
+export type ToolGroupState = "on" | "off" | "some";
+
+/** A connector's tools (`mcp__<server>__…`) are chosen by the agent's `connectors`, never by `tools_allow`. */
+const isConnectorTool = (name: string) => name.startsWith("mcp__");
+
+/** Whether the group's tools (those in `catalog`) are usable, as the server's `tool_allowed` reads them. */
+export function toolGroupState(
+  settings: Pick<AgentSettings, "tools_allow" | "tools_deny"> & { connectors?: readonly string[] },
+  group: ToolGroup, catalog: readonly string[],
+): ToolGroupState {
+  const { tools_allow: allow, tools_deny: deny } = settings;
+  const connectors = settings.connectors ?? [];
+  if (group.tools.every((name) => deny.includes(name))) return "off";
+  const usable = (tool: string) => {
+    if (matchesAny(tool, deny)) return false;
+    // With connectors chosen, only theirs; with none, every connector of the person's (D-0093).
+    if (isConnectorTool(tool)) return !connectors.length || connectors.includes(tool.slice(5).split("__")[0] ?? "");
+    return !allow.length || matchesAny(tool, allow);
+  };
+  const members = catalog.filter((tool) => matchesAny(tool, group.tools));
+  if (!members.length) {
+    if (allow.length && group.id !== "apps" && !group.tools.some((name) => allow.includes(name))) return "off";
+    return deny.some((entry) => matchesAny(entry, group.tools)) ? "some" : "on";
+  }
+  const count = members.filter(usable).length;
+  return count === members.length ? "on" : count === 0 ? "off" : "some";
+}
+
+/** Switch a whole group on or off: its names replace any single tools of it in the lists. */
+export function setToolGroup<T extends Pick<AgentSettings, "tools_allow" | "tools_deny">>(settings: T, group: ToolGroup, on: boolean): T {
+  const ofGroup = (entry: string) => group.tools.includes(entry) || matchesAny(entry, group.tools);
+  const deny = settings.tools_deny.filter((entry) => !ofGroup(entry));
+  let allow = settings.tools_allow;
+  if (on) {
+    // With an "only these" list the group must be in it; with none, every tool is already allowed.
+    // Connector tools never go in it: the agent's `connectors` choose them, and a wildcard here
+    // once reached past that choice (D-0093).
+    const listed = group.tools.filter((name) => !isConnectorTool(name));
+    if (allow.length && listed.length) allow = [...new Set([...allow.filter((entry) => !ofGroup(entry)), ...listed])];
+  } else {
+    // Denial wins on the server, so an "only these" list is left as it is.
+    deny.push(...group.tools);
+  }
+  return { ...settings, tools_allow: allow, tools_deny: [...new Set(deny)] };
+}
+
 /** Toggle one item in a list setting (connectors, skills). */
 export const toggled = (list: string[], item: string): string[] =>
   list.includes(item) ? list.filter((entry) => entry !== item) : [...list, item];
@@ -263,6 +387,8 @@ export const AGENT_CREATION_TYPES = [
 export function agentFormData(agent?: AgentSettingsSource | null): AgentFormData {
   return {
     name: agent?.name ?? "", type: agent?.role ?? "general",
+    // A new agent uses MIZAN's default model until a model is chosen.
+    followDefault: agent ? agent.follows_default === true : true,
     model: agent?.model ?? "", provider: agent?.provider ?? "",
     system_prompt: agent?.system_prompt ?? "",
     settings: agentSettingsFrom(agent?.settings),
@@ -321,12 +447,13 @@ export function agentModelOptions(options: {
     const value = agentModelValue(provider, model);
     if (model && !models.has(value)) models.set(value, { id: model, provider, value, label });
   };
-  add(options.currentProvider, options.currentModel, `${options.currentModel} (current${options.currentProvider ? ` · ${options.currentProvider}` : ""})`);
-  add(options.selectedProvider, options.selectedModel, `${options.selectedModel} (selected · ${options.selectedProvider})`);
-  add(options.catalogProvider, options.defaultModel ?? "", `${options.defaultModel} (configured default)`);
-  for (const model of options.models) {
-    add(options.catalogProvider, model.id, model.name && model.name !== model.id ? `${model.id} — ${model.name}` : model.id);
-  }
+  // Models are listed by name; an id is shown only for a model the catalog gives no name.
+  const names = new Map(options.models.map((model) => [model.id, model.name?.trim() || model.id]));
+  const nameOf = (provider: string, model: string) => (provider === options.catalogProvider && names.get(model)) || model;
+  add(options.currentProvider, options.currentModel, `${nameOf(options.currentProvider, options.currentModel)} (current)`);
+  add(options.selectedProvider, options.selectedModel, `${nameOf(options.selectedProvider, options.selectedModel)} (selected)`);
+  add(options.catalogProvider, options.defaultModel ?? "", nameOf(options.catalogProvider, options.defaultModel ?? ""));
+  for (const model of options.models) add(options.catalogProvider, model.id, nameOf(options.catalogProvider, model.id));
   return [...models.values()];
 }
 
@@ -353,21 +480,29 @@ export function agentProfileChanges(agent: AgentSettingsSource, data: AgentFormD
 }
 
 export function agentModelChange(agent: AgentSettingsSource, data: AgentFormData): { provider: string; model: string } | null {
-  if (data.model === (agent.model ?? "") && data.provider === (agent.provider ?? "")) return null;
+  if (data.followDefault) return null;
+  // A follower pinned to the model it already uses is still a change: it stops following.
+  const pinned = agent.follows_default !== true;
+  if (pinned && data.model === (agent.model ?? "") && data.provider === (agent.provider ?? "")) return null;
   if (!data.model || !data.provider) throw new Error("Choose a model from a configured provider before changing it.");
   return { provider: data.provider, model: data.model };
 }
 
-/** Only explicit model changes use the existing provider-aware endpoint. */
-export async function saveAgentEdits(api: Pick<ApiClient, "put" | "post">, agent: AgentSettingsSource, data: AgentFormData, isCurrent: () => boolean): Promise<boolean> {
+/** Only explicit model changes use the existing provider-aware endpoint; going back to MIZAN's default model is a DELETE. */
+export async function saveAgentEdits(api: Pick<ApiClient, "put" | "post" | "del">, agent: AgentSettingsSource, data: AgentFormData, isCurrent: () => boolean): Promise<boolean> {
   if (!isCurrent()) return false;
   const problem = agentSettingsProblem(data.settings, agentSettingsFrom(agent.settings));
   if (problem) throw new Error(problem.message);
   const model = agentModelChange(agent, data);
+  const unpin = data.followDefault && agent.follows_default !== true;
   const profile = agentProfileChanges(agent, data);
   let modelSaved = false;
   try {
-    if (model) {
+    if (unpin) {
+      await api.del(`/agents/${encodeURIComponent(agent.id)}/model`);
+      modelSaved = true;
+      if (!isCurrent()) return false;
+    } else if (model) {
       await api.post(`/agents/${encodeURIComponent(agent.id)}/model`, model);
       modelSaved = true;
       if (!isCurrent()) return false;
@@ -382,12 +517,16 @@ export async function saveAgentEdits(api: Pick<ApiClient, "put" | "post">, agent
 }
 
 export function agentCreatePayload(data: AgentFormData): Record<string, unknown> {
-  if (!data.model || !data.provider) throw new Error("Choose a model from a configured provider before creating an agent.");
-  if (data.model.length > 200) throw new Error("Model IDs must be 200 characters or fewer.");
+  if (!data.followDefault) {
+    if (!data.model || !data.provider) throw new Error("Choose a model from a configured provider, or keep MIZAN's default model.");
+    if (data.model.length > 200) throw new Error("Model IDs must be 200 characters or fewer.");
+  }
   const problem = agentSettingsProblem(data.settings);
   if (problem) throw new Error(problem.message);
   return {
-    name: data.name, type: data.type, provider: data.provider, model: data.model, system_prompt: data.system_prompt || undefined,
+    name: data.name, type: data.type,
+    ...(data.followDefault ? { follow_default: true } : { provider: data.provider, model: data.model }),
+    system_prompt: data.system_prompt || undefined,
     // What the form shows is what is saved: every key, nulls meaning the server's default.
     settings: data.settings,
     // Always said: an admin's agent is shared unless this is false (others' never are).

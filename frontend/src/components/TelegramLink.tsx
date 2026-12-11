@@ -89,7 +89,7 @@ export function TelegramLink({ api }: { api: ApiClient }) {
       </div>
       {link && !status.linked && (
         <div className="text-xs space-y-1">
-          <a className="text-sky-600 dark:text-sky-400 underline break-all" href={link.url} target="_blank" rel="noreferrer">
+          <a className="text-brand underline break-all" href={link.url} target="_blank" rel="noreferrer">
             {link.url}
           </a>
           <p className="text-muted-foreground">

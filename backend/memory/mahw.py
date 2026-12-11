@@ -654,6 +654,15 @@ def _erase_chat_rows(
         removed["run records"] = katib.forget_chat(owner, session_id)
     except Exception:  # noqa: BLE001 - the chat is still erased; reported as 0
         removed["run records"] = 0
+    # Skill drafts made from those runs (docs/skill-recorder.md); a skill the person
+    # saved from one stays theirs and no longer names the chat.
+    from agent_skills import drafts as skill_drafts
+
+    try:
+        saved_skills = skill_drafts.saved_from(owner, session_id)
+        removed["skill drafts"] = skill_drafts.forget_chat(owner, session_id)
+    except Exception:  # noqa: BLE001 - the chat is still erased; reported as 0
+        saved_skills, removed["skill drafts"] = 0, 0
     # Cases the person handed to an administrator about this chat, its runs or held actions.
     from security import escalation
 
@@ -723,6 +732,11 @@ def _erase_chat_rows(
         kept.append(
             f"{unlinked} preference(s) you set in this chat stay in your Daftar "
             "(forget them there); they no longer point to this chat"
+        )
+    if saved_skills:
+        kept.append(
+            f"{saved_skills} skill(s) you saved from this chat's runs stay in your skills "
+            "(delete them there); they no longer point to this chat"
         )
     return {
         "removed": removed,
