@@ -180,8 +180,15 @@ sorted form fields with the auth token) and its `AccountSid` is the configured o
   link: every link (any scheme, `www.`, a host name, an e-mail address, a markdown
   link's address) is replaced by "(open MIZAN to see the link)" in the answer's
   language (`inbound.reply_text`, D-0212), so the person is never texted a link a
-  forged text asked for. Links are found in the answer as a phone reads it, one
-  character for one (`inbound._as_read`): full-width letters, colons and slashes as
+  forged text asked for. The answer is read for links in its first 8,192
+  characters (`inbound.SCAN_LIMIT`); what lies past that is neither read nor
+  texted, the reply ends with "... (the rest is in your MIZAN chat)" and the chat
+  keeps the whole answer. Within that, a scan from left to right finds them, each
+  character read a bounded number of times (`inbound._Links`, D-0250), so a long
+  run such as `a.a.a.…` cannot hold the server: the pattern it replaced took 6.7 s
+  for 16,000 characters of `a.`, and the scan takes 0.03 s. Links are found in the
+  answer as a phone reads it, one character for one (`inbound._as_read`):
+  full-width letters, colons and slashes as
   their plain ones, and an ideographic, full-width or half-width full stop (`。`,
   `．`, `｡`) as a dot where it joins the labels of a host (`inbound._host_dot`,
   D-0249). That is after a label, and either before the host's last label when that
@@ -194,6 +201,12 @@ sorted form fields with the auth token) and its `AccountSid` is the configured o
     another script only lower case counts, because there a capital starts an English
     sentence (`好的。OK`).
   - A label's vowel signs are part of it (`उदाहरण.भारत`, `ตัวอย่าง。ไทย`).
+  - With an ordinary dot the same list decides where no address follows: a host's
+    last label is a top-level name when it is punycode (`xn--…`), or letters followed
+    by a port, path, query or fragment, or a name on IANA's list, or ASCII letters
+    of that shape (D-0251). So Hindi `है.आप` and `例子.未知` (two words joined by a
+    dot, neither a top-level name) stay, while `है.आप/x`, `例子.未知:8080`,
+    `उदाहरण.भारत` and `a.abcdefghijklmnopqr` go.
 
   So `evil。example/pay`, `EVIL。COM`, `例子。中国`, `例子。中国。` and
   `例子。テスト:8080/x` go. A sentence's end is left: `今天下雨。明天晴。`,
@@ -212,7 +225,8 @@ sorted form fields with the auth token) and its `AccountSid` is the configured o
     (`好的。ok`), and two Latin words joined by a wide stop (`Done。Next`).
   - A sentence that is only a top-level name (`…。中国。`). It reads like a host at
     a sentence's end (`例子。中国。`), which must go.
-  - A word joined to the next by a dot with no space (`main.py`, Hindi `है.आप`).
+  - A word joined to the next by a dot with no space where the second is a real
+    top-level name (`main.py`), or a path, port, query or fragment follows it.
 
   The chat keeps the answer as written.
 

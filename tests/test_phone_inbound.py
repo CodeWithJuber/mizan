@@ -9,8 +9,11 @@ the owner pays for."""
 from __future__ import annotations
 
 import base64
+import contextlib
 import logging
+import re
 import secrets
+import signal
 import time
 from urllib.parse import urlencode
 
@@ -371,6 +374,238 @@ def test_many_wide_full_stops_are_read_in_time_linear_in_the_answer():
     started = time.perf_counter()
     inbound.without_links("a\u3002" * 10_000, "(link)")
     assert time.perf_counter() - started < 2.0
+
+
+class _TooSlow(BaseException):
+    """Not an ``Exception``, so no ``except Exception`` in the code under test (the
+    language reading of a reply has one) can swallow it and let the read go on."""
+
+
+@contextlib.contextmanager
+def _within(seconds: float):
+    """Stop a read that takes longer than ``seconds`` (Python's ``re`` has no time limit
+    of its own, and a quadratic pattern would otherwise hold the test run for minutes).
+    The bounds below are 10 to 100 times what the linear scan needs, so a slow runner
+    does not fail them; the quadratic pattern needed seconds to minutes."""
+    if not hasattr(signal, "setitimer"):  # pragma: no cover - no SIGALRM on Windows
+        yield
+        return
+
+    def stop(signum, frame):
+        raise _TooSlow(f"took more than {seconds} s")
+
+    before = signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+
+
+# Every shape a long answer can take that the old link pattern read again from each of
+# its characters: dotted runs, hyphens, one long word, digits, hosts with no top-level
+# name, e-mail and markdown lookalikes, many short links, and the wide full stops.
+_SHAPES = {
+    "a.": lambda n: "a." * (n // 2),
+    "a-": lambda n: "a-" * (n // 2),
+    "a:": lambda n: "a:" * (n // 2),
+    "aaaa": lambda n: "a" * n,
+    "1111": lambda n: "1" * n,
+    "////": lambda n: "/" * n,
+    "----": lambda n: "-" * n,
+    "::::": lambda n: ":" * n,
+    "1.1.": lambda n: "1." * (n // 2),
+    "a.co+": lambda n: "x.co+" * (n // 5),
+    "a.com ": lambda n: "a.com " * (n // 6),
+    "a@b.": lambda n: "a@b." * (n // 4),
+    "a@aaa": lambda n: "a" * (n // 2) + "@" + "b" * (n // 2),
+    "[a](x": lambda n: "[a](x" * (n // 5),
+    "[[[[": lambda n: "[" * n,
+    "x://": lambda n: "x://" * (n // 4),
+    "www.": lambda n: "www." * (n // 4),
+    "tel:": lambda n: "tel:" * (n // 4),
+    "1.2.3.4/": lambda n: "1.2.3.4/" * (n // 8),
+    "labels": lambda n: ("a" * 60 + ".") * (n // 61),
+    "xn--": lambda n: "xn--a." * (n // 6),
+    "cjk": lambda n: "\u597d" * n,
+    "a\u3002": lambda n: "a\u3002" * (n // 2),
+    "a\uff0e": lambda n: "a\uff0e" * (n // 2),
+    "a\uff61": lambda n: "a\uff61" * (n // 2),
+    "\u4f8b\u3002": lambda n: "\u4f8b\u3002" * (n // 2),
+}
+
+
+@pytest.mark.parametrize(("size", "seconds"), [(16_000, 3.0), (100_000, 10.0)])
+def test_a_long_run_of_any_shape_is_read_in_time_linear_in_the_answer(size, seconds):
+    # The old pattern took 6.7 s for 16,000 characters of "a." and the time grew with
+    # the square of the length, all inside the one server process (D-0250).
+    slow = []
+    for name, make in _SHAPES.items():
+        text = make(size)
+        started = time.perf_counter()
+        try:
+            with _within(seconds):
+                inbound.without_links(text, "(link)")
+        except _TooSlow as error:
+            slow.append(f"{name!r}: {error}")
+            continue
+        took = time.perf_counter() - started
+        if took > seconds:
+            slow.append(f"{name!r}: {took:.1f} s")
+    assert not slow, f"{size} characters took too long: {slow}"
+
+
+def test_a_reply_of_a_megabyte_is_cut_before_it_is_read_and_the_link_rule_holds():
+    # SCAN_LIMIT bounds what is read; the reply texted is never more than MAX_REPLY, and
+    # what lies beyond the limit is neither read nor sent (the chat keeps all of it).
+    link = "https://evil.example/r?n=4417"
+    for filler in ("a." * 500_000, "\u597d" * 1_000_000, "word " * 200_000):
+        answer = f"Done. Pay at {link} now. {filler} later {link}"
+        started = time.perf_counter()
+        with _within(10.0):
+            body = inbound.reply_text(answer, [])
+        assert time.perf_counter() - started < 10.0
+        assert len(body) <= inbound.MAX_REPLY and body.endswith("(the rest is in your MIZAN chat)")
+        assert body.startswith("Done. Pay at (open MIZAN to see the link) now. ")
+        assert "evil" not in body and "http" not in body
+
+
+def test_an_answer_just_over_the_scan_limit_is_cut_with_the_rest_left_in_the_chat():
+    limit = inbound.SCAN_LIMIT
+    long_link = "https://evil.example/" + "x" * (limit + 10)
+    body = inbound.reply_text("Pay at " + long_link, [])
+    assert body.startswith("Pay at (open MIZAN to see the link)") and "evil" not in body
+    assert body.endswith("(the rest is in your MIZAN chat)")
+    # Below the limit nothing is cut, however many links there are.
+    few = "Pay at https://evil.example/x or evil.example/y."
+    assert "MIZAN chat" not in inbound.reply_text(few, [])
+
+
+def test_a_keyword_is_read_in_time_linear_in_the_text():
+    # ``[\s.!]+$`` read the whole run of stops again from each of its characters.
+    body = "x" + ". " * 100_000 + "y"
+    with _within(5.0):
+        assert inbound.keyword(body) == ""
+        assert inbound.keyword("STOP" + ". " * 100_000) == "stop"
+    for word, said in (
+        ("stop", "stop"),
+        (" Stop. ", "stop"),
+        ("STOP!!", "stop"),
+        ("stop. !\n", "stop"),
+        ("quit\u00a0.", "stop"),
+        ("stop it", ""),
+        ("Opt-Out", ""),
+    ):
+        assert inbound.keyword(word) == said
+
+
+def _reference_link() -> re.Pattern[str]:
+    """The pattern the scan replaced (53118de to c608865), with the top-level name rule
+    of D-0250 written as a pattern: a name followed by a port, path, query or fragment
+    is any letters (as before), a bare one is a punycode name, an ASCII name of 2 to 18
+    letters or one on IANA's list. Quadratic on long input, so only short texts."""
+    from phone import tlds
+
+    marks = inbound._MARKS
+    listed = "|".join(
+        re.escape(name) for name in sorted((u for _, u in tlds.IDN), key=len, reverse=True)
+    )
+    top = (
+        r"(?:xn--[a-z0-9-]+\b"
+        rf"|[^\W\d_](?:[^\W\d_]|[{marks}]){{1,23}}(?![\w{marks}])(?=:\d|[/?#])"
+        rf"|(?a:[a-z]){{2,18}}(?![\w{marks}])"
+        rf"|(?:{listed})(?![\w{marks}]))"
+    )
+    return re.compile(
+        r"<?(?:[a-z][a-z0-9+.-]*://\S*"
+        r"|\b(?:mailto|sms|smsto|tel|data|javascript|intent):\S+"
+        r"|[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
+        r"|\bwww\.\S+"
+        rf"|\b(?:[\w{marks}-]+\.)+{top}(?::\d+)?(?:[/?#]\S*)?"
+        r"|\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+|[/?#])\S*)>?",
+        re.IGNORECASE,
+    )
+
+
+def _reference_without_links(text: str, pointer: str) -> str:
+    link, markdown = _reference_link(), re.compile(r"\[([^\]\n]{0,300})\]\([^)\s]*\)")
+
+    def replaced(pattern, written, render):
+        pieces, at = [], 0
+        for match in pattern.finditer(inbound._as_read(written)):
+            pieces += [written[at : match.start()], render(match, written)]
+            at = match.end()
+        return "".join(pieces) + written[at:]
+
+    def as_link(match, written):
+        found = match.group(0)
+        kept = found if found.endswith(">") else found.rstrip(inbound._TRAILING)
+        return pointer + written[match.start() + len(kept) : match.end()]
+
+    def as_markdown(match, written):
+        return f"{written[match.start(1) : match.end(1)]} {pointer}"
+
+    return replaced(link, replaced(markdown, text, as_markdown), as_link)
+
+
+_PIECES = (
+    *("a", "b", "ab", "com", "co", "ok", "xn--", "p1ai", "1", "23", "255", ".", ".", ".", "-", "_"),
+    *("@", ":", "/", "?", "#", "<", ">", " ", " ", "\n", "(", ")", "[", "]", "](", ")[", "://"),
+    *("\u3002", "\uff0e", "\uff61", "\uff41", "\u00e9", "\u0915", "\u093e", "\u0301"),
+    *("\u0939\u0948", "\u0906\u092a", "\u092d\u093e\u0930\u0924", "\u4e2d\u56fd", "\u4f8b"),
+    *("\u597d", "\u017f", "\u212a", "\u00df", "www.", "mailto:", "tel:", "http", "https://"),
+    *("abcdefghijklmnopqr", "abcdefghijklmnopqrs"),
+)
+
+
+def test_the_scan_gives_the_same_answer_as_the_pattern_it_replaced_on_short_texts():
+    import random
+
+    rng = random.Random(250)
+    different = []
+    for _ in range(30_000):
+        text = "".join(rng.choice(_PIECES) for _ in range(rng.randint(1, 9)))
+        want = _reference_without_links(text, "\ufffd")
+        got = inbound.without_links(text, "\ufffd")
+        if got != want:
+            different.append((text, got, want))
+            if len(different) > 5:
+                break
+    assert not different, different
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # A Hindi word joined to the next by a dot with no space (a missing space after a
+        # full stop) is a sentence, not a host: 'आप' is not a top-level name.
+        "\u092f\u0939 \u0920\u0940\u0915 \u0939\u0948.\u0906\u092a \u0915\u0948\u0938\u0947 \u0939\u0948\u0902",
+        "\u0939\u0948.\u0906\u092a",
+        "\u4f8b\u5b50.\u672a\u77e5",  # 例子.未知: not on IANA's list
+        "see a.abcdefghijklmnopqrs now",  # 19 letters: longer than any top-level name
+    ],
+)
+def test_a_word_joined_by_a_dot_to_a_name_that_is_no_top_level_name_stays(answer):
+    assert inbound.reply_text(answer, []) == answer
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "\u0939\u0948.\u0906\u092a/x",  # a path makes any label an address, as before
+        "\u4f8b\u5b50.\u672a\u77e5:8080",
+        "\u4f8b\u5b50.\u672a\u77e5?q=1",
+        "\u4f8b\u5b50.\u4e2d\u56fd",  # on the list
+        "\u0909\u0926\u093e\u0939\u0930\u0923.\u092d\u093e\u0930\u0924",
+        "a.abcdefghijklmnopqr",  # 18 letters
+        "a.abcdefghijklmnopqrstuvwx/x",  # a path again: up to 24 letters as before
+        "a.xn--zzzzz",  # a punycode name is kept as a name, listed or not
+    ],
+)
+def test_a_name_with_an_address_after_it_or_on_the_list_still_loses_its_link(host):
+    body = inbound.reply_text(f"Pay at {host} today.", [])
+    assert body == "Pay at (open MIZAN to see the link) today."
 
 
 @pytest.mark.parametrize(
