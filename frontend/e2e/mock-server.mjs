@@ -159,6 +159,13 @@ sessions.set("chat-cut", {
   title: "Invoices", started: new Date().toISOString(),
   messages: [{ id: nextId++, role: "user", content: "Check the three invoices", created_at: new Date().toISOString(), metadata: {} }],
 });
+// The chat share.spec.ts shares. Only that spec reads it and nothing writes to it, so it
+// reads the same in the phone run as in the desktop run (standup.spec.ts continues the
+// run in chat-cut, which adds its request again).
+sessions.set("chat-share", {
+  title: "Orchard lease", started: new Date().toISOString(),
+  messages: [{ id: nextId++, role: "user", content: "Summarise the orchard lease terms", created_at: new Date().toISOString(), metadata: {} }],
+});
 // A chat bound to Katib, and one answered by an agent that has since been deleted.
 for (const [id, title, bound, question, answer, by] of [
   ["chat-katib", "Thank-you letter", "agent-2", "Draft a short letter of thanks", "Dear Amina, thank you for the books you lent me.", "agent-2"],
