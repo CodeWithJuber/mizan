@@ -130,9 +130,11 @@ Settings → Developer → System settings → Phone ([admin-settings.md](admin-
    `MIZAN_PHONE_MESSAGING_SERVICE_SID` to send texts through a Messaging Service.
 3. Set the prices you pay: `MIZAN_PHONE_SMS_USD` per text part and
    `MIZAN_PHONE_CALL_MINUTE_USD` per call minute. Empty turns texts or calls off.
-4. In the Twilio Console, point the number's messaging webhook ("A message comes
-   in", HTTP POST) at `<public URL>/api/public/twilio/sms`. Calls need no setting
-   there: each call names its own addresses.
+4. Make sure `MIZAN_PUBLIC_URL` is this server's `https://` address: Twilio signs
+   every webhook for it, and calls and inbound texts stay off without it. In the
+   Twilio Console, point the number's messaging webhook ("A message comes in", HTTP
+   POST) at `<MIZAN_PUBLIC_URL>/api/public/twilio/sms`. Calls need no setting there:
+   each call names its own addresses.
 5. Check the sender rules of the countries you text: in the US, texts from a 10-digit
    long code must be registered for A2P 10DLC (a brand and a campaign) or carriers
    block them; toll-free numbers need toll-free verification; many countries require
