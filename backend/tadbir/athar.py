@@ -520,7 +520,7 @@ async def replay(agent: Any, task: str, stream_callback: Any = None) -> dict | N
 
     # A recorded skill the person saved is their own decision, not learning: it runs
     # whatever MIZAN_REPLAY says, asking before each change (docs/skill-recorder.md).
-    answered = await recorded.run(agent, task, stream_callback)
+    answered: dict | None = await recorded.run(agent, task, stream_callback)
     if answered is not None:
         return answered
     if not enabled() or stateless.active() or not stateless.learns() or not isinstance(task, str):

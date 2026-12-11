@@ -58,6 +58,13 @@ work it verified three times (Itqan, `mizan-learned-*`) is held the same way
 whatever its words (`loader.hold`), and the list marks it `earned`
 ([automatic-learning.md](automatic-learning.md#itqan-skills-earned-from-verified-work)).
 
+**Recorded skills.** A run of yours that finished well can become a user skill:
+**Save as skill** on its record makes a draft (each tool call a step, your values
+as inputs, earlier results as "the result of step N", every changing step
+**Asks first**), which you review on **Skills → Drafts** and save. A draft is never
+loaded until you save it; a saved recorded skill is replayed with every change asked
+first, or followed by the agent as written ([skill-recorder.md](skill-recorder.md)).
+
 ## How the agent uses them (progressive disclosure)
 
 1. The catalog (names and descriptions) lives in the description of the
