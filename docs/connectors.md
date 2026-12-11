@@ -202,7 +202,8 @@ signs in. The agent never waits on a browser window.
 ## Switching a connector off for one chat
 
 A chat starts with every connector of its owner on. The chat's connector menu
-(the plug button by the composer, `features/connectors/ConnectorMenu.tsx`) lists
+(the plug button beside the composer's "+", `features/connectors/ConnectorMenuButton.tsx`,
+its panel `ConnectorMenu.tsx` loaded when it first opens) lists
 them with a switch each: **Use … in this chat**. Off means its tools are not
 offered in that chat (the model loop, Tadbir's tool requests and tool discovery
 all leave them out) and a call to one anyway is refused with `connector_off`
@@ -462,7 +463,8 @@ provider_name, input_per_million, output_per_million, context, vision,
 default}]}` (`api/model_choice.py`), each provider's live list where it has one,
 priced as Iqtisad charges. The model picker (`features/models/ModelPicker.tsx`:
 search, grouped by provider, the price per million tokens, "Price unknown" when
-there is none) shows them in the coding status bar. A message's model, or its
+there is none) shows them in the coding status bar and in the composer's "+" menu
+(`features/models/LazyModelPicker.tsx`, loaded when the menu opens). A message's model, or its
 project's default, that no provider here serves is refused with 422
 `model_invalid`, `model_unknown` or `model_not_configured` before any message is
 saved. Known limit: a project's default is checked after the chat is created, so

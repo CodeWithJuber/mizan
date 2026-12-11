@@ -25,7 +25,7 @@ export function useModelChoices() {
   });
 }
 
-interface Props {
+export interface ModelPickerProps {
   /** The chosen model id; empty = the agent's own model. */
   value: string;
   onChange: (id: string) => void;
@@ -51,7 +51,7 @@ function Option({ value, title, detail, id }: { value: string; title: string; de
   );
 }
 
-export function ModelPicker({ value, onChange, ownModel, idPrefix = "model-picker" }: Props) {
+export function ModelPicker({ value, onChange, ownModel, idPrefix = "model-picker" }: ModelPickerProps) {
   const [query, setQuery] = useState("");
   const { data, isLoading, error, refetch } = useModelChoices();
   const models = data?.models ?? [];

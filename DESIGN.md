@@ -99,7 +99,8 @@ run timeline, the composer) and toasts. axe runs in the Playwright specs for age
 coding, connectors, the smoke pages, Standup, the Cookbook and Writing, on desktop and
 phone; colour contrast is checked in the Cookbook, the chat page, the project view, the
 coding home and the agent-run spec (`e2e/agent-run.spec.ts`: a waiting approval, a stopped
-and a failed run, a plan's choices).
+and a failed run, a plan's choices), and with the composer's "+" menu and connectors panel
+open (`e2e/composer.spec.ts`).
 
 ## References
 

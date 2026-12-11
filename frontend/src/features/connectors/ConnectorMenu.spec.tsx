@@ -31,7 +31,8 @@ vi.mock("../../utils/authFetch", () => ({
 }));
 
 import { useAuth } from "../../app/auth";
-import { ConnectorMenu, ConnectorMenuPanel } from "./ConnectorMenu";
+import { ConnectorMenuPanel } from "./ConnectorMenu";
+import { ConnectorMenu } from "./ConnectorMenuButton";
 
 function renderWith(node: React.ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

@@ -1,17 +1,16 @@
 /**
- * The chat's "+" menu for connectors: which of the person's connectors this
- * chat may use (all on until switched off), a search, and the ways to add and
- * manage connectors. The choice is saved per chat on the server
- * (GET/PUT /api/chat/{id}/connectors) and a tool of a switched-off connector
- * is refused in that chat.
+ * The chat's connector panel (opened from the composer's connectors button):
+ * which of the person's connectors this chat may use (all on until switched
+ * off), a search, and the ways to add and manage connectors. The choice is
+ * saved per chat on the server (GET/PUT /api/chat/{id}/connectors) and a tool
+ * of a switched-off connector is refused in that chat.
  */
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { Plug, Plus, Settings2 } from "lucide-react";
+import { Plus, Settings2 } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
 import { useApi } from "../../hooks/useApi";
 import { useAuth } from "../../app/auth";
@@ -173,16 +172,5 @@ export function ConnectorMenuPanel({ chatId }: PanelProps) {
   );
 }
 
-/** The "+" button with the panel above it (for the chat's composer). */
-export function ConnectorMenu({ chatId }: PanelProps) {
-  return (
-    <Popover>
-      <PopoverTrigger render={<Button type="button" variant="ghost" size="icon-sm" aria-label="Connectors for this chat" />}>
-        <Plug aria-hidden />
-      </PopoverTrigger>
-      <PopoverContent side="top" align="start" className="w-80 max-w-[calc(100vw-2rem)] p-3">
-        <ConnectorMenuPanel chatId={chatId} />
-      </PopoverContent>
-    </Popover>
-  );
-}
+// Loaded on demand by the composer's button (ConnectorMenuButton.tsx).
+export default ConnectorMenuPanel;
