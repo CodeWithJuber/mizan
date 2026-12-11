@@ -257,7 +257,17 @@ async def _ask(prompt: str, credential: str, drawing: str) -> bytes:
 
 async def draw(prompt: str, credential: str, drawing: str | None = None) -> Drawn:
     """Ask the provider once for a picture of ``prompt`` with the model ``drawing``
-    (checked by :func:`check_model`); its bytes as sent and its stated cost."""
+    (checked by :func:`check_model`); its bytes as sent and its stated cost.
+
+    The depiction guard runs here too, so no caller reaches the provider without it."""
+    from . import depiction
+
+    try:
+        found = depiction.check(prompt)
+    except depiction.DepictionUnavailable as unready:
+        raise ImageFailed(unready.code, unready.message, charged=False) from None
+    if found is not None:
+        raise ImageFailed("depiction_in_image", depiction.message(prompt), charged=False)
     try:
         body = await asyncio.wait_for(_ask(prompt, credential, drawing or model()), WALL_SECONDS)
     except ImageFailed:

@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import io
 
-from . import formulas, images, scripture, sheets, slides, store
+from . import depiction, formulas, images, scripture, sheets, slides, store
 from .spec import Deck, ImageSpec, SpecError, Workbook
 
 # Computed cells a result names per sheet; the file holds every one.
@@ -105,7 +105,18 @@ async def make_image(
     from api import iqtisad
     from perception import basar
 
-    await scripture.refuse_in_image(spec)
+    # A quoted passage keeps its own reason (``scripture_in_image``); for anything else
+    # the depiction guard (no setting, no override) speaks first, also when the
+    # scripture sources cannot be read, and always before a fee is held.
+    try:
+        await scripture.refuse_in_image(spec)
+    except SpecError as refused:
+        if refused.code != "scripture_in_image":
+            depiction.refuse(spec)
+        raise
+    # Unreadable scripture sources: nothing is made either way (and ``images.draw``
+    # checks the guard once more before any request).
+    depiction.refuse(spec)
     credential = images.key()
     if await asyncio.to_thread(store.room, owner) < basar.MAX_BYTES:
         raise store.TooLarge(

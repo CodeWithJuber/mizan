@@ -1,0 +1,2 @@
+### Added
+- Finished files: MIZAN makes no picture of Allah, a prophet, an angel or a companion of the Prophet. The check (`depiction_in_image`) is not a setting and has no administrator override; it runs before any fee is held and again before any request is sent, in English, Roman Urdu, Roman Hindi, Urdu, Hindi and Arabic, with every name citing its ayah or hadith (`scripts/build_depiction.py --check`). It fails closed (`depiction_check_unavailable`).
