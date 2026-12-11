@@ -105,6 +105,9 @@ async def make_image(
     from api import iqtisad
     from perception import basar
 
+    # Off by default: nothing is read, asked or charged (docs/files.md#images-off).
+    if not images.enabled():
+        raise SpecError("images_off", images.OFF_MESSAGE)
     # A quoted passage keeps its own reason (``scripture_in_image``); for anything else
     # the depiction guard (no setting, no override) speaks first, also when the
     # scripture sources cannot be read, and always before a fee is held.

@@ -3,7 +3,7 @@
 Administrators manage server settings in **Settings → Developer → System settings**. The
 groups (`backend/runtime_settings.py`) are:
 
-- Model: who directs the work (`MIZAN_ORCHESTRATION`, `hybrid` by default), the feature switches
+- Model: who directs the work (`MIZAN_ORCHESTRATION`, `hybrid` by default), whether this server makes pictures at all (`MIZAN_IMAGE_GENERATION`, `off` by default, `docs/files.md#images-off`), the feature switches
   (debug mode, Ta'lim, Muhasaba, Truth Gate, Ahl al-Dhikr, Amanah, Muraqabah,
   Tajdid, Tadqiq and its audit rate, Athar's replay of verified runs), spending limits and Deep
   research's cost cap per run (`DEEP_RESEARCH_MAX_COST_USD`, $0.50: [research.md](research.md)), Lisan's

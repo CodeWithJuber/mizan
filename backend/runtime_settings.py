@@ -312,6 +312,14 @@ SETTINGS: tuple[Setting, ...] = (
             "While a spending limit applies, a model MIZAN has no price for cannot be kept "
             "inside it. refuse blocks such calls; allow lets them run and charges what the "
             "provider reports.", "refuse", ("refuse", "allow")),
+    Setting("MIZAN_IMAGE_GENERATION", "Model", "Images: make pictures", "choice",
+            "off (default): this server makes no pictures; make_image answers \"Making "
+            "pictures is not turned on on this server.\" and charges nothing. Slides, "
+            "spreadsheets, documents and sites are not affected. on: pictures are drawn "
+            "as before, after the scripture and depiction checks. MIZAN refuses a "
+            "picture of a person, an animal or a god, but no check of the request has "
+            "met its measured bars, so turn it on knowing a figure can still get "
+            "through (docs/files.md).", "off", ("off", "on")),
     Setting("MIZAN_IMAGE_MODEL", "Model", "Images: OpenRouter model", "text",
             "The OpenRouter model that draws the pictures people ask for (make_image). It "
             "is used with the OpenRouter key; without one no image is made. A model the "

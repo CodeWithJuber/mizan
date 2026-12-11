@@ -43,6 +43,7 @@ def data_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("MIZAN_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("DB_PATH", str(tmp_path / "artifacts.db"))
     monkeypatch.setenv("OPENROUTER_API_KEY", "-".join(["test", "key", "value"]))
+    monkeypatch.setenv("MIZAN_IMAGE_GENERATION", "on")
     monkeypatch.setenv("MIZAN_IMAGE_MODEL", MODEL)
     monkeypatch.setenv("MIZAN_IMAGE_FEE_USD", str(FEE))
     for name in ("MIZAN_BUDGET_DAILY_USD", "MIZAN_BUDGET_MONTHLY_USD"):

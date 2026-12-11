@@ -3,4 +3,5 @@
 - Finished files: MIZAN makes no picture of a person, an animal or the god of any religion (the owner's decision of 11 Dec 2026; Bukhari 5950, 2225, 3225, 3322). Code `figure_in_image`, no setting, before any fee and again before any request; every image request also asks the model for no people, no animals, no faces, no figures. The word list is derived from Open English WordNet 2025 (`scripts/build_figures.py --check`); other scripts are read through Qamus, which does not know many everyday nouns, so the check is strongest in English (see `docs/files.md` for the measured limits).
 
 ### Changed
+- Finished files: making pictures is off by default. `MIZAN_IMAGE_GENERATION` (administrator setting, `off`/`on`) must be `on` before `make_image` draws; off, it answers `images_off` ("Making pictures is not turned on on this server.") with nothing read or charged, while slides, spreadsheets, documents and sites keep working (`docs/files.md#images-off`).
 - A quoted title, caption or sign is text, not a depiction: a book cover titled "Stories of the Prophets" with only a pattern is drawn.

@@ -181,6 +181,19 @@ code can read and write tables and `.xlsx` files there too.
 
 ## Images
 
+### Images off {#images-off}
+
+Pictures are **off by default**. `MIZAN_IMAGE_GENERATION` (Settings → Developer → System
+settings, administrators only) is `off` unless an administrator sets `on`; any other value
+is off. The owner's rule (no picture of a person, an animal or a god, Bukhari 5950, 2225,
+3225, 3322) cannot be kept while no check of the request has met its measured bars (below),
+so drawing is opt-in. While it is off, `make_image` answers `images_off` ("Making pictures
+is not turned on on this server.") before the scripture check, the key, the model list or
+any fee: nothing is read, sent or charged, and `images.draw` refuses the same way if
+anything reaches it. Slides, spreadsheets, documents and sites are not affected; a deck
+never asks for a generated picture (it may carry one the person attached). There is no image
+option in the web app: the tool is the only way in. On brings back everything below.
+
 `make_image` draws a picture the person asked for. The model fills a spec of two fields,
 a `title` (≤ 200 characters) and a `prompt` (3 to 2,000), and MIZAN does the rest
 (`sinaah/service.make_image`, `sinaah/images.py`):

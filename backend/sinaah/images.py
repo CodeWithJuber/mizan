@@ -82,6 +82,17 @@ class Drawn:
     cost_usd: float | None
 
 
+OFF_MESSAGE = "Making pictures is not turned on on this server."
+
+
+def enabled() -> bool:
+    """Whether this server draws pictures at all (``MIZAN_IMAGE_GENERATION``, an
+    administrator's setting). Only the word ``on`` turns it on; anything else, or
+    nothing, is off: no guard of a picture's content has met its bars (docs/files.md),
+    so drawing is opt-in."""
+    return os.getenv("MIZAN_IMAGE_GENERATION", "").strip().lower() == "on"
+
+
 def model() -> str:
     return os.getenv("MIZAN_IMAGE_MODEL", "").strip() or DEFAULT_MODEL
 
@@ -267,6 +278,8 @@ async def draw(prompt: str, credential: str, drawing: str | None = None) -> Draw
     The depiction guard runs here too, so no caller reaches the provider without it."""
     from . import depiction
 
+    if not enabled():
+        raise ImageFailed("images_off", OFF_MESSAGE, charged=False)
     try:
         refused = depiction.verdict(prompt)
     except depiction.DepictionUnavailable as unready:
