@@ -241,7 +241,7 @@ one whose path could leave the API's address; one that names a server of its own
 one whose schemas are too large for one tool.
 
 - **Read off the server's loop.** The document is read in a process of its own
-  (`connectors/openapi_reader.py`, the pattern of `taqwim/reader.py`; D-0201):
+  (`connectors/openapi_reader.py`, the pattern of `taqwim/reader.py`; D-0248):
   5 s of CPU, 1 GiB of memory and 15 s of wall time, at most 2 readers at once and
   one per person (waiting at most 30 s), so a hostile document never stalls
   anyone's chat. A process, not a thread: a thread inside the YAML parser or a
@@ -252,7 +252,7 @@ one whose schemas are too large for one tool.
   (over 128 levels), `too_many_operations` (over 1,000 declared), `too_slow`,
   `too_costly` (past the CPU or memory bound), and 429 `reader_busy`.
 - **The document is data.** It is read by MIZAN's own reader
-  (`connectors/openapi.py`, D-0199): YAML without anchors or aliases (counted on
+  (`connectors/openapi.py`, D-0246): YAML without anchors or aliases (counted on
   the parser's events before anything is built, with libyaml where installed),
   OpenAPI 3.0 or 3.1 only; every `$ref` must point inside the document (`#/…`), and
   a reference to any other file or address is refused, never fetched. A schema
@@ -262,7 +262,7 @@ one whose schemas are too large for one tool.
   not the document. A document fetched by its address goes through `net_guard`
   (https, public addresses, at most 3 redirects, each checked again, 2 MB).
 - **One destination.** The API's address is fixed when the connector is created
-  (D-0200): editing the address is 422 `server_fixed`, the transport cannot be
+  (D-0247): editing the address is 422 `server_fixed`, the transport cannot be
   changed to or from `openapi` (`transport_fixed`), and reading the document
   again keeps the stored address. Every call goes there through `net_guard`'s
   pinned transport (public addresses, https, no redirect followed). An
