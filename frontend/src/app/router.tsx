@@ -59,6 +59,7 @@ const RuhModelPage = lazy(() => import("../pages/RuhModelPage"));
 const CookbookPage = lazy(() => import("../pages/CookbookPage"));
 const PerceptionPage = lazy(() => import("../pages/PerceptionPage"));
 const PluginsPage = lazy(() => import("../pages/PluginsPage"));
+const WideResearchPage = lazy(() => import("../pages/WideResearchPage"));
 
 /** Pages written before the router take `api` (and sometimes a log line). */
 function WithApi({ page: Page }: { page: React.ComponentType<{ api: ReturnType<typeof useApi>; addTerminalLine?: typeof addTerminalLine }> }) {
@@ -182,6 +183,14 @@ export const router = createBrowserRouter([
           { path: "writing/:docId", element: <WritingEditorPage /> },
           { path: "inbox", element: <InboxPage /> },
           { path: "notebooks", ...page(<WithApi page={NotebookPage} />) },
+        ],
+      },
+      {
+        path: "research",
+        element: <SectionLayout title="Research" tabs={[{ to: "/research/wide", label: "Wide research" }]} />,
+        children: [
+          { index: true, element: <Navigate to="wide" replace /> },
+          { path: "wide", element: <WideResearchPage /> },
         ],
       },
       {

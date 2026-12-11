@@ -51,7 +51,8 @@ export interface Estimate {
   estimate_usd: number;
   cap_usd: number;
   remaining_usd: number | null;
-  covered: boolean;
+  /** How many items the cap pays for at the learned cost of one row. */
+  covered: number;
   refused: boolean;
   reason?: string;
 }
@@ -205,10 +206,10 @@ export function money(usd: number | null | undefined): string {
 export function estimateWords(estimate: Estimate): string {
   const each = `${estimate.items} item${estimate.items === 1 ? "" : "s"} × ${money(estimate.per_item_usd)}`;
   const left = estimate.remaining_usd === null ? "no spending limit applies" : `${money(estimate.remaining_usd)} left`;
-  return `About ${money(estimate.estimate_usd)} (${each}); this run stops at ${money(estimate.cap_usd)}; ${left}.`;
+  const short = estimate.covered < estimate.items ? `, enough for about ${estimate.covered} of them` : "";
+  return `About ${money(estimate.estimate_usd)} (${each}); this run stops at ${money(estimate.cap_usd)}${short}; ${left}.`;
 }
 
-/** One item per line, as the person typed them; empty lines and repeats dropped. */
 /** The items a search found rather than the person named, in one plain sentence ("" when none). */
 export function foundWords(rows: Pick<Row, "origin">[]): string {
   const found = rows.filter((row) => row.origin === "found").length;
@@ -218,6 +219,7 @@ export function foundWords(rows: Pick<Row, "origin">[]): string {
     : `${found} items were found by a search, not named by you: check them before you start.`;
 }
 
+/** One item per line, as the person typed them; empty lines and repeats dropped. */
 export function itemsFrom(text: string): string[] {
   const seen = new Set<string>();
   const items: string[] = [];

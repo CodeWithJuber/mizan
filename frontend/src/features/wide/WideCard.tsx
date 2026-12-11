@@ -60,16 +60,18 @@ function ColumnsEditor({ columns, onChange, disabled }: { columns: Column[]; onC
 
 function Progress({ run }: { run: Run }) {
   const done = finished(run);
-  const share = run.total ? Math.round((done / run.total) * 100) : 0;
   return (
     <div className="space-y-2">
       <p className="text-sm" aria-live="polite">
         <span className="font-medium">{runWords(run)}</span>
         <span className="text-muted-foreground"> · {run.counts.done} of {run.total} rows done · {money(run.cost_usd)} spent</span>
       </p>
-      <div className="h-2 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="Rows finished" aria-valuemin={0} aria-valuemax={run.total} aria-valuenow={done}>
-        <div className="h-full bg-primary transition-[width] duration-200 motion-reduce:transition-none" style={{ width: `${share}%` }} />
-      </div>
+      <progress
+        aria-label="Rows finished"
+        value={done}
+        max={Math.max(1, run.total)}
+        className="block h-2 w-full appearance-none overflow-hidden rounded-full bg-muted [&::-moz-progress-bar]:bg-primary [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:bg-primary"
+      />
     </div>
   );
 }

@@ -118,10 +118,15 @@ describe("the plan", () => {
   });
 
   it("puts the estimate in one sentence with the cap and the money left", () => {
-    const words = estimateWords({ items: 3, per_item_usd: 0.05, estimate_usd: 0.15, cap_usd: 2, remaining_usd: 0.1, covered: false, refused: true });
+    const words = estimateWords({ items: 3, per_item_usd: 0.05, estimate_usd: 0.15, cap_usd: 2, remaining_usd: 0.1, covered: 3, refused: true });
     expect(words).toBe("About $0.15 (3 items × $0.05); this run stops at $2.00; $0.10 left.");
-    expect(estimateWords({ items: 1, per_item_usd: 0.05, estimate_usd: 0.05, cap_usd: 2, remaining_usd: null, covered: true, refused: false }))
+    expect(estimateWords({ items: 1, per_item_usd: 0.05, estimate_usd: 0.05, cap_usd: 2, remaining_usd: null, covered: 1, refused: false }))
       .toMatch(/1 item × \$0\.05.*no spending limit applies/);
+  });
+
+  it("says how many items the cap pays for when it is fewer than all", () => {
+    expect(estimateWords({ items: 50, per_item_usd: 0.05, estimate_usd: 2.5, cap_usd: 2, remaining_usd: null, covered: 40, refused: false }))
+      .toBe("About $2.50 (50 items × $0.05); this run stops at $2.00, enough for about 40 of them; no spending limit applies.");
   });
 
   it("reads the server's error, with its code", () => {

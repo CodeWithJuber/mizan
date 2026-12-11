@@ -1132,6 +1132,154 @@ async function writingRoutes(req, res, url) {
   return json(res, 405, { detail: "Not here" });
 }
 
+// ── Wide research (docs/wide-research.md) ─────────────────────────────────
+// A plan from the person's words (or one "search" when none are named), Start refused
+// over the money left (POST /api/e2e/wide/reset {left, hold}), a live table that moves one
+// step each time it is read, an item named "Ghost Co" failing until Retry, Stop, CSV.
+const WIDE_PER_ITEM = 0.05;
+const WIDE_CAP = 2;
+const WIDE_COLUMNS = [
+  { key: "founders", name: "Founders", type: "text", description: "Who founded it" },
+  { key: "funding", name: "Funding", type: "number", description: "Total raised, in USD" },
+];
+// hold: working rows never finish (so Stop can be pressed while helpers work).
+const wideState = { runs: new Map(), left: null, hold: false, count: 0, clock: 0 };
+const wideError = (res, status, code, message, extra = {}) => json(res, status, { detail: { code, message, ...extra }, error: { code, status, message } });
+const wideKey = (name) => name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 40) || "column";
+
+function wideEstimate(count) {
+  const left = wideState.left;
+  const cap = left === null ? WIDE_CAP : Math.min(WIDE_CAP, left);
+  const total = Math.round(count * WIDE_PER_ITEM * 10000) / 10000;
+  const refused = left !== null && count > 0 && total > left;
+  return { items: count, per_item_usd: WIDE_PER_ITEM, estimate_usd: total, cap_usd: cap, remaining_usd: left, covered: Math.min(count, Math.floor(cap / WIDE_PER_ITEM + 1e-9)), refused, ...(refused ? { reason: "over_budget" } : {}) };
+}
+
+function wideItems(body) {
+  if (Array.isArray(body.items) && body.items.length) return { names: body.items.map(String), origin: "person", by: "items" };
+  if (typeof body.csv === "string" && body.csv.trim()) {
+    const lines = body.csv.trim().split(/\r?\n/).slice(1);
+    return { names: lines.map((line) => line.split(",")[0].trim()).filter(Boolean), origin: "file", by: "csv" };
+  }
+  const text = String(body.request || "");
+  const listed = text.split(/\r?\n/).map((line) => /^\s*[-*•]\s+(.+)$/.exec(line)?.[1]?.trim()).filter(Boolean);
+  if (listed.length) return { names: listed, origin: "person", by: "words" };
+  const after = /:\s*([^:\n]+)$/.exec(text.trim())?.[1];
+  const parts = after ? after.split(/\s*(?:,|\band\b)\s*/).map((part) => part.replace(/[.?!]$/, "").trim()).filter(Boolean) : [];
+  if (parts.length >= 2) return { names: parts, origin: "person", by: "words" };
+  return { names: ["Stripe", "Adyen"], origin: "found", by: "search" };
+}
+
+function wideRun(run) {
+  const counts = { waiting: 0, working: 0, done: 0, failed: 0, skipped: 0 };
+  for (const row of run.rows) counts[row.status] += 1;
+  const { rows: _rows, ...shown } = run;
+  return { ...shown, counts, total: run.rows.length };
+}
+
+function wideRows(names, origin) {
+  return names.map((name, idx) => ({ idx, name, context: "", origin, status: "waiting", cells: null, error: null, cost_usd: 0, attempts: 0, updated: wideState.clock }));
+}
+
+function wideCells(row) {
+  const page = `https://${row.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.example/about`;
+  return {
+    founders: { value: `The founders of ${row.name}`, found: true, source: page, quote: `${row.name} was founded by its founders.` },
+    funding: { value: null, found: false, note: "no_source" },
+  };
+}
+
+/** One step of a working run each time it is read: waiting rows start, working rows finish. */
+function wideStep(run) {
+  if (!["queued", "running"].includes(run.state)) return;
+  const now = ++wideState.clock;
+  if (run.state === "queued") run.state = "running";
+  for (const row of run.rows) {
+    if (row.status === "working") {
+      if (wideState.hold) continue;
+      row.attempts += 1;
+      if (row.name === "Ghost Co" && !row.retried) Object.assign(row, { status: "failed", error: "The helper could not finish this item." });
+      else Object.assign(row, { status: "done", cells: wideCells(row), error: null, cost_usd: WIDE_PER_ITEM });
+      row.updated = now;
+    } else if (row.status === "waiting") {
+      Object.assign(row, { status: "working", updated: now });
+    }
+  }
+  run.cost_usd = Math.round(run.rows.reduce((sum, row) => sum + row.cost_usd, 0) * 10000) / 10000;
+  if (run.rows.every((row) => !["waiting", "working"].includes(row.status))) run.state = "done";
+  run.updated = now;
+}
+
+async function wideRoutes(req, res, url) {
+  const path = url.pathname;
+  const method = req.method;
+  if (path === "/api/wide" && method === "GET") {
+    const runs = [...wideState.runs.values()].sort((a, b) => b.created - a.created).map(wideRun);
+    return json(res, 200, { runs, limit: 50, offset: 0 });
+  }
+  if (path === "/api/wide" && method === "POST") {
+    const body = await readBody(req);
+    if (!String(body.request || "").trim()) return wideError(res, 422, "wide_invalid", "Say what to find");
+    const { names, origin, by } = wideItems(body);
+    const id = String(++wideState.count).padStart(32, "e");
+    const estimate = wideEstimate(names.length);
+    const run = { id, chat_id: null, request: String(body.request), columns: WIDE_COLUMNS, state: "proposed", model: "", cost_usd: 0, cap_usd: estimate.cap_usd, estimate, generation: 0, stopped_by: null, error: null, notified: false, created: ++wideState.clock, updated: wideState.clock, rows: wideRows(names, origin) };
+    wideState.runs.set(id, run);
+    return json(res, 200, { run: wideRun(run), rows: run.rows, estimate, dropped: 0, found_by: by });
+  }
+  const match = /^\/api\/wide\/([^/]+)(?:\/(start|stop|retry|export\.csv))?$/.exec(path);
+  const run = match ? wideState.runs.get(match[1]) : undefined;
+  if (!run) return wideError(res, 404, "wide_not_found", "No such wide research run of yours");
+  const part = match[2];
+  if (!part && method === "GET") {
+    wideStep(run);
+    return json(res, 200, { run: wideRun(run), rows: run.rows, limit: 200, offset: 0, total: run.rows.length });
+  }
+  if (!part && method === "PATCH") {
+    if (run.state !== "proposed") return wideError(res, 409, "wide_wrong_state", "The run started already: only a proposed run is edited");
+    const body = await readBody(req);
+    if (Array.isArray(body.items)) run.rows = wideRows(body.items.map(String), "person");
+    if (Array.isArray(body.columns)) run.columns = body.columns.map((column) => ({ ...column, key: wideKey(column.name) }));
+    run.estimate = wideEstimate(run.rows.length);
+    run.updated = ++wideState.clock;
+    return json(res, 200, { run: wideRun(run), rows: run.rows, estimate: run.estimate });
+  }
+  if (part === "start" && method === "POST") {
+    if (run.state !== "proposed") return wideError(res, 409, "wide_wrong_state", `The run is ${run.state}: it started already`);
+    const estimate = wideEstimate(run.rows.length);
+    if (estimate.refused) {
+      return wideError(res, 402, "wide_over_budget", `This run would cost about $${estimate.estimate_usd.toFixed(2)} and you have $${estimate.remaining_usd.toFixed(2)} left: remove items, or raise your limit in Settings → Spending`, { estimate });
+    }
+    Object.assign(run, { state: "queued", estimate, cap_usd: estimate.cap_usd, generation: 1, updated: ++wideState.clock });
+    return json(res, 200, { run: wideRun(run) });
+  }
+  if (part === "stop" && method === "POST") {
+    if (!["queued", "running"].includes(run.state)) return wideError(res, 409, "wide_wrong_state", `The run is ${run.state}: only a queued or running run stops`);
+    for (const row of run.rows) {
+      if (row.status === "waiting" || row.status === "working") Object.assign(row, { status: "skipped", error: "Stopped before it finished.", updated: wideState.clock });
+    }
+    Object.assign(run, { state: "stopped", updated: ++wideState.clock });
+    return json(res, 200, { run: wideRun(run) });
+  }
+  if (part === "retry" && method === "POST") {
+    const again = run.rows.filter((row) => row.status === "failed" || row.status === "skipped");
+    if (!again.length) return wideError(res, 409, "wide_wrong_state", "No failed or skipped rows to try again");
+    for (const row of again) Object.assign(row, { status: "waiting", error: null, retried: true, updated: ++wideState.clock });
+    Object.assign(run, { state: "queued", stopped_by: null, generation: run.generation + 1, updated: ++wideState.clock });
+    return json(res, 200, { run: wideRun(run), again: again.length });
+  }
+  if (part === "export.csv" && method === "GET") {
+    const lines = [["Item", "Status", "Founders", "Founders source", "Founders quote"].join(",")];
+    for (const row of run.rows) {
+      const cell = row.cells?.founders;
+      lines.push([row.name, row.status, cell?.value ?? "not found", cell?.source ?? "", cell?.quote ?? ""].map((value) => `"${String(value).replaceAll('"', '""')}"`).join(","));
+    }
+    res.writeHead(200, { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="wide-research-${run.id.slice(0, 8)}.csv"` });
+    return res.end(lines.join("\r\n") + "\r\n");
+  }
+  return json(res, 405, { detail: "Not here" });
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
   const path = url.pathname;
@@ -1204,6 +1352,14 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { updated: doc.updated });
   }
   if (path === "/api/writing" || path.startsWith("/api/writing/")) return writingRoutes(req, res, url);
+  if (path === "/api/e2e/wide/reset" && method === "POST") {
+    const body = await readBody(req);
+    wideState.runs.clear();
+    wideState.left = typeof body.left === "number" ? body.left : null;
+    wideState.hold = body.hold === true;
+    return json(res, 200, { ok: true });
+  }
+  if (path === "/api/wide" || path.startsWith("/api/wide/")) return wideRoutes(req, res, url);
   if (path === "/api/standup" || path === "/api/admin/standup") return json(res, 200, standup(path === "/api/standup"));
   // Settings → Oversight: the shapes its sections read (an answer's record link opens it).
   if (path === "/api/runs") {

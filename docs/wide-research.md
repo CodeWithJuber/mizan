@@ -1,0 +1,202 @@
+# Wide research
+
+Wide research turns a request such as "Find the founders, funding and pricing of these
+40 companies" into a table: one row per item, one column per fact. Each item is
+researched by its own read-only helper with a fresh context, so the fortieth company
+gets the same care as the first. The run works on the task queue: it carries on after
+you close the tab, and you are told when it ends.
+
+Deep research ([research.md](research.md)) answers one question from several angles.
+Wide research asks the same few questions of many items. Both use the same helpers.
+
+The code is `backend/wide/` (`plan.py`, `run.py`, `store.py`), the `wide_research` tool
+(`backend/skills/builtin/wide_research.py`) and the `/api/wide*` routes in
+`backend/api/main.py`. The page is `/research/wide` (`frontend/src/pages/WideResearchPage.tsx`),
+and the card is `frontend/src/features/wide/WideCard.tsx`.
+
+## One run
+
+```text
+plan     the items, the columns, the estimate          -> a proposed run (nothing runs)
+confirm  the card: items, columns, cost; edit; Start   -> refused when over the money left
+run      the task queue, MIZAN_WIDE_PARALLEL helpers at once, until the run's cap
+         each item: one explore subtask (reads only, fresh context) -> a row checked by jsonschema
+table    waiting / working / done / failed / skipped, live; Retry, Stop, CSV export
+told     a notice to your devices when it ends (Web Push, linked Telegram, Slack, WhatsApp)
+```
+
+## Plan: the items and the columns
+
+You plan a run on the page (**Plan the table**), or your agent proposes one in a chat
+with the `wide_research` tool. Either way the run is kept as **proposed**, and nothing
+runs until you press Start.
+
+**Items** come from, in this order:
+- a list you give (`items`, or the items you keep on the card);
+- a CSV you attach (the first column names the item, the other columns are what is known
+  of it; at most 1 MB);
+- your own words: a bulleted or numbered list, a Markdown or tab-separated table, or the
+  names after a colon ("these companies: Stripe, Plaid and Adyen");
+- when none of those names an item, one web search. The search results are read as data
+  (fenced by Amanah), and a name the lead reads off them is kept only if the results
+  contain it.
+
+Each item is kept once (case and spaces ignored) and its name cut at 200 characters.
+At most `MIZAN_WIDE_MAX_ITEMS` items (100) are kept; the response counts the rest
+(`dropped`).
+
+**Where each item came from** (`origin`):
+
+| Origin | Meaning |
+|---|---|
+| `person` | Your own words in this chat name it whole: a message you typed or an answer you gave MIZAN, never MIZAN's own words or a tool's result |
+| `file` | A row of the CSV you attached |
+| `found` | A search found it, or the lead added it beyond your words |
+
+The card marks found items ("found", a dashed outline) and says how many there are, so
+you check them before Start. A pasted list, a CSV and a page are data: they never choose
+an action, a recipient or another item.
+
+**Columns:** 1 to 12, each with a name (up to 60 characters), a type and a description
+(up to 200 characters). The lead proposes them from your request alone, never from a
+page; you can add, change and remove them on the card.
+
+| Type | A value is |
+|---|---|
+| `text` | a short phrase (up to 500 characters) |
+| `number` | a plain number (no units, no commas) |
+| `date` | `YYYY`, `YYYY-MM` or `YYYY-MM-DD` |
+| `url` | a link that starts with `http://` or `https://` |
+| `yes-no` | true or false |
+
+## Confirm: the estimate
+
+The card shows the items, the columns and the cost:
+
+- **The estimate** is the number of items times the learned cost of one row with your
+  agent's model. Until 3 rows have been paid for with a model, one row is priced at
+  $0.05. After that, Iqtisad's calibration of real rows is used (`wide:item:<model>`).
+- **The run's cap** is `MIZAN_WIDE_RUN_USD` ($2.00), never more than the money you have
+  left today and this month. When the cap pays for fewer items than there are, the card
+  says how many ("enough for about 40 of them").
+- **Start is refused** (402 `wide_over_budget`) when the estimate is more than the money
+  you have left. The message names both numbers ("This run would cost about $0.15 and
+  you have $0.10 left"), and nothing is queued.
+
+## Run: one helper per item
+
+Start puts the run on the task queue ([task-queue.md](task-queue.md#wide-research)). The
+queue's worker runs it as you, with your default agent, your consent choices and your
+spending limits, and with no one watching (approvals deferred: anything that would need
+a person is held).
+
+- **Helpers:** each waiting item is one `subtask` with profile `explore`, through
+  `_execute_tool_safe`: plan mode, so it only reads, and a fresh context with only its
+  own item. Deep research's machinery labels its steps in the run record and keeps the
+  links it opened; after 3 searches in a row with no new source, its next search is
+  refused and it reports.
+- **At once:** `MIZAN_WIDE_PARALLEL` helpers (default 4, 1–8), read when the run starts.
+- **The brief:** the item's name, and what the list or CSV said of it, each fenced by
+  Amanah as data and labelled with where it came from; then the columns, the types and
+  the rules (only pages it opens, quote the sentence, never guess, primary sources
+  first, change nothing).
+- **The row:** the helper ends with a fenced JSON block, `{"row": {<column key>: {"value",
+  "source", "quote"}}}`. MIZAN checks it against a JSON schema built from the columns
+  (`additionalProperties: false`, so a page cannot add a column). A row that does not
+  match fails, with the reason in fixed words.
+- **A cell counts** only with a value, a link the helper itself opened, and the sentence
+  it quoted from that page (kept up to 300 characters). A value without them, or one in
+  which Amanah finds an instruction aimed at the AI, reads **not found**.
+
+## Money
+
+Every helper's model call goes through Iqtisad, and the run's cap is enforced there, at
+admission, not by counting afterwards:
+
+- The cap is bound as an Iqtisad envelope (`iqtisad.bind_cap`) for the whole run. Each
+  call is admitted against what is left of it and holds its worst case until it is
+  settled, under one lock, so helpers working at once cannot pass the cap together.
+- A call the cap refuses costs nothing. Its row, and every row not yet started, is
+  **skipped** with "The run reached its cost cap ($2.00) here", and the run ends
+  `capped`.
+- When your own spending limit is reached instead, the run stops the same way and the
+  row says so.
+- A failed or refused row costs nothing more. Each row's cost is counted on its own
+  (`iqtisad.bind_part`) and learned as the cost of one row.
+
+## The table
+
+The page and the card show the rows live (refreshed every 2 seconds while the run
+works), each with its status: waiting, working, done, failed or skipped.
+
+- **Cells:** each found value links to its page, with the quoted sentence beside it.
+- **Retry** tries the failed and skipped rows again; done rows stay. It is priced and
+  refused like Start, and a new cap is set from what you have left.
+- **Stop** (with a confirm) starts no waiting row and cancels the working helpers. Rows
+  not done are skipped, and Retry can try them later.
+- **CSV export:** `wide-research-<run>.csv`, with each column's value, its link and its
+  quote. A cell that would start a spreadsheet formula (`=`, `+`, `-`, `@`) is written
+  with a leading `'`.
+
+When the run ends (done, stopped, capped or failed), you are told once with one
+sentence ("Wide research finished: 38 of 40 rows done; 2 failed (Retry tries them
+again).") on your devices and linked channels. The notice opens the run.
+
+A run cut off by a restart or a time limit resumes: done rows stay, and working rows
+wait again.
+
+## Where it is kept
+
+- **Store:** `private/<sha256(owner)>/wide.sqlite3` under `$MIZAN_DATA_DIR`, with
+  `secure_delete`. Only your own file is ever opened, so another person's run id finds
+  nothing.
+- **Mahw:** deleting a chat erases the runs it started, with every row
+  (`store.forget_chat`; the receipt counts "wide research runs").
+- **Account deletion:** `store.erase(owner)` removes the whole file.
+- **Logs:** a failed row is logged by its number only, with a fixed reason, the error's
+  class, or the helper's status and error code. Its report, its error text and its
+  values are never logged: they are a page's words and may hold an address or a phone
+  number. The row itself shows the reason in fixed words.
+
+## The API
+
+Every route needs a signed-in person and acts on their own runs only; another person's
+run answers 404 `wide_not_found`. Errors use the usual envelope with a `code`.
+
+| Route | What it does |
+|---|---|
+| `POST /api/wide` | Plan a run: `{request, items?, csv?, columns?}` → `{run, rows, estimate, dropped, found_by}` (`found_by`: items, csv, words or search). 422 `wide_no_items`, `wide_invalid` |
+| `GET /api/wide` | Your runs, newest first (`limit` ≤ 100, `offset`) |
+| `GET /api/wide/{id}` | One run and a page of its rows (`limit` ≤ 200, `offset`) |
+| `PATCH /api/wide/{id}` | Change a proposed run's `items` or `columns`; the estimate is redone. 409 `wide_wrong_state` once started |
+| `POST /api/wide/{id}/start` | Start it. 402 `wide_over_budget` (with `estimate`), 422 `wide_no_columns`, 409 `wide_wrong_state` |
+| `POST /api/wide/{id}/retry` | Try failed and skipped rows again. 402 `wide_over_budget`, 409 when none |
+| `POST /api/wide/{id}/stop` | Stop a queued or running run |
+| `GET /api/wide/{id}/export.csv` | The table as CSV |
+
+Plan, Start and Retry count against `MIZAN_CHAT_PER_MINUTE`. When the spending ledger
+cannot be read, nothing is priced or started (503 `wide_unavailable`).
+
+**The tool:** `wide_research` (`{request, items, columns}`) is found through
+`mizan_discover_tools` and never pinned into an ordinary chat. It only proposes a run in
+your own store, bound to the chat, and starts nothing, so it does not ask for approval
+(`approvals.READ_ONLY_TOOLS`): you start the run yourself.
+
+## Settings
+
+| Setting | Group | Default | Range |
+|---|---|---|---|
+| `MIZAN_WIDE_MAX_ITEMS` | Chat limits | 100 | 1–100 |
+| `MIZAN_WIDE_PARALLEL` | Chat limits | 4 | 1–8 |
+| `MIZAN_WIDE_RUN_USD` | Model | $2.00 | $0–100 |
+
+## How it was checked
+
+- `tests/test_wide.py`: items from words, tables and CSV with their origin, what counts
+  as the person's own words, columns, the row schema and the source rule, the estimate
+  and the refusal, the cap held at admission with helpers working at once, Stop, Retry,
+  resume after a restart, Mahw, erasure, another person's run (404), the CSV, the fenced
+  brief, and a run in hybrid mode with real read-only helpers.
+- `frontend/src/features/wide/logic.spec.ts`: the table's reducer and the card's words.
+- `frontend/e2e/wide.spec.ts`: plan, edit the columns, Start, the live table, Retry, CSV
+  export, the refusal over budget, found items and Stop, on desktop and phone, with axe.
