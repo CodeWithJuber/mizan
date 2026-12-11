@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 
 // The agent builder against the mock API: build an agent with starter prompts,
-// see them in a new chat, export one, make one the default (then put it back).
+// start a chat with it and see them, export one, make one the default (then put it back).
 
 async function signIn(page: Page) {
   await page.routeWebSocket(/\/ws\//, (ws) => ws.send(JSON.stringify({ type: "connected", message: "MIZAN", agents: 2 })));
@@ -14,7 +14,8 @@ async function signIn(page: Page) {
   await page.evaluate(() => localStorage.setItem("mizan_setup_complete", "1"));
 }
 
-const card = (page: Page, name: string) => page.locator(".group").filter({ has: page.getByRole("button", { name: new RegExp(`^Agent ${name},`) }) });
+const card = (page: Page, name: string) =>
+  page.locator(".group").filter({ has: page.getByRole("article", { name: `Agent ${name}`, exact: true }) });
 
 test("an agent built with starter prompts offers them in a new chat", async ({ page }, info) => {
   const name = `Planner ${info.project.name}`;
@@ -22,25 +23,23 @@ test("an agent built with starter prompts offers them in a new chat", async ({ p
   await page.goto("/agents");
   await page.getByRole("button", { name: "New agent" }).first().click();
   const dialog = page.getByRole("dialog", { name: /Create an agent/ });
+  // Up front: a name, a picture and starter prompts; no model is needed.
   await dialog.getByLabel("Name").fill(name);
-  await dialog.getByLabel("Avatar").fill("🗓️");
-  await dialog.getByLabel("Provider").selectOption("anthropic");
-  await dialog.getByLabel("Model").selectOption(JSON.stringify(["anthropic", "claude-haiku-5-5"]));
-
-  await dialog.getByRole("tab", { name: "Behaviour" }).click();
-  await dialog.getByLabel("Who directs the work").selectOption("hybrid");
-  await expect(dialog.getByLabel("Temperature")).toBeDisabled();
-
-  await dialog.getByRole("tab", { name: "Starter prompts" }).click();
+  await dialog.getByLabel("Picture").fill("🗓️");
   await dialog.getByRole("button", { name: "Add starter prompt" }).click();
   await dialog.getByRole("textbox", { name: "Starter prompt 1", exact: true }).fill("Plan my week around the prayers");
+
+  await dialog.getByRole("button", { name: /Advanced settings/ }).click();
+  await dialog.getByLabel("Who directs the work").selectOption("hybrid");
+  // MIZAN's default model here is a Claude model, which takes no temperature.
+  await expect(dialog.getByLabel("Temperature")).toBeDisabled();
   await dialog.getByRole("button", { name: "Create agent" }).click();
   await expect(page.getByText("Agent created")).toBeVisible();
   await expect(dialog).toHaveCount(0);
 
-  // Pick it, open a new chat: its starter prompt is one tap away.
-  await card(page, name).getByRole("button", { name: new RegExp(`^Agent ${name},`) }).click();
-  await page.goto("/chat");
+  // A new chat with it: its starter prompt is one tap away.
+  await card(page, name).getByRole("button", { name: /^Chat with this agent/ }).click();
+  await expect(page).toHaveURL(/\/chat/);
   await page.getByRole("button", { name: "Plan my week around the prayers" }).click();
   await expect(page.getByLabel("Message MIZAN")).toHaveValue("Plan my week around the prayers");
 
@@ -57,7 +56,7 @@ test("an agent exports as a file, and the default can be changed and put back", 
   await page.goto("/agents");
   const katib = card(page, "Katib");
   await expect(katib.getByText("Private")).toBeVisible();
-  await expect(card(page, "Khalifah").getByText("Default")).toBeVisible();
+  await expect(card(page, "Khalifah").getByText("Default", { exact: true })).toBeVisible();
 
   await katib.getByRole("button", { name: "More for Katib" }).click();
   const download = page.waitForEvent("download");
@@ -65,12 +64,12 @@ test("an agent exports as a file, and the default can be changed and put back", 
   expect((await download).suggestedFilename()).toBe("Katib.mizan-agent.json");
 
   await katib.getByRole("button", { name: "More for Katib" }).click();
-  await page.getByRole("menuitem", { name: "Make default" }).click();
+  await page.getByRole("menuitem", { name: "Make my default" }).click();
   await expect(page.getByText("Katib is your default agent")).toBeVisible();
   await expect(katib.getByText("Default", { exact: true })).toBeVisible();
 
   await card(page, "Khalifah").getByRole("button", { name: "More for Khalifah" }).click();
-  await page.getByRole("menuitem", { name: "Make default" }).click();
+  await page.getByRole("menuitem", { name: "Make my default" }).click();
   await expect(card(page, "Khalifah").getByText("Default", { exact: true })).toBeVisible();
 });
 

@@ -88,6 +88,43 @@ runs every tool itself. `provider_warning` is set when the agent's own provider 
 not start at startup (a key removed): the agent then follows the default provider until
 its owner picks a model again.
 
+## Making an agent in the app
+
+Agents → **New agent** opens one dialog (`frontend/src/components/AgentModal.tsx`) that
+fits a phone screen (390×844) and scrolls inside. Up front it asks only:
+
+- **Picture** (`avatar`), **Name**, and **What it should do** (`system_prompt`, optional:
+  added to MIZAN's own instructions, never replacing them);
+- **Starter prompts** (`starter_prompts`), added and removed one line at a time.
+
+A new agent answers with **MIZAN's default model** and moves with it when an administrator
+changes it (`follow_default: true`); no model id is ever typed. **Advanced settings**
+(folded) holds the rest:
+
+- the model, picked by name from the configured providers' live lists, with "MIZAN's
+  default model" first; choosing it again for an existing agent calls
+  `DELETE /api/agents/{id}/model`;
+- who directs the work (`orchestration`), what it may do without asking
+  (`permission_mode`), effort, steps, type, temperature (shown, and off for Claude
+  models, which never take it), output tokens and the per-run caps;
+- **What it may use**: the tools as groups, each a switch with one sentence (search and
+  read the web; send and submit; read and change files; run code and commands; remember;
+  helper agents; skills; calendar, to-dos and email; connected apps). A switch writes the
+  same `tools_allow`/`tools_deny` lists as before (`setToolGroup` in
+  `frontend/src/utils/agentSettings.ts`): off adds the group's names to `tools_deny`; on
+  removes them, and adds them to `tools_allow` only when the agent already has an "only
+  these" list. A group with some single tools off reads "some" and points to **Choose
+  single tools**, which lists every tool as before;
+- the access checklist, connectors, skills and **learn skills**.
+
+A field that fails the server's check opens the part it is in. On the agent's card,
+**Chat with this agent** starts a new chat bound to it, and an agent that follows the
+default model says "MIZAN's default model" where a pinned one names its model.
+
+Copying someone else's shared agent says so: "Its instructions were not copied: they
+belong to the person who made it." An import Amanah refuses shows the server's reason
+(the 422's `detail.message`), never only "The request is not valid".
+
 ## The persona
 
 The agent's `system_prompt` is its persona. It reaches the model in both places the
@@ -177,6 +214,26 @@ agent. `GET /api/chat/{id}` returns `agent_id`: the bound agent, or `null` when 
 bound or it is gone. Every saved answer records the agent that wrote it (its `agent_id`,
 the agent you chose, not your private copy of it), and the stream's `typing` and
 `chat_complete` events carry it too.
+
+### In the app
+
+The chat's header has one control, **Who answers** (`features/agents/AgentPicker.tsx`).
+Its button names the agent that answers now, and the menu says why ("Katib answers in
+this chat.", "… it is your default agent.", or MIZAN's own agent). In it:
+
+- **Use in this chat**: MIZAN's own agent first (shown as "MIZAN"), then every agent you
+  may use. A chat with messages is bound at once (`PATCH /api/chat/{id}`; `null` for
+  MIZAN's own); a new chat sends the choice with its first message.
+- **Make <name> my default** (`PUT /api/agents/default`).
+- **Manage agents**, to the Agents page.
+
+Each answer shows the picture and name of the agent that wrote it (from the saved
+`agent_id`; MIZAN's own agent reads "MIZAN"), and an answer whose agent was deleted
+reads **A deleted agent**. A new chat with an agent of yours says who answers and offers
+its starter prompts; MIZAN's own suggestions show only for MIZAN's own agent or an agent
+with none. The header, the empty chat and the Agents page use plain words with the
+Arabic term as a tooltip (role names, the level for Nafs, Lessons for Hikmah, your
+record for Daftar).
 
 ## Starter agents
 
