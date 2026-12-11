@@ -338,6 +338,44 @@ def parse_reference(text: str) -> Reference | None:
     return None
 
 
+_OPENING = "([\ufd3f\ufd3e"
+_CLOSING = ")]\ufd3e\ufd3f"
+
+
+def parse_citation(text: str) -> Reference | None:
+    """The Quran reference a citation line gives: everything ``parse_reference`` reads, and
+    the short forms written under a quoted ayah (``Q 112:1``, ``Q. 112:1``, ``(112:1)``,
+    ``[112:1]``, ``﴿112:1﴾``, ``Al-Ikhlas 112:1``), in any digits. A bare ``112:1`` or a
+    number in brackets with nothing around it that says Quran is not one in a request
+    (``parse_reference`` stays strict for the chat); here the surrounding marks or a
+    surah name that agrees with the number say it is."""
+    found = parse_reference(text)
+    if found is not None and found.start is None:
+        # "Surah Al-Ikhlas, 1": the number after a comma is the verse
+        verse = re.search(r",\s*(\d{1,3})(?:\s*[-–]\s*(\d{1,3}))?\s*[.)\]]*\s*$", text)
+        if verse and int(verse[1]) != found.surah:
+            return _validated(found.surah, int(verse[1]), int(verse[2] or verse[1])) or found
+    if found is not None:
+        return found
+    for match in _NUMERIC.finditer(text):
+        surah, ayah = int(match[1]), int(match[2])
+        before = text[: match.start()]
+        lead = before.rstrip(" \t\u00a0")
+        after = text[match.end() :].lstrip(" \t\u00a0")
+        bracketed = lead[-1:] in _OPENING and after[:1] in _CLOSING
+        lettered = re.search(r"(?<![A-Za-z])Q\.?$", lead) is not None
+        named = False
+        words = re.findall(r"[^\W\d_]+(?:[-'’][^\W\d_]+)*", lead.rstrip(_OPENING + ", "))
+        for size in range(min(3, len(words)), 0, -1):
+            number = surah_number(" ".join(words[-size:]))
+            if number:
+                named = number == surah
+                break
+        if bracketed or lettered or named:
+            return _validated(surah, ayah, int(match[3] or ayah))
+    return None
+
+
 def _validated(surah: int, start: int | None, end: int | None) -> Reference | None:
     if not 1 <= surah <= 114:
         return None
