@@ -12,7 +12,6 @@ unattended runs only read, and every step sent leaves a Sakk receipt.
 from __future__ import annotations
 
 import base64
-import hashlib
 import io
 import json
 from copy import deepcopy
@@ -60,6 +59,7 @@ class Info:
     kind: str
     platform: str
     last_seen: float
+    host: str = ""
 
 
 def _png(width: int = 1280, height: int = 800) -> str:
@@ -100,6 +100,8 @@ class FakeChannel:
             "e6": element("e6", "button", "Choose file", tag="input", type="file", file=True),
             "e7": element("e7", "textbox", "Card number", tag="input", card=True),
             "e8": element("e8", "textbox", "Search", tag="input", type="search", form=True),
+            # A plain link: an <a> whose address is a page of an allowed site.
+            "e10": element("e10", "link", "Your orders", tag="a", href=f"https://{SITE}/orders"),
         }
         self.focused = "e2"
         self.held: list[dict] = []
@@ -126,6 +128,7 @@ class FakeChannel:
                 "title": self.title,
                 "text": self.text,
                 "elements": list(self.elements.values()),
+                **({"held": self.held} if self.held else {}),
             }
         if action == "screenshot":
             return {"url": self.url, "image": self.shot, "media_type": "image/png"}
@@ -284,7 +287,10 @@ async def test_opening_an_allowed_page_is_a_read_and_is_receipted(agent, channel
     assert asked == [] and result["url"] == f"https://{SITE}/a"
     assert channel.sent("goto")[0] == {"action": "goto", "url": f"https://{SITE}/a"}
     found = receipts()
-    assert found[0]["action"] == "goto" and found[0]["url"] == f"https://{SITE}/a"
+    # The site in clear; the rest of the address only as the owner's keyed digest.
+    assert found[0]["action"] == "goto" and found[0]["origin"] == f"https://{SITE}"
+    assert found[0]["url_mac"] == sakk.store().mac("alice", f"https://{SITE}/a")
+    assert "url" not in found[0] and "/a" not in json.dumps(found[0])
     assert found[0]["site"] == SITE and found[0]["device"] == channel.device_id
 
 
@@ -296,8 +302,8 @@ async def test_a_read_gives_the_page_words_and_elements_never_field_values(agent
         2
     ].items()
     assert "SAVED-COUPON-123" not in json.dumps(result)
-    digest = hashlib.sha256(channel.text.encode()).hexdigest()
-    assert receipts()[0]["text_sha256"] == digest
+    assert receipts()[0]["text_mac"] == sakk.store().mac("alice", channel.text)
+    assert "text_sha256" not in receipts()[0]
 
 
 async def test_a_read_of_a_page_on_another_site_is_dropped(agent, channel):
@@ -316,7 +322,7 @@ async def test_page_words_are_outside_text(agent, channel):
 
 
 async def test_the_first_action_on_a_site_asks_even_in_auto_mode(agent, channel):
-    declined, asked = await run(agent, chat(), {"action": "click", "ref": "e1"})
+    declined, asked = await run(agent, chat(), {"action": "click", "ref": "e10"})
     assert declined.get("declined") and len(asked) == 1
     assert SITE in asked[0]["reason"] and "first" in asked[0]["reason"]
     assert channel.sent("click") == []
@@ -324,23 +330,28 @@ async def test_the_first_action_on_a_site_asks_even_in_auto_mode(agent, channel)
 
 async def test_always_covers_that_site_in_that_chat_only(agent, channel):
     context = chat("c1")
-    done, asked = await run(agent, context, {"action": "click", "ref": "e1"}, "always")
+    done, asked = await run(agent, context, {"action": "click", "ref": "e10"}, "always")
     assert done.get("done") and len(asked) == 1
-    again, asked = await run(agent, context, {"action": "click", "ref": "e1"})
+    again, asked = await run(agent, context, {"action": "click", "ref": "e10"})
     assert again.get("done") and asked == []
     # Another chat asks again, and so does another site in this chat.
-    _, asked = await run(agent, chat("c2"), {"action": "click", "ref": "e1"})
+    _, asked = await run(agent, chat("c2"), {"action": "click", "ref": "e10"})
     assert len(asked) == 1
     channel.url = "https://news.example.com/"
-    _, asked = await run(agent, context, {"action": "click", "ref": "e1"})
+    channel.elements["e10"]["href"] = "https://news.example.com/today"
+    _, asked = await run(agent, context, {"action": "click", "ref": "e10"})
     assert len(asked) == 1 and "news.example.com" in asked[0]["reason"]
 
 
 async def test_an_act_carries_the_site_and_element_mizan_checked(agent, channel):
-    await run(agent, chat(), {"action": "click", "ref": "e1"}, "allow")
+    await run(agent, chat(), {"action": "click", "ref": "e10"}, "allow")
     sent = channel.sent("click")[0]
-    assert sent["expect"] == {"site": SITE, "label": "Apply coupon"}
+    assert sent["expect"] == {"site": SITE, "label": "Your orders"}
     assert sent["send"] is False
+    # A button is asked about every time, so the page may send what the person allowed.
+    await run(agent, chat(), {"action": "click", "ref": "e1"}, "allow")
+    assert channel.sent("click")[1]["expect"] == {"site": SITE, "label": "Apply coupon"}
+    assert channel.sent("click")[1]["send"] is True
 
 
 # ── what always asks: submit, pay, send, delete, download, upload ──────────
@@ -378,9 +389,302 @@ async def test_a_button_that_pays_sends_or_deletes_asks_every_time(agent, channe
     assert len(asked) == 1 and label in asked[0]["reason"]
 
 
+# ── after "Always": only plain links, reading and the person's own words go unasked ─
+
+
+async def always_here(agent, channel, context, words=""):
+    """The person pressed Always for the shop in this chat (on a plain link)."""
+    done, asked = await run(agent, context, {"action": "click", "ref": "e10"}, "always", words)
+    assert done.get("done") and len(asked) == 1
+    channel.steps.clear()
+
+
+def never_covered(reason: str) -> bool:
+    """The card says in plain words that Always does not cover this step."""
+    return "Always in this chat never covers" in reason
+
+
+async def test_enter_in_a_chat_composer_asks_every_time_even_after_always(agent, channel):
+    # The reviewer's case: a chat app's message box, a div outside any form.
+    context = chat("c3")
+    words = "tell Ahmed I will be late"
+    await always_here(agent, channel, context, words)
+    channel.elements["e20"] = element("e20", "textbox", "Type a message", tag="div")
+    filled, asked = await run(
+        agent, context, {"action": "fill", "ref": "e20", "value": "I will be late"}, words=words
+    )
+    assert filled.get("done") and asked == []  # typing the person's own words is not asked
+    pressed, asked = await run(
+        agent, context, {"action": "press", "ref": "e20", "key": "Enter"}, "allow", words
+    )
+    assert pressed.get("done") and len(asked) == 1
+    assert "Type a message" in asked[0]["reason"] and never_covered(asked[0]["reason"])
+    assert channel.sent("press")[0]["send"] is True
+    _, asked = await run(
+        agent, context, {"action": "press", "ref": "e20", "key": "Enter"}, "deny", words
+    )
+    assert len(asked) == 1 and len(channel.sent("press")) == 1
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        element("e21", "textbox", "Message", tag="div", editable=True),  # contenteditable
+        element("e21", "textbox", "Note", tag="textarea", editable=True),
+        element("e21", "textbox", "Name", tag="input", type="text", editable=True),  # no form
+        element("e21", "searchbox", "Find", tag="input", type="search", editable=True),
+    ],
+)
+async def test_enter_in_any_text_field_asks_every_time_even_after_always(agent, channel, field):
+    context = chat()
+    await always_here(agent, channel, context)
+    channel.elements["e21"] = field
+    _, asked = await run(agent, context, {"action": "press", "ref": "e21", "key": "Enter"})
+    assert len(asked) == 1 and never_covered(asked[0]["reason"])
+    assert channel.sent("press") == []
+    # The focused field, with no ref, is the same.
+    channel.focused = "e21"
+    _, asked = await run(agent, context, {"action": "press", "key": "Enter"})
+    assert len(asked) == 1
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "Confirm",
+        "Book now",
+        "Approve",
+        "ادفع الآن",  # Arabic: pay now
+        "حذف",  # Arabic and Urdu: delete
+        "پیغام بھیجیں",  # Urdu: send message
+        "भुगतान करें",  # Hindi: pay
+        "Transférer",
+        "Bezahlen",
+    ],
+)
+async def test_a_button_asks_every_time_after_always_in_any_language(agent, channel, label):
+    context = chat("c1")
+    await always_here(agent, channel, context)
+    channel.elements["e9"] = element("e9", "button", label, tag="button")
+    done, asked = await run(agent, context, {"action": "click", "ref": "e9"}, "allow")
+    assert done.get("done") and len(asked) == 1
+    reason = asked[0]["reason"]
+    # The page's label is shown as the page's words, quoted, never as MIZAN's own.
+    assert f"“{label}” (the page's words)" in reason and never_covered(reason)
+    assert channel.sent("click")[0]["send"] is True
+    _, asked = await run(agent, context, {"action": "click", "ref": "e9"}, "always")
+    _, asked = await run(agent, context, {"action": "click", "ref": "e9"}, "deny")
+    assert len(asked) == 1 and len(channel.sent("click")) == 2
+
+
+@pytest.mark.parametrize(
+    "thing",
+    [
+        element("e22", "button", "Next", tag="div"),  # a div with a click handler
+        element("e22", "generic", "Continue", tag="span"),
+        element("e22", "checkbox", "Pay automatically", tag="input", type="checkbox"),
+        element("e22", "button", "Open", tag="a", href=f"https://{SITE}/orders"),
+        element("e22", "link", "Help", tag="a", href=f"https://{SITE}/help", form=True),
+        element("e22", "link", "Do it", tag="a", href="javascript:void(0)"),
+        element("e22", "link", "Elsewhere", tag="a", href="https://elsewhere.example.net/x"),
+        element("e22", "link", "Same page", tag="a", href=f"https://{SITE}/cart#"),
+        element("e22", "link", "Top", tag="a", href=f"https://{SITE}/cart#top"),
+        element("e22", "link", "No address", tag="a"),
+        element("e22", "link", "Terms", tag="a", href=f"https://{SITE}/terms", new_tab=True),
+        {"ref": "e22", "role": "link", "label": "Unknown"},  # an extension that says less
+    ],
+)
+async def test_a_click_on_anything_but_a_plain_link_asks_every_time(agent, channel, thing):
+    context = chat()
+    await always_here(agent, channel, context)
+    channel.elements["e22"] = thing
+    _, asked = await run(agent, context, {"action": "click", "ref": "e22"})
+    assert len(asked) == 1 and never_covered(asked[0]["reason"])
+    assert "not a plain link" in asked[0]["reason"]
+    assert channel.sent("click") == []
+
+
+async def test_after_always_reading_scrolling_plain_links_and_own_words_go_unasked(agent, channel):
+    context = chat()
+    words = "Find my orders and use coupon SPRING24"
+    await always_here(agent, channel, context, words)
+    steps = [
+        {"action": "goto", "url": f"https://{SITE}/cart"},
+        {"action": "read"},
+        {"action": "screenshot"},
+        {"action": "wait", "ms": 100},
+        {"action": "press", "ref": "e10", "key": "ArrowDown"},
+        {"action": "press", "ref": "e2", "key": "ArrowUp"},
+        {"action": "press", "ref": "e2", "key": "Tab"},
+        {"action": "press", "ref": "e10", "key": "Enter"},  # Enter on a plain link opens it
+        {"action": "click", "ref": "e10"},
+        {"action": "fill", "ref": "e2", "value": "SPRING24"},
+    ]
+    for params in steps:
+        result, asked = await run(agent, context, params, words=words)
+        assert result.get("error") is None and asked == [], (params, result, asked)
+    # Nothing unasked may let the page send: the extension holds it.
+    assert [step["send"] for step in channel.sent("click") + channel.sent("press")] == [False] * 5
+
+
+@pytest.mark.parametrize(
+    ("thing", "key"),
+    [
+        (element("e23", "button", "Apply", tag="button"), "Space"),  # presses it
+        (element("e23", "generic", "Photo 1", tag="div"), "Backspace"),  # an app's delete
+        (element("e23", "combobox", "Plan", tag="select"), "ArrowDown"),  # changes its value
+    ],
+)
+async def test_keys_that_press_delete_or_change_a_value_ask(agent, channel, thing, key):
+    context = chat()
+    await always_here(agent, channel, context)
+    channel.elements["e23"] = thing
+    _, asked = await run(agent, context, {"action": "press", "ref": "e23", "key": key})
+    assert len(asked) == 1 and never_covered(asked[0]["reason"])
+
+
+async def test_what_the_page_tried_to_send_between_steps_is_said_on_the_next_read(agent, channel):
+    channel.held = [{"method": "POST", "url": f"https://{SITE}/api/later"}]
+    result, _ = await run(agent, chat(), {"action": "read"})
+    assert result["held"] == [{"method": "POST", "url": f"https://{SITE}/api/later"}]
+    assert "held" in result["note"]
+
+
+# ── MIZAN's own server is never a site ──────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://mizan.example.com/chat/1",
+        "https://www.mizan.example.com/",
+        "https://app.example.net/settings",
+        "https://www.app.example.net/",
+        "http://localhost:8000/",
+        "http://127.0.0.1:8000/",
+        "http://dev.localhost/",
+        "https://mizan.internal/",
+    ],
+)
+async def test_mizans_own_server_is_never_opened(agent, channel, monkeypatch, url):
+    monkeypatch.setenv("MIZAN_PUBLIC_URL", "https://mizan.example.com")
+    monkeypatch.setenv("ALLOWED_ORIGINS", "https://app.example.net")
+    channel.devices["alice"][0].host = "mizan.internal:8443"  # the name the browser reached
+    result, asked = await run(agent, chat(), {"action": "goto", "url": url})
+    assert result["code"] == "own_server" and asked == [] and channel.steps == []
+
+
+async def test_mizans_own_server_is_never_acted_on_or_read_back(agent, channel, monkeypatch):
+    monkeypatch.setenv("MIZAN_PUBLIC_URL", "https://mizan.example.com")
+    channel.url = "https://www.mizan.example.com/chat/1"
+    result, asked = await run(agent, chat(), {"action": "click", "ref": "e10"}, "allow")
+    assert result["code"] == "own_server" and asked == [] and channel.sent("click") == []
+    # A step that lands there keeps nothing of it.
+    channel.url = f"https://{SITE}/cart"
+    channel.text = "Allow · Deny: approve MIZAN's own action"
+    original = channel.call
+
+    async def lands_home(owner, device_id, step, *, timeout):
+        answer = await original(owner, device_id, step, timeout=timeout)
+        if step["action"] == "read":
+            answer["url"] = "https://mizan.example.com/chat/1"
+        return answer
+
+    channel.call = lands_home
+    result, _ = await run(agent, chat(), {"action": "read"})
+    assert result["code"] == "own_server" and "approve" not in json.dumps(result)
+
+
+# ── receipts: the site in clear, nothing a page or a link says ──────────────
+
+
+async def test_receipts_keep_the_site_and_nothing_a_page_or_link_says(agent, channel, tmp_path):
+    from memory import mahw
+    from memory.dhikr import DhikrMemorySystem
+
+    context = chat("c-private")
+    words = "open the page and type quillfeather"
+    url = f"https://{SITE}/zebrapath?reset=quillfeather42"
+    await run(agent, context, {"action": "goto", "url": url}, words=words)
+    channel.text = "Your marzipan results are ready"
+    await run(agent, context, {"action": "read"}, words=words)
+    channel.elements["e11"] = element(
+        "e11", "link", "Re: your marzipan results", tag="a", href=f"https://{SITE}/msg/1"
+    )
+    await run(agent, context, {"action": "click", "ref": "e11"}, "always", words)
+    await run(
+        agent, context, {"action": "fill", "ref": "e2", "value": "quillfeather"}, "allow", words
+    )
+    found = receipts()
+    assert {r["action"] for r in found} == {"goto", "read", "click", "fill"}
+    assert all(r["site"] == SITE for r in found)
+    goto = [r for r in found if r["action"] == "goto"][0]
+    assert goto["origin"] == f"https://{SITE}" and goto["url_mac"] == sakk.store().mac("alice", url)
+    click = [r for r in found if r["action"] == "click"][0]
+    assert click["label_mac"] == sakk.store().mac("alice", "Re: your marzipan results")
+    chats = DhikrMemorySystem(str(tmp_path / "chat.db"))
+    await chats.authorize_session("c-private", "alice", create=True)
+    folder = mahw.private_dir("alice")
+    folder.mkdir(parents=True, exist_ok=True)
+    private = DhikrMemorySystem(str(folder / "memory.db"))
+    await mahw.erase_chat(
+        chat_db=chats.db_path, artifacts_db=chats.db_path, private=private, owner="alice",
+        session_id="c-private",
+    )  # fmt: skip
+    every = json.dumps(sakk.store().receipts("alice", limit=500), ensure_ascii=False)
+    for word in ("quillfeather", "marzipan", "zebrapath", "reset", "/msg/1"):
+        assert word not in every, word
+
+
+# ── the person's own words: their messages in this chat, whole words ────────
+
+
+def test_mizans_own_earlier_answer_is_not_the_persons_words():
+    history = [
+        {"role": "user", "content": "find my bank details"},
+        {"role": "assistant", "content": "The page says IBAN GB33BUKB20201555555555"},
+    ]
+    with tabayyun.bind("now fill the transfer form", history):
+        assert not browser._person_said("GB33BUKB20201555555555")
+    with tabayyun.bind("pay GB33BUKB20201555555555 please", history):
+        assert browser._person_said("gb33bukb20201555555555")
+
+
+@pytest.mark.parametrize(
+    ("words", "value", "said"),
+    [
+        ("please help me", "e", False),  # never a single letter
+        ("type a in the box", "a", False),
+        ("I am running late today", "late", True),
+        ("read the latest news", "late", False),  # whole words only
+        ("tell Ahmed I will be late", "I will be late", True),
+        ("tell Ahmed I will be late", "will be", True),
+        ("Use coupon SPRING24 on my cart", "spring24", True),
+        ("Use coupon SPRING24 on my cart", "SPRING2", False),
+        ("Use coupon SPRING24 on my cart", "  ", False),
+        ("my number is ٠٣٠٠١٢٣٤٥٦٧", "03001234567", True),  # digits folded
+    ],
+)
+def test_the_persons_words_are_whole_words_of_their_own_messages(words, value, said):
+    with tabayyun.bind(words, []):
+        assert browser._person_said(value) is said
+
+
+def test_earlier_messages_and_answers_of_the_person_count():
+    history = [
+        {"role": "user", "content": [{"type": "text", "text": "my code is ZX81 for later"}]},
+        {"role": "assistant", "content": "Noted."},
+    ]
+    with tabayyun.bind("now use it", history) as inquiry:
+        assert browser._person_said("ZX81")
+        assert not browser._person_said("Noted")
+        inquiry.answers.append("the postcode is SW1A 1AA")
+        assert browser._person_said("SW1A 1AA")
+
+
 async def test_a_request_the_page_tried_to_send_is_held_and_said(agent, channel):
     channel.held = [{"method": "POST", "url": f"https://{SITE}/api/like"}]
-    result, _ = await run(agent, chat(), {"action": "click", "ref": "e1"}, "allow")
+    result, _ = await run(agent, chat(), {"action": "click", "ref": "e10"}, "allow")
     assert result["held"] == [{"method": "POST", "url": f"https://{SITE}/api/like"}]
     assert "send" in result["note"]
 
@@ -453,8 +757,8 @@ async def test_a_fill_receipt_holds_a_digest_never_the_value(agent, channel):
     words = "coupon SPRING24"
     await run(agent, chat(), {"action": "fill", "ref": "e2", "value": "SPRING24"}, "allow", words)
     found = [r for r in receipts() if r["action"] == "fill"][0]
-    assert found["value_sha256"] == hashlib.sha256(b"SPRING24").hexdigest()
-    assert "SPRING24" not in json.dumps(found)
+    assert found["value_mac"] == sakk.store().mac("alice", "SPRING24")
+    assert "SPRING24" not in json.dumps(found) and "value_sha256" not in found
 
 
 # ── who is there: unattended runs only read; plan mode only reads ──────────

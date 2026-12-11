@@ -16,12 +16,16 @@ const SHOP = `<!doctype html><html><head><title>Shop</title></head><body>
 </form>
 <button type="button" id="save">Save for later</button>
 <button type="button" id="confirm">Confirm order</button>
+<button type="button" id="later">Remind me later</button>
 <script>
   // Both act a moment after the click, as pages built on frameworks often do.
   document.getElementById("save").addEventListener("click", () =>
     setTimeout(() => fetch("/api/save", { method: "POST", body: "later" }).catch(() => {}), 50));
   document.getElementById("confirm").addEventListener("click", () =>
     setTimeout(() => document.getElementById("checkout").requestSubmit(), 50));
+  // Sends well after the click is done.
+  document.getElementById("later").addEventListener("click", () =>
+    setTimeout(() => fetch("/api/later", { method: "POST", body: "later" }).catch(() => {}), 1500));
 </script></body></html>`;
 
 type Answer = { id: string; ok: boolean; result?: Record<string, any>; error?: string };
@@ -123,6 +127,15 @@ test("pair, allow a site, fill a form, hold its submit, pause, Stop, Record, dis
     expect(shop.url()).toBe(`https://${SITE}/`);
     const save = done(await mock.step({ action: "click", ref: find("Save for later").ref, expect: expect_("Save for later") }));
     expect(save.held).toContainEqual({ method: "POST", url: `https://${SITE}/api/save` });
+    expect(posted).toEqual([]);
+
+    // The hold stays on while MIZAN works, not only during the click: what the page sends
+    // a moment later is held too, and the next read says so.
+    const later = done(await mock.step({ action: "click", ref: find("Remind me later").ref, expect: expect_("Remind me later") }));
+    expect(later.held ?? []).toEqual([]);
+    await shop.waitForTimeout(2000);
+    const next = done(await mock.step({ action: "read", max_chars: 20000, max_elements: 300 }));
+    expect(next.held).toContainEqual({ method: "POST", url: `https://${SITE}/api/later` });
     expect(posted).toEqual([]);
 
     // Once the person allowed it (`send`), the late submit goes.

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import ipaddress
 import os
 import re
 import secrets
@@ -32,6 +33,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .errors import DeviceError
 
@@ -397,17 +399,74 @@ def clean_host(value: object) -> str | None:
     return host if _HOST.match(host) else None
 
 
+def _host_of(value: str) -> str | None:
+    """The host in an address or a ``Host`` header ("mizan.example.com:8443" too)."""
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        host = urlsplit(text if "//" in text else "//" + text).hostname
+    except ValueError:
+        return None
+    return clean_host(host or "")
+
+
+def _with_twin(host: str) -> set[str]:
+    """The host and its www twin (stricter than a browser's: a one-word name has one too)."""
+    with contextlib.suppress(ValueError):
+        ipaddress.ip_address(host)
+        return {host}
+    if host.startswith("www."):
+        bare = host[4:]
+        return {host, bare} if bare else {host}
+    return {host, "www." + host}
+
+
+def own_hosts(*seen: str) -> frozenset[str]:
+    """Every name MIZAN's own server answers on, each with its www twin: its public
+    address (``MIZAN_PUBLIC_URL``), the web app's origins (``ALLOWED_ORIGINS``) and
+    ``seen``, the names a browser reached it by (a socket's ``Host``). Loopback is
+    refused by :func:`is_own` whatever these say."""
+    found: set[str] = set()
+    origins = os.getenv("ALLOWED_ORIGINS", "").split(",")
+    for value in (os.getenv("MIZAN_PUBLIC_URL", ""), *origins, *seen):
+        host = _host_of(str(value or ""))
+        if host:
+            found |= _with_twin(host)
+    return frozenset(found)
+
+
+def is_own(host: str, own: frozenset[str]) -> bool:
+    """Whether ``host`` is MIZAN's own server: one of ``own``, or this computer
+    (localhost, ``*.localhost``, a loopback or unspecified address). MIZAN never uses
+    its own pages, so it can never press its own approvals."""
+    if host in own or host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified
+
+
 def sites(owner: str, device_id: str) -> list[str]:
     with connect(owner, create=False) as conn:
         return [] if conn is None else _sites(conn, device_id)
 
 
-def report_sites(owner: str, device_id: str, reported: list) -> tuple[list[str], list[str]]:
+def report_sites(
+    owner: str, device_id: str, reported: list, *, seen: tuple[str, ...] = ()
+) -> tuple[list[str], list[str]]:
     """Keep the sites the browser says the person allowed in it. A site the person
-    removed in Settings while the browser was away is not taken back: it is returned
-    as one the browser must forget. Returns (kept, to forget)."""
+    removed in Settings while the browser was away is not taken back, and MIZAN's own
+    server (:func:`own_hosts`, with ``seen``, the name this browser reached it by) is
+    never kept: each is returned as one the browser must forget. ``seen`` counts for
+    this browser only, so a forged ``Host`` can make no one else's browser refuse a
+    site. Returns (kept, to forget)."""
     hosts = sorted({h for h in (clean_host(v) for v in reported[: MAX_SITES * 2]) if h})
-    hosts = hosts[:MAX_SITES]
+    own = own_hosts(*seen)
+    refused = [h for h in hosts if is_own(h, own)]
+    hosts = [h for h in hosts if h not in refused][:MAX_SITES]
     with connect(owner, create=False) as conn:
         if (
             conn is None
@@ -420,7 +479,7 @@ def report_sites(owner: str, device_id: str, reported: list) -> tuple[list[str],
                 "SELECT host FROM sites WHERE device_id = ? AND removed = 1", (device_id,)
             )
         }
-        forget = [h for h in hosts if h in removed]
+        forget = refused + [h for h in hosts if h in removed]
         conn.execute("DELETE FROM sites WHERE device_id = ?", (device_id,))
         now = _now()
         kept = [h for h in hosts if h not in removed]

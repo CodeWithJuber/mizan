@@ -218,9 +218,14 @@ function formOf(el: Element): HTMLFormElement | null {
 
 /** What one element is, for MIZAN's checks. */
 export function describe(el: Element, ref: string): Described {
-  const found: Described = { ref, role: roleOf(el), label: labelOf(el) };
+  const found: Described = { ref, role: roleOf(el), label: labelOf(el), tag: el.tagName.toLowerCase().slice(0, 40) };
   const tag = el.tagName;
   const input = el as HTMLInputElement;
+  if (tag === "A" && el.hasAttribute("href")) found.href = String((el as HTMLAnchorElement).href).slice(0, LIMITS.url);
+  // A link that opens another window leaves MIZAN's tab, so its hold no longer covers it.
+  const target = (el.getAttribute("target") ?? "").trim().toLowerCase();
+  if (tag === "A" && target !== "" && target !== "_self") found.new_tab = true;
+  if (textLike(el)) found.editable = true;
   if (tag === "INPUT" || tag === "BUTTON") found.type = clean(input.type, 40);
   const autocomplete = el.getAttribute("autocomplete") ?? "";
   if ((tag === "INPUT" && input.type === "password") || (isField(el) && SECRET.test(autocomplete))) {
@@ -462,7 +467,13 @@ export function perform(
   request: PageRequest,
 ): Record<string, unknown> {
   if (request.do === "inspect") return inspect(doc, refs, request.ref);
-  if (request.do === "read") return readPage(doc, refs, request.max_chars, request.max_elements);
+  if (request.do === "read") {
+    // What the page tried to post since the last step is said once, here.
+    const page: Record<string, unknown> = readPage(doc, refs, request.max_chars, request.max_elements);
+    if (forms.held.length) page.held = forms.held;
+    forms.held = [];
+    return page;
+  }
   let el: Element | null = null;
   if (request.ref) {
     el = refs.find(request.ref);
@@ -482,7 +493,7 @@ export function perform(
   } else if (request.action !== "press") {
     refuse("no_element", "Name the element by its ref from the last read.");
   }
-  forms.held = [];
+  // What was held before this action is kept: the answer says it.
   forms.sending = request.send;
   try {
     if (request.action === "fill") setValue(el as Element, request.value ?? "");

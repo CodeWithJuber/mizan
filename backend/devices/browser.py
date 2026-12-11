@@ -10,24 +10,32 @@ the extension pauses MIZAN until they press Continue.
 
 The model is offered one typed tool, ``my_browser``, with seven steps: goto, read,
 screenshot and wait only look; click, fill and press act. Before an act is sent MIZAN
-asks the extension what the element is (its role, label, whether it is a password or
-file field, whether it submits a form or downloads) and then:
+asks the extension what the element is (its tag and role, a link's address, whether it
+takes typing, is a password, file or card field, is in a form, submits or downloads)
+and then:
 
 - only http and https pages of the sites the person allowed in the extension, never a
-  browser page (``chrome://``, ``about:``) or a link with a name or password in it;
+  browser page (``chrome://``, ``about:``), a link with a name or password in it, or
+  MIZAN's own server by any name it answers on (``store.own_hosts``);
 - a password field is never filled, a file field never (the person picks files);
 - the first action on each site asks the person, in every mode; "Always" allows that
   site for the rest of the chat (:func:`always_key`), never another chat;
-- a click that submits, pays, sends, deletes, downloads or opens a file picker, Enter in
-  a form, a value the person did not write and a card field ask every time, even after
-  "Always" (:func:`doubt`); only such a step may let the page send (``send``): during
-  any other act the extension holds every request that is not a GET and says so;
+- after "Always" only these go unasked: looking (goto, read, screenshot, wait), a click
+  on a plain link (an ``a`` whose ``href`` is a page of an allowed site), Tab, Escape,
+  the arrows outside a list or slider, and typing the person's own words. Everything
+  else asks every time (:func:`doubt`): a click on anything that is not a plain link,
+  Enter anywhere but a plain link, Space or Backspace outside a text field, an arrow
+  in a list, a card field, a value the person did not write. MIZAN reads the element,
+  not its words, so this holds in every language. Only an asked step lets the page
+  send (``send``); while MIZAN works in the tab the extension holds every request that
+  is not a GET and says so (what it cannot hold is why every other click is asked);
 - a page link opened after a page tried to instruct the AI asks, unless the person gave it;
 - an unattended run never acts and holds nothing: it may only look.
 
 Page words, titles and links are outside text (Amanah fences them); a field's value
 never leaves the browser, and cookies and stored passwords are never read. Every step
-sent leaves a Sakk receipt (URL, step, SHA-256 of what was read or typed). Screenshots
+sent leaves a Sakk receipt holding the site in clear and the rest (the address, the
+element's label, what was read or typed) only as the owner's keyed digests. Screenshots
 are kept like chat images (Basar) and indexed per chat in
 ``private/<sha256(owner)>/browser.sqlite3``, so Mahw erases them with the chat.
 """
@@ -36,7 +44,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import hashlib
 import importlib
 import json
 import logging
@@ -50,6 +57,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, Protocol, cast
 from urllib.parse import urlsplit
@@ -176,17 +184,44 @@ def _norm(text: str) -> str:
     return normed
 
 
-def _person_said(value: str) -> bool:
-    """The value is in the person's own words in this chat (or their answers)."""
+def _persons_words() -> list[str]:
+    """The person's own messages in this chat and their answers to MIZAN's questions,
+    each normalized; never MIZAN's answers, a page or a tool's result."""
     from tadbir import tabayyun
 
     inquiry = tabayyun.current()
+    if inquiry is None:
+        return []
+    said = [inquiry.task]
+    for turn in inquiry.history:
+        if not isinstance(turn, dict) or turn.get("role") != "user":
+            continue
+        content = turn.get("content")
+        if isinstance(content, str):
+            said.append(content)
+        elif isinstance(content, list):
+            said.extend(
+                str(block.get("text") or "")
+                for block in content
+                if isinstance(block, dict) and block.get("type") == "text"
+            )
+    said.extend(inquiry.answers)
+    return [_norm(text) for text in said if text]
+
+
+def _person_said(value: str) -> bool:
+    """The whole value is in one of the person's own messages (or answers) as whole
+    words, never inside a longer word and never a single letter (the Skill Recorder's
+    rule)."""
     wanted = _norm(value)
-    return bool(inquiry is not None and wanted and wanted in inquiry.own())
+    if len(wanted) < 2 or not any(ch.isalnum() for ch in wanted):
+        return False
+    pattern = re.compile(r"(?<!\w)" + re.escape(wanted) + r"(?!\w)")
+    return any(pattern.search(text) for text in _persons_words())
 
 
-# Words on a button or link that pay, send or delete (English; a submit button, a
-# download link and a file picker are known from the element, in every language).
+# Words on a link that pay, send or delete (English only, a second look: every click on
+# anything but a plain link already asks, read from the element in every language).
 DANGER_WORDS: dict[str, str] = {
     "pay": "pay",
     "buy": "pay",
@@ -225,37 +260,117 @@ def _flag(element: dict, name: str) -> bool:
     return element.get(name) is True
 
 
-def _asks(action: str, params: dict, element: dict, site: str) -> list[str]:
-    """Why this act asks every time, even after "Always" (empty for an ordinary act)."""
-    label = str(element.get("label") or "")
-    named = f"“{label}”" if label else "This element"
+LABEL_SHOWN = 80
+# Roles whose value an arrow key changes.
+_VALUE_ROLES = frozenset(
+    {"combobox", "listbox", "slider", "spinbutton", "radio", "radiogroup", "option",
+     "menuitemradio", "menuitemcheckbox", "switch", "checkbox"}
+)  # fmt: skip
+# Flags that make a link more than a page to open.
+_NOT_PLAIN = ("download", "submits", "file", "form", "editable", "card", "password", "new_tab")
+
+
+def _quoted(label: str) -> str:
+    """The element as the card names it: the page's own words, cut and in quotes, never
+    as MIZAN's sentence."""
+    words = " ".join(str(label or "").replace("“", '"').replace("”", '"').split())
+    if not words:
+        return "an element the page gives no name"
+    if len(words) > LABEL_SHOWN:
+        words = words[: LABEL_SHOWN - 1] + "…"
+    return f"the element the page calls “{words}” (the page's words)"
+
+
+def _page(url: str) -> str:
+    return str(url or "").split("#", 1)[0]
+
+
+def _plain_link(element: dict, page_url: str, sites: list[str], own: frozenset[str]) -> bool:
+    """An ``a`` the extension calls a link, whose ``href`` is another page of a site the
+    person allowed (not this page, not a script, not MIZAN's own server), and which is
+    nothing more: not in a form, no download, no new tab, nothing to type in."""
+    from devices import store
+
+    if element.get("tag") != "a" or element.get("role") != "link":
+        return False
+    if any(_flag(element, name) for name in _NOT_PLAIN):
+        return False
+    href = str(element.get("href") or "")
+    host, _ = site_of(href)
+    if not host or host not in sites or store.is_own(host, own):
+        return False
+    return _page(href) != _page(page_url)
+
+
+def _asks(
+    action: str,
+    params: dict,
+    element: dict,
+    site: str,
+    page_url: str = "",
+    sites: list[str] | None = None,
+    own: frozenset[str] = frozenset(),
+) -> tuple[str, list[str]]:
+    """(the step in plain words, why it asks every time even after "Always"); no reasons
+    for a step "Always" covers. The element decides, never its words: after "Always"
+    only a plain link, a key that only moves, and the person's own words go unasked."""
+    named = _quoted(str(element.get("label") or ""))
+    plain = _plain_link(element, page_url, sites or [], own)
+    editable = _flag(element, "editable")
     reasons: list[str] = []
     if action == "click":
+        subject = f"Clicking {named} on {site}"
         if _flag(element, "submits"):
-            reasons.append(f"{named} on {site} submits a form")
+            reasons.append("it submits a form")
         if _flag(element, "download"):
-            reasons.append(f"{named} on {site} starts a download")
+            reasons.append("it starts a download")
         if _flag(element, "file"):
-            reasons.append(f"{named} on {site} opens a file picker for an upload")
-        found = _WORDS.search(label)
+            reasons.append("it opens a file picker for an upload")
+        found = _WORDS.search(str(element.get("label") or ""))
         if found:
-            reasons.append(f"{named} on {site} may {DANGER_WORDS[found.group(1).lower()]}")
-    if action == "press" and params.get("key") == "Enter" and _flag(element, "form"):
-        reasons.append(f"Enter in {named} on {site} submits its form")
-    if action == "press" and params.get("key") == "Enter" and _flag(element, "submits"):
-        reasons.append(f"Enter on {named} on {site} submits a form")
-    if action == "fill":
+            reasons.append(f"its name reads like it may {DANGER_WORDS[found.group(1).lower()]}")
+        if not plain:
+            reasons.append(
+                "it is not a plain link to one of your sites (a button, a control, part of a "
+                "form, or a link that runs a script, stays on this page or leaves your "
+                "sites), so it may send, pay or delete something"
+            )
+    elif action == "press":
+        key = str(params.get("key") or "")
+        subject = f"Pressing {key} in {named} on {site}"
+        if key == "Enter" and not plain:
+            if _flag(element, "submits"):
+                reasons.append("it submits a form")
+            elif _flag(element, "form"):
+                reasons.append("it submits its form")
+            else:
+                reasons.append("Enter may send or submit what is in it")
+        elif key == "Space" and not editable:
+            reasons.append("Space presses it like a click")
+        elif key == "Backspace" and not editable:
+            reasons.append("a page may take Backspace as delete")
+        elif key in {"ArrowUp", "ArrowDown"} and (
+            str(element.get("role") or "") in _VALUE_ROLES or element.get("tag") == "select"
+        ):
+            reasons.append(f"{key} changes its value")
+    else:
+        subject = f"Typing into {named} on {site}"
         value = str(params.get("value") or "")
         if _flag(element, "card"):
-            reasons.append(f"{named} on {site} is a card field: typing in it is how you pay")
+            reasons.append("it is a card field: typing in it is how you pay")
         if not _person_said(value):
-            shown = value if len(value) <= 80 else value[:77] + "…"
-            reasons.append(
-                f"MIZAN would type “{shown}” into {named} on {site}, which you did not write"
-            )
+            shown = value if len(value) <= LABEL_SHOWN else value[: LABEL_SHOWN - 1] + "…"
+            reasons.append(f"MIZAN would type “{shown}”, which you did not write")
     if action in {"click", "press"} and params.get("send") is True and not reasons:
-        reasons.append(f"MIZAN says this step on {site} may send something")
-    return reasons
+        reasons.append("MIZAN says it may send something")
+    return subject, reasons
+
+
+def _asks_text(subject: str, reasons: list[str]) -> str:
+    return (
+        f"{subject}: {'; '.join(reasons)}. Always in this chat never covers this kind of "
+        "step: MIZAN asks before it every time."
+    )
 
 
 # ── checked steps ────────────────────────────────────────────────────────
@@ -271,6 +386,8 @@ class Prepared:
     session: str
     created: float
     label: str = ""
+    # MIZAN's own server, by every name this browser could reach it by.
+    own: frozenset[str] = frozenset()
 
 
 _tickets: OrderedDict[str, Prepared] = OrderedDict()
@@ -343,18 +460,40 @@ def _clip(value: Any, limit: int = 200) -> str:
     return str(value or "").strip()[:limit]
 
 
-def _element(value: Any) -> dict | None:
-    """The element the extension describes, with only the fields MIZAN reads."""
+_FLAGS = ("password", "file", "download", "submits", "card", "form", "editable", "new_tab")
+
+
+def _element(value: Any, *, href: bool = False) -> dict | None:
+    """The element the extension describes, with only the fields MIZAN reads (a link's
+    address only when MIZAN checks an act; a read gives the model none)."""
     if not isinstance(value, dict):
         return None
     found: dict = {"ref": _clip(value.get("ref"), 12), "role": _clip(value.get("role"), 40)}
     found["label"] = _clip(value.get("label"))
+    if value.get("tag"):
+        found["tag"] = _clip(value.get("tag"), 40).lower()
+    if href and value.get("href"):
+        found["href"] = _clip(value.get("href"), URL_LIMIT)
     if value.get("type"):
         found["type"] = _clip(value.get("type"), 40)
-    for flag in ("password", "file", "download", "submits", "card", "form"):
+    for flag in _FLAGS:
         if value.get(flag) is True:
             found[flag] = True
     return found
+
+
+def _own(device: Any) -> frozenset[str]:
+    from devices import store
+
+    return frozenset(store.own_hosts(*str(getattr(device, "host", "") or "").split(",")))
+
+
+def _own_server() -> dict:
+    return _refusal(
+        "own_server",
+        "That is MIZAN's own server. MIZAN never uses its own pages in a browser, so it can "
+        "never press its own approvals.",
+    )
 
 
 async def _ask(owner: str, device: str, step: dict, timeout: float) -> tuple[dict, dict | None]:
@@ -411,11 +550,14 @@ async def before_gate(owner: str, params: dict, context: Any) -> tuple[dict, dic
     device_id = str(getattr(device, "id", ""))
     name = str(getattr(device, "name", "") or device_id)
     session = _context_session(context)
+    own = _own(device)
     if action in READS:
-        step, site, asks, problem = _read_step(owner, device_id, action, params)
+        step, site, asks, problem = _read_step(owner, device_id, action, params, own)
         if problem is not None:
             return params, problem
-        ticket = _issue(Prepared(owner, device_id, action, step, site, session, time.monotonic()))
+        ticket = _issue(
+            Prepared(owner, device_id, action, step, site, session, time.monotonic(), own=own)
+        )
         target = {"ticket": ticket, "device": name, **({"site": site} if site else {})}
         return {**params, TARGET: {**target, **({"asks": asks} if asks else {})}}, None
     if context is None:
@@ -437,12 +579,18 @@ async def before_gate(owner: str, params: dict, context: Any) -> tuple[dict, dic
     found, problem = await _ask(owner, device_id, looked, INSPECT_SECONDS)
     if problem is not None:
         return params, problem
-    site, why = site_of(str(found.get("url") or ""))
+    page_url = str(found.get("url") or "")
+    site, why = site_of(page_url)
     if not site:
         return params, _refusal("bad_url", f"MIZAN's tab is not on a page it may use. {why}")
-    if site not in allowed_sites(owner, device_id):
+    from devices import store
+
+    if store.is_own(site, own):
+        return params, _own_server()
+    sites = allowed_sites(owner, device_id)
+    if site not in sites:
         return params, _not_allowed(site)
-    element = _element(found.get("element"))
+    element = _element(found.get("element"), href=True)
     if element is None:
         return params, _refusal(
             "no_element", "That element is not on the page now: read the page again."
@@ -457,20 +605,23 @@ async def before_gate(owner: str, params: dict, context: Any) -> tuple[dict, dic
         return params, _refusal(
             "file_field", "That is a file field: the person picks files themselves."
         )
-    reasons = _asks(action, params, element, site)
+    subject, reasons = _asks(action, params, element, site, page_url, sites, own)
     step["expect"] = {"site": site, **({"label": element["label"]} if element["label"] else {})}
     if action != "fill":
         # Only a step the person is asked about may let the page send; typing never does.
         step["send"] = bool(reasons)
     ticket = _issue(
-        Prepared(owner, device_id, action, step, site, session, time.monotonic(), element["label"])
-    )
+        Prepared(
+            owner, device_id, action, step, site, session, time.monotonic(), element["label"],
+            own=own,
+        )
+    )  # fmt: skip
     target = {
         "ticket": ticket,
         "device": name,
         "site": site,
         **({"element": element["label"]} if element["label"] else {}),
-        **({"asks": ". ".join(reasons) + ": MIZAN asks before it every time."} if reasons else {}),
+        **({"asks": _asks_text(subject, reasons)} if reasons else {}),
     }
     return {**params, TARGET: target}, None
 
@@ -485,7 +636,7 @@ def _not_allowed(site: str) -> dict:
 
 
 def _read_step(
-    owner: str, device_id: str, action: str, params: dict
+    owner: str, device_id: str, action: str, params: dict, own: frozenset[str] = frozenset()
 ) -> tuple[dict, str, str, dict | None]:
     """(the step, its site, why it asks, a refusal) for a step that only looks."""
     if action == "wait":
@@ -502,6 +653,10 @@ def _read_step(
     site, why = site_of(url)
     if not site:
         return {}, "", "", _refusal("bad_url", why)
+    from devices import store
+
+    if store.is_own(site, own):
+        return {}, "", "", _own_server()
     if site not in allowed_sites(owner, device_id):
         return {}, "", "", _not_allowed(site)
     asks = ""
@@ -570,8 +725,19 @@ def doubt(tool_name: str, params: dict | None) -> str:
 # ── sending a checked step ───────────────────────────────────────────────
 
 
-def _digest(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+HELD_NOTE = (
+    "While MIZAN worked in the tab the page tried to send something and MIZAN held it; "
+    "nothing was sent. If the person asked for this to be sent, call this step again with "
+    "send: true; MIZAN will ask them."
+)
+
+
+def _held(answer: dict) -> list[dict]:
+    return [
+        {"method": _clip(item.get("method"), 10).upper(), "url": _clip(item.get("url"), 300)}
+        for item in (answer.get("held") or [])[:10]
+        if isinstance(item, dict)
+    ]
 
 
 async def run(owner: str, target: Any) -> dict:
@@ -585,12 +751,20 @@ async def run(owner: str, target: Any) -> dict:
         return problem
     url = _clip(answer.get("url"), URL_LIMIT)
     site, _ = site_of(url)
+    from devices import store
+
+    if site and store.is_own(site, prepared.own):
+        # The tab is on MIZAN's own server: nothing of it is kept.
+        _receipt(prepared, url, "own_server")
+        return _own_server()
     if not site or site not in allowed_sites(owner, prepared.device):
         # The tab is on a page the person did not allow: nothing of it is kept.
         _receipt(prepared, url, "site_not_allowed")
         return _not_allowed(site or "That page")
     prepared.site = site or prepared.site
     title = _clip(answer.get("title"))
+    held = _held(answer)
+    said: dict = {"held": held, "note": HELD_NOTE} if held else {}
     if prepared.action == "screenshot":
         return _keep(prepared, answer, url)
     if prepared.action == "read":
@@ -602,31 +776,20 @@ async def run(owner: str, target: Any) -> dict:
             )
             if found is not None
         ]
-        _receipt(prepared, url, "done", text_sha256=_digest(text))
+        _receipt(prepared, url, "done", text=text, held=len(held))
         return {
             "url": url,
             "title": title,
             "text": text,
             "elements": elements,
             **({"truncated": True} if answer.get("truncated") is True else {}),
+            **said,
         }
     if prepared.action in {"goto", "wait"}:
-        _receipt(prepared, url, "done")
-        return {"url": url, "title": title}
-    held = [
-        {"method": _clip(item.get("method"), 10).upper(), "url": _clip(item.get("url"), 300)}
-        for item in (answer.get("held") or [])[:10]
-        if isinstance(item, dict)
-    ]
+        _receipt(prepared, url, "done", held=len(held))
+        return {"url": url, "title": title, **said}
     _receipt(prepared, url, "done", held=len(held))
-    result: dict = {"done": True, "url": url, "title": title, "site": prepared.site}
-    if held:
-        result["held"] = held
-        result["note"] = (
-            "The page tried to send something and MIZAN held it. If the person asked for "
-            "this to be sent, call this step again with send: true; MIZAN will ask them."
-        )
-    return result
+    return {"done": True, "url": url, "title": title, "site": prepared.site, **said}
 
 
 def _keep(prepared: Prepared, answer: dict, url: str) -> dict:
@@ -640,26 +803,62 @@ def _keep(prepared: Prepared, answer: dict, url: str) -> dict:
         return _refusal("bad_image", "The browser sent a screenshot MIZAN cannot read.")
     basar.store(prepared.owner, image)
     _index(prepared.owner, prepared.session, image.sha)
+    # The image's SHA-256 is its Basar id, which Mahw erases; it says nothing of the page.
     _receipt(prepared, url, "done", screenshot_sha256=image.sha)
     return {"screenshot": image.meta(), "url": url}
 
 
-def _receipt(prepared: Prepared, url: str, outcome: str, **digests: Any) -> None:
+def _origin(url: str) -> str:
+    """Scheme and host of a link, the only part of it a receipt keeps in clear."""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+    except ValueError:
+        return ""
+    return f"{parts.scheme.lower()}://{host}" if parts.scheme and host else ""
+
+
+def _receipt(
+    prepared: Prepared,
+    url: str,
+    outcome: str,
+    *,
+    text: str | None = None,
+    held: int = 0,
+    screenshot_sha256: str = "",
+) -> None:
+    """One Sakk receipt per step: the site and the origin in clear; the address, the
+    element's label, what was read and what was typed only as the owner's keyed digest
+    (``sakk.store().mac``, as Sakk digests a tool's parameters), so nothing a page or a
+    link says is kept in the chain that outlives the chat."""
+    from memory import stateless
     from security import sakk
 
+    if stateless.evaluating():
+        return
     step = prepared.step
-    fields: dict = {
-        "action": prepared.action,
-        "device": prepared.device,
-        "site": prepared.site,
-        "url": url or step.get("url") or "",
-        "outcome": outcome,
-        **({"ref": step["ref"], "label": prepared.label} if "ref" in step else {}),
-        **({"key": step["key"]} if "key" in step else {}),
-        **({"value_sha256": _digest(step["value"])} if "value" in step else {}),
-        **({"send": step["send"]} if "send" in step else {}),
-        **digests,
-    }
+    link = url or str(step.get("url") or "")
+    try:
+        keyed = sakk.store()
+        mac = partial(keyed.mac, prepared.owner)
+        fields: dict = {
+            "action": prepared.action,
+            "device": prepared.device,
+            "site": prepared.site,
+            "outcome": outcome,
+            **({"origin": _origin(link), "url_mac": mac(link)} if link else {}),
+            **({"ref": step["ref"]} if "ref" in step else {}),
+            **({"label_mac": mac(prepared.label)} if prepared.label else {}),
+            **({"key": step["key"]} if "key" in step else {}),
+            **({"value_mac": mac(step["value"])} if "value" in step else {}),
+            **({"send": step["send"]} if "send" in step else {}),
+            **({"text_mac": mac(text)} if text is not None else {}),
+            **({"held": held} if held else {}),
+            **({"screenshot_sha256": screenshot_sha256} if screenshot_sha256 else {}),
+        }
+    except Exception:  # noqa: BLE001 - an unreadable key keeps no receipt, never clear text
+        logger.warning("[BROWSER] receipt key unavailable", exc_info=True)
+        return
     sakk.record(
         prepared.owner,
         "browser",
@@ -769,9 +968,11 @@ def schema() -> dict:
             "tab of MIZAN's own: goto a page of a site they allowed, read it (its words and "
             "its elements, each with a ref), click or fill an element by its ref, press a "
             "key, take a screenshot, or wait. The first click or typing on each site asks "
-            "the person; submitting, paying, sending, deleting, downloading and uploading "
-            "ask every time; password fields are never filled. Read the page again after "
-            "an action to see what changed."
+            "the person. After they allow a site, clicking a plain link to another page, "
+            "moving with Tab or the arrows and typing their own words go unasked; a click "
+            "on anything else (a button, a control, part of a form), Enter, and typing "
+            "words they did not write ask every time. Password fields are never filled. "
+            "Read the page again after an action to see what changed."
         ),
         "input_schema": {
             "type": "object",

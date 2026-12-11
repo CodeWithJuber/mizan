@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   hostOfPattern,
+  isOwnServer,
   parseStep,
   patternsFor,
   serverOrigin,
@@ -80,6 +81,33 @@ describe("sites", () => {
     const listed = ["shop.example.org", "mizan.example.com", "gone.example.net"];
     expect(sitesFrom(listed, granted, "mizan.example.com")).toEqual(["shop.example.org"]);
     expect(sitesFrom([], granted, "")).toEqual([]);
+  });
+});
+
+describe("MIZAN's own server", () => {
+  it("is never a site, by any name it answers on", () => {
+    for (const host of [
+      "mizan.example.com",
+      "www.mizan.example.com",
+      "localhost",
+      "dev.localhost",
+      "127.0.0.1",
+      "127.8.0.1",
+      "0.0.0.0",
+    ]) {
+      expect(isOwnServer(host, "mizan.example.com"), host).toBe(true);
+    }
+    expect(isOwnServer("www.example.org", "example.org")).toBe(true);
+    expect(isOwnServer("example.org", "www.example.org")).toBe(true);
+    for (const host of ["shop.example.org", "mizan.example.com.evil.net", "128.0.0.1", "localhost.example.org"]) {
+      expect(isOwnServer(host, "mizan.example.com"), host).toBe(false);
+    }
+    // With no server saved yet, only loopback is refused.
+    expect(isOwnServer("shop.example.org", "")).toBe(false);
+    expect(isOwnServer("localhost", "")).toBe(true);
+    const granted = ["*://www.mizan.example.com/*", "*://localhost/*", "*://127.0.0.1/*", "*://shop.example.org/*"];
+    const listed = ["www.mizan.example.com", "localhost", "127.0.0.1", "shop.example.org"];
+    expect(sitesFrom(listed, granted, "mizan.example.com")).toEqual(["shop.example.org"]);
   });
 });
 

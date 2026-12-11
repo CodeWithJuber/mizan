@@ -57,7 +57,7 @@ Frames are JSON text:
 | MIZAN | `{"type": "hello"}` | A browser is connected (computers get no hello) |
 | Browser | `{"type": "ping"}` → `{"type": "pong"}` | Keeps the extension awake while it waits |
 | Browser | `{"type": "sites", "sites": [...]}` | The sites you allowed in that browser |
-| MIZAN | `{"type": "forget_site", "host"}` | You removed a site in Settings: the browser drops its permission |
+| MIZAN | `{"type": "forget_site", "host"}` | You removed a site in Settings, or the browser reported MIZAN's own server as a site (never kept): the browser drops its permission |
 
 Every other frame is ignored, including answers to steps that were never asked or have
 timed out. A frame of up to 16 MiB is read (a computer's screenshot is 1 to 4 MB as
@@ -80,7 +80,9 @@ The extension asks your browser for each site's permission when you allow it, an
 reports the list. MIZAN acts only on a site that both your browser and this list hold.
 Removing a site in Settings tells a connected browser to drop the permission at once;
 if the browser is away, the site is kept as removed and the browser is told to drop it
-when it reports the site again.
+when it reports the site again. MIZAN's own server is never kept as a site, by any name
+it answers on ([my-browser.md](my-browser.md#sites-one-at-a-time)): the browser is told
+to drop it at once.
 
 ## API
 

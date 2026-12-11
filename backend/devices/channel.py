@@ -63,6 +63,8 @@ class DeviceInfo:
     kind: str
     platform: str
     last_seen: str | None
+    # The names this device reached MIZAN by (its ``Host``): never sites MIZAN uses.
+    host: str = ""
 
 
 @dataclass(eq=False)
@@ -77,6 +79,8 @@ class Link:
     send_text: Callable[[str], Awaitable[None]]
     close_socket: Callable[[int], Awaitable[None]]
     loop: asyncio.AbstractEventLoop
+    # The names this device reached MIZAN by (``Host``, ``X-Forwarded-Host``).
+    host: str = ""
     pending: dict[str, asyncio.Future] = field(default_factory=dict)
     closed: bool = False
     seen: float = field(default_factory=time.time)
@@ -232,6 +236,7 @@ def online(owner: str, kind: str) -> list[DeviceInfo]:
             link.kind,
             link.platform,
             datetime.fromtimestamp(link.seen, UTC).isoformat(),
+            link.host,
         )
         for link in sorted(links, key=lambda item: item.name.casefold())
     ]

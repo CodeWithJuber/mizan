@@ -53,11 +53,22 @@ export function hostOfPattern(pattern: string): string {
   return HOST.test(host) ? host : "";
 }
 
+/** Whether `host` is the MIZAN server itself: its host, that host's www twin, or this
+ * computer (localhost, `*.localhost`, 127.x.x.x, 0.0.0.0). The server refuses its own
+ * names too, for every name it answers on (backend/devices/store.py `is_own`). */
+export function isOwnServer(host: string, serverHost: string): boolean {
+  if (host === "localhost" || host.endsWith(".localhost") || host === "0.0.0.0") return true;
+  if (IPV4.test(host) && host.startsWith("127.")) return true;
+  if (!serverHost) return false;
+  const other = twin(serverHost);
+  return host === serverHost || (other !== "" && host === other);
+}
+
 /** The sites MIZAN may use: listed by the person in the extension AND granted by the
- * browser, never the MIZAN server's own host (MIZAN must not click its own approvals). */
+ * browser, never the MIZAN server's own (MIZAN must not click its own approvals). */
 export function sitesFrom(listed: string[], granted: string[], serverHost: string): string[] {
   const allowed = new Set(granted.map(hostOfPattern).filter(Boolean));
-  const kept = listed.filter((host) => HOST.test(host) && allowed.has(host) && host !== serverHost);
+  const kept = listed.filter((host) => HOST.test(host) && allowed.has(host) && !isOwnServer(host, serverHost));
   return [...new Set(kept)].sort();
 }
 

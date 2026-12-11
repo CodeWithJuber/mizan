@@ -9,6 +9,7 @@ interface Fake extends Env {
   tabNow: Tab | null;
   asked: PageRequest[];
   holds: boolean[];
+  lifts: boolean[];
   bars: string[];
   netHeld: Held[];
   answer: (req: PageRequest) => Record<string, unknown>;
@@ -19,6 +20,7 @@ function fakeEnv(): Fake {
     tabNow: null,
     asked: [],
     holds: [],
+    lifts: [],
     bars: [],
     netHeld: [],
     answer: () => ({}),
@@ -39,9 +41,16 @@ function fakeEnv(): Fake {
     },
     hold: async (_tab, on) => {
       env.holds.push(on);
-      if (on) env.netHeld = [];
     },
-    held: () => env.netHeld,
+    lift: async (_tab, on) => {
+      env.lifts.push(on);
+    },
+    // Like the background's hold: what it held since it was last asked, said once.
+    held: () => {
+      const held = env.netHeld;
+      env.netHeld = [];
+      return held;
+    },
     sleep: async () => undefined,
   };
   return env;
@@ -147,9 +156,31 @@ describe("execute", () => {
 
   it("lets the page send only during an action the person was asked about", async () => {
     env.tabNow = { id: 7, windowId: 1, url: `https://${SHOP}/cart`, title: "Cart", active: true };
+    env.answer = () => {
+      expect(env.lifts).toEqual([true]); // lifted for this action only
+      return { held: [] };
+    };
     await execute({ ...clickBuy, send: true }, env, work);
     expect(env.holds).toEqual([]);
+    expect(env.lifts).toEqual([true, false]);
     expect(env.asked[0]).toMatchObject({ send: true });
+  });
+
+  it("says on the next look what the page tried to send between steps", async () => {
+    env.tabNow = { id: 7, windowId: 1, url: `https://${SHOP}/cart`, title: "Cart", active: true };
+    const later = { method: "POST", url: `https://${SHOP}/api/later` };
+    const form = { method: "POST", url: `https://${SHOP}/form` };
+    env.netHeld = [later];
+    env.answer = () => ({ text: "Done", elements: [], held: [form] });
+    const read = await execute({ action: "read" }, env, work);
+    expect(read.held).toEqual([form, later]);
+    // Said once: the next read has nothing new to say.
+    env.answer = () => ({ text: "Done", elements: [] });
+    expect((await execute({ action: "read" }, env, work)).held).toBeUndefined();
+    env.netHeld = [later];
+    expect((await execute({ action: "wait", ms: 10 }, env, work)).held).toEqual([later]);
+    env.netHeld = [later];
+    expect((await execute({ action: "goto", url: `https://${SHOP}/next` }, env, work)).held).toEqual([later]);
   });
 
   it("always holds while typing, and never sends the typed value back", async () => {

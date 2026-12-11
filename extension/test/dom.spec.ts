@@ -89,6 +89,38 @@ describe("the page script", () => {
     }
   });
 
+  it("says what each element is: its tag, a link's address, and whether it takes typing", () => {
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      `<a href="javascript:void(0)">Run</a><div role="button" tabindex="0">Send</div>`,
+    );
+    const { elements } = readPage(document, refs, 20000, 300);
+    const byLabel = Object.fromEntries(elements.map((e) => [e.label, e]));
+    expect(byLabel.Help).toMatchObject({ role: "link", tag: "a", href: "http://localhost:3000/help" });
+    expect(byLabel.Help?.editable).toBeUndefined();
+    expect(byLabel.Run).toMatchObject({ tag: "a", href: "javascript:void(0)" });
+    expect(byLabel.Send).toMatchObject({ role: "button", tag: "div" });
+    expect(byLabel.Send?.href).toBeUndefined();
+    expect(byLabel.Message).toMatchObject({ tag: "div", editable: true });
+    expect(byLabel.Note).toMatchObject({ tag: "textarea", editable: true });
+    expect(byLabel["Coupon code"]).toMatchObject({ tag: "input", editable: true });
+    expect(byLabel["Apply coupon"]).toMatchObject({ tag: "button" });
+    expect(byLabel["Apply coupon"]?.editable).toBeUndefined();
+    expect(byLabel.Country?.editable).toBeUndefined();
+  });
+
+  it("says when a link opens another window, so it is not a plain link", () => {
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      `<a href="/terms" target="_blank">Terms</a><a href="/faq" target="_self">FAQ</a>`,
+    );
+    const { elements } = readPage(document, refs, 20000, 300);
+    const byLabel = Object.fromEntries(elements.map((e) => [e.label, e]));
+    expect(byLabel.Terms).toMatchObject({ tag: "a", new_tab: true });
+    expect(byLabel.FAQ?.new_tab).toBeUndefined();
+    expect(byLabel.Help?.new_tab).toBeUndefined();
+  });
+
   it("caps the words and the elements, and says so", () => {
     const page = readPage(document, refs, 12, 2);
     expect(page.text.length).toBeLessThanOrEqual(12);
@@ -173,6 +205,27 @@ describe("the page script", () => {
     search.addEventListener("submit", looked);
     search.requestSubmit();
     expect(looked).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps what the page posted between actions and says it on the next look", () => {
+    forms.holding = true;
+    const checkout = document.getElementById("checkout") as HTMLFormElement;
+    const order = { method: "POST", url: "http://localhost:3000/order" };
+    // A page script posts later, when no action runs (after a timer, say).
+    checkout.requestSubmit();
+    const page = perform(document, refs, forms, { do: "read", max_chars: 20000, max_elements: 300 });
+    expect(page.held).toEqual([order]);
+    expect(perform(document, refs, forms, { do: "read", max_chars: 20000, max_elements: 300 }).held).toBeUndefined();
+    // An action does not wipe what was held before it: it says it.
+    checkout.requestSubmit();
+    const answer = perform(document, refs, forms, {
+      do: "act",
+      action: "click",
+      ref: refOf("Apply coupon"),
+      label: "Apply coupon",
+      send: false,
+    });
+    expect(answer.held).toEqual([order]);
   });
 
   it("presses Enter in a form field as a submit, held unless asked", () => {

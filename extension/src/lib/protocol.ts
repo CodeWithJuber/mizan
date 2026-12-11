@@ -58,11 +58,21 @@ export interface Step {
   send?: boolean;
 }
 
-/** What the extension says about one element; never a field's value. */
+/** What the extension says about one element; never a field's value. MIZAN reads the
+ * element, not its words: only a plain link (an `a` whose `href` is a page of an
+ * allowed site) or typing the person's own words goes without asking after Always. */
 export interface Element {
   ref: string;
   role: string;
   label: string;
+  /** The element's tag, lower case ("a", "button", "div"). */
+  tag?: string;
+  /** A link's address as the browser resolves it (only for an `a` with an `href`). */
+  href?: string;
+  /** It takes typing: a text field, a text area or an editable element. */
+  editable?: true;
+  /** A link that opens another window or tab (a `target` other than `_self`). */
+  new_tab?: true;
   type?: string;
   password?: true;
   file?: true;

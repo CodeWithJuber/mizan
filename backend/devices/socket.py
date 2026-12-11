@@ -23,6 +23,7 @@ import contextlib
 import json
 import logging
 import time
+from functools import partial
 from typing import Any
 
 from starlette.responses import JSONResponse
@@ -77,10 +78,22 @@ async def _handle(link: channel.Link, frame: Any) -> None:
         await link.send({"type": "pong"})
     elif kind == "sites" and link.kind == "browser" and isinstance(frame.get("sites"), list):
         _kept, forget = await asyncio.to_thread(
-            store.report_sites, link.owner, link.device_id, frame["sites"]
+            partial(store.report_sites, seen=tuple(link.host.split(","))),
+            link.owner,
+            link.device_id,
+            frame["sites"],
         )
         for host in forget:
             await link.send({"type": "forget_site", "host": host})
+
+
+def _reached_by(websocket: WebSocket) -> str:
+    """The names this browser reached MIZAN by, comma-joined: MIZAN's own server is
+    never a site it uses, by any name (``store.own_hosts``)."""
+    names = [websocket.headers.get(name, "") for name in ("host", "x-forwarded-host")]
+    return ",".join(
+        part.strip()[:255] for name in names for part in name.split(",")[:4] if part.strip()
+    )
 
 
 async def serve(websocket: WebSocket) -> None:
@@ -108,6 +121,7 @@ async def serve(websocket: WebSocket) -> None:
         send_text=websocket.send_text,
         close_socket=close_socket,
         loop=asyncio.get_running_loop(),
+        host=_reached_by(websocket),
     )
     channel.attach(link)
     seen = time.monotonic()

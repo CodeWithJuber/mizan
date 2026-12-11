@@ -5,10 +5,11 @@
  */
 
 import { ext } from "./lib/api";
-import { patternsFor, serverOrigin, sitesFrom, siteOf, twin, whoAmI } from "./lib/checks";
+import { isOwnServer, patternsFor, serverOrigin, sitesFrom, siteOf, twin, whoAmI } from "./lib/checks";
 import { Connection, type ConnectionState, type SocketLike } from "./lib/connection";
 import { type Env, execute, lostAnswer, type PageRequest, type Tab, unreached } from "./lib/executor";
-import { type Held, Refusal, type RefusalCode } from "./lib/protocol";
+import { NetHold } from "./lib/hold";
+import { Refusal, type RefusalCode } from "./lib/protocol";
 import { Recording, type Seen } from "./lib/record";
 import { claim, type Paired, sendRecording, stillPaired, unpair } from "./lib/server";
 import { type Mode, Work } from "./lib/work";
@@ -25,8 +26,6 @@ interface Stored extends Partial<Paired> {
 let connection: Connection | undefined;
 let state: ConnectionState | "unpaired" = "unpaired";
 let mizanTab: number | undefined;
-let holding: number | undefined;
-let heldNow: Held[] = [];
 let recording: { tab: number; rec: Recording } | undefined;
 
 // ── stored state ─────────────────────────────────────────────────────────
@@ -57,6 +56,7 @@ async function reportSites(): Promise<void> {
 
 async function rememberTab(id: number | undefined): Promise<void> {
   mizanTab = id;
+  void netHold.tab(id);
   // storage.session may be missing (an older Safari): then the id lives in memory only.
   await ext.storage.session?.set({ mizanTab: id ?? null }).catch(() => undefined);
 }
@@ -117,8 +117,8 @@ async function toPage(id: number, message: Record<string, unknown>): Promise<unk
 async function tellMode(mode: Mode): Promise<void> {
   const id = await loadTab();
   if (id === undefined) return;
-  // A hold is never dropped here: Stop or a pause during an action must not let what
-  // MIZAN's click tried to send go out. The action itself releases it when it ends.
+  // The network hold follows the mode (lib/hold.ts), but never drops in the middle of
+  // an action: Stop or a pause then must not let what MIZAN's click tried to send go out.
   try {
     await toPage(id, { mizan: "mode", mode });
   } catch {
@@ -132,12 +132,9 @@ async function tellMode(mode: Mode): Promise<void> {
   }
 }
 
-const work = new Work((mode) => {
-  void tellMode(mode);
-});
-
-async function setHold(id: number, on: boolean): Promise<void> {
-  const rules: chrome.declarativeNetRequest.Rule[] = on
+async function applyHold(id: number | undefined): Promise<void> {
+  const rules: chrome.declarativeNetRequest.Rule[] =
+    id !== undefined
     ? [
         {
           id: HOLD_RULE,
@@ -151,18 +148,18 @@ async function setHold(id: number, on: boolean): Promise<void> {
       ]
     : [];
   await ext.declarativeNetRequest.updateSessionRules({ removeRuleIds: [HOLD_RULE], addRules: rules });
-  holding = on ? id : undefined;
-  if (on) heldNow = [];
 }
 
-function noteHeld(details: { tabId: number; method: string; url: string }): void {
-  if (holding === undefined || details.tabId !== holding) return;
-  const method = details.method.toUpperCase();
-  if (method === "GET" || method === "HEAD" || method === "OPTIONS") return;
-  if (heldNow.length < 10 && !heldNow.some((h) => h.method === method && h.url === details.url)) {
-    heldNow.push({ method, url: details.url.slice(0, 300) });
-  }
-}
+// The session rule outlives a restarted service worker; nothing is held at start.
+const netHold = new NetHold(
+  applyHold,
+  ext.declarativeNetRequest.updateSessionRules({ removeRuleIds: [HOLD_RULE] }),
+);
+
+const work = new Work((mode) => {
+  void tellMode(mode);
+  void netHold.mode(mode);
+});
 
 const env: Env = {
   sites: currentSites,
@@ -225,9 +222,14 @@ const env: Env = {
     }
   },
   async hold(tab, on) {
-    await setHold(tab.id, on);
+    if (on) await netHold.begin(tab.id, false);
+    else await netHold.end(false);
   },
-  held: () => heldNow,
+  async lift(tab, on) {
+    if (on) await netHold.begin(tab.id, true);
+    else await netHold.end(true);
+  },
+  held: () => netHold.take(),
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
 
@@ -300,7 +302,9 @@ async function disconnect(): Promise<void> {
 
 async function allow(host: string): Promise<void> {
   const saved = await stored();
-  if (!host || host === hostOf(saved.server)) throw new Error("MIZAN's own server cannot be a site it uses.");
+  if (!host || isOwnServer(host, hostOf(saved.server))) {
+    throw new Error("MIZAN's own server cannot be a site it uses.");
+  }
   const granted = new Set((await ext.permissions.getAll()).origins ?? []);
   const hosts = [host, twin(host)].filter((h) => h && granted.has(`*://${h}/*`));
   if (!hosts.length) throw new Error("Your browser did not allow that site.");
@@ -437,10 +441,10 @@ ext.tabs.onUpdated.addListener((tabId, change) => {
 });
 
 ext.webRequest.onBeforeRequest.addListener((details) => {
-  noteHeld(details);
+  netHold.note(details);
   return undefined;
 }, { urls: ["<all_urls>"] });
-ext.webRequest.onErrorOccurred.addListener((details) => noteHeld(details), { urls: ["<all_urls>"] });
+ext.webRequest.onErrorOccurred.addListener((details) => netHold.note(details), { urls: ["<all_urls>"] });
 
 ext.permissions.onAdded.addListener(() => void reportSites());
 ext.permissions.onRemoved.addListener(() => void reportSites());
@@ -452,5 +456,3 @@ ext.alarms.onAlarm.addListener((alarm) => {
 ext.runtime.onStartup.addListener(() => void connect());
 ext.runtime.onInstalled.addListener(() => void connect());
 void connect();
-// The session rule outlives a restarted service worker; nothing is held at start.
-void ext.declarativeNetRequest.updateSessionRules({ removeRuleIds: [HOLD_RULE] }).catch(() => undefined);

@@ -2,7 +2,8 @@
  * One step from MIZAN, carried out in MIZAN's own tab. Every browser call goes through
  * `Env`, so the rules here are tested without a browser: only allowed sites, the act
  * refused when the tab moved since MIZAN checked it, what the page tries to send held
- * unless the person was asked, and nothing of a page on another site sent back.
+ * (for as long as MIZAN works in the tab, lib/hold.ts) unless the person was asked, what
+ * was held said on the next step, and nothing of a page on another site sent back.
  */
 
 import { parseStep, siteOf } from "./checks";
@@ -46,9 +47,13 @@ export interface Env {
   /** The visible part of the tab, as a data: URL. */
   capture(tab: Tab): Promise<string>;
   bar(tab: Tab, state: "hidden" | "shown"): Promise<void>;
-  /** Hold (or stop holding) every request from the tab that is not a GET. */
+  /** An action the person was not asked about starts (on) or ends (off): every request
+   * from the tab that is not a GET is held during it. A hold that cannot be set throws. */
   hold(tab: Tab, on: boolean): Promise<void>;
-  /** The requests held since the hold was last turned on. */
+  /** An action the person was asked about starts (on) or ends (off): the hold, on while
+   * MIZAN works in the tab, is lifted during it. */
+  lift(tab: Tab, on: boolean): Promise<void>;
+  /** The requests held since this was last asked (said once). */
   held(): Held[];
   sleep(ms: number): Promise<void>;
 }
@@ -84,6 +89,12 @@ function where(tab: Tab): Answer {
   return { url: tab.url, title: tab.title.slice(0, LIMITS.label) };
 }
 
+/** `answer` with what was held, when anything was. */
+function withHeld(answer: Answer, ...lists: unknown[]): Answer {
+  const held = heldList(...lists);
+  return held.length ? { ...answer, held } : answer;
+}
+
 function heldList(...lists: unknown[]): Held[] {
   const seen = new Set<string>();
   const out: Held[] = [];
@@ -108,12 +119,13 @@ async function goto(step: Step, env: Env): Promise<Answer> {
     refuse("not_allowed", "That link is not on a site allowed in the extension.");
   }
   const tab = await env.open(step.url as string);
+  const network = env.held();
   const landed = siteOf(tab.url);
   if (!landed || !(await env.sites()).includes(landed)) {
     // Neither the address nor the title of a page the person did not allow goes back.
     refuse("not_allowed", "The link led to a site that is not allowed in the extension.");
   }
-  return where(tab);
+  return withHeld(where(tab), network);
 }
 
 async function act(step: Step, env: Env, tab: Tab, site: string): Promise<Answer> {
@@ -122,6 +134,7 @@ async function act(step: Step, env: Env, tab: Tab, site: string): Promise<Answer
     refuse("changed", `MIZAN's tab is now on ${site}, not the site MIZAN checked.`);
   }
   // Typing never lets the page send; a click or a key only when the person was asked.
+  // Otherwise the hold is on during the action (and stays on while MIZAN works).
   const send = step.action !== "fill" && step.send === true;
   const request: PageRequest = {
     do: "act",
@@ -134,15 +147,15 @@ async function act(step: Step, env: Env, tab: Tab, site: string): Promise<Answer
   };
   let done: Answer;
   let network: Held[] = [];
-  if (!send) await env.hold(tab, true);
+  if (send) await env.lift(tab, true);
+  else await env.hold(tab, true);
   try {
     done = await env.page(tab, request);
     await env.settle(tab);
   } finally {
-    if (!send) {
-      network = env.held();
-      await env.hold(tab, false);
-    }
+    network = env.held();
+    if (send) await env.lift(tab, false);
+    else await env.hold(tab, false);
   }
   const after = (await env.tab()) ?? tab;
   const landed = siteOf(after.url);
@@ -171,12 +184,16 @@ export async function execute(raw: unknown, env: Env, work: Work): Promise<Answe
           max_chars: step.max_chars ?? LIMITS.text,
           max_elements: step.max_elements ?? LIMITS.elements,
         });
-        return {
-          ...where(tab),
-          text: String(found.text ?? ""),
-          elements: Array.isArray(found.elements) ? found.elements : [],
-          ...(found.truncated === true ? { truncated: true } : {}),
-        };
+        return withHeld(
+          {
+            ...where(tab),
+            text: String(found.text ?? ""),
+            elements: Array.isArray(found.elements) ? found.elements : [],
+            ...(found.truncated === true ? { truncated: true } : {}),
+          },
+          found.held,
+          env.held(),
+        );
       }
       case "screenshot": {
         if (!tab.active) {
@@ -203,10 +220,11 @@ export async function execute(raw: unknown, env: Env, work: Work): Promise<Answe
         await env.sleep(step.ms ?? 1000);
         const after = (await env.settle(tab)) ?? tab;
         const landed = siteOf(after.url);
+        const network = env.held();
         if (!landed || !(await env.sites()).includes(landed)) {
           refuse("not_allowed", "MIZAN's tab moved to a site that is not allowed in the extension.");
         }
-        return where(after);
+        return withHeld(where(after), network);
       }
       default:
         return await act(step, env, tab, site);

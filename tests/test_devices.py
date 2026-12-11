@@ -430,6 +430,53 @@ def test_a_site_removed_while_the_browser_is_away_is_forgotten_when_it_returns(e
     assert listed["sites"] == ["news.example.org"]
 
 
+def test_mizans_own_server_is_never_kept_as_a_site(env, monkeypatch):
+    # Every name the server answers on: its public address, the web app's origins,
+    # loopback and the name this browser reached it by, each with its www twin.
+    monkeypatch.setenv("MIZAN_PUBLIC_URL", "https://mizan.example.com")
+    monkeypatch.setenv("ALLOWED_ORIGINS", "https://app.example.net, http://localhost:5173")
+    own = [
+        "mizan.example.com",
+        "www.mizan.example.com",
+        "app.example.net",
+        "www.app.example.net",
+        "localhost",
+        "dev.localhost",
+        "127.0.0.1",
+        "127.0.1.1",
+        "0.0.0.0",
+        "testserver",  # the Host this socket came in on
+        "www.testserver",
+    ]
+    device_id, cred = paired(env)
+    with socket(env, cred) as ws:
+        ws.receive_json()
+        ws.send_json({"type": "sites", "sites": ["shop.example.org", *own]})
+        ws.send_json({"type": "ping"})
+        # The browser is told to drop its permission for each of them (frames up to the
+        # pong, so a server that tells it nothing fails here instead of waiting).
+        frames = []
+        while (frame := ws.receive_json()) != {"type": "pong"}:
+            frames.append(frame)
+        assert {f["host"] for f in frames if f.get("type") == "forget_site"} == set(own)
+        listed = env.client.get("/api/devices", headers=env.headers["alice"]).json()["devices"][0]
+        assert listed["sites"] == ["shop.example.org"]
+
+
+def test_the_name_one_browser_came_in_by_is_refused_for_that_browser_only(env):
+    # A forged Host header can make its own browser refuse a site, never another's.
+    from devices import store
+
+    one, _ = paired(env)
+    other, _ = paired(env, name="Edge at work")
+    kept, forget = store.report_sites(
+        env.alice.id, one, ["intranet.example", "shop.example.org"], seen=("intranet.example:8443",)
+    )
+    assert kept == ["shop.example.org"] and forget == ["intranet.example"]
+    kept, _ = store.report_sites(env.alice.id, other, ["intranet.example"], seen=("mizan.test",))
+    assert kept == ["intranet.example"]
+
+
 def test_a_site_name_must_be_a_host(env):
     device_id, _cred = paired(env)
     answer = env.client.delete(
