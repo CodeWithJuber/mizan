@@ -183,9 +183,18 @@ sorted form fields with the auth token) and its `AccountSid` is the configured o
   forged text asked for. Links are found in the answer as a phone reads it, one
   character for one (`inbound._as_read`): full-width letters, colons and slashes as
   their plain ones, and an ideographic, full-width or half-width full stop (`。`,
-  `．`, `｡`) next to a Latin letter or digit as a dot, so `evil。example` goes too;
-  one between other letters (a Japanese sentence's end) is left, and the words kept
-  stay as written. A word joined to the next by a dot with no space (`main.py`)
+  `．`, `｡`) as a dot where it joins the labels of a host (`inbound._host_dot`):
+  after a label, before the host's last label when that is a top-level name (Latin
+  letters in lower case, an `xn--` form, or a common Chinese, Japanese or Korean one
+  such as `中国`, `香港`, `台灣`, `한국`), or before labels that a path, query,
+  fragment or port ends. So `evil。example/pay`, `例子。中国` and `例子。テスト:8080/x`
+  go, while a sentence's end (`今天下雨。明天晴。`, `好的。OK`, or one just before a
+  link, of which only the link goes) is left, and the words kept stay as written.
+  What it cannot catch: a host with no path whose last label is an upper-case Latin
+  name (`EVIL。COM`) or a Chinese, Japanese or Korean top-level name not on its list;
+  and what it takes too: a Chinese or Japanese sentence followed with no space by a
+  lower-case Latin word (`好的。ok`), or a sentence that is only a listed name
+  (`…。中国。`), which reads as a host. A word joined to the next by a dot with no space (`main.py`)
   reads as a host name too. The chat keeps the answer as written.
 
 ## What is kept, and forgetting

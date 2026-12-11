@@ -174,7 +174,9 @@ _LINK = re.compile(
     r"|\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+|[/?#])\S*)>?",
     re.IGNORECASE,
 )
-_TRAILING = ".,;:!?)]}'\"»”’"
+# Closing punctuation after a link stays text: Latin, and the wide stops, comma and
+# quotes that end a Chinese or Japanese clause.
+_TRAILING = ".,;:!?)]}'\"»”’\u3002\uff0e\uff61\u3001\u300d\u300f"
 # The ideographic, full-width and half-width full stops: a phone reads each as a
 # host's dot (UTS #46 label separators).
 _DOTS = frozenset("\u3002\uff0e\uff61")
@@ -185,18 +187,59 @@ def _plain(char: str) -> str:
     return folded if len(folded) == 1 else char
 
 
+# Top-level names in Chinese, Japanese and Korean script (common ones of the root
+# zone; their xn-- forms read as Latin letters). After a wide full stop one of these
+# ends a host even with no path.
+_WIDE_TLDS = frozenset(
+    "中国 中國 香港 台湾 台灣 澳門 澳门 新加坡 公司 网络 網絡 网址 在线 中文网 商城 "
+    "商标 网店 网站 手机 我爱你 游戏 企业 娱乐 信息 集团 世界 购物 移动 政府 政务 "
+    "八卦 健康 机构 餐厅 食品 谷歌 みんな コム ストア セール クラウド ポイント "
+    "グーグル 한국 닷컴 닷넷 삼성".split()
+)
+_LABEL = re.compile(r"[\w-]+")
+# In lower case: after a wide full stop a capital starts an English sentence
+# ("好的。OK"); a link's top-level name is written small.
+_LATIN_TLD = re.compile(r"[a-z]{2,24}|xn--[a-z0-9-]+", re.ASCII)
+
+
+def _host_dot(line: str, at: int) -> bool:
+    """Whether the wide full stop at ``at`` of ``line`` (folded, wide stops as
+    written) joins two labels of a host: a label before it, and after it either the
+    host's last label, a top-level name (Latin letters, an xn-- form or one of
+    :data:`_WIDE_TLDS`), or labels joined by wide stops that a path, query, fragment
+    or port ends. A sentence's end before other words, or before a link with its own
+    dots or scheme, is left a full stop."""
+    if not (at and _LABEL.fullmatch(line[at - 1])):
+        return False
+    label = _LABEL.match(line, at + 1)
+    if label is None:
+        return False
+    following = line[label.end() : label.end() + 1]
+    if following not in (".", ":") and (
+        _LATIN_TLD.fullmatch(label.group(0)) or label.group(0) in _WIDE_TLDS
+    ):
+        return True
+    end = label.end()
+    while end < len(line) and line[end] in _DOTS:
+        more = _LABEL.match(line, end + 1)
+        if more is None:
+            break
+        end = more.end()
+    tail = line[end : end + 2]
+    return bool(tail[:1]) and (tail[:1] in "/?#" or (tail[:1] == ":" and tail[1:].isdigit()))
+
+
 def _as_read(text: str) -> str:
     """``text`` as a phone reads a link in it, one character for one so every match
     lies over the words as written: each character NFKC folds to a single one
     (full-width letters, digits, colons, slashes) is read as that one, and a wide
-    full stop next to a Latin letter or digit as a dot. One between other letters
-    (a Japanese or Chinese sentence's end) is left, so no sentence reads as a host."""
-    plain = [_plain(char) for char in text]
-    for at, char in enumerate(text):
-        if char in _DOTS:
-            near = (plain[at - 1] if at else "") + (plain[at + 1] if at + 1 < len(text) else "")
-            plain[at] = "." if any(c.isascii() and c.isalnum() for c in near) else char
-    return "".join(plain)
+    full stop that joins the labels of a host (:func:`_host_dot`) as a dot. One that
+    ends a Chinese or Japanese sentence is left, so no sentence reads as a host."""
+    line = "".join(char if char in _DOTS else _plain(char) for char in text)
+    return "".join(
+        "." if char in _DOTS and _host_dot(line, at) else part
+        for at, (char, part) in enumerate(zip(text, line, strict=True))
+    )
 
 
 def _replaced(pattern: re.Pattern[str], text: str, render: Any) -> str:

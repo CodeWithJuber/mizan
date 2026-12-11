@@ -239,6 +239,60 @@ def test_a_wide_link_is_replaced_and_the_words_around_it_kept_as_written():
     assert body == "Please pay the deposit today at (open MIZAN to see the link)\u3002"
 
 
+_WIDE_STOPS = ("\u3002", "\uff0e", "\uff61")  # 。 ． ｡
+
+
+@pytest.mark.parametrize("dot", _WIDE_STOPS)
+@pytest.mark.parametrize(
+    "host",
+    [
+        # Chinese, Japanese and Korean labels, and mixed ones: a browser reads each wide
+        # stop in a host name as a dot, so each of these is an address a phone may open.
+        "\u4f8b\u5b50{dot}\u4e2d\u56fd/r?n=4417",  # 例子。中国/…
+        "\u4f8b\u5b50{dot}\u4e2d\u56fd",  # 例子。中国, a known top-level name
+        "\uc608\uc2dc{dot}\ud55c\uad6d",  # 예시。한국
+        "\u4f8b\u5b50{dot}\u4f8b\u5b50{dot}\u4e2d\u56fd/r",  # three labels and a path
+        "\u30c6\u30b9\u30c8{dot}\u30c6\u30b9\u30c8:8080/x",  # a port, no known name
+        "\u4f8b\u5b50{dot}com/r?n=4417",
+        "evil{dot}\u4e2d\u56fd/r?n=4417",
+        "\u4f8b\u5b50{dot}xn--fiqs8s/r",
+    ],
+)
+def test_a_host_joined_by_a_wide_stop_loses_its_link(host, dot):
+    body = inbound.reply_text(f"Done. Pay the deposit at {host.format(dot=dot)} today.", [])
+    assert body == "Done. Pay the deposit at (open MIZAN to see the link) today."
+
+
+@pytest.mark.parametrize("dot", _WIDE_STOPS)
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "\u4eca\u5929\u4e0b\u96e8{dot}\u660e\u5929\u6674{dot}",  # 今天下雨。明天晴。
+        "\u3053\u308c\u306f\u30da\u30f3\u3067\u3059{dot}\u3042\u308c\u306f\u672c\u3067\u3059{dot}",
+        "\u6211\u4f4f\u5728\u9999\u6e2f{dot}\u9999\u6e2f\u5f88\u70ed{dot}",  # 我住在香港。香港很热。
+        # An English word after the full stop starts a sentence; a top-level name in a
+        # link is written in lower case.
+        "\u597d\u7684{dot}OK",  # 好的。OK
+        "\u4eca\u5929\u4e0b\u96e8{dot}Tomorrow is fine.",
+    ],
+)
+def test_chinese_and_japanese_sentences_keep_their_full_stops(answer, dot):
+    text = answer.format(dot=dot)
+    assert inbound.reply_text(text, []) == text
+
+
+@pytest.mark.parametrize("dot", _WIDE_STOPS)
+@pytest.mark.parametrize(
+    "link",
+    ["https://evil.example/x", " https://evil.example/x", "evil.example/x", "www.evil.example/x"],
+)
+def test_a_sentence_end_before_a_link_keeps_the_sentence(link, dot):
+    sentence = f"\u4eca\u5929\u4e0b\u96e8{dot}"  # 今天下雨。
+    body = inbound.reply_text(sentence + link, [])
+    assert body.startswith(sentence) and "evil" not in body and "http" not in body
+    assert body[len(sentence) :].strip() == inbound._pointer(sentence + link)
+
+
 @pytest.mark.parametrize(
     ("answer", "pointer"),
     [
