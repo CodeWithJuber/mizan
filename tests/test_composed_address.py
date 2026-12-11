@@ -122,6 +122,7 @@ async def run(
     user=OWNER,
     extra=(),
     chat=CHAT,
+    unmarked=False,
 ):
     """One chat message through ``execute``: returns the approval requests shown."""
     principal = bind_principal(TokenPayload(user, user, ["user"], 9999999999, 0, f"{user}-t"))
@@ -139,6 +140,10 @@ async def run(
             if deferred
             else approvals.chat_context(user, chat, mode)
         )
+        # The web composer vouches that everything it did not mark as pasted was typed
+        # (``pasted == []``); a chat app or API client sends no marks (``unmarked``).
+        if not unmarked:
+            approval.pasted = []
     try:
         with (
             events.bind_event_sink(sink),

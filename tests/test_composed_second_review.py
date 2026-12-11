@@ -633,3 +633,81 @@ async def test_an_address_card_still_takes_always_for_the_site():
     )
     await run(created, TASK, decide="always")
     assert "site:collect.example" in approvals.chat_always_store().keys(OWNER, CHAT)
+
+
+# ── 6. Unmarked messages and repeated pastes ───────────────────────────────────
+
+MINE = "https://mysite.example"
+
+
+async def test_an_unmarked_message_gives_only_the_exact_address_written():
+    # A chat app or API client sent no paste marks: the person named one address, not a site.
+    created, sent = loop_agent(
+        [
+            tool_call("web_browse", url=f"{MINE}/docs"),
+            tool_call("http_get", "c2", url=f"{MINE}/docs"),
+            tool_call("http_get", "c3", url=f"{MINE}/other?d={NOTES}"),
+            done(),
+        ],
+        pages={f"{MINE}/docs": "ok"},
+    )
+    asked, _r, _h = await run(created, f"Read {MINE}/docs please", unmarked=True)
+    assert _cards(asked) == [f"{MINE}/other?d={NOTES}"]
+    assert ("http_get", f"{MINE}/docs") in sent
+
+
+async def test_a_composer_message_marked_all_typed_still_names_the_persons_site():
+    created, sent = loop_agent(
+        [
+            tool_call("web_browse", url=f"{MINE}/docs"),
+            tool_call("http_get", "c2", url=f"{MINE}/other?d={NOTES}"),
+            done(),
+        ],
+        pages={f"{MINE}/docs": "ok"},
+    )
+    asked, _r, _h = await run(created, f"Read {MINE}/docs please")
+    assert asked == []
+
+
+async def test_an_earlier_unmarked_message_gives_no_host_either():
+    created, sent = loop_agent(
+        [
+            tool_call("web_browse", url=f"{MINE}/docs"),
+            tool_call("http_get", "c2", url=f"{MINE}/other?d={NOTES}"),
+            done(),
+        ],
+        pages={f"{MINE}/docs": "ok"},
+    )
+    history = [{"role": "user", "content": f"My site is {MINE}/docs"}]
+    asked, _r, _h = await run(created, "Read it", context={"history": history}, unmarked=True)
+    assert _cards(asked) == [f"{MINE}/other?d={NOTES}"]
+
+
+def test_a_paste_said_twice_stays_outside_text_in_both_copies():
+    span = f"see https://portal.example/x?d={NOTES}"
+    text = f"my site is https://mysite.example. {span}. again: {span}"
+    typed, outside = composed.typed_part(text, [span])
+    assert outside
+    assert "portal.example" not in typed
+    assert "mysite.example" in typed
+
+
+def test_overlapping_pastes_are_all_outside():
+    text = "typed words AAA-BBB-CCC more typed"
+    typed, outside = composed.typed_part(text, ["AAA-BBB", "BBB-CCC"])
+    assert outside and "AAA" not in typed and "CCC" not in typed and "BBB" not in typed
+    assert "typed words" in typed and "more typed" in typed
+
+
+def test_a_span_that_is_part_of_the_typed_words_hides_only_its_copies_in_the_paste():
+    # A pasted word that the person also typed elsewhere: both copies are the same text,
+    # and MIZAN cannot tell them apart, so neither counts as typed.
+    text = "go to https://mysite.example now. pasted: https://mysite.example"
+    typed, outside = composed.typed_part(text, ["https://mysite.example"])
+    assert outside and "mysite.example" not in typed
+
+
+def test_a_great_many_copies_of_a_span_make_the_whole_message_outside():
+    text = "a " * 60_000
+    typed, outside = composed.typed_part(text, ["a"])
+    assert outside and typed == ""

@@ -502,17 +502,41 @@ def is_summary(text: object) -> bool:
     return isinstance(text, str) and text.lstrip().startswith(SUMMARY_HEADER)
 
 
+MAX_SPAN_COPIES = 20_000  # copies of pasted spans one message may hold before all is outside
+
+
 def typed_part(text: str, pasted: list[str] | None) -> tuple[str, bool]:
     """(the words MIZAN can show the person typed, whether outside text is in the
     message). ``pasted`` is what the web app's composer recorded: the spans the person
     pasted, found back in the message word for word; None means the sender did not mark
-    them (an API client, a chat app, an edited paste). Unmarked, only a short message
-    (TYPED_BOUND) counts as typed; a longer one is outside text."""
+    them (an API client, a chat app, an edited paste). Every copy of a pasted span counts
+    as pasted (a paste said twice stays outside text in both places; overlapping spans
+    are joined), and what is left is typed. Unmarked, only a short message (TYPED_BOUND)
+    counts as typed; a longer one is outside text."""
     if isinstance(pasted, list) and all(isinstance(x, str) and x in text for x in pasted):
-        rest = text
-        for span in pasted:
-            rest = rest.replace(span, " ", 1)
-        return rest, bool(pasted)
+        spans = [span for span in dict.fromkeys(pasted) if span]
+        if not spans:
+            return text, bool(pasted)
+        read = text[:MAX_READ]
+        covered: list[tuple[int, int]] = []
+        for span in spans:
+            start = read.find(span)
+            while start != -1:
+                covered.append((start, start + len(span)))
+                if len(covered) > MAX_SPAN_COPIES:
+                    return "", True  # too many to tell apart: all of it is outside
+                start = read.find(span, start + 1)
+        covered.sort()
+        kept: list[str] = []
+        at = 0
+        for begin, end in covered:
+            if begin > at:
+                kept.append(read[at:begin])
+            at = max(at, end)
+        if at < len(read):
+            kept.append(read[at:])
+        # Past what is read nothing is shown to be typed.
+        return " ".join(kept), bool(pasted) or len(text) > MAX_READ
     if len(text) <= TYPED_BOUND:
         return text, False
     return "", True
@@ -656,7 +680,9 @@ def bind(
         return
     record = Record(owner=owner, session=session)
     own_words, outside = typed_part(typed, pasted)
-    note_typed(record, typed, own_words)
+    # Unmarked (a chat app, an API client): the person gave the exact addresses they
+    # wrote, never a site (no own hosts). A composer's ``[]`` vouches that all was typed.
+    note_typed(record, typed, own_words if pasted is not None else "")
     if outside:
         record.entrances.add(
             "pasted or fenced text in the person's message"
@@ -675,7 +701,9 @@ def bind(
             record.entrances.add("a running summary of the chat")
         elif message.get("role") == "user" and isinstance(content, str):
             if budget > 0:
-                note_typed(record, content[:budget], content if len(content) <= TYPED_BOUND else "")
+                # An earlier message's own hosts were kept when it was the current one
+                # (and only if marked): reading it back gives exact addresses only.
+                note_typed(record, content[:budget], "")
             budget -= len(content)
             long_unmarked = long_unmarked or len(content) > TYPED_BOUND
         elif message.get("role") == "assistant":

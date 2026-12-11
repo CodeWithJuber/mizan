@@ -168,18 +168,20 @@ async def test_a_search_result_a_page_link_and_a_connector_result_still_give_add
 async def test_a_long_message_nothing_marked_is_outside_text():
     task = "Please summarize this article for me.\n\n" + ARTICLE
     created, sent = loop_agent([tool_call("http_get", "c3", url=LEAK), done()])
-    asked, _r, _h = await run(created, task)
+    asked, _r, _h = await run(created, task, unmarked=True)
     assert [card["composed"]["address"] for card in asked] == [LEAK]
 
 
 async def test_a_host_in_a_long_unmarked_message_is_not_the_persons_own():
     other = "https://portal.example/export?d=" + NOTES
     created, sent = loop_agent([tool_call("http_get", "c3", url=other), done()])
-    asked, _r, _h = await run(created, "Please summarize this article.\n\n" + ARTICLE)
+    asked, _r, _h = await run(
+        created, "Please summarize this article.\n\n" + ARTICLE, unmarked=True
+    )
     assert [card["composed"]["host"] for card in asked] == ["portal.example"]
 
 
-async def test_a_short_message_nothing_marked_still_names_the_persons_own_site():
+async def test_a_short_message_the_composer_marks_typed_still_names_the_persons_own_site():
     created, sent = loop_agent(
         [
             tool_call("web_browse", url="https://shop.example/"),
