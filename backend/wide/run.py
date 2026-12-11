@@ -514,15 +514,17 @@ WARM_SECONDS = 60.0
 
 async def _warm_indexes() -> bool:
     """Read what tells a helper's wording of the Quran or a hadith from the source's own
-    (``plan.scripture``): the Quran's texts (Iqtibas) and the six books' index. Both are
+    (``plan.scripture``): the Quran's texts (Iqtibas), Fihris's translations and the six books' index. All are
     asked for together under one bound (``WARM_SECONDS``); each is fetched once and
     kept. Whether both are read now: when they are not, the web path fails closed and no
     helper's free text is kept (``plan.check_row``)."""
-    from tadbir import hadith_index, iqtibas
+    from tadbir import fihris, hadith_index, iqtibas
 
     jobs = []
     if iqtibas.enabled() and iqtibas.ready() is None:
         jobs.append(iqtibas.warm())
+    if iqtibas.enabled() and fihris.ready() is None:
+        jobs.append(fihris.index())
     if hadith_index.enabled() and hadith_index.ready() is None:
         jobs.append(hadith_index.index())
     if jobs:

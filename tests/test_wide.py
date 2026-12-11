@@ -10,6 +10,7 @@ restart without redoing finished rows.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import re
 import secrets
@@ -1320,7 +1321,7 @@ async def test_a_neutral_table_of_surah_names_is_read_from_the_source_and_never_
 @pytest.fixture
 def scripture_indexes(monkeypatch):
     """MIZAN's own Quran texts and hadith index, as small fixtures."""
-    from tadbir import hadith_index, iqtibas
+    from tadbir import fihris, hadith_index, iqtibas
     from tests.test_fihris import editions
     from tests.test_hadith_index import INTENTIONS
 
@@ -1328,7 +1329,43 @@ def scripture_indexes(monkeypatch):
     monkeypatch.setenv("MIZAN_HADITH_INDEX", "on")
     held = hadith_index.build({"bukhari": [{"hadithnumber": 1, "text": INTENTIONS}]})
     monkeypatch.setattr(hadith_index, "_index", held)
+    monkeypatch.setattr(fihris, "_index", _ayah_index())
     return INTENTIONS
+
+
+# The ayah's own words in the five views, as the editions MIZAN downloads give them.
+BASMALA = (
+    "بسم الله الرحمن الرحيم",
+    "Bismillaahir Rahmaanir Raheem",
+    "In the name of Allah, the Entirely Merciful, the Especially Merciful.",
+    "شروع الله کا نام لے کر جو بڑا مہربان نہایت رحم والا ہے",
+    "अल्लाह के नाम से जो रहमान व रहीम है।",
+)
+
+
+# The rest of the Fatiha, so the index holds the words of its neighbours too.
+FATIHA = (
+    ("الحمد لله رب العالمين", "Alhamdu lillaahi Rabbil 'aalameen", "[All] praise is [due] to Allah, Lord of the worlds -", "سب طرح کی تعریف خدا ہی کو (سزاوار) ہے جو تمام مخلوقات کا پروردگار ہے", "तारीफ़ अल्लाह ही के लिये है जो तमाम क़ायनात का रब है।"),
+    ("الرحمن الرحيم", "Ar-Rahmaanir-Raheem", "The Entirely Merciful, the Especially Merciful,", "بڑا مہربان نہایت رحم والا", "रहमान और रहीम है।"),
+    ("مالك يوم الدين", "Maaliki Yawmid-Deen", "Sovereign of the Day of Recompense.", "انصاف کے دن کا حاکم", "रोज़े जज़ा का मालिक है।"),
+    ("إياك نعبد وإياك نستعين", "Iyyaaka na'budu wa lyyaaka nasta'een", "It is You we worship and You we ask for help.", "(اے پروردگار) ہم تیری ہی عبادت کرتے ہیں اور تجھ ہی سے مدد مانگتے ہیں", "हम तेरी ही इबादत करते हैं, और तुझ ही से मदद मांगते है।"),
+    ("اهدنا الصراط المستقيم", "Ihdinas-Siraatal-Mustaqeem", "Guide us to the straight path -", "ہم کو سیدھے رستے چلا", "हमें सीधा रास्ता दिखा।"),
+)  # fmt: skip
+
+
+@functools.cache
+def _ayah_index():
+    from tadbir import fihris
+    from tests.test_fihris import editions
+
+    rows = editions()
+    for index, view in enumerate(fihris.EDITIONS):
+        rows[view] = (
+            [(1, 1, BASMALA[index])]
+            + [(1, 2 + n, a[index]) for n, a in enumerate(FATIHA)]
+            + rows[view]
+        )
+    return fihris.build(rows)
 
 
 HADITH_WORDS = (
@@ -1895,6 +1932,75 @@ def test_a_surah_named_as_people_spell_it_is_a_surah_reference(written, surah):
 )
 def test_a_name_that_is_not_only_a_surah_stays_an_ordinary_name(name):
     assert plan.reference(name) is None, name
+
+
+# ── third review: a translation Fihris finds as an ayah (B4) ──────────────
+
+# 2:156 in the Hindi edition's own words, and the same said in Roman letters. The reviewer's
+# Roman Urdu Basmala ("Allah ke naam se shuru jo bada meherbaan nihayat rahm wala hai") needs
+# the full index: measured against the real editions it holds 0.60 of its distinctive
+# information and is found; the small fixture here holds too few ayahs to say it.
+HINDI_AYAH = "ऐसे लोग जब उनपर कोई मुसीबत आती है कहते है हम तो अल्लाह ही के है"
+ROMAN_AYAH = "aise log jab unpar koi musibat aati hai kehte hain hum to allah hi ke hain"
+ORDINARY_LINES = [
+    "Stripe was founded by Patrick and John Collison.",
+    "The company was founded in 2010 and is headquartered in San Francisco.",
+    "In the name of the company, the board approved the merger.",
+    "Ibrahim built a bakery near the mosque in Karachi",
+    "Mizan ka kaam hai ke har baat ko tauley, aur sach bolo",
+]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        HINDI_AYAH,
+        "अल्लाह के नाम से जो रहमान व रहीम है।",
+        "ہم تو خدا ہی کا مال ہیں اور اسی کی طرف لوٹنے والے ہیں ہر مصیبت میں",
+    ],
+)
+def test_a_translation_fihris_finds_as_an_ayah_is_scripture(text):
+    assert plan.scripture(text), text
+
+
+@pytest.mark.parametrize("text", ORDINARY_LINES)
+def test_an_ordinary_line_is_not_taken_for_an_ayah(text):
+    assert not plan.scripture(text), text
+
+
+def test_roman_hindi_and_urdu_is_read_as_devanagari_before_fihris_finds_it(monkeypatch):
+    from tadbir import qamus
+
+    seen = []
+
+    def devanagari(text, keep=""):
+        seen.append(text)
+        return HINDI_AYAH
+
+    monkeypatch.setattr(qamus, "devanagari", devanagari)
+    assert plan.scripture(ROMAN_AYAH)
+    assert seen == [ROMAN_AYAH]
+
+
+def test_a_roman_translation_of_an_ayah_in_a_free_text_cell_is_not_kept(monkeypatch):
+    from tadbir import qamus
+
+    monkeypatch.setattr(qamus, "devanagari", lambda text, keep="": HINDI_AYAH)
+    columns = plan.check_columns([{"name": "Motto", "type": "text", "description": ""}])
+    key = columns[0]["key"]
+    page = {research.normal("https://blog.example/m"): f"Acme motto: {ROMAN_AYAH}"}
+    row = {key: cell(ROMAN_AYAH, "https://blog.example/m", ROMAN_AYAH)}
+    checked = plan.check_row(report(row), columns, page, item="Acme", others=["Other"])
+    assert checked["cells"][key]["value"] is None
+    assert checked["cells"][key]["note"] == "scripture"
+
+
+def test_the_sources_are_not_ready_until_fihris_is_read(monkeypatch):
+    from tadbir import fihris
+
+    assert plan.sources_ready()
+    monkeypatch.setattr(fihris, "_index", None)
+    assert not plan.sources_ready()
 
 
 # ── storage and erasure ───────────────────────────────────────────────────

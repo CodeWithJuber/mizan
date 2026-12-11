@@ -541,7 +541,39 @@ def scripture(text: str) -> bool:
             return True
     narrations = hadith_index.ready()
     if narrations is not None and len(tokenize(text)) >= hadith_index.LEAST_WORDS:
-        return bool(narrations.holders(text, 1))
+        if narrations.holders(text, 1):
+            return True
+    return _an_ayah_says(text)
+
+
+# A text this short shares a word or two with some ayah by chance ("the light of day").
+LEAST_AYAH_WORDS = 6
+
+
+def _an_ayah_says(text: str) -> bool:
+    """Whether Fihris finds the text as an ayah in the Quran's own translations (Saheeh,
+    Jalandhry, the Hindi edition), which a translation worded differently from the
+    editions Iqtibas holds still is. Fihris must find an ayah under its own decision rule
+    (``Index.find``: not "no ayah says this"), and the best ayah must hold more than half
+    of the text's distinctive information, by the words its score rests on or by the
+    words it holds (``Index.covered``): the rule Ahl al-Dhikr reads a claim by. Roman
+    Hindi and Urdu is read as Devanagari as well (Qāmūs), which the Hindi view reads."""
+    from core.adaptive import tokenize
+    from tadbir import fihris, qamus
+
+    held = fihris.ready()
+    if held is None or len(tokenize(text)) < LEAST_AYAH_WORDS:
+        return False
+    for form in dict.fromkeys((text, qamus.devanagari(text))):
+        found = held.find(form, 3)
+        if not found.matches:
+            continue
+        best = found.matches[0]
+        weights = held.distinctive(form)
+        total = sum(weights.values())
+        carried = sum(weights.get(word, 0.0) for word in best.words)  # what its score rests on
+        if total > 0 and 2 * max(carried, held.covered(form, best) * total) > total:
+            return True
     return False
 
 
@@ -554,9 +586,13 @@ def sources_ready() -> bool:
     """Whether MIZAN's own Quran texts (Iqtibas) and hadith index are read: only with
     both can a helper's wording of an ayah or a hadith be told from ordinary speech
     (``scripture``). Without them the web path fails closed (``check_row``)."""
-    from tadbir import hadith_index, iqtibas
+    from tadbir import fihris, hadith_index, iqtibas
 
-    return iqtibas.ready() is not None and hadith_index.ready() is not None
+    return (
+        iqtibas.ready() is not None
+        and hadith_index.ready() is not None
+        and fihris.ready() is not None
+    )
 
 
 def sources_status() -> dict:

@@ -236,7 +236,13 @@ columns change. Such a table:
   column is not started (409 `wide_deen`, with the message).
 
 Outside a table about the deen, a helper's Quran or hadith words are never kept (see
-**A cell counts**). Known limits: a translation is told from ordinary speech only while
+**A cell counts**). A translation worded unlike the editions Iqtibas holds is also asked of Fihris
+(`plan._an_ayah_says`, six words or more): an ayah Fihris finds under its own rule that
+holds more than half of the text's distinctive information counts as scripture, Roman
+Hindi and Urdu read in Devanagari too (measured on the real editions: the reviewer's
+Roman Urdu Basmala 0.60, Hindi and English Basmala readings found, 14 ordinary lines
+and paraphrases not; a Roman Urdu sentence whose words Qāmūs cannot read and the
+transliteration view does not share can still be missed). Known limits: a translation is told from ordinary speech only while
 Iqtibas and the hadith index are loaded (otherwise only a column that asks for scripture
 refuses it), only from four words on (a hadith five), and an ayah or hadith reworded
 beyond those indexes' words is not recognised; Qasd reads a bare one-word column name

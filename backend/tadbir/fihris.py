@@ -242,6 +242,32 @@ class Index:
             return Found([], named, matches[0])
         return Found(matches, [])
 
+    def covered(self, query: str, match: Match) -> float:
+        """The share (0 to 1) of the query's distinctive information that the match's
+        ayah holds: a word counts when more than half of its terms (the word itself, or
+        its letter trigrams in the Arabic and transliteration views) are the ayah's, in
+        a view that reads the word's script."""
+        weights = self.distinctive(query)
+        total = sum(weights.values())
+        if total <= 0 or (match.surah, match.ayah) not in self.keys:
+            return 0.0
+        doc = self.keys.index((match.surah, match.ayah))
+
+        def holds(name: str, word: str) -> bool:
+            found = terms(name, word)
+            if not found or name not in self.views:
+                return False
+            post = self.views[name].postings
+            have = sum(1 for term in found if term in post and doc in post[term][0])
+            return 2 * have > len(found)
+
+        held = sum(
+            info
+            for word, info in weights.items()
+            if any(holds(name, word) for name in SCRIPT_VIEWS[_script(word)])
+        )
+        return held / total
+
     def distinctive(self, query: str) -> dict[str, float]:
         """The query's distinctive words and the information each carries: how
         much it is what the request is about (``topic``) times how rare it is in
@@ -430,6 +456,11 @@ async def _edition(client: httpx.AsyncClient, name: str) -> list[tuple[int, int,
 
 _lock = asyncio.Lock()
 _index: Index | None = None
+
+
+def ready() -> Index | None:
+    """The index if it is already built, else None (it is never started here)."""
+    return _index
 
 
 async def index() -> Index:
