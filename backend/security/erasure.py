@@ -423,15 +423,14 @@ async def _write_ahead_logs(t: Targets) -> int:
 
 
 async def _receipt_chain(t: Targets) -> int:
-    """The chain holds digests and no content, and signed checkpoints cover it, so it
-    stays under a tombstone: one last receipt, then the digest key is deleted and
-    nothing can link the digests to content again (D-0217)."""
+    """The chain holds digests, and signed checkpoints cover it, so it stays under a
+    tombstone (D-0217), closed: words older receipts held in plain text go, the display
+    lines are cleared, one last receipt counts what went, and the digest key is deleted,
+    so nothing can link the digests to content again (D-0265)."""
     from security import sakk
 
-    await asyncio.to_thread(
-        sakk.record, t.user_id, "account_erased", {"by": "owner"}, "account erased"
-    )
-    return int(await asyncio.to_thread(sakk.store().retire_key, t.user_id))
+    closed = await asyncio.to_thread(sakk.store().close, t.user_id)
+    return int(closed["erased"]) + int(closed["keys"])
 
 
 # Order matters only here: watchers first (their notices live in a chat), chats before

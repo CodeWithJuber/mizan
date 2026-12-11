@@ -237,6 +237,8 @@ def test_an_approval_holds_only_for_the_parameters_that_were_shown(held_api, sto
         headers=alice_headers,
     )
     assert right.status_code == 200 and held_api.ran == [("bash", params)]
-    # The receipt names the exact parameters that were decided on.
+    # The receipt names the exact parameters that were decided on, under the owner's key
+    # (a plain SHA-256 of them could be tested against a guess by anyone with the file).
     decided = [r for r in sakk.store().receipts(alice.id) if r["kind"] == "held_decision"]
-    assert decided[0]["params_sha256"] == view["params_sha256"] and decided[0]["via"] == "web"
+    assert decided[0]["params"] == sakk.store().mac(alice.id, view["params_sha256"])
+    assert "params_sha256" not in decided[0] and decided[0]["via"] == "web"

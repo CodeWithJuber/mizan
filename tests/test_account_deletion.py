@@ -823,6 +823,16 @@ def seed_words(client, who, word):
     private = mahw.private_dir(who.id)
     private.mkdir(parents=True, exist_ok=True)
     (private / "notes.txt").write_text(word)
+    # Through the person's own actions: a pause of their own runs with a reason in their
+    # words (its receipts too), and a page they had MIZAN read, its address theirs.
+    paused = client.post(
+        "/api/me/pause", json={"reason": f"away for the {word}"}, headers=who.headers
+    )
+    assert paused.status_code == 200, paused.text
+    from tadbir import shahid
+
+    page = f"https://{word}.example.org/list"
+    shahid._witness(who.id, {"steps": [{"do": "goto", "ok": True, "url": page}]}, [])
 
 
 def _sweep(files, needles):
@@ -1292,6 +1302,102 @@ def test_the_receipt_chain_is_kept_under_a_tombstone_and_its_key_is_gone(api):
         keys = conn.execute("SELECT COUNT(*) FROM keys WHERE owner=?", (mine.id,)).fetchone()[0]
     assert kinds[0] == "tool" and kinds[-1] == "account_erased"  # chain kept, final receipt
     assert keys == 0  # nothing can link its digests to content any more
+
+
+def old_receipt(owner, kind, fields, display):
+    """A receipt as a version before keyed digests wrote it: the fields as given, words
+    and all, linked and hashed exactly as the chain does, by a connection that (as Sakk's
+    did then) leaves what it frees in place."""
+    import json as jsonlib
+    from datetime import UTC, datetime
+
+    from security import sakk
+
+    store = sakk.store()
+    with sqlite3.connect(store.path) as conn:
+        last = conn.execute(
+            "SELECT seq, hash FROM receipts WHERE owner=? ORDER BY seq DESC LIMIT 1", (owner,)
+        ).fetchone()
+        seq = last[0] + 1 if last else 1
+        at = datetime.now(UTC).isoformat(timespec="milliseconds")
+        receipt = {"v": 1, "owner": owner, "seq": seq, "at": at, "kind": kind, **fields}
+        receipt["prev"] = last[1] if last else sakk.GENESIS
+        conn.execute(
+            "INSERT INTO receipts VALUES (?,?,?,?,?,?,?)",
+            (owner, seq, at, kind, jsonlib.dumps(receipt), sakk.digest(receipt), display),
+        )
+
+
+def test_no_word_the_person_typed_or_address_they_browsed_stays_in_the_receipts(api, tmp_path):
+    """The chain stays under a tombstone, but nothing the person typed or browsed: a
+    self-pause's reason, a browsed address, a request a page held, a connector they named
+    (and the same fields in plain text in receipts written before bodies kept keyed
+    digests) are gone from sakk.db and every other file, and the chain still verifies,
+    online and offline with scripts/verify_sakk.py.
+
+    In the order it happens: receipts an older version wrote, the one-time compaction
+    docs/runbook.md gives after upgrading (bytes an older version freed or moved without
+    overwriting can sit in a page where no later delete reaches them), then the person's
+    own actions under this version, then the deletion."""
+    import json as jsonlib
+    import subprocess
+    import sys
+
+    from security import sakk
+    from tadbir import shahid
+
+    mine = Person(api)
+    marker = "heron" + secrets.token_hex(5)
+    page = f"https://{marker}.example.org/orders?ref={marker}"
+    form = f"POST https://{marker}.example.org/buy"
+    # As a version before keyed digests wrote them: the words in plain text in the body.
+    old_receipt(
+        mine.id,
+        "waqf",
+        {"action": "pause", "pause": secrets.token_hex(16), "reason": f"old {marker}"},
+        f"Paused {marker}",
+    )
+    old_receipt(mine.id, "browse", {"step": 1, "url": page, "held": [form], "approved": []}, page)
+    old_receipt(
+        mine.id,
+        "tool",
+        {"tool": f"mcp__{marker}__lookup", "outcome": "done", "params": "0" * 64},
+        marker,
+    )
+    with sqlite3.connect(sakk.store().path) as conn:  # the runbook's step, once, at upgrade
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    with sqlite3.connect(sakk.store().path, isolation_level=None) as conn:
+        conn.execute("VACUUM")
+    paused = api.post(
+        "/api/me/pause", json={"reason": f"away at the {marker} lake"}, headers=mine.headers
+    )
+    assert paused.status_code == 200, paused.text
+    resumed = api.delete(f"/api/me/pause/{paused.json()['id']}", headers=mine.headers)
+    assert resumed.status_code == 200, resumed.text
+    shahid._witness(
+        mine.id, {"steps": [{"do": "goto", "ok": True, "url": page, "held": [form]}]}, [form]
+    )
+    sakk.record_tool(mine.id, f"mcp__{marker}__lookup", {"q": 1}, {"ok": True})
+    assert _sweep(_files(api, tmp_path), {"marker": marker}), "the marker never reached a file"
+
+    assert mine.delete().status_code == 200
+
+    assert not _sweep(_files(api, tmp_path), {"marker": marker}), "a marker was left"
+    store = sakk.store()
+    checked = store.verify(mine.id)
+    assert checked["ok"] and checked["erased"] == 3, checked  # the three old receipts
+    store.sign_day()  # the closing receipt is the head a signed checkpoint covers
+    export = store.export(mine.id)
+    assert export["digest_key"] is None  # never made again for a deleted account
+    offline = sakk.verify_export(export)
+    assert offline["ok"] and offline["included"] and offline["signed"], offline
+    saved = tmp_path.parent / f"{tmp_path.name}-export.json"
+    saved.write_text(jsonlib.dumps(export))
+    script = Path(__file__).resolve().parent.parent / "scripts" / "verify_sakk.py"
+    ran = subprocess.run([sys.executable, str(script), str(saved)], capture_output=True, text=True)
+    saved.unlink()
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    assert "erased with their owner: 3" in ran.stdout
 
 
 def test_a_content_free_record_of_the_deletion_is_kept_for_administrators(api):

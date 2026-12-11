@@ -247,7 +247,7 @@ checks the other's is untouched.
     snapshots, the learner and debug runs.
 26. **recovery codes and email**: recovery codes, the sealed address, confirmation and reset links.
 27. **erase receipts**: their Mahw receipts (the step before only wrote them for chats).
-28. **receipt chain**: see below.
+28. **receipt chain**: closed, not removed (below).
 29. **write-ahead logs** (D-0264): a database in write-ahead-log mode (`sakk.db`, and any
     shared one found with a log) can still hold a deleted row's old page in its log, so each
     one with a log is checkpointed (`PRAGMA wal_checkpoint(TRUNCATE)`) in a worker thread,
@@ -295,8 +295,11 @@ any of them.
 
 Kept, and why:
 
-- **the Sakk chain** (`sakk.db`): its rows name the account id and its signed checkpoints
-  the SHA-256 of the id, under a tombstone whose digest key is deleted (below).
+- **the Sakk chain** (`sakk.db`): what MIZAN did for the account, kept because signed
+  checkpoints already published cover it. Its rows name the account id and its signed
+  checkpoints the SHA-256 of the id; each receipt keeps its kind, time and outcome, MIZAN's
+  own tool names, ids and digests under a key that is deleted. No word the person typed and
+  no address they browsed stays in it (below).
 - **the record of the deletion** (`mahw.db`): its owner column is `deleted-` and the first 16
   characters of the id's SHA-256, and it holds counts only (below).
 - **the account's revocation** (`revocations.json`): the id with the moment of the deletion,
@@ -312,12 +315,28 @@ apart); the mail MIZAN already sent (reset links, notices) and copies pushed to 
 another service; what a connector's remote service holds; spans a telemetry endpoint
 received; copies of the data volume (backups) made before the deletion.
 
-### The receipt chain (D-0217)
+### The receipt chain (D-0217, D-0265)
 
-Sakk's chain holds HMAC digests and no content, and signed Merkle checkpoints cover every
-chain's head, so deleting rows would break checkpoints already published. The chain is kept
-under a tombstone: one last `account_erased` receipt is appended, then the person's digest key
-is deleted, so nothing can link the digests to any content again.
+Signed Merkle checkpoints cover every chain's head, so deleting rows would break checkpoints
+already published. The chain is kept under a tombstone, closed (`Sakk.close`):
+
+- a person's own words and addresses reach a receipt's hashed body only as digests under
+  their key: a pause's reason (anyone may pause their own unattended runs with one), a browsed
+  address and what the page showed or held, a held action's fingerprint, the name of a
+  connector they added, an Ollama tag. The readable line beside the chain (`display`) carries
+  them for the person;
+- receipts written before that held those words in plain text. Closing the chain takes those
+  fields out, with the id or digest beside them that nobody could guess, and marks the receipt
+  `erased`;
+- every display line is cleared, one last `account_erased` receipt counts the erased receipts,
+  and the digest key is deleted, so no digest can be tested against a guess again.
+
+The chain still verifies, online and offline with `scripts/verify_sakk.py`: an erased receipt
+by its links (the next receipt and the signed head pin its hash), and never more of them than
+the closing receipt counts. An Ollama pull and a browse step that recorded no page, written
+before keyed digests, hold nothing unguessable beside their words, so the kept hash can still
+confirm a guessed tag or address with its time; rewriting the chain to prevent that would
+break the published checkpoints ([sakk.md](sakk.md), When an account is deleted).
 
 ### The record of the deletion
 

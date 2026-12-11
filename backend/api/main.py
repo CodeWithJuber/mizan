@@ -5565,12 +5565,13 @@ async def _deny_escalated(case: dict, admin: TokenPayload, words: str) -> bool:
             "held": held_id,
             "tool": item["tool"],
             "decision": "deny",
-            "params_sha256": item["params_sha256"],
+            "params": item["params_sha256"],
             "via": "escalation",
             "role": "administrator",
             "by": admin.user_id,
         },
         f"{item['tool']} · denied by an administrator you asked",
+        keyed=("params",),
     )
     return True
 
@@ -5792,14 +5793,16 @@ async def _decide_held(
             "held": held_id,
             "tool": item["tool"],
             "decision": decision,
-            # The receipt names exactly what was decided on, and by whom.
-            "params_sha256": item["params_sha256"],
+            # The receipt names exactly what was decided on (the parameters' fingerprint,
+            # under the owner's key: a plain one could test a guess of them), and by whom.
+            "params": item["params_sha256"],
             "via": via,
             "role": "checker" if checker else "owner",
             **({"by": user.user_id} if checker else {}),
         },
         f"{item['tool']} · {'allowed' if decision == 'allow' else 'denied'} by "
         f"{'an administrator' if checker else 'you'}",
+        keyed=("params",),
     )
     if item["status"] == "waiting":
         # Dual control: one of the two allowed it; it runs after the other does.
@@ -9251,6 +9254,7 @@ async def cookbook_pull(req: CookbookPull, user: TokenPayload = Depends(require_
         "system",
         {"action": "ollama_pull", "tag": req.tag},
         f"Ollama pull · {req.tag}",
+        keyed=("tag",),
     )
 
     async def progress() -> AsyncIterator[str]:

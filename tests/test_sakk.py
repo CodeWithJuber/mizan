@@ -243,6 +243,116 @@ def test_public_routes_need_no_login_and_private_ones_do(tmp_path, monkeypatch, 
     assert client.post("/api/imtihan/runs/run-1/publish", headers=headers).status_code == 403
 
 
+def plain(store: Sakk, owner: str, kind: str, fields: dict, display: str = "") -> None:
+    """A receipt as a version before keyed digests wrote it: words in plain text."""
+    from datetime import UTC, datetime
+
+    with sqlite3.connect(store.path) as conn:
+        last = conn.execute(
+            "SELECT seq, hash FROM receipts WHERE owner = ? ORDER BY seq DESC LIMIT 1", (owner,)
+        ).fetchone()
+        seq = last[0] + 1 if last else 1
+        at = datetime.now(UTC).isoformat(timespec="milliseconds")
+        body = {"v": 1, "owner": owner, "seq": seq, "at": at, "kind": kind, **fields}
+        body["prev"] = last[1] if last else sakk.GENESIS
+        conn.execute(
+            "INSERT INTO receipts VALUES (?,?,?,?,?,?,?)",
+            (owner, seq, at, kind, json.dumps(body), sakk.digest(body), display),
+        )
+
+
+def test_a_persons_words_reach_the_chain_only_as_keyed_digests(store):
+    """A self-pause's reason, a browsed address, what a page held and the digests of what
+    it showed, a connector's name, an Ollama tag: each a digest under the owner's key
+    (testable against a guess only with it); the readable line sits beside the chain,
+    outside the hash. MIZAN's own tool names stay as they are."""
+    from security import waqf
+    from tadbir import shahid
+
+    words, page = "away at the heron lake", "https://heron.example.org/a?q=heron"
+    form, text = "POST https://heron.example.org/buy", "1" * 64
+    pause = {"id": "a" * 32, "scope": "own_unattended", "target": "alice", "reason": words}
+    waqf._receipt("alice", "pause", pause)
+    step = {"do": "goto", "ok": True, "url": page, "held": [form], "text_sha256": text}
+    shahid._witness("alice", {"steps": [step]}, [form])
+    store.record_tool("alice", "mcp__heronbox__lookup", {"q": 1}, {"ok": True})
+    store.record_tool("alice", "web_search", {"q": 1}, {"ok": True})
+    store.record(
+        "alice", "system", {"action": "ollama_pull", "tag": "heron:8b"}, "pull", keyed=("tag",)
+    )
+    pulled, builtin, connector, browse, paused = store.receipts("alice")  # newest first
+    bodies = [{k: v for k, v in r.items() if k != "display"} for r in store.receipts("alice")]
+    assert "heron" not in json.dumps(bodies)
+    mac = store.mac
+    assert paused["reason"] == mac("alice", words) and paused["keyed"] == ["reason"]
+    assert browse["url"] == mac("alice", page) and browse["held"] == mac("alice", [form])
+    assert browse["approved"] == mac("alice", [form]) and browse["text_sha256"] == mac(
+        "alice", text
+    )
+    assert browse["state_sha256"] is None  # nothing there, nothing keyed
+    assert connector["tool"] == "connector"
+    assert connector["named"] == mac("alice", "mcp__heronbox__lookup")
+    assert builtin["tool"] == "web_search" and "named" not in builtin
+    assert pulled["tag"] == mac("alice", "heron:8b")
+    assert "heron" in browse["display"] and "heronbox" in connector["display"]  # for the person
+    assert store.verify("alice")["ok"]
+
+
+def test_closing_a_chain_takes_out_old_words_and_still_verifies(store):
+    """A deleted person's chain is closed: the fields that held their words in plain text
+    in receipts written before keyed digests go, with the ids and digests that would let
+    the kept hash test a guess of them; every display line is cleared; the closing
+    receipt counts what was taken out, and the key is retired. The chain verifies (an
+    erased receipt by its links, which the next receipt and the signed head pin), online
+    and offline, and marking one more receipt erased is a change it finds."""
+    from security import waqf
+
+    plain(store, "alice", "waqf", {"action": "pause", "pause": "a" * 32, "reason": "old heron"})
+    plain(store, "alice", "tool", {"tool": "mcp__heronbox__x", "params": "b" * 64}, "heronbox")
+    held = {"held": "d" * 32, "tool": "bash", "decision": "allow", "params_sha256": "e" * 64}
+    plain(store, "alice", "held_decision", held, "bash · allowed by you")
+    plain(store, "alice", "tool", {"tool": "web_search", "params": "f" * 64}, "web_search")
+    pause = {"id": "c" * 32, "scope": "own_unattended", "target": "alice", "reason": "new heron"}
+    waqf._receipt("alice", "pause", pause)
+    store.record_tool("bob", "mcp__heronbox__x", {}, {})  # another person's chain: untouched
+
+    assert store.close("alice") == {"erased": 3, "keys": 1}
+    assert store.close("alice") == {"erased": 0, "keys": 0}  # a retry: nothing left to do
+
+    with sqlite3.connect(store.path) as conn:
+        rows = conn.execute(
+            "SELECT body, display FROM receipts WHERE owner = 'alice' ORDER BY seq"
+        ).fetchall()
+        keys = conn.execute("SELECT COUNT(*) FROM keys WHERE owner = 'alice'").fetchone()[0]
+    bodies = [json.loads(body) for body, _ in rows]
+    assert all("heron" not in body + display for body, display in rows)
+    assert [display for _, display in rows[:5]] == [""] * 5  # every line before the close
+    assert bodies[0]["erased"] == ["pause", "reason"] and bodies[0]["action"] == "pause"
+    assert bodies[1]["erased"] == ["params", "tool"]
+    assert bodies[2]["erased"] == ["held", "params_sha256"] and bodies[2]["tool"] == "bash"
+    assert "erased" not in bodies[3] and "erased" not in bodies[4]  # nothing of theirs
+    assert [b["kind"] for b in bodies[5:]] == ["account_erased"] * 2
+    assert [b["erased"] for b in bodies[5:]] == [3, 3]
+    assert keys == 0 and store.receipts("bob")[0]["named"]
+    found = store.verify("alice")
+    assert found["ok"] and found["receipts"] == 7 and found["erased"] == 3, found
+
+    store.sign_day()
+    exported = store.export("alice")
+    assert exported["digest_key"] is None  # retired, and never made again
+    offline = verify_export(json.loads(json.dumps(exported)))
+    assert offline["ok"] and offline["erased"] == 3 and offline["included"], offline
+    with sqlite3.connect(store.path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM keys WHERE owner = 'alice'").fetchone()[0] == 0
+
+    tamper(store, "alice", 4, erased=["params"])  # hide what MIZAN did as "erased"
+    changed = store.verify("alice")
+    assert not changed["ok"] and changed["problem"] == "more receipts erased than the chain closed"
+    forged = json.loads(json.dumps(exported))
+    forged["receipts"][3]["body"]["erased"] = ["params"]
+    assert not verify_export(forged)["ok"]
+
+
 def test_a_new_checkpoint_is_signed_when_a_chain_moves(tmp_path):
     from security import sakk
 
