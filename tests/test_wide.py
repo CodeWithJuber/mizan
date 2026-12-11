@@ -355,7 +355,12 @@ def test_a_value_counts_only_when_the_whole_sentence_around_its_quote_holds_it()
 
 
 def test_a_number_is_bound_in_its_usual_written_forms_and_no_other():
-    funding = COLUMNS[1]
+    # A column whose own words are in every sentence below, so only the number's written
+    # form is tested here (the column rule has its own tests, third review item 6).
+    funding = {
+        "name": "Figure", "type": "number",
+        "description": "raised, margin, tower, ran, founded",
+    }  # fmt: skip
     forms = {
         "Stripe has raised $9.4 billion.": 9_400_000_000,
         "Stripe has raised US$9.4bn so far.": 9_400_000_000,
@@ -2080,6 +2085,61 @@ def test_only_scripture_columns_with_no_text_start_nothing(api):
     assert planned_run["scripture_columns"]["columns"][0]["kind"] == "text"
     started = client.post(f"/api/wide/{planned_run['id']}/start", headers=headers["alice"])
     assert started.status_code == 200 and queue._tasks  # a text column is filled from the source
+
+
+# ── third review, item 6: a value is evidence only when it is informative ──
+
+FOUNDED = "Stripe was founded in 2010 by Patrick and John Collison."
+
+
+def _one_cell(column, value, quote, page=FOUNDED, item="Stripe"):
+    columns = plan.check_columns([column])
+    key = columns[0]["key"]
+    opened = {research.normal(STRIPE): page}
+    return plan.check_row(report({key: cell(value, STRIPE, quote)}), columns, opened, item=item)[
+        "cells"
+    ][key]
+
+
+@pytest.mark.parametrize("value", ["by", "the and of", "in", "was"])
+def test_a_value_of_function_words_alone_is_never_evidence(value):
+    column = {"name": "Founders", "type": "text", "description": "Who founded it"}
+    got = _one_cell(column, value, FOUNDED)
+    assert got["found"] is False and got["note"] == "not_verified"
+
+
+def test_a_value_with_a_distinctive_word_is_still_kept():
+    column = {"name": "Founders", "type": "text", "description": "Who founded it"}
+    got = _one_cell(column, "Patrick and John Collison", FOUNDED)
+    assert got["found"] is True and got["grade"] == "hasan"
+
+
+def test_a_number_that_stands_for_another_column_is_not_kept():
+    # 2010 is in the sentence, but as the year it was founded, not as its funding.
+    column = {"name": "Funding", "type": "number", "description": "Total raised, in USD"}
+    got = _one_cell(column, 2010, FOUNDED)
+    assert got["found"] is False and got["note"] == "not_verified"
+
+
+def test_a_number_beside_a_word_of_its_own_column_is_kept():
+    column = {"name": "Funding", "type": "number", "description": "Total raised, in USD"}
+    got = _one_cell(column, 9_400_000_000, "Stripe has raised $9.4B.", "Stripe has raised $9.4B.")
+    assert got["found"] is True and got["grade"] == "hasan"
+    # Another inflection of the column's own word is the same word.
+    got = _one_cell(column, 9_400_000_000, "Stripe raises $9.4B.", "Stripe raises $9.4B.")
+    assert got["found"] is True
+
+
+def test_a_year_in_a_number_column_named_for_the_year_is_kept():
+    column = {"name": "Founded", "type": "number", "description": "Year founded"}
+    got = _one_cell(column, 2010, FOUNDED)
+    assert got["found"] is True
+
+
+def test_a_date_column_is_unchanged_by_the_number_rule():
+    column = {"name": "Launch", "type": "date", "description": "When it began"}
+    got = _one_cell(column, "2010", FOUNDED)
+    assert got["found"] is True
 
 
 # ── storage and erasure ───────────────────────────────────────────────────

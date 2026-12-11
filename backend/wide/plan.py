@@ -18,7 +18,7 @@ import math
 import os
 import re
 import unicodedata
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from decimal import Decimal
 from typing import Any, NamedTuple
 
@@ -420,17 +420,62 @@ def _date_in(value: str, sentence: str) -> bool:
     return wanted in dates_in(text.casefold())
 
 
+def _informative(words: Iterable[str]) -> list[str]:
+    """The words that carry more information than an average running word of their own
+    language (Gharib, from word frequencies: ``gharib.informative``), and every number:
+    never "by", "in", "the", "hai"."""
+    from tadbir import gharib
+
+    return [word for word in words if any(c.isdigit() for c in word) or gharib.informative(word)]
+
+
 def _words_in(value: str, sentence: str) -> bool:
     """A text cell in its sentence's own words: the whole value, or every one of its
-    distinctive words (names, numbers, terms: Ahl al-Dhikr's measure)."""
+    distinctive words (names, numbers, terms: Ahl al-Dhikr's measure). A value with no
+    informative word at all ("by", "the and of") is no evidence of anything: a function
+    word is in every sentence."""
     from core.adaptive import tokenize
     from tadbir import ahl_dhikr
 
+    if not _informative(dict.fromkeys(tokenize(value))):
+        return False
     if named_in(value, sentence):
         return True
     wanted = ahl_dhikr.distinctive(value)
     present = set(tokenize(sentence))
     return bool(wanted) and all(word in present for word in wanted)
+
+
+def _same_word(a: str, b: str) -> bool:
+    """One word in two inflections ("raised", "raises", "raise"): equal, or sharing all
+    but two letters of the shorter (at least four)."""
+    if a == b:
+        return True
+    short = min(len(a), len(b))
+    shared = len(os.path.commonprefix([a, b]))
+    return short >= 4 and shared >= max(4, short - 2)
+
+
+def _column_in(column: dict | None, sentence: str) -> bool:
+    """Whether the sentence names what a number cell counts: an informative word of its
+    column's name or description is in it, as written or as Qamus translates it:
+    "founded in 2010" does not say what was raised."""
+    from core.adaptive import tokenize
+    from tadbir import qamus
+
+    if column is None:
+        return True
+    present = set(tokenize(sentence))
+    languages = qamus.reads(sentence) if qamus.enabled() else []
+    for word in _informative(dict.fromkeys(tokenize(column_words(column)))):
+        if any(_same_word(word, seen) for seen in present):
+            return True
+        for lang in languages:
+            if any(
+                translated in present for translated in _informative(qamus.translate(word, lang))
+            ):
+                return True
+    return False
 
 
 def _link_in(value: str, sentence: str) -> bool:
@@ -440,10 +485,13 @@ def _link_in(value: str, sentence: str) -> bool:
     return bool(plain) and named_in(plain, sentence)
 
 
-def in_sentence(value: Any, kind: str, sentence: str) -> bool:
-    """Whether the sentence holds the value, as a value of its column's type."""
+def in_sentence(value: Any, kind: str, sentence: str, column: dict | None = None) -> bool:
+    """Whether the sentence holds the value, as a value of its column's type. A number
+    must also stand for its column (``_column_in``)."""
     if kind == "number":
-        return any(read == Decimal(str(value)) for read in numbers_written(sentence))
+        return any(
+            read == Decimal(str(value)) for read in numbers_written(sentence)
+        ) and _column_in(column, sentence)
     if kind == "date":
         return _date_in(str(value), sentence)
     if kind == "url":
@@ -477,6 +525,7 @@ def evidence(
     page: str | None,
     item: str,
     others: Sequence[str] = (),
+    column: dict | None = None,
 ) -> Evidence | None:
     """MIZAN's own check of one cell: the page's whole sentence around the helper's
     quote (or the shortest run of adjacent sentences across which it was quoted), never
@@ -496,7 +545,7 @@ def evidence(
         span = " ".join(sentences[start:end])
         if len(span) > SPAN_CAP:
             continue
-        if kind != "yes-no" and not in_sentence(value, kind, span):
+        if kind != "yes-no" and not in_sentence(value, kind, span, column):
             continue
         if not _speaks_of(item, span):
             before = sentences[start - 1] if start else ""
@@ -677,7 +726,7 @@ def check_row(
             note = "not_verified"
         elif any(amanah.neutralize(text)[1] for text in (str(value), quote)):
             note = "flagged"
-        elif (kept := evidence(value, column["type"], quote, page, item, others)) is None:
+        elif (kept := evidence(value, column["type"], quote, page, item, others, column)) is None:
             note = "not_verified"
         elif scripture(kept.quote):
             note = "scripture"

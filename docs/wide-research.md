@@ -149,6 +149,16 @@ a person is held).
       a whole date as the Documents reader reads dates (`YYYY-MM-DD`: `15 March 2010`,
       `March 15, 2010`, `2010-03-15`, `15/03/2010`);
     - url: the link without its scheme, `www.` and last `/`, as a whole word.
+  - **A value must be informative**: a text value with no word above an average running
+    word of its own language (`gharib.informative`: "by", "in", "the and of") is never
+    evidence, however many sentences hold it; a number written with digits always counts.
+  - **A number must stand for its column**: besides being in the sentence, an informative
+    word of the column's name or description (or a Qamus translation of it) must be in
+    the same sentence, so "founded in 2010" is no `Funding` of 2010. `Founded` as a
+    number column keeps it. Not caught: a sentence that says it in other words ("Stripe
+    has taken in $9.4B" for a column named `Funding` with no description) is not
+    verified; name the column the way the source says it, or describe it. A date column
+    is unchanged.
   - **The sentence must be about the row's item**: it names the item (Ahl al-Dhikr's
     `about`: most of the name's distinctive information), or it follows a sentence that
     names the item and neither of them names another item of the table. "It is based in
