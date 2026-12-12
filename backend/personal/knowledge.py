@@ -49,7 +49,11 @@ OVERLAP = 100
 _SCOPE = re.compile(r"^(me|agent:[A-Za-z0-9_.-]{1,80}|project:[A-Za-z0-9_.-]{1,80})$")
 _WORD_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _DECLARATIONS = re.compile(rb"<!\s*(DOCTYPE|ENTITY)", re.IGNORECASE)
-_CONTROL = re.compile(r"[\x00-\x08\x0b\x0e-\x1f\x7f]")
+_OTHER_ENCODING = re.compile(
+    rb"""\s*<\?xml[^>]*\sencoding\s*=\s*["'](?!utf-?8["'])""", re.IGNORECASE
+)
+# Every control and line-breaking character, so a name stays one line wherever it is shown.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]+")
 
 
 class KnowledgeError(Exception):
@@ -85,8 +89,13 @@ def scope_of(scope: str) -> str:
 
 def _name(name: str) -> str:
     base = re.split(r"[\\/]", name or "")[-1]
-    base = _CONTROL.sub("", base).strip()[:200]
+    base = " ".join(_CONTROL.sub(" ", base).split())[:200]
     return base or "file"
+
+
+def one_line(name: object) -> str:
+    """A file name as one plain line (rows saved before names were cleaned too)."""
+    return _name(str(name or ""))
 
 
 # ── reading a file ────────────────────────────────────────────────────────
@@ -106,7 +115,15 @@ def _docx(data: bytes) -> str:
             xml = archive.read(entry)
     except (zipfile.BadZipFile, OSError, RuntimeError, ValueError):
         raise KnowledgeError("unreadable_file", 415, "This Word document is damaged") from None
-    # No document type, so no entity can be declared or expanded.
+    # No document type, so no entity can be declared or expanded, in any encoding: only
+    # UTF-8 is read (a BOM or a declaration of another encoding, or NUL bytes, are refused),
+    # so the check below sees the same bytes the parser does.
+    if (
+        xml.startswith((b"\xff\xfe", b"\xfe\xff", b"\x00\x00"))
+        or b"\x00" in xml
+        or _OTHER_ENCODING.match(xml.removeprefix(b"\xef\xbb\xbf"))
+    ):
+        raise KnowledgeError("unreadable_file", 415, "This Word document is not saved as UTF-8")
     if _DECLARATIONS.search(xml):
         raise KnowledgeError("unreadable_file", 415, "This Word document declares entities")
     try:

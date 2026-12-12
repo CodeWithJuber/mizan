@@ -217,7 +217,7 @@ def _knowledge_block(passages: list) -> str:
     for item in passages[:8]:
         if not isinstance(item, dict) or not item.get("passage"):
             continue
-        where = _covered(str(item.get("file") or "a file"))
+        where = _file_name(item.get("file")) or "a file"
         if item.get("page"):
             where += f", page {item['page']}"
         fenced, _found = amanah.guard(_covered(str(item["passage"])), f"your file {where}")
@@ -231,13 +231,20 @@ def _knowledge_block(passages: list) -> str:
     )
 
 
+def _file_name(name: object) -> str:
+    """A cited file's name as one covered line."""
+    from personal.knowledge import one_line
+
+    return _covered(one_line(name)) if name else ""
+
+
 def cite_knowledge(passages: list) -> list[dict]:
     """The passages the model was shown, as cited under the answer: file, page and the
     start of the passage (secrets covered)."""
     return [
         {
             "id": str(item.get("id", "")),
-            "file": str(item.get("file", "")),
+            "file": _file_name(item.get("file")),
             "file_id": str(item.get("file_id", "")),
             "scope": str(item.get("scope", "")),
             "page": item.get("page"),

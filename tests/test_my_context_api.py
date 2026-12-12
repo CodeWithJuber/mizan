@@ -445,3 +445,48 @@ def test_every_saved_change_is_a_version_and_a_restore_is_a_new_one(api):
     from agents import agent_versions
 
     assert agent_versions.listing(api.alice_id, agent_id) == ([], 0)
+
+
+def test_a_preview_is_charged_to_the_person_through_iqtisad_like_a_chat(api, monkeypatch):
+    from api import iqtisad
+
+    monkeypatch.setenv("MIZAN_PRICE_OVERRIDES", "vendor/model:10/40")
+    iqtisad._LEDGERS.clear()
+    iqtisad._INFLIGHT.clear()
+    paid = []
+
+    def create(**kwargs):
+        ticket = iqtisad.admit("vendor/model", 1000, kwargs.get("system", ""))
+        ticket.settle({"input": 100, "output": 50})
+        paid.append(ticket.owner)
+        return LLMResponse(
+            [ContentBlock(type="text", text="Yeast.")], model="vendor/model", stop_reason="end_turn"
+        )
+
+    monkeypatch.setattr(api.provider, "create", create)
+    tried = api.client.post(
+        "/api/agents/preview", headers=api.alice, json={"message": "Why does bread rise?"}
+    )
+    assert tried.status_code == 200, tried.text
+    assert paid and set(paid) == {api.alice_id}
+    assert iqtisad.summary(api.alice_id, admin=False)["spent_usd"]["day"] > 0
+
+
+def test_a_preview_stops_when_the_persons_spending_limit_is_reached(api, monkeypatch):
+    from api import iqtisad
+
+    monkeypatch.setenv("MIZAN_PRICE_OVERRIDES", "vendor/model:10/40")
+    monkeypatch.setenv("MIZAN_BUDGET_DAILY_USD", "0.0000001")
+    iqtisad._LEDGERS.clear()
+    iqtisad._INFLIGHT.clear()
+
+    def create(**kwargs):
+        iqtisad.admit("vendor/model", 1000, kwargs.get("system", ""))  # raises when over
+        raise AssertionError("a call over the limit must not be sent")
+
+    monkeypatch.setattr(api.provider, "create", create)
+    tried = api.client.post(
+        "/api/agents/preview", headers=api.alice, json={"message": "Why does bread rise?"}
+    )
+    assert tried.status_code == 200 and tried.json()["success"] is False
+    assert "budget" in str(tried.json()["error_code"]).lower()

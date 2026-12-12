@@ -1006,3 +1006,19 @@ async def test_a_program_kept_without_the_document_is_not_given_back_with_it(map
     # Asked again, with the document, rather than answered from the kept program.
     assert second["orchestration"]["language_model_calls"] >= 1
     assert any("starts 1, 1" in str(sent["messages"]) for sent in provider.requests[asked:])
+
+
+@pytest.mark.asyncio
+async def test_an_oversize_pdf_is_refused_before_the_reader_runs(monkeypatch):
+    """The reader's own stdin cap is larger (for My knowledge); an attached PDF is still
+    refused at ``MAX_BYTES`` without a process being started."""
+    started = []
+
+    async def never(*args, **kwargs):
+        started.append(args)
+        raise AssertionError("the reader must not start")
+
+    monkeypatch.setattr(qiraah, "_run_reader", never)
+    with pytest.raises(qiraah.DocumentError) as large:
+        await qiraah.read("big.pdf", b"%PDF-" + b"0" * qiraah.MAX_BYTES, owner="alice")
+    assert large.value.code == "document_too_large" and not started
