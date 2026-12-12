@@ -4,7 +4,7 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-479 routes in 80 areas.
+491 routes in 80 areas.
 
 Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [calendar](#calendar) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [files](#files) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [inbox](#inbox) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [models](#models) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [phone](#phone) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shares](#shares) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [todos](#todos) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [writing](#writing) · [yaqin](#yaqin)
 
@@ -12,11 +12,13 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 
 | Method | Path | Who | What it does |
 |---|---|---|---|
+| GET | `/api/admin/account-deletions` | user (more for admin) | What each deleted account's deletion removed, per store: no name, no id, no content. |
 | GET | `/api/admin/escalations` | admin | Cases people handed up, oldest first (administrators). |
 | GET | `/api/admin/escalations/{case_id}` | admin | One case with what its person let administrators see (administrators). |
 | POST | `/api/admin/escalations/{case_id}/answer` | admin | Answer a case once, with advice; for a held action, also deny it (never allow). |
 | GET | `/api/admin/held/checks` | admin | Dual control: other people's held actions that need an administrator's decision (``MIZAN_DUAL_CONTROL_TOOLS``), with their exact parameters. |
 | POST | `/api/admin/held/{held_id}` | admin | Dual control: an administrator's decision on someone else's held action. It runs once, as its owner, only when the owner has allowed it too. |
+| POST | `/api/admin/invites` | admin | One invite code for invite-only sign-up: shown once, kept as a SHA-256, single use, valid for seven days (administrators). |
 | GET | `/api/admin/pause` | admin | Waqf: every pause in force (administrators). |
 | POST | `/api/admin/pause` | admin | Waqf: pause everything, one person's runs, one agent or every unattended run. Runs stop before their next step; only a person resumes them. |
 | POST | `/api/admin/pause/repair` | admin | Replace an unreadable pause list with one pause of everything (audited); resume it once checked. Refused while the list reads fine. |
@@ -79,11 +81,21 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 
 | Method | Path | Who | What it does |
 |---|---|---|---|
+| DELETE | `/api/auth/account` | user | Delete your account: your password again, then everything of yours (every store in ``docs/accounts.md``), then the account. Data goes first; when a step fails the account stays, the answer is 503 naming the steps, and asking again finishes. |
 | POST | `/api/auth/api-key` | user | Create an API key for the authenticated user |
+| DELETE | `/api/auth/email` | user | Remove email |
+| POST | `/api/auth/email` | user | Add an address for password reset; it counts once the person opens the link. |
+| POST | `/api/auth/email/confirm` | public | Confirm email |
+| POST | `/api/auth/forgot` | public | Send a reset link to a confirmed address. The answer is the same for every address. |
 | POST | `/api/auth/login` | public | Authenticate and get JWT token |
 | POST | `/api/auth/logout` | user | End this token now (it stays revoked across restarts); with ``everywhere``, every token the account was given before now. |
 | GET | `/api/auth/me` | user | Who this credential belongs to, its roles, when the token expires, and the server's default permission mode for chats. |
-| POST | `/api/auth/register` | public | Register a new user aged 16 or older (docs/consent.md): chats with an Islamic assistant reveal religious belief, a special category of personal data, and a younger child needs a parent's consent. |
+| POST | `/api/auth/password` | user | Change your password; every other session of yours and every API key end, this session continues. |
+| POST | `/api/auth/recover` | public | Choose a new password with one of the eight recovery codes; each works once. The answer is the same whether the name exists or not. |
+| POST | `/api/auth/recovery-codes` | user | Make a new set of eight codes; the old set stops working. Shown once. |
+| POST | `/api/auth/register` | public | Register a new user aged 16 or older (docs/consent.md): chats with an Islamic assistant reveal religious belief, a special category of personal data, and a younger child needs a parent's consent. Eight one-time recovery codes come back once (docs/accounts.md). |
+| POST | `/api/auth/reset` | public | Reset password |
+| GET | `/api/auth/signup` | public | What the sign-in page needs to draw the right form (public, reads settings only). |
 
 ## automation
 
@@ -565,16 +577,16 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 
 | Method | Path | Who | What it does |
 |---|---|---|---|
-| GET | `/api/preferences` | user | Return all persisted user preferences. |
+| GET | `/api/preferences` | user (more for admin) | Saved preferences. An administrator reads them all; anyone else only the keys that are theirs (their default agent), decided from who is signed in. |
 | POST | `/api/preferences` | admin | Save one or more preferences. Body: {"key": "value", ...} |
 
 ## providers
 
 | Method | Path | Who | What it does |
 |---|---|---|---|
-| GET | `/api/providers` | user | List all LLM providers with their status, models, and configuration. Inspired by OpenClaw's multi-provider architecture. |
+| GET | `/api/providers` | user (more for admin) | List all LLM providers with their status, models, and configuration. Inspired by OpenClaw's multi-provider architecture. A local server's address (``base_url``) is the server's network and shown to administrators only. |
 | POST | `/api/providers/switch` | admin | Switch the default LLM provider and model: every agent that follows the default moves; an agent given its own provider and model keeps them. Persists choice to database so it survives restarts. |
-| GET | `/api/providers/{provider_name}/health` | user | Health check for a specific provider. Verifies API keys are valid and the provider is reachable. |
+| GET | `/api/providers/{provider_name}/health` | user (more for admin) | Health check for a specific provider. Verifies API keys are valid and the provider is reachable. Anyone who is not an administrator reads only whether it is healthy: the rest (the account's spend and limit, a failure's text, an endpoint) is the server's. |
 | GET | `/api/providers/{provider_name}/models` | user | List available models for a specific provider. For OpenRouter: fetches the live catalog with search/filter/pagination. For Ollama: fetches locally installed models. |
 
 ## public
@@ -621,11 +633,11 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | GET | `/api/ruh/architecture` | user | Get model architecture info and parameter counts. |
 | GET | `/api/ruh/checkpoints` | user | List available model checkpoints with metadata. |
 | GET | `/api/ruh/data-stats` | user | Get training data composition and statistics. |
-| POST | `/api/ruh/generate` | user | Generate text using the local Rūḥ Model. |
-| GET | `/api/ruh/status` | user | Get Rūḥ Model availability and configuration. |
+| POST | `/api/ruh/generate` | user | Generate text with the Rūḥ Model. |
+| GET | `/api/ruh/status` | user (more for admin) | Get Rūḥ Model availability and configuration. The chat models are those of the agents the caller may see; the checkpoint's path is shown to administrators only. |
 | POST | `/api/ruh/tasrif-demo` | user | Apply tasrif morphophonemic operators to articulatory feature vectors. |
 | POST | `/api/ruh/tokenize` | user | Tokenize text using the Bayān tokenizer and return analysis. |
-| GET | `/api/ruh/{agent_id}` | user | Get Ruh energy state for an agent. |
+| GET | `/api/ruh/{agent_id}` | user | Get Ruh energy state for an agent you may use. |
 
 ## runs
 
@@ -792,7 +804,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | POST | `/api/v1/qwen3/disambiguate` | user | Same deterministic pipeline as /v1/disambiguate, then Qwen3 reranks. |
 | POST | `/api/v1/qwen3/grounded-analysis` | user | Qwen3 grounded analysis |
 | POST | `/api/v1/qwen3/grounded-qa` | user | Qwen3 grounded qa |
-| GET | `/api/v1/qwen3/health` | user | Qwen3 health |
+| GET | `/api/v1/qwen3/health` | user (more for admin) | Whether the Qwen3 endpoint is on, configured and (probed) up. |
 | POST | `/api/v1/reader/build` | user | Build |
 | GET | `/api/v1/reader/lookup` | user | Lookup |
 | POST | `/api/v1/root-analyze` | public | Root, pattern (wazn), part of speech and meaning of each Arabic word, from the Quranic Arabic Corpus (the analyzer the chat uses too). |

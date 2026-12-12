@@ -39,6 +39,10 @@ def main() -> int:
     found = verify_export(data)
     print(f"receipts: {found['receipts']}")
     print(f"chain: {'intact' if not found['problems'] else 'BROKEN'}")
+    if found.get("erased"):
+        # Their words went with a deleted account; each is checked by its links, which
+        # the next receipt and the signed head pin, and the closing receipt counts them.
+        print(f"erased with their owner: {found['erased']}")
     if found["included"] is not None:
         print(f"in the signed root: {'yes' if found['included'] else 'NO'}")
         print(f"root signature: {'valid' if found['signed'] else 'INVALID'}")

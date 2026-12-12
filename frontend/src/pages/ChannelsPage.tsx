@@ -21,6 +21,8 @@ import { WhatsAppLink } from "../components/WhatsAppLink";
 import { NotificationsCard } from "../components/NotificationsCard";
 import { PhoneCard } from "../features/phone/PhoneCard";
 import { confirmDialog } from "@/components/ui/confirm";
+import { useIsAdmin } from "../app/auth";
+import { AdminOnly } from "../app/adminOnly";
 
 const CHANNEL_TYPES: Record<
   string,
@@ -96,6 +98,9 @@ const CHANNEL_TYPES: Record<
 
 export default function ChannelsPage({ api }: PageProps) {
   const { addToast } = useToast();
+  // The bot cards and the gateway's state are the administrators' (`/api/gateway`,
+  // `/api/integrations`, `/api/settings`); everyone's own links stay.
+  const admin = useIsAdmin();
   const [channels, setChannels] = useState<Channel[]>([]);
   const [integrations, setIntegrations] = useState<Integration[]>([]);
   const [gatewayStatus, setGatewayStatus] = useState<GatewayStatus | null>(
@@ -150,10 +155,11 @@ export default function ChannelsPage({ api }: PageProps) {
   }, [api]);
 
   useEffect(() => {
+    if (!admin) return;
     loadChannels();
     loadIntegrations();
     loadGatewayStatus();
-  }, [loadChannels, loadIntegrations, loadGatewayStatus]);
+  }, [admin, loadChannels, loadIntegrations, loadGatewayStatus]);
 
   const toggleChannel = async (channelId: string) => {
     // WebChat is built in — no backend start/stop exists for it.
@@ -251,21 +257,23 @@ export default function ChannelsPage({ api }: PageProps) {
           <h2 className="page-title">Channels</h2>
           <p className="page-description">أبواب (Bab) — Gateway management</p>
         </div>
-        <div
-          className={`flex items-center gap-1.5 text-2xs font-mono ${gatewayStatus?.status === "online" ? "text-emerald-500" : "text-red-500"}`}
-        >
+        {admin && (
           <div
-            className={`status-dot ${gatewayStatus?.status === "online" ? "status-dot-active" : "status-dot-busy"}`}
-          />
-          Gateway {gatewayStatus?.status || "offline"}
-        </div>
+            className={`flex items-center gap-1.5 text-2xs font-mono ${gatewayStatus?.status === "online" ? "text-emerald-500" : "text-red-500"}`}
+          >
+            <div
+              className={`status-dot ${gatewayStatus?.status === "online" ? "status-dot-active" : "status-dot-busy"}`}
+            />
+            Gateway {gatewayStatus?.status || "offline"}
+          </div>
+        )}
       </div>
 
       <div className="quran-quote">
         "Enter upon them through the gate (Bab)" — Quran 5:23
       </div>
 
-      {gatewayStatus && gatewayStatus.status !== "online" && !loading && (
+      {admin && gatewayStatus && gatewayStatus.status !== "online" && !loading && (
         <div className="mx-5 mt-3 p-3 rounded-lg text-sm bg-amber-50 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-500/20 flex flex-col sm:flex-row sm:items-center gap-2">
           <span className="flex-1">
             Messaging is offline — channels can't connect right now.
@@ -280,7 +288,7 @@ export default function ChannelsPage({ api }: PageProps) {
         </div>
       )}
 
-      {loading && (
+      {admin && loading && (
         <div className="p-5" aria-live="polite">
           <div className="card-grid">
             <SkeletonCard count={5} />
@@ -297,8 +305,9 @@ export default function ChannelsPage({ api }: PageProps) {
           <WhatsAppLink api={api} />
           <PhoneCard />
         </div>
+        {!admin && <AdminOnly what="Setting up the channel bots (their tokens and whether they run)" />}
         <div className="card-grid">
-          {Object.entries(CHANNEL_TYPES).map(([type, info]) => {
+          {admin && Object.entries(CHANNEL_TYPES).map(([type, info]) => {
             const channel =
               channels.find((c) => c.type === type) || ({} as Partial<Channel>);
             const integration = integrations.find((i) => i.type === type);

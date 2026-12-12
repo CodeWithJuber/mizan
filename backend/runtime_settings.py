@@ -23,7 +23,7 @@ import os
 import re
 import threading
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -68,6 +68,8 @@ _PROVIDERS = (
 )
 _BOOL = ("true", "false")
 _LOCAL_RUNTIME_URLS = frozenset({"LLAMACPP_URL", "VLLM_URL", "LMSTUDIO_URL"})
+# An amount, or the word off: a text box, since a number box cannot hold the word.
+_AMOUNT_OR_OFF = frozenset({"MIZAN_BUDGET_ALL_DAILY_USD"})
 
 SETTINGS: tuple[Setting, ...] = (
     # ── Orchestration ──
@@ -327,11 +329,29 @@ SETTINGS: tuple[Setting, ...] = (
             "Hard limit on what each user's model calls may cost per local day. Every call is "
             "checked before it is sent and its answer length capped to what is left, so no "
             "call can overspend. Administrators are not limited unless you set a limit for "
-            "them; users can lower their own. Empty: no limit.", "", minimum=0),
+            "them; users can lower their own. Empty: the built-in limit of $1 a day applies "
+            "to everyone who is not an administrator (switch it off below).", "", minimum=0),
+    Setting("MIZAN_SIGNUP", "Security", "Who may sign up", "choice",
+            "open: anyone may create an account on the sign-in page. invite: sign-up needs a "
+            "one-time invite code an administrator made (Settings → Developer → Security). "
+            "closed: nobody may sign up; administrators add people.",
+            "open", ("open", "invite", "closed")),
+    Setting("MIZAN_BUDGET_BUILTIN", "Model", "Built-in $1 a day limit", "choice",
+            "While no daily limit above is set, people who are not administrators may spend "
+            "$1 a day from this server's model key. off removes that limit on purpose (the "
+            "server then has no daily limit for them).", "on", ("on", "off")),
     Setting("MIZAN_BUDGET_MONTHLY_USD", "Model", "Monthly spending limit per user (USD)",
             "float",
             "Hard limit on what each user's model calls may cost per calendar month, checked "
             "the same way as the daily limit. Empty: no limit.", "", minimum=0),
+    Setting("MIZAN_BUDGET_ALL_DAILY_USD", "Model", "Daily limit for everyone together (USD)",
+            "text",
+            "Hard limit on what all people who are not administrators may spend together in "
+            "one UTC day, on top of each person's own limit: a sign-up of many accounts "
+            "cannot spend more than this. Calls in flight count. An amount in dollars; 0: "
+            "nobody but administrators may use a paid model; off: no limit for everyone "
+            "together. Empty or reset: $20.",
+            "20", minimum=0),
     Setting("MIZAN_BUDGET_UNPRICED", "Model", "Models with no known price", "choice",
             "While a spending limit applies, a model MIZAN has no price for cannot be kept "
             "inside it. refuse blocks such calls; allow lets them run and charges what the "
@@ -677,6 +697,10 @@ def normalize(setting: Setting, value: Any) -> str:
         if setting.kind == "secret" or not setting.allow_empty:
             raise ValueError("Value cannot be empty; use reset instead")
         return ""
+    if setting.key in _AMOUNT_OR_OFF:
+        if text.lower() == "off":
+            return "off"
+        return normalize(replace(setting, key="", kind="float"), text)
     if setting.kind == "choice":
         if text.lower() not in setting.choices:
             raise ValueError(f"Choose one of: {', '.join(setting.choices)}")

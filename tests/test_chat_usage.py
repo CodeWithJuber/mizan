@@ -49,6 +49,27 @@ class TestEstimateCost:
     def test_openrouter_prefix_normalized(self):
         assert lookup("anthropic/claude-sonnet-4") == (3.00, 15.00)
 
+    def test_another_providers_model_is_never_a_free_local_row(self, monkeypatch, tmp_path):
+        # The $0 rows are local runtimes' models: read under their own bare name or a
+        # local runtime's prefix only. Behind another provider's prefix the same name
+        # is that provider's model, never free.
+        monkeypatch.delenv("MIZAN_PRICE_OVERRIDES", raising=False)
+        monkeypatch.setenv("MIZAN_DATA_DIR", str(tmp_path))
+        for name in (
+            "qwen3/llama3.2",
+            "QWEN3/LLAMA3.2",
+            "x-ai/llama3.2",
+            "openrouter/llama3.2",
+            "meta/qwen3.8",
+            "google/ruh-local",
+            "remote/llama3.2",
+            "remote/local/llama3.2",
+        ):
+            assert lookup(name) != (0.0, 0.0), name
+            assert estimate_cost(name, 1000, 1000) != 0.0, name
+        for name in ("llama3.2", "qwen3.8", "ruh-local", "ollama/llama3.2", "local/any-model"):
+            assert lookup(name) == (0.0, 0.0), name
+
     def test_env_override(self, monkeypatch):
         monkeypatch.setenv("MIZAN_PRICE_OVERRIDES", "gpt-4o:1.00/2.00")
         assert estimate_cost("gpt-4o", 1_000_000, 1_000_000) == pytest.approx(3.00)

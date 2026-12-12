@@ -44,10 +44,30 @@
     "x-mizan-access": "public"
    }
   },
+  "/api/auth/signup": {
+   "get": {
+    "summary": "Signup Info",
+    "description": "What the sign-in page needs to draw the right form (public, reads settings only).",
+    "operationId": "signup_info_api_auth_signup_get",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SignupInfo"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "public"
+   }
+  },
   "/api/auth/register": {
    "post": {
     "summary": "Register",
-    "description": "Register a new user aged 16 or older (docs/consent.md): chats with an\nIslamic assistant reveal religious belief, a special category of personal\ndata, and a younger child needs a parent's consent.",
+    "description": "Register a new user aged 16 or older (docs/consent.md): chats with an\nIslamic assistant reveal religious belief, a special category of personal\ndata, and a younger child needs a parent's consent. Eight one-time recovery\ncodes come back once (docs/accounts.md).",
     "operationId": "register_api_auth_register_post",
     "requestBody": {
      "content": {
@@ -80,6 +100,693 @@
      }
     },
     "x-mizan-access": "public"
+   }
+  },
+  "/api/auth/recover": {
+   "post": {
+    "summary": "Recover",
+    "description": "Choose a new password with one of the eight recovery codes; each works once.\nThe answer is the same whether the name exists or not.",
+    "operationId": "recover_api_auth_recover_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RecoverRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "public"
+   }
+  },
+  "/api/auth/password": {
+   "post": {
+    "summary": "Change Password",
+    "description": "Change your password; every other session of yours and every API key end, this\nsession continues.",
+    "operationId": "change_password_api_auth_password_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PasswordChange"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/auth/recovery-codes": {
+   "post": {
+    "summary": "New Recovery Codes",
+    "description": "Make a new set of eight codes; the old set stops working. Shown once.",
+    "operationId": "new_recovery_codes_api_auth_recovery_codes_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PasswordOnly"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/auth/email": {
+   "post": {
+    "summary": "Add Email",
+    "description": "Add an address for password reset; it counts once the person opens the link.",
+    "operationId": "add_email_api_auth_email_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/EmailRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "delete": {
+    "summary": "Remove Email",
+    "operationId": "remove_email_api_auth_email_delete",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/auth/email/confirm": {
+   "post": {
+    "summary": "Confirm Email",
+    "operationId": "confirm_email_api_auth_email_confirm_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/TokenBody"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "public"
+   }
+  },
+  "/api/auth/forgot": {
+   "post": {
+    "summary": "Forgot Password",
+    "description": "Send a reset link to a confirmed address. The answer is the same for every address.",
+    "operationId": "forgot_password_api_auth_forgot_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ForgotRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "public"
+   }
+  },
+  "/api/auth/reset": {
+   "post": {
+    "summary": "Reset Password",
+    "operationId": "reset_password_api_auth_reset_post",
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ResetRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "public"
+   }
+  },
+  "/api/admin/invites": {
+   "post": {
+    "summary": "Make Invite",
+    "description": "One invite code for invite-only sign-up: shown once, kept as a SHA-256, single use,\nvalid for seven days (administrators).",
+    "operationId": "make_invite_api_admin_invites_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "admin",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/auth/account": {
+   "delete": {
+    "summary": "Delete Account",
+    "description": "Delete your account: your password again, then everything of yours (every store\nin ``docs/accounts.md``), then the account. Data goes first; when a step fails the\naccount stays, the answer is 503 naming the steps, and asking again finishes.",
+    "operationId": "delete_account_api_auth_account_delete",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/AccountDeletion"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/admin/account-deletions": {
+   "get": {
+    "summary": "Account Deletions",
+    "description": "What each deleted account's deletion removed, per store: no name, no id, no content.",
+    "operationId": "account_deletions_api_admin_account_deletions_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "default": 100,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user (more for admin)",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
    }
   },
   "/api/auth/me": {
@@ -15395,8 +16102,42 @@
   "/api/providers": {
    "get": {
     "summary": "List Providers",
-    "description": "List all LLM providers with their status, models, and configuration.\nInspired by OpenClaw's multi-provider architecture.",
+    "description": "List all LLM providers with their status, models, and configuration.\nInspired by OpenClaw's multi-provider architecture. A local server's address\n(``base_url``) is the server's network and shown to administrators only.",
     "operationId": "list_providers_api_providers_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
     "responses": {
      "200": {
       "description": "Successful Response",
@@ -15405,9 +16146,19 @@
         "schema": {}
        }
       }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
      }
     },
-    "x-mizan-access": "user",
+    "x-mizan-access": "user (more for admin)",
     "security": [
      {
       "bearer": []
@@ -15508,7 +16259,7 @@
   "/api/providers/{provider_name}/health": {
    "get": {
     "summary": "Provider Health",
-    "description": "Health check for a specific provider.\nVerifies API keys are valid and the provider is reachable.",
+    "description": "Health check for a specific provider.\nVerifies API keys are valid and the provider is reachable. Anyone who is not an\nadministrator reads only whether it is healthy: the rest (the account's spend\nand limit, a failure's text, an endpoint) is the server's.",
     "operationId": "provider_health_api_providers__provider_name__health_get",
     "parameters": [
      {
@@ -15518,6 +16269,38 @@
       "schema": {
        "type": "string",
        "title": "Provider Name"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
       }
      }
     ],
@@ -15541,7 +16324,7 @@
       }
      }
     },
-    "x-mizan-access": "user",
+    "x-mizan-access": "user (more for admin)",
     "security": [
      {
       "bearer": []
@@ -16823,8 +17606,42 @@
   "/api/preferences": {
    "get": {
     "summary": "Get Preferences",
-    "description": "Return all persisted user preferences.",
+    "description": "Saved preferences. An administrator reads them all; anyone else only the keys\nthat are theirs (their default agent), decided from who is signed in.",
     "operationId": "get_preferences_api_preferences_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
     "responses": {
      "200": {
       "description": "Successful Response",
@@ -16833,9 +17650,19 @@
         "schema": {}
        }
       }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
      }
     },
-    "x-mizan-access": "user",
+    "x-mizan-access": "user (more for admin)",
     "security": [
      {
       "bearer": []
@@ -16850,16 +17677,16 @@
     "description": "Save one or more preferences. Body: {\"key\": \"value\", ...}",
     "operationId": "save_preferences_api_preferences_post",
     "requestBody": {
+     "required": true,
      "content": {
       "application/json": {
        "schema": {
-        "additionalProperties": true,
         "type": "object",
+        "additionalProperties": true,
         "title": "Req"
        }
       }
-     },
-     "required": true
+     }
     },
     "responses": {
      "200": {
@@ -25482,8 +26309,42 @@
   "/api/ruh/status": {
    "get": {
     "summary": "Get Ruh Model Status",
-    "description": "Get Rūḥ Model availability and configuration.",
+    "description": "Get Rūḥ Model availability and configuration. The chat models are those of the\nagents the caller may see; the checkpoint's path is shown to administrators only.",
     "operationId": "get_ruh_model_status_api_ruh_status_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
     "responses": {
      "200": {
       "description": "Successful Response",
@@ -25492,9 +26353,19 @@
         "schema": {}
        }
       }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
      }
     },
-    "x-mizan-access": "user",
+    "x-mizan-access": "user (more for admin)",
     "security": [
      {
       "bearer": []
@@ -25508,7 +26379,7 @@
   "/api/ruh/generate": {
    "post": {
     "summary": "Ruh Generate",
-    "description": "Generate text using the local Rūḥ Model.",
+    "description": "Generate text with the Rūḥ Model.\n\nOn the RunPod endpoint when one is configured: a paid job, admitted by\nIqtisad like any model call (402 `budget_exhausted` when the money is used\nup or the job has no price for someone not an administrator); otherwise on\nthe local checkpoint.",
     "operationId": "ruh_generate_api_ruh_generate_post",
     "parameters": [
      {
@@ -26569,7 +27440,7 @@
   "/api/ruh/{agent_id}": {
    "get": {
     "summary": "Get Ruh Energy",
-    "description": "Get Ruh energy state for an agent.",
+    "description": "Get Ruh energy state for an agent you may use.",
     "operationId": "get_ruh_energy_api_ruh__agent_id__get",
     "parameters": [
      {
@@ -26579,6 +27450,38 @@
       "schema": {
        "type": "string",
        "title": "Agent Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
       }
      }
     ],
@@ -27663,7 +28566,7 @@
      "modes"
     ],
     "summary": "Compare",
-    "description": "Fan one prompt out to N models concurrently; blind labels only.",
+    "description": "Fan one prompt out to N models concurrently; blind labels only.\n\nEvery call is admitted by Iqtisad; when one is refused (the money is used up, or\na paid model has no price), the round is not kept and the answer is 402\n`budget_exhausted`. Answers other models already gave are charged.",
     "operationId": "compare_api_compare_post",
     "requestBody": {
      "content": {
@@ -34322,6 +35225,7 @@
      "qwen3"
     ],
     "summary": "Qwen3 integration status (never exposes the API key)",
+    "description": "Whether the Qwen3 endpoint is on, configured and (probed) up.\n\nAdministrators see the whole report (endpoint host, model, limits, probe\nerror); everyone else sees only whether it is up.",
     "operationId": "qwen3_health_api_v1_qwen3_health_get",
     "parameters": [
      {
@@ -34359,7 +35263,7 @@
       }
      }
     },
-    "x-mizan-access": "user",
+    "x-mizan-access": "user (more for admin)",
     "security": [
      {
       "bearer": []
@@ -34622,6 +35526,21 @@
  },
  "components": {
   "schemas": {
+   "AccountDeletion": {
+    "properties": {
+     "password": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Password"
+     }
+    },
+    "type": "object",
+    "required": [
+     "password"
+    ],
+    "title": "AccountDeletion"
+   },
    "ActivityMessage": {
     "properties": {
      "subagentRunId": {
@@ -37446,6 +38365,22 @@
     "title": "ElicitationAnswer",
     "description": "A person's answer to a question a connected server asked during a tool call."
    },
+   "EmailRequest": {
+    "properties": {
+     "address": {
+      "type": "string",
+      "maxLength": 254,
+      "minLength": 3,
+      "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$",
+      "title": "Address"
+     }
+    },
+    "type": "object",
+    "required": [
+     "address"
+    ],
+    "title": "EmailRequest"
+   },
    "EscalationAnswer": {
     "properties": {
      "answer": {
@@ -37740,6 +38675,21 @@
      "content"
     ],
     "title": "FileWrite"
+   },
+   "ForgotRequest": {
+    "properties": {
+     "address": {
+      "type": "string",
+      "maxLength": 254,
+      "minLength": 3,
+      "title": "Address"
+     }
+    },
+    "type": "object",
+    "required": [
+     "address"
+    ],
+    "title": "ForgotRequest"
    },
    "FunctionCall": {
     "properties": {
@@ -39531,6 +40481,43 @@
     ],
     "title": "PanelSelfAnswers"
    },
+   "PasswordChange": {
+    "properties": {
+     "current_password": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Current Password"
+     },
+     "new_password": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "New Password"
+     }
+    },
+    "type": "object",
+    "required": [
+     "current_password",
+     "new_password"
+    ],
+    "title": "PasswordChange"
+   },
+   "PasswordOnly": {
+    "properties": {
+     "password": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Password"
+     }
+    },
+    "type": "object",
+    "required": [
+     "password"
+    ],
+    "title": "PasswordOnly"
+   },
    "PauseRequest": {
     "properties": {
      "scope": {
@@ -40456,6 +41443,35 @@
     ],
     "title": "Recording"
    },
+   "RecoverRequest": {
+    "properties": {
+     "username": {
+      "type": "string",
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Username"
+     },
+     "code": {
+      "type": "string",
+      "maxLength": 40,
+      "minLength": 1,
+      "title": "Code"
+     },
+     "new_password": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "New Password"
+     }
+    },
+    "type": "object",
+    "required": [
+     "username",
+     "code",
+     "new_password"
+    ],
+    "title": "RecoverRequest"
+   },
    "RegisterRequest": {
     "properties": {
      "username": {
@@ -40469,6 +41485,21 @@
       "maxLength": 200,
       "minLength": 1,
       "title": "Password"
+     },
+     "invite": {
+      "type": "string",
+      "maxLength": 100,
+      "title": "Invite",
+      "description": "One-time invite code (invite mode).",
+      "default": ""
+     },
+     "email": {
+      "type": "string",
+      "maxLength": 254,
+      "pattern": "^(|[^@\\s]+@[^@\\s]+\\.[^@\\s]+)$",
+      "title": "Email",
+      "description": "Optional, only where the server can send mail.",
+      "default": ""
      },
      "age_16_or_older": {
       "type": "boolean",
@@ -40607,6 +41638,28 @@
     },
     "type": "object",
     "title": "RerunUsage"
+   },
+   "ResetRequest": {
+    "properties": {
+     "token": {
+      "type": "string",
+      "maxLength": 100,
+      "minLength": 8,
+      "title": "Token"
+     },
+     "new_password": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "New Password"
+     }
+    },
+    "type": "object",
+    "required": [
+     "token",
+     "new_password"
+    ],
+    "title": "ResetRequest"
    },
    "ResumeEntry": {
     "properties": {
@@ -41929,6 +42982,29 @@
     ],
     "title": "ShuraRequest"
    },
+   "SignupInfo": {
+    "properties": {
+     "mode": {
+      "type": "string",
+      "title": "Mode"
+     },
+     "email": {
+      "type": "boolean",
+      "title": "Email"
+     },
+     "min_length": {
+      "type": "integer",
+      "title": "Min Length"
+     }
+    },
+    "type": "object",
+    "required": [
+     "mode",
+     "email",
+     "min_length"
+    ],
+    "title": "SignupInfo"
+   },
    "SkillDraftChange": {
     "properties": {
      "name": {
@@ -43239,6 +44315,21 @@
      "confidence_source"
     ],
     "title": "TokenAnalysis"
+   },
+   "TokenBody": {
+    "properties": {
+     "token": {
+      "type": "string",
+      "maxLength": 100,
+      "minLength": 8,
+      "title": "Token"
+     }
+    },
+    "type": "object",
+    "required": [
+     "token"
+    ],
+    "title": "TokenBody"
    },
    "Tool": {
     "properties": {

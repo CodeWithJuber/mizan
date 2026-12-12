@@ -5,12 +5,15 @@
  */
 
 import { useState, useEffect, useCallback } from "react";
+import { useQuery } from "@tanstack/react-query";
 import type { PageProps } from "../types";
 import { SkeletonCard } from "../components/Skeleton";
 import { PasswordInput } from "../components/PasswordInput";
 import { useToast } from "../components/Toast";
 import { ApiError } from "../hooks/useApi";
 import { confirmDialog } from "@/components/ui/confirm";
+import { signupInfo } from "../features/account/api";
+import { InviteCodes } from "../features/account/InviteCodes";
 
 interface AuditEvent {
   timestamp: string;
@@ -50,6 +53,8 @@ const isLocalhost = () => {
 export default function SecurityPage({ api, addTerminalLine }: PageProps) {
   const { addToast } = useToast();
   const [activeTab, setActiveTab] = useState("overview");
+  const signup = useQuery({ queryKey: ["signup-info"], queryFn: signupInfo, staleTime: 60_000, retry: 1 });
+  const invites = signup.data?.mode === "invite";
   const [token, setToken] = useState(
     () => localStorage.getItem("mizan_token") || "",
   );
@@ -176,12 +181,14 @@ export default function SecurityPage({ api, addTerminalLine }: PageProps) {
       </div>
 
       {/* Tabs */}
-      <div className="tab-bar">
+      <div className="tab-bar" role="tablist" aria-label="Security sections">
         {[
           { id: "overview", label: "Overview" },
           { id: "auth", label: "Authentication" },
           { id: "tokens", label: "Tokens" },
           { id: "audit", label: "Audit Log" },
+          // Invite-only sign-up (MIZAN_SIGNUP=invite): codes are made here.
+          ...(invites ? [{ id: "invites", label: "Invite codes" }] : []),
         ].map((tab) => (
           <button
             key={tab.id}
@@ -564,6 +571,8 @@ export default function SecurityPage({ api, addTerminalLine }: PageProps) {
             </div>
           </div>
         )}
+
+        {activeTab === "invites" && invites && <InviteCodes />}
 
         {/* Audit Tab */}
         {activeTab === "audit" && (

@@ -1223,9 +1223,14 @@ class ConnectorManager:
             return roles is not None and "admin" in roles
         return False
 
-    def _home(self, user_id: str, server_id: str) -> Path:
+    @staticmethod
+    def homes(user_id: str) -> Path:
+        """The folder that holds every home of one person's host-run connectors."""
         owner = hashlib.sha256(user_id.encode()).hexdigest()[:16]
-        home = Path(os.getenv("MIZAN_DATA_DIR", "data")) / "connectors" / "home" / owner / server_id
+        return Path(os.getenv("MIZAN_DATA_DIR", "data")) / "connectors" / "home" / owner
+
+    def _home(self, user_id: str, server_id: str) -> Path:
+        home = self.homes(user_id) / server_id
         home.mkdir(parents=True, exist_ok=True, mode=0o700)
         return home
 

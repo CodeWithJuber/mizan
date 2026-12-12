@@ -3,11 +3,12 @@
  * visit opens first, starts downloading as soon as the shell runs.
  */
 import { lazy, Suspense, type ReactNode } from "react";
-import { createBrowserRouter, Link, Navigate, Outlet, useNavigate } from "react-router-dom";
+import { createBrowserRouter, Link, Navigate, Outlet, useLocation, useNavigate, type RouteObject } from "react-router-dom";
 import { useApi } from "../hooks/useApi";
 import { useSocketStatus } from "../realtime/socket";
 import { addTerminalLine } from "../realtime/terminal";
 import { AppShell } from "./AppShell";
+import { RequireAdminPage } from "./adminOnly";
 import { RequireAdmin, RequireAuth } from "./RequireAuth";
 import { useIsAdmin } from "./auth";
 import { RouteError } from "./ErrorBoundary";
@@ -15,7 +16,7 @@ import { SectionLayout } from "./SectionLayout";
 import { TasksSection } from "./TasksSection";
 import { SettingsLayout } from "./SettingsLayout";
 import { PageFallback } from "./PageFallback";
-import { takeLegacyTab } from "./legacyTabs";
+import { chatForNoticeLink, takeLegacyTab } from "./legacyTabs";
 import type { DeveloperTab } from "../pages/DeveloperPage";
 import type { SettingsSection } from "../pages/SettingsPage";
 
@@ -46,6 +47,7 @@ const TasksPage = lazy(() => import("../pages/TasksPage"));
 const TasksHome = lazy(() => import("../pages/TasksHome"));
 const QueuePage = lazy(() => import("../pages/QueuePage"));
 const SecurityPage = lazy(() => import("../pages/SecurityPage"));
+const AccountPage = lazy(() => import("../pages/AccountPage"));
 const AppearancePage = lazy(() => import("../pages/AppearancePage"));
 const ChannelsPage = lazy(() => import("../pages/ChannelsPage"));
 const ConnectedAppsPage = lazy(() => import("../pages/ConnectedAppsPage"));
@@ -126,12 +128,13 @@ function Welcome() {
 
 /** "/" lands where an old visit left off, else in the chat. */
 function Home() {
-  return <Navigate to={takeLegacyTab() ?? "/chat"} replace />;
+  const { search } = useLocation();
+  return <Navigate to={chatForNoticeLink(search) ?? takeLegacyTab() ?? "/chat"} replace />;
 }
 
 const page = (element: ReactNode) => ({ element });
 
-export const router = createBrowserRouter([
+export const routes: RouteObject[] = [
   {
     path: "/login",
     errorElement: <RouteError />,
@@ -184,13 +187,13 @@ export const router = createBrowserRouter([
         children: [
           { index: true, element: <Navigate to="memory" replace /> },
           { path: "memory", element: <MemoryPage /> },
-          { path: "knowledge", element: <KnowledgePage /> },
+          { path: "knowledge", element: <RequireAdminPage><KnowledgePage /></RequireAdminPage> },
           { path: "documents", element: <DocumentsPage /> },
           { path: "writing", element: <WritingPage /> },
           { path: "writing/:docId", element: <WritingEditorPage /> },
           { path: "files", element: <FilesPage /> },
           { path: "inbox", element: <InboxPage /> },
-          { path: "notebooks", ...page(<WithApi page={NotebookPage} />) },
+          { path: "notebooks", ...page(<RequireAdminPage><WithApi page={NotebookPage} /></RequireAdminPage>) },
           { path: "shared", element: <SharedLinksPage /> },
         ],
       },
@@ -207,8 +210,8 @@ export const router = createBrowserRouter([
               { path: "watchers", ...page(<WithApi page={WatchersPage} />) },
               { path: "calendar", element: <CalendarPage /> },
               { path: "schedules", ...page(<WithApi page={AutomationPage} />) },
-              { path: "tasks", element: <TasksPage /> },
-              { path: "queue", element: <QueuePage /> },
+              { path: "tasks", element: <RequireAdminPage><TasksPage /></RequireAdminPage> },
+              { path: "queue", element: <RequireAdminPage><QueuePage /></RequireAdminPage> },
             ],
           },
         ],
@@ -218,7 +221,7 @@ export const router = createBrowserRouter([
         element: <SettingsLayout />,
         children: [
           { index: true, element: <Navigate to="account" replace /> },
-          { path: "account", ...page(<WithApi page={SecurityPage} />) },
+          { path: "account", element: <AccountPage /> },
           { path: "appearance", element: <AppearancePage /> },
           { path: "channels", ...page(<WithApi page={ChannelsPage} />) },
           { path: "apps", ...page(<WithApi page={ConnectedAppsPage} />) },
@@ -241,6 +244,8 @@ export const router = createBrowserRouter([
               { path: "keys", element: <Settings section="providers" /> },
               { path: "bots", element: <Settings section="channels" /> },
               { path: "security", element: <Settings section="security" /> },
+              // The administrators' console: tokens, the audit log, accounts and invite codes.
+              { path: "accounts", ...page(<WithApi page={SecurityPage} />) },
               { path: "vault", element: <Settings section="vault" /> },
               { path: "memory", element: <Settings section="memory" /> },
               { path: "about", element: <Developer tab="system" /> },
@@ -262,7 +267,9 @@ export const router = createBrowserRouter([
       { path: "*", element: <NotFound /> },
     ],
   },
-]);
+];
+
+export const router = createBrowserRouter(routes);
 
 
 function SettingsOutlet() {
