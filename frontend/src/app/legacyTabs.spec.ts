@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { LEGACY_TAB_ROUTES, routeForLegacyTab, takeLegacyTab } from "./legacyTabs";
+import { chatForNoticeLink, LEGACY_TAB_ROUTES, routeForLegacyTab, takeLegacyTab } from "./legacyTabs";
 
 describe("legacy tab routes", () => {
   afterEach(() => localStorage.clear());
@@ -21,5 +21,14 @@ describe("legacy tab routes", () => {
     localStorage.setItem("mizan_active_tab", "memory");
     expect(takeLegacyTab()).toBe("/library/memory");
     expect(takeLegacyTab()).toBeNull();
+  });
+});
+
+describe("old notice links", () => {
+  it("sends /?session=<id> to that chat and anything else nowhere", () => {
+    expect(chatForNoticeLink("?session=abc-123")).toBe("/chat/abc-123");
+    expect(chatForNoticeLink("?session=a%20b")).toBe("/chat/a%20b");
+    expect(chatForNoticeLink("?session=")).toBeNull();
+    expect(chatForNoticeLink("")).toBeNull();
   });
 });

@@ -151,7 +151,7 @@ def test_the_sdk_raises_that_shape_for_an_overload_mid_stream():
     def respond(request):
         return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=body)
 
-    provider = AnthropicProvider(api_key="test-placeholder")
+    provider = AnthropicProvider(api_key="t" * 16)  # a placeholder, built at run time
     original = provider._client
     provider._client = original.with_options(
         http_client=httpx2.Client(transport=httpx2.MockTransport(respond), trust_env=False),

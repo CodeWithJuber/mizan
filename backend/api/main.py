@@ -20,6 +20,7 @@ import sys
 import time
 import unicodedata
 import uuid
+import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
 from copy import deepcopy
@@ -115,11 +116,14 @@ from reasoning.planner import TafakkurPlanner
 from security.auth import (
     MizanAuth,
     TokenPayload,
+    UserRecord,
     bind_principal,
     current_user_id,
     reset_principal,
     set_request_roles,
+    verify_password,
 )
+from security.client_address import ClientAddress, limit_key
 from security.izn import IznPermission
 from security.validation import InputValidator
 from security.wali import RateLimiter, SecurityConfig, WaliGuardian
@@ -656,6 +660,11 @@ _PUBLIC_API = {
     "/api/health",
     "/api/auth/login",
     "/api/auth/register",
+    "/api/auth/signup",
+    "/api/auth/recover",
+    "/api/auth/forgot",
+    "/api/auth/reset",
+    "/api/auth/email/confirm",
     "/api/v1/root-analyze",
     "/api/v1/tokenize",
     "/api/v1/q28-features",
@@ -852,7 +861,19 @@ async def credentials_first(request: Request, call_next):
         )
     ):
         return await call_next(request)
-    return JSONResponse(status_code=401, content=error_body(401, "Authentication required"))
+    refusal = _credential_refusal(
+        request.headers.get("authorization"), request.headers.get("x-api-key")
+    )
+    return JSONResponse(status_code=401, content=error_body(401, refusal))
+
+
+def _credential_refusal(authorization: str | None, api_key: str | None) -> str:
+    """Why a credential is refused, in plain words: an account whose deletion has
+    begun refuses its own genuine credentials from that moment."""
+    owner = auth.credential_owner(authorization, api_key)
+    if owner and auth.being_deleted(owner):
+        return "This account is being deleted."
+    return "Authentication required"
 
 
 # ===== SECURITY HEADERS MIDDLEWARE =====
@@ -991,7 +1012,7 @@ async def require_auth(
     """Require authentication - raises 401 if not authenticated"""
     token = auth.extract_token(authorization, x_api_key)
     if not token:
-        raise HTTPException(401, "Authentication required")
+        raise HTTPException(401, _credential_refusal(authorization, x_api_key))
     set_request_roles(token.roles)
     return token
 
@@ -1183,6 +1204,14 @@ MINIMUM_AGE = 16  # the owner's decision of 30 Oct 2026 (docs/consent.md)
 
 
 class RegisterRequest(LoginRequest):
+    invite: str = Field("", max_length=100, description="One-time invite code (invite mode).")
+    # The same rule as EmailRequest.address, or empty: a newline never reaches a header.
+    email: str = Field(
+        "",
+        max_length=254,
+        pattern=r"^(|[^@\s]+@[^@\s]+\.[^@\s]+)$",
+        description="Optional, only where the server can send mail.",
+    )
     age_16_or_older: bool = Field(
         False, description=f"The person confirms they are {MINIMUM_AGE} or older."
     )
@@ -1389,7 +1418,9 @@ def _rate_headers(limiter: RateLimiter, key: str) -> dict[str, str]:
 @app.post("/api/auth/login")
 async def login(req: LoginRequest, request: Request):
     """Authenticate and get JWT token"""
-    client = request.client.host if request.client else "unknown"
+    from security import accounts
+
+    client = limit_key(request.client.host) if request.client else "unknown"
     keys = (f"ip:{client}", f"user:{req.username.casefold()}")
     for key in keys:
         if _login_failures.peek(key) < 1:
@@ -1402,7 +1433,9 @@ async def login(req: LoginRequest, request: Request):
     if not user:
         for key in keys:
             _login_failures.check(key)
-        wali.audit.log("login_failed", {"username": req.username}, severity="warning")
+        # A keyed tag, never the typed name (it may be a password typed in the wrong field).
+        tag = accounts.name_tag(req.username)
+        wali.audit.log("login_failed", {"name_hmac": tag}, severity="warning")
         # Add delay on failed login to prevent brute force attacks
         await asyncio.sleep(1)
         raise HTTPException(
@@ -1414,27 +1447,605 @@ async def login(req: LoginRequest, request: Request):
     return {"token": token, "user_id": user.id, "username": user.username, "roles": user.roles}
 
 
+# Sign-ups per client address (a forged forwarded address cannot be spread across
+# names, but a person can make a few accounts, not thousands): 5 a minute by default.
+_signup_attempts = RateLimiter(per_minute=5, burst=5)
+# Open sign-ups per client address per UTC day, keyed like the login limiter: each
+# account may spend the built-in daily limit, so this bounds what one address gains by
+# making accounts (MIZAN_BUDGET_ALL_DAILY_USD bounds everyone together). An invite is
+# an administrator's own choice and is not counted.
+SIGNUPS_PER_DAY = 3
+_signup_days: dict[str, tuple[str, int]] = {}
+# Recovery, reset and forgot-password answers: counted like failed sign-ins.
+_recovery_failures = RateLimiter(per_minute=5, burst=5)
+# Mail MIZAN sends for accounts (confirmations, resets): three an hour per person and
+# per address, so nobody can make MIZAN's mailbox flood an address.
+_account_mail = RateLimiter(per_minute=3 / 60, burst=3)
+
+
+def _signups_today(key: str) -> int:
+    day, count = _signup_days.get(key, ("", 0))
+    return count if day == datetime.now(UTC).date().isoformat() else 0
+
+
+def _count_signup(key: str) -> None:
+    today = datetime.now(UTC).date().isoformat()
+    for old in [k for k, (day, _) in _signup_days.items() if day != today]:
+        del _signup_days[old]
+    _signup_days[key] = (today, _signups_today(key) + 1)
+
+
+def _until_utc_midnight() -> int:
+    now = datetime.now(UTC)
+    tomorrow = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return max(1, int((tomorrow - now).total_seconds()))
+
+
+def _mail_wait(user_id: str, address: str) -> int:
+    """0 when one more account mail may go to this person and address (and counts it),
+    else the seconds until one may."""
+    from security import accounts
+
+    keys = (f"mail-user:{user_id}", f"mail-to:{accounts.digest(address.strip().lower())}")
+    wait = int(max(_account_mail.wait_seconds(key) for key in keys))
+    if wait:
+        return wait
+    for key in keys:
+        _account_mail.check(key)
+    return 0
+
+
+def _signup_mode() -> str:
+    mode = os.getenv("MIZAN_SIGNUP", "open").strip().lower()
+    return mode if mode in {"open", "invite", "closed"} else "open"
+
+
+def _client_key(request: Request, prefix: str) -> str:
+    """The key of an account limit (sign-ups, recovery tries): the client's address,
+    an IPv6 client's /64."""
+    return f"{prefix}:{limit_key(request.client.host) if request.client else 'unknown'}"
+
+
+def _limited(limiter: RateLimiter, key: str, message: str) -> None:
+    if not limiter.check(key):
+        raise HTTPException(429, message, headers=_rate_headers(limiter, key))
+
+
+def _plain_error(status: int, sentence: str) -> HTTPException:
+    return HTTPException(status, sentence)
+
+
+class SignupInfo(BaseModel):
+    mode: str
+    email: bool
+    min_length: int
+
+
+@app.get("/api/auth/signup", response_model=SignupInfo)
+async def signup_info():
+    """What the sign-in page needs to draw the right form (public, reads settings only)."""
+    from security import accounts
+
+    return SignupInfo(
+        mode=_signup_mode(),
+        email=_mail_ready(),
+        min_length=accounts.MIN_PASSWORD_LENGTH,
+    )
+
+
+def _mail_ready() -> bool:
+    """Mail for accounts needs MIZAN's mailbox and its public address: a link in a
+    mail must open from the reader's own mail program."""
+    from security import accounts
+
+    config = accounts.mail_config()
+    return config is not None and config.public_url.startswith(("https://", "http://"))
+
+
+def _send_email_link(address: str, kind: str, token: str) -> bool:
+    from security import accounts
+
+    if not _mail_ready():
+        return False
+    # The code is after the "#": a browser never sends the fragment, so no access log, proxy
+    # or Referer header holds a code that is good for 30 minutes. The page reads it, takes it
+    # out of the address and posts it.
+    link = f"{accounts.mail_config().public_url}/login?{kind}=1#k={token}"
+    if kind == "confirm":
+        subject, text = (
+            "Confirm your email for MIZAN",
+            (
+                "Open this link to confirm this address. If you did not ask for it, ignore this "
+                f"message.\n\n{link}\n"
+            ),
+        )
+    else:
+        subject, text = (
+            "Reset your MIZAN password",
+            (
+                "Open this link within 30 minutes to choose a new password. If you did not ask "
+                f"for it, ignore this message; your password is unchanged.\n\n{link}\n"
+            ),
+        )
+    return bool(accounts.send_mail(address, subject, text))
+
+
 @app.post("/api/auth/register")
-async def register(req: RegisterRequest):
+async def register(req: RegisterRequest, request: Request):
     """Register a new user aged 16 or older (docs/consent.md): chats with an
     Islamic assistant reveal religious belief, a special category of personal
-    data, and a younger child needs a parent's consent."""
+    data, and a younger child needs a parent's consent. Eight one-time recovery
+    codes come back once (docs/accounts.md)."""
+    from security import accounts
+
+    mode = _signup_mode()
+    if mode == "closed":
+        raise _plain_error(
+            403, "Sign-up is closed on this server. Ask an administrator for an account."
+        )
+    signups = _client_key(request, "signup")
+    _limited(_signup_attempts, signups, "Too many sign-ups from here; try again later")
+    if mode == "open" and _signups_today(signups) >= SIGNUPS_PER_DAY:
+        raise HTTPException(
+            429,
+            f"{SIGNUPS_PER_DAY} accounts were already made from this address today. "
+            "Try again tomorrow, or ask an administrator for an invite.",
+            headers={"Retry-After": str(_until_utc_midnight())},
+        )
     if not req.age_16_or_older:
         raise HTTPException(
             422, f"MIZAN is for people aged {MINIMUM_AGE} or older; confirm your age to sign up"
         )
-    # Check if username already exists
+    problem = accounts.check_password(req.password, req.username)
+    if problem:
+        raise HTTPException(422, problem)
+    invite_refused = _plain_error(
+        403, "Sign-up needs a valid invite code, and each code works once."
+    )
+    # The invite is judged first (a name is never revealed to someone without one) but
+    # spent only after every other check passes, so a failed sign-up keeps it.
+    if mode == "invite" and not accounts.store().invite_valid(req.invite.strip()):
+        raise invite_refused
     for u in auth._users.values():
         if u.username == req.username:
             raise HTTPException(409, "Username already exists")
+    # Checked before the account is made: one made without codes could never recover.
+    _need_codes()
+    if mode == "invite" and not accounts.store().use_invite(req.invite.strip()):
+        raise invite_refused
 
     user = auth.create_user(req.username, req.password, roles=["user"])
+    if mode == "open":
+        _count_signup(signups)  # no await since the check: two sign-ups cannot both pass
     token = auth.create_token(user)
+    codes = accounts.store().new_recovery_codes(user.id)
+    email_pending, email_problem = False, None
+    address = req.email.strip()
+    if address and _mail_ready():
+        # The account and its codes are made: a mail that cannot go never undoes them.
+        try:
+            if not _mail_wait(user.id, address):
+                link = accounts.store().set_email(user.id, address)
+                email_pending = await asyncio.to_thread(_send_email_link, address, "confirm", link)
+        except Exception as exc:  # noqa: BLE001 - reported to the person, never a 500
+            logger.warning("Sign-up confirmation mail failed: %s", type(exc).__name__)
+        if not email_pending:
+            email_problem = (
+                "The confirmation mail could not be sent. Your account is ready; add your "
+                "address again later in Settings."
+            )
     wali.audit.log(
         "user_registered",
         {"username": req.username, "user_id": user.id, "age_attested": MINIMUM_AGE},
     )
-    return {"token": token, "user_id": user.id, "username": user.username}
+    return {
+        "token": token,
+        "user_id": user.id,
+        "username": user.username,
+        "recovery_codes": codes,
+        "email_pending": email_pending,
+        "email_problem": email_problem,
+    }
+
+
+class RecoverRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=100)
+    code: str = Field(..., min_length=1, max_length=40)
+    new_password: str = Field(..., min_length=1, max_length=200)
+
+
+_RECOVERY_REFUSED = "That did not work. Check the name and the code, or ask for a new one."
+_CODES_UNAVAILABLE = (
+    "This server cannot make or check recovery codes right now (its key cannot be read). "
+    "An administrator needs to restore connectors.key; try again later."
+)
+
+
+def _need_codes() -> None:
+    """503 before anything is made or looked up when recovery codes cannot work."""
+    from security import accounts
+
+    if not accounts.codes_ready():
+        raise _plain_error(503, _CODES_UNAVAILABLE)
+
+
+@app.post("/api/auth/recover")
+async def recover(req: RecoverRequest, request: Request):
+    """Choose a new password with one of the eight recovery codes; each works once.
+    The answer is the same whether the name exists or not."""
+    from security import accounts
+
+    # Counted per client address only (which bounds every (address, name) pair):
+    # wrong codes sent from elsewhere never lock a name's owner out.
+    key = _client_key(request, "recover")
+    if _recovery_failures.peek(key) < 1:
+        raise HTTPException(
+            429, "Too many tries; wait a while", headers=_rate_headers(_recovery_failures, key)
+        )
+    problem = accounts.check_password(req.new_password, req.username)
+    if problem:  # said before a code is spent, and says nothing about the name
+        raise HTTPException(422, problem)
+    _need_codes()  # before the name is looked up: the same answer for every name
+    user = auth.find_by_username(req.username)
+    valid = bool(user) and accounts.store().use_recovery_code(user.id, req.code)  # type: ignore[union-attr]
+    if not valid:
+        _recovery_failures.check(key)
+        # A keyed tag of what was typed (a password typed in the wrong field never lands here).
+        typed = accounts.name_tag(req.username)
+        wali.audit.log("recovery_failed", {"name_hmac": typed}, severity="warning")
+        raise HTTPException(400, _RECOVERY_REFUSED)
+    auth.set_password(user.id, req.new_password)  # type: ignore[union-attr]
+    auth.revoke_all(user.id)  # type: ignore[union-attr]
+    auth.end_api_keys(user.id)  # type: ignore[union-attr]
+    wali.audit.log("password_recovered", {"user_id": user.id})  # type: ignore[union-attr]
+    return {"recovered": True}
+
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=200)
+    new_password: str = Field(..., min_length=1, max_length=200)
+
+
+async def _check_current(user: TokenPayload, password: str, request: Request) -> UserRecord:
+    record = auth.get_user(user.user_id)
+    key = f"pw:{user.user_id}"
+    if _login_failures.peek(key) < 1:
+        raise HTTPException(
+            429,
+            "Too many wrong passwords; wait a minute",
+            headers=_rate_headers(_login_failures, key),
+        )
+    # The hash takes a quarter of a second of CPU on purpose: in a worker thread, so the
+    # one server process keeps answering everyone else meanwhile.
+    if record is None or not await asyncio.to_thread(
+        verify_password, password, record.password_hash
+    ):
+        _login_failures.check(key)
+        wali.audit.log("password_check_failed", {"user_id": user.user_id}, severity="warning")
+        raise HTTPException(403, "That is not your current password.")
+    return record
+
+
+@app.post("/api/auth/password")
+async def change_password(
+    req: PasswordChange, request: Request, user: TokenPayload = Depends(require_auth)
+):
+    """Change your password; every other session of yours and every API key end, this
+    session continues."""
+    from security import accounts
+
+    if user.jti.startswith("apikey_"):
+        raise HTTPException(400, "Sign in with your password to change it")
+    record = await _check_current(user, req.current_password, request)
+    problem = accounts.check_password(req.new_password, record.username)
+    if problem:
+        raise HTTPException(422, problem)
+    auth.set_password(record.id, req.new_password)
+    auth.revoke_all(record.id)
+    ended = auth.end_api_keys(record.id)
+    wali.audit.log("password_changed", {"user_id": record.id, "api_keys_ended": ended})
+    return {"changed": True, "token": auth.create_token(record), "api_keys_ended": ended}
+
+
+class PasswordOnly(BaseModel):
+    password: str = Field(..., min_length=1, max_length=200)
+
+
+@app.post("/api/auth/recovery-codes")
+async def new_recovery_codes(
+    req: PasswordOnly, request: Request, user: TokenPayload = Depends(require_auth)
+):
+    """Make a new set of eight codes; the old set stops working. Shown once."""
+    from security import accounts
+
+    record = await _check_current(user, req.password, request)
+    _need_codes()
+    codes = accounts.store().new_recovery_codes(record.id)
+    wali.audit.log("recovery_codes_renewed", {"user_id": record.id})
+    return {"recovery_codes": codes}
+
+
+class EmailRequest(BaseModel):
+    address: str = Field(..., min_length=3, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def _need_mail() -> None:
+    if not _mail_ready():
+        raise HTTPException(404, "This server cannot send email.")
+
+
+@app.post("/api/auth/email")
+async def add_email(req: EmailRequest, user: TokenPayload = Depends(require_auth)):
+    """Add an address for password reset; it counts once the person opens the link."""
+    from security import accounts
+
+    _need_mail()
+    wait = _mail_wait(user.user_id, req.address)
+    if wait:
+        raise HTTPException(
+            429,
+            "MIZAN sent enough account mail for now; try again within the hour.",
+            headers={"Retry-After": str(wait)},
+        )
+    link = accounts.store().set_email(user.user_id, req.address)
+    sent = await asyncio.to_thread(_send_email_link, req.address, "confirm", link)
+    wali.audit.log("email_added", {"user_id": user.user_id})
+    return {"sent": sent}
+
+
+@app.delete("/api/auth/email")
+async def remove_email(user: TokenPayload = Depends(require_auth)):
+    from security import accounts
+
+    accounts.store().remove_email(user.user_id)
+    wali.audit.log("email_removed", {"user_id": user.user_id})
+    return {"removed": True}
+
+
+class TokenBody(BaseModel):
+    token: str = Field(..., min_length=8, max_length=100)
+
+
+@app.post("/api/auth/email/confirm")
+async def confirm_email(req: TokenBody, request: Request):
+    from security import accounts
+
+    _limited(_recovery_failures, _client_key(request, "confirm"), "Too many tries; wait a while")
+    try:
+        owner = accounts.store().confirm(req.token)
+    except accounts.AddressTaken:
+        raise HTTPException(
+            409, "That address is already confirmed for another account. Use another address."
+        ) from None
+    if owner is None:
+        raise HTTPException(400, "That link has expired or was already used.")
+    wali.audit.log("email_confirmed", {"user_id": owner})
+    return {"confirmed": True}
+
+
+class ForgotRequest(BaseModel):
+    address: str = Field(..., min_length=3, max_length=254)
+
+
+@app.post("/api/auth/forgot")
+async def forgot_password(req: ForgotRequest, request: Request):
+    """Send a reset link to a confirmed address. The answer is the same for every address."""
+    from security import accounts
+
+    _need_mail()
+    _limited(_recovery_failures, _client_key(request, "forgot"), "Too many tries; wait a while")
+    owner = accounts.store().user_for_confirmed_address(req.address)
+    # Past the hourly mail limit nothing is sent, and the answer stays the same.
+    if owner and not _mail_wait(owner, req.address.strip()):
+        one_time = accounts.store().new_link(owner, "reset", accounts.RESET_TTL, req.address)
+        await asyncio.to_thread(_send_email_link, req.address.strip(), "reset", one_time)
+        wali.audit.log("reset_link_sent", {"user_id": owner})
+    return {"sent": True}
+
+
+class ResetRequest(TokenBody):
+    new_password: str = Field(..., min_length=1, max_length=200)
+
+
+@app.post("/api/auth/reset")
+async def reset_password(req: ResetRequest, request: Request):
+    from security import accounts
+
+    _limited(_recovery_failures, _client_key(request, "reset"), "Too many tries; wait a while")
+    pending = accounts.store().peek_link(req.token, "reset")
+    pending_user = auth.get_user(pending) if pending else None
+    problem = accounts.check_password(
+        req.new_password, pending_user.username if pending_user else ""
+    )
+    if problem:
+        raise HTTPException(422, problem)
+    owner = accounts.store().use_link(req.token, "reset")
+    if owner is None:
+        raise HTTPException(400, "That link has expired or was already used.")
+    auth.set_password(owner, req.new_password)
+    auth.revoke_all(owner)
+    auth.end_api_keys(owner)
+    wali.audit.log("password_reset", {"user_id": owner})
+    return {"reset": True}
+
+
+@app.post("/api/admin/invites")
+async def make_invite(user: TokenPayload = Depends(require_auth)):
+    """One invite code for invite-only sign-up: shown once, kept as a SHA-256, single use,
+    valid for seven days (administrators)."""
+    from security import accounts
+
+    _require_admin(user)
+    wali.audit.log("invite_made", {"by": user.user_id})
+    return {"code": accounts.store().new_invite(), "valid_days": 7}
+
+
+class AccountDeletion(BaseModel):
+    password: str = Field(..., min_length=1, max_length=200)
+
+
+async def _delete_user_agents(user_id: str) -> int:
+    """The person's own agents: the live ones as ``DELETE /api/agents/{id}`` does, then
+    any saved profile that never loaded, and their default-agent choice."""
+    from memory import mahw
+
+    ids = [
+        aid for aid, agent in active_agents.items() if getattr(agent, "owner_id", None) == user_id
+    ]
+    for agent_id in ids:
+        del active_agents[agent_id]
+        balancer.agents.pop(agent_id, None)
+        shura.members.pop(agent_id, None)
+        for key in [key for key in _user_agents if key[1] == agent_id]:
+            copy = _user_agents.pop(key)
+            _user_teams.get(key[0], {}).pop(copy.id, None)
+    removed = mahw._run(memory.db_path, "DELETE FROM agent_profiles WHERE owner_id = ?", (user_id,))
+    mahw._run(
+        memory.db_path, "DELETE FROM preferences WHERE key = ?", (_default_agent_key(user_id),)
+    )
+    _user_teams.pop(user_id, None)
+    return int(max(len(ids), removed))
+
+
+def _drop_live_state(user_id: str) -> None:
+    """In-memory copies of a person's state, dropped as their account goes."""
+    _private_memories.pop(str(_private_dir(user_id)), None)
+    for key in [key for key in _user_agents if key[0] == user_id]:
+        _user_agents.pop(key, None)
+    for key in [key for key in _stream_runs if key[0] == user_id]:
+        _stream_runs.pop(key, None)
+
+
+def _forget_session(user_id: str, session_id: str) -> None:
+    active_sessions.pop(session_id, None)
+    _stream_runs.pop((user_id, session_id), None)
+
+
+def _has_active_run(user_id: str) -> bool:
+    if any(key[0] == user_id for key in _stream_sessions):
+        return True
+    if any(
+        key[0] == user_id and lease.producer is not None and not lease.producer.done()
+        for key, lease in _stream_runs.items()
+    ):
+        return True
+    return any(t.status == "running" for t in task_queue.owned_by(user_id))
+
+
+# One deletion at a time, from its checks to the account's removal (two administrators
+# deleting each other must leave one). Per event loop: tests run several.
+_DELETION_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _deletion_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _DELETION_LOCKS.get(loop)
+    if lock is None:
+        lock = _DELETION_LOCKS[loop] = asyncio.Lock()
+    return lock
+
+
+@app.delete("/api/auth/account")
+async def delete_account(
+    req: AccountDeletion, request: Request, user: TokenPayload = Depends(require_auth)
+):
+    """Delete your account: your password again, then everything of yours (every store
+    in ``docs/accounts.md``), then the account. Data goes first; when a step fails the
+    account stays, the answer is 503 naming the steps, and asking again finishes."""
+    if user.jti.startswith("apikey_"):
+        raise HTTPException(400, "Sign in with your password to delete your account")
+    record = await _check_current(user, req.password, request)
+    async with _deletion_lock():
+        if auth.get_user(record.id) is None:
+            raise HTTPException(409, "Your account was already deleted.")
+        if "admin" in record.roles and not any(
+            other.id != record.id and other.enabled and "admin" in other.roles
+            for other in auth._users.values()
+        ):
+            raise HTTPException(
+                409,
+                "You are the only administrator. Make someone else an administrator first, "
+                "then delete your account.",
+            )
+        if _has_active_run(record.id):
+            raise HTTPException(
+                409,
+                "One of your chats or tasks is still running. Stop it or wait for it to "
+                "finish, then delete your account.",
+            )
+        # From here every credential of the person is refused (HTTP, API key, WebSocket),
+        # so nothing new is written into a store after its step erased it.
+        auth.begin_deletion(record.id)
+        try:
+            return await _erase_account(record, user)
+        finally:
+            auth.end_deletion(record.id)
+
+
+async def _erase_account(record: UserRecord, user: TokenPayload) -> dict:
+    import sqlite3
+
+    from security import erasure
+
+    wali.audit.log("account_deletion_started", {"user_id": record.id})
+    try:
+        # Opened before any step runs: when the person's own memory (read by the chats
+        # step) cannot be opened, nothing is erased and the answer names that step. The
+        # first opening makes its tables, in a worker thread (no one else can open it
+        # now: the person's credentials are refused while this runs).
+        if not user.has_role("admin"):
+            await asyncio.to_thread(_private_memory, user)
+        targets = erasure.Targets(
+            user_id=record.id,
+            memory=memory,
+            private=await _own_memory(user),
+            scheduler=scheduler,
+            triggers=trigger_manager,
+            task_queue=task_queue,
+            delete_agents=_delete_user_agents,
+            drop_live=_drop_live_state,
+            forget_session=_forget_session,
+        )
+    except (OSError, sqlite3.Error) as exc:
+        logger.warning(
+            "Account deletion could not open the person's memory: %s", type(exc).__name__
+        )
+        removed, failed = {}, ["chats"]
+    else:
+        try:
+            removed, failed = await erasure.run(targets)
+        except erasure.Refused:
+            raise HTTPException(409, "Your account is already being deleted.") from None
+    if failed:
+        wali.audit.log(
+            "account_deletion_incomplete",
+            {"user_id": record.id, "steps": failed},
+            severity="warning",
+        )
+        raise HTTPException(
+            503,
+            "Could not erase: "
+            + ", ".join(failed)
+            + ". Your account is kept so you can sign in and try again; nothing was lost.",
+        )
+    erasure.record(record.id, removed)
+    auth.delete_user(record.id)
+    wali.audit.log(
+        "account_deleted", {"user_id": record.id, "stores": sum(1 for n in removed.values() if n)}
+    )
+    return {"deleted": True, "removed": {k: v for k, v in removed.items() if v}}
+
+
+@app.get("/api/admin/account-deletions")
+async def account_deletions(limit: int = 100, user: TokenPayload = Depends(require_auth)):
+    """What each deleted account's deletion removed, per store: no name, no id, no content."""
+    from security import erasure
+
+    if not user.has_role("admin"):
+        raise HTTPException(403, "Administrator role required")
+    return {"deletions": await asyncio.to_thread(erasure.deletions, limit)}
 
 
 @app.get("/api/auth/me")
@@ -1668,6 +2279,17 @@ def _editable_agent(user: Any, agent_id: str):
 
 def _default_agent_key(user_id: str) -> str:
     return f"default_agent:{user_id}"
+
+
+def _own_preference_keys(user_id: str) -> frozenset[str]:
+    """The keys of the preferences store that belong to one person. Every other key
+    is the server's (the active provider and model, keys an administrator saved)."""
+    return frozenset({_default_agent_key(user_id)})
+
+
+# Server-wide preference keys a person who is not an administrator may read. None:
+# the web app reads its own settings from owner-scoped routes, not from this store.
+_SHARED_PREFERENCES: frozenset[str] = frozenset()
 
 
 async def _default_agent_id(user_id: str) -> str | None:
@@ -2870,15 +3492,33 @@ def _budget_message(budget: dict) -> str:
         )
     if budget.get("reason") == "unavailable":
         return "MIZAN cannot read its spending ledger right now, so no paid model call may run."
+    if budget.get("scope") == "server":
+        return (
+            "Today's model spending for everyone on this server is used up, so MIZAN did not "
+            "send this to the model. It renews at midnight UTC, or an administrator can raise "
+            "it. MIZAN's own tools (Quran, hadith, calculations, dates) still work without "
+            "the model."
+        )
     word = "daily" if budget.get("period") == "day" else "monthly"
     limit = budget.get("limit_usd")
     amount = f" of ${float(limit):.2f}" if isinstance(limit, (int, float)) else ""
-    renews = str(budget.get("resets_at") or "")[:25]
+    renews = _renews_in_words(str(budget.get("resets_at") or ""))
     return (
         f"Your {word} model budget{amount} is used up, so MIZAN did not send this to the "
-        f"model. It renews at {renews}. MIZAN's own tools (Quran, hadith, calculations, "
-        "dates) still work without the model."
+        f"model. It renews {renews}. See Settings → Spending for what was used. MIZAN's own "
+        "tools (Quran, hadith, calculations, dates) still work without the model."
     )
+
+
+def _renews_in_words(stamp: str) -> str:
+    """ "on 28 Oct at 00:00" from an ISO time in the person's own zone."""
+    from datetime import datetime
+
+    try:
+        moment = datetime.fromisoformat(stamp)
+    except ValueError:
+        return "later"
+    return f"on {moment.day} {moment.strftime('%b')} at {moment:%H:%M}"
 
 
 def chat_provider_attempts(agent) -> dict:
@@ -5107,12 +5747,13 @@ async def _deny_escalated(case: dict, admin: TokenPayload, words: str) -> bool:
             "held": held_id,
             "tool": item["tool"],
             "decision": "deny",
-            "params_sha256": item["params_sha256"],
+            "params": item["params_sha256"],
             "via": "escalation",
             "role": "administrator",
             "by": admin.user_id,
         },
         f"{item['tool']} · denied by an administrator you asked",
+        keyed=("params",),
     )
     return True
 
@@ -5334,14 +5975,16 @@ async def _decide_held(
             "held": held_id,
             "tool": item["tool"],
             "decision": decision,
-            # The receipt names exactly what was decided on, and by whom.
-            "params_sha256": item["params_sha256"],
+            # The receipt names exactly what was decided on (the parameters' fingerprint,
+            # under the owner's key: a plain one could test a guess of them), and by whom.
+            "params": item["params_sha256"],
             "via": via,
             "role": "checker" if checker else "owner",
             **({"by": user.user_id} if checker else {}),
         },
         f"{item['tool']} · {'allowed' if decision == 'allow' else 'denied'} by "
         f"{'an administrator' if checker else 'you'}",
+        keyed=("params",),
     )
     if item["status"] == "waiting":
         # Dual control: one of the two allowed it; it runs after the other does.
@@ -6078,8 +6721,11 @@ def _muraqabah_store():
 
 
 def _owner_token(owner_id: str) -> TokenPayload | None:
+    """Who a channel message, watcher or held decision acts for. ``None`` while the
+    account is being deleted: like the person's own credentials, nothing may act for
+    it then (D-0217)."""
     record = auth.get_user(owner_id)
-    if record is None:
+    if record is None or auth.being_deleted(owner_id):
         return None
     return TokenPayload(
         user_id=record.id,
@@ -6670,7 +7316,7 @@ async def _bab_notify(owner_id: str, text: str, metadata: dict) -> None:
             owner_id,
             "MIZAN",
             text,
-            f"/?session={muraqabah_session(owner_id)}",
+            f"/chat/{muraqabah_session(owner_id)}",
             preview=preview,
             tag="muraqabah",
         )
@@ -6865,6 +7511,54 @@ async def _bab_hear(owner_id: str, session_id: str, audio: bytes, mime: str) -> 
     except sama.HearingError as exc:
         raise ValueError(str(exc)) from exc
     return str(heard.text)
+
+
+async def _hear_attached(user: TokenPayload, session_id: str, data: dict) -> dict:
+    """A recording attached in the chat by someone who is not an administrator, heard
+    by Sama' as the microphone's is: on this server, within their day's seconds. The
+    words are shown, never sent; the chat page shows ``batin`` as the reply."""
+    import base64
+    import binascii
+
+    from gateway import store as bab_store
+    from perception import sama
+
+    encoded = str(data.get("audio_base64") or "")
+    if len(encoded) > (sama.MAX_BYTES + 2) // 3 * 4:
+        words = "The recording was not heard: it is over 2 MB; send a shorter one."
+    elif not wali.check_rate_limit(f"stt:{user.user_id}")["allowed"]:
+        words = "The recording was not heard: too many recordings at once; wait a moment."
+    else:
+        try:
+            audio = base64.b64decode(encoded, validate=True)
+            heard = await sama.hear(
+                audio,
+                sama.kind_of(audio),
+                owner=user.user_id,
+                store=bab_store.store(),
+                earlier=await _earlier_words(session_id, user),
+            )
+            text = heard.text.strip()
+            words = (
+                f"Heard in your recording: {text}"
+                if text
+                else "No words were heard in your recording."
+            )
+        except (binascii.Error, ValueError) as exc:  # HearingError is a ValueError
+            reason = str(exc) if isinstance(exc, sama.HearingError) else "it could not be read"
+            words = f"The recording was not heard: {reason.rstrip('.')}."
+    if data.get("image_base64"):
+        words += " An image goes with an ordinary message: send it again on its own."
+    return {
+        "perception": {"sam": {}, "basar": {}, "fuad": {}, "nutq": None, "basirah": None},
+        "roots_identified": {},
+        "key_terms": [],
+        "zahir": "",
+        "batin": words,
+        "has_vision": False,
+        "has_audio": True,
+        "heard_by": "sama",
+    }
 
 
 BAB_APPS = ("telegram", "slack", "email", "whatsapp")
@@ -8825,12 +9519,22 @@ async def list_model_choices(
 
 
 @app.get("/api/providers")
-async def list_providers():
+async def list_providers(user: TokenPayload = Depends(require_auth)):
     """
     List all LLM providers with their status, models, and configuration.
-    Inspired by OpenClaw's multi-provider architecture.
+    Inspired by OpenClaw's multi-provider architecture. A local server's address
+    (``base_url``) is the server's network and shown to administrators only.
     """
-    return get_provider_status()
+    status = get_provider_status()
+    if user.has_role("admin"):
+        return status
+    return {
+        **status,
+        "providers": [
+            {key: value for key, value in provider.items() if key != "base_url"}
+            for provider in status.get("providers", [])
+        ],
+    }
 
 
 @app.get("/api/providers/{provider_name}/models")
@@ -8885,13 +9589,20 @@ async def list_provider_models(
 
 
 @app.get("/api/providers/{provider_name}/health")
-async def provider_health(provider_name: str):
+async def provider_health(provider_name: str, user: TokenPayload = Depends(require_auth)):
     """
     Health check for a specific provider.
-    Verifies API keys are valid and the provider is reachable.
+    Verifies API keys are valid and the provider is reachable. Anyone who is not an
+    administrator reads only whether it is healthy: the rest (the account's spend
+    and limit, a failure's text, an endpoint) is the server's.
     """
     result = await check_provider_health(provider_name)
-    return result
+    if user.has_role("admin"):
+        return result
+    return {
+        "provider": result.get("provider", provider_name),
+        "healthy": bool(result.get("healthy")),
+    }
 
 
 class ProviderSwitchRequest(BaseModel):
@@ -9071,6 +9782,7 @@ async def cookbook_pull(req: CookbookPull, user: TokenPayload = Depends(require_
         "system",
         {"action": "ollama_pull", "tag": req.tag},
         f"Ollama pull · {req.tag}",
+        keyed=("tag",),
     )
 
     async def progress() -> AsyncIterator[str]:
@@ -9357,10 +10069,14 @@ async def owned_export(user: TokenPayload = Depends(require_auth)):
 
 
 @app.get("/api/preferences")
-async def get_preferences():
-    """Return all persisted user preferences."""
+async def get_preferences(user: TokenPayload = Depends(require_auth)):
+    """Saved preferences. An administrator reads them all; anyone else only the keys
+    that are theirs (their default agent), decided from who is signed in."""
     prefs = await memory.get_all_preferences()
-    return {"preferences": prefs}
+    if user.has_role("admin"):
+        return {"preferences": prefs}
+    readable = _own_preference_keys(user.user_id) | _SHARED_PREFERENCES
+    return {"preferences": {key: value for key, value in prefs.items() if key in readable}}
 
 
 @app.post("/api/preferences")
@@ -12639,8 +13355,9 @@ class RuhTokenizeRequest(BaseModel):
 
 
 @app.get("/api/ruh/status")
-async def get_ruh_model_status():
-    """Get Rūḥ Model availability and configuration."""
+async def get_ruh_model_status(user: TokenPayload = Depends(require_auth)):
+    """Get Rūḥ Model availability and configuration. The chat models are those of the
+    agents the caller may see; the checkpoint's path is shown to administrators only."""
     ruh_enabled = os.getenv("RUH_ENABLED", "").lower() in ("true", "1", "yes")
     ruh_path = os.getenv("RUH_MODEL_PATH", "")
     agents = [*active_agents.values(), *_user_agents.values()]
@@ -12649,7 +13366,7 @@ async def get_ruh_model_status():
     ]
     return {
         "enabled": ruh_enabled,
-        "model_path": ruh_path,
+        "model_path": ruh_path if user.has_role("admin") else "",
         "device": os.getenv("RUH_DEVICE", "cpu"),
         "loaded": any(getattr(p, "_loaded", False) for p in local_providers),
         "checkpoint_exists": bool(ruh_path and Path(ruh_path).exists()),
@@ -12660,7 +13377,7 @@ async def get_ruh_model_status():
         "active_chat_models": sorted(
             {
                 f"{getattr(a.ai_client, 'provider_name', 'unavailable')}: {a.ai_model}"
-                for a in active_agents.values()
+                for a in _visible_agents(user).values()
             }
         ),
         "automatic_weight_training": False,
@@ -12673,7 +13390,15 @@ async def ruh_generate(
     req: RuhGenerateRequest,
     user: TokenPayload | None = Depends(get_current_user),
 ):
-    """Generate text using the local Rūḥ Model."""
+    """Generate text with the Rūḥ Model.
+
+    On the RunPod endpoint when one is configured: a paid job, admitted by
+    Iqtisad like any model call (402 `budget_exhausted` when the money is used
+    up or the job has no price for someone not an administrator); otherwise on
+    the local checkpoint.
+    """
+    from api.iqtisad import BudgetExhausted
+
     ruh_enabled = os.getenv("RUH_ENABLED", "").lower() in ("true", "1", "yes")
     if not ruh_enabled:
         raise HTTPException(503, "Rūḥ Model is not enabled")
@@ -12706,6 +13431,10 @@ async def ruh_generate(
         }
     except HTTPException:
         raise
+    except BudgetExhausted as exc:
+        raise HTTPException(
+            402, {"code": "budget_exhausted", "detail": str(exc), "budget": exc.public()}
+        ) from None
     except Exception as exc:
         logger.error("Rūḥ generation failed: %s", exc)
         raise HTTPException(500, f"Generation failed: {exc}") from exc
@@ -13427,11 +14156,9 @@ async def get_model_architecture():
 # Declared after every fixed /api/ruh/... route: a path parameter here would
 # otherwise answer /api/ruh/checkpoints and /api/ruh/architecture as an agent id.
 @app.get("/api/ruh/{agent_id}")
-async def get_ruh_energy(agent_id: str):
-    """Get Ruh energy state for an agent."""
-    if agent_id not in active_agents:
-        raise HTTPException(404, "Agent not found")
-    agent = active_agents[agent_id]
+async def get_ruh_energy(agent_id: str, user: TokenPayload = Depends(require_auth)):
+    """Get Ruh energy state for an agent you may use."""
+    agent = _visible_agent(user, agent_id)
     state = agent.ruh.get_state(agent_id)
     return {
         "agent_id": agent_id,
@@ -13572,7 +14299,7 @@ async def extensibility_status():
 async def websocket_endpoint(websocket: WebSocket, client_id: str, token: str | None = None):
     user = auth.verify_token(token) if token else None
     if not user:
-        await websocket.close(code=4401, reason="Authentication required")
+        await websocket.close(code=4401, reason=_credential_refusal(f"Bearer {token}", None))
         return
     principal_binding = bind_principal(user)
     # The path label is only a client hint; never use it as a routing key.
@@ -13608,6 +14335,13 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str, token: str | 
     try:
         while True:
             data = await websocket.receive_json()
+            # The token is read again for every message: a revoked token, or an account
+            # whose deletion has begun, ends an open socket too.
+            if not auth.verify_token(token or ""):
+                await websocket.close(
+                    code=4401, reason=_credential_refusal(f"Bearer {token}", None)
+                )
+                break
 
             # Rate limit WebSocket messages
             rl = wali.check_rate_limit(f"ws:{client_id}")
@@ -13622,7 +14356,9 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str, token: str | 
                 continue
 
             msg_type = data.get("type", "chat")
-            if msg_type in {"task", "multimodal"} and not user.has_role("admin"):
+            # A recording attached in the chat is heard by Sama' for everyone (below).
+            recording = msg_type == "multimodal" and bool(data.get("audio_base64"))
+            if msg_type in {"task", "multimodal"} and not user.has_role("admin") and not recording:
                 await manager.send_required(
                     client_id, {"type": "error", "message": "Administrator role required"}
                 )
@@ -14018,6 +14754,18 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str, token: str | 
                         client_id, {"type": "error", "message": "Session not found"}
                     )
                     continue
+                if not user.has_role("admin"):
+                    # The shared agent's perception and the paid speech services stay
+                    # administrators'; anyone else's recording is heard on this server.
+                    await manager.send_required(
+                        client_id,
+                        {
+                            "type": "perception_result",
+                            "session_id": session_id,
+                            "result": await _hear_attached(user, session_id, data),
+                        },
+                    )
+                    continue
                 text = data.get("content", "")
                 image_b64 = data.get("image_base64")
                 audio_b64 = data.get("audio_base64")
@@ -14255,6 +15003,9 @@ for feature in (
 # Added last so this pure ASGI layer surrounds the security HTTP middleware.
 # The response wrapper inside that middleware cannot bypass transport deadlines.
 app.add_middleware(ChatTransportGuard)
+# Outermost: every limit counted per client address reads request.client, so it is set
+# from a trusted proxy's own headers before anything else runs (docs/accounts.md).
+app.add_middleware(ClientAddress)
 
 
 if __name__ == "__main__":

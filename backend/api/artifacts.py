@@ -111,6 +111,8 @@ def validate_image(content: str) -> None:
 def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(_db_path())
     conn.row_factory = sqlite3.Row
+    # A freed row is overwritten with zeros, so deleted words leave no copy in the file.
+    conn.execute("PRAGMA secure_delete = ON")
     return conn
 
 

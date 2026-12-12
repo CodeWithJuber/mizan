@@ -25,6 +25,7 @@ def ledger(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     iqtisad._LEDGERS.clear()
     iqtisad._INFLIGHT.clear()
+    iqtisad._INFLIGHT_ALL.clear()
     return iqtisad.ledger()
 
 
@@ -330,7 +331,9 @@ def test_the_budget_message_says_when_it_renews():
         }
     )
     assert payload["code"] == "budget_exhausted"
-    assert "$2.00" in payload["message"] and "2026-10-28T00:00:00+05:30" in payload["message"]
+    # Plain words, no raw timestamp (PR C changed this from the ISO string), and a pointer to Spending.
+    assert "$2.00" in payload["message"] and "28 Oct" in payload["message"]
+    assert "T00:00" not in payload["message"] and "Settings" in payload["message"]
     assert payload["budget"]["period"] == "day"
 
 
@@ -440,3 +443,345 @@ async def test_an_exhausted_budget_ends_the_run_with_its_own_code(ledger, monkey
         reset_principal(binding)
     assert result["success"] is False and result["error_code"] == "budget_exhausted"
     assert result["budget"]["period"] == "day"
+
+
+def test_a_non_admin_gets_one_dollar_a_day_when_no_limit_is_set(ledger, monkeypatch):
+    monkeypatch.delenv("MIZAN_BUDGET_BUILTIN", raising=False)  # the built-in default applies
+    assert iqtisad.effective_limits("alice", admin=False)["day"] == 1.0
+    assert iqtisad.effective_limits("alice", admin=False)["month"] is None
+    assert iqtisad.effective_limits("root", admin=True)["day"] is None
+
+
+def test_an_administrators_amount_replaces_the_built_in_limit(ledger, monkeypatch):
+    monkeypatch.delenv("MIZAN_BUDGET_BUILTIN", raising=False)
+    monkeypatch.setenv("MIZAN_BUDGET_DAILY_USD", "5")
+    assert iqtisad.effective_limits("alice", admin=False)["day"] == 5.0
+    monkeypatch.setenv("MIZAN_BUDGET_DAILY_USD", "0")
+    assert iqtisad.effective_limits("alice", admin=False)["day"] == 0.0
+
+
+def test_the_built_in_limit_can_be_switched_off_on_purpose(ledger, monkeypatch):
+    monkeypatch.setenv("MIZAN_BUDGET_BUILTIN", "off")
+    assert iqtisad.effective_limits("alice", admin=False)["day"] is None
+
+
+def test_the_built_in_limit_stops_a_non_admin_at_one_dollar(ledger, as_user, monkeypatch):
+    monkeypatch.delenv("MIZAN_BUDGET_BUILTIN", raising=False)
+    as_user()
+    request = ("s", [{"role": "user", "content": "hi"}])
+    refused = 0
+    for _ in range(400):
+        try:
+            iqtisad.admit("test-model", 4000, request).settle({"input": 10, "output": 4000})
+        except BudgetExhausted as exc:
+            refused += 1
+            assert exc.limit == 1.0
+            break
+    assert refused == 1
+    assert iqtisad.summary("alice", admin=False)["spent_usd"]["day"] <= 1.0 + 1e-9
+
+
+def test_a_free_local_model_is_not_locked_out_by_the_built_in_limit(ledger, as_user, monkeypatch):
+    monkeypatch.delenv("MIZAN_BUDGET_BUILTIN", raising=False)
+    as_user()
+    ticket = iqtisad.admit("local/llama", 100, ("s", [{"role": "user", "content": "hi"}]))
+    assert ticket.max_tokens == 100
+
+
+def test_an_unpriced_hosted_model_follows_the_existing_unpriced_rule(ledger, as_user, monkeypatch):
+    monkeypatch.delenv("MIZAN_BUDGET_BUILTIN", raising=False)
+    as_user()
+    request = ("s", [{"role": "user", "content": "hi"}])
+    with pytest.raises(BudgetExhausted) as refused:
+        iqtisad.admit("mystery-hosted-model", 100, request)
+    assert refused.value.reason == "unpriced"
+    monkeypatch.setenv("MIZAN_BUDGET_UNPRICED", "allow")
+    assert iqtisad.admit("mystery-hosted-model", 100, request)
+
+
+# ── the server-wide daily ceiling for everyone who is not an administrator ──
+
+
+REQUEST = ("s", [{"role": "user", "content": "hi"}])
+
+
+def test_the_server_ceiling_is_a_setting_with_a_default(ledger, monkeypatch):
+    monkeypatch.delenv("MIZAN_BUDGET_ALL_DAILY_USD", raising=False)
+    assert iqtisad.everyone_daily_limit() == 20.0
+    for off in ("off", "OFF"):
+        monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", off)
+        assert iqtisad.everyone_daily_limit() is None
+    monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", "0")
+    assert iqtisad.everyone_daily_limit() == 0.0
+
+
+def test_an_empty_server_ceiling_is_twenty_and_only_off_lifts_it(ledger, monkeypatch):
+    """A variable set to nothing (outside compose, or a setting left blank) keeps the
+    $20 day; only the written word off removes the ceiling, on the settings page too."""
+    import runtime_settings as rs
+
+    for empty in ("", "  "):
+        monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", empty)
+        assert iqtisad.everyone_daily_limit() == 20.0
+    for off in ("off", " Off "):
+        monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", off)
+        assert iqtisad.everyone_daily_limit() is None
+    setting = rs.BY_KEY["MIZAN_BUDGET_ALL_DAILY_USD"]
+    assert rs.normalize(setting, "OFF") == "off"
+    assert rs.normalize(setting, "5") == "5.0"
+    assert rs.normalize(setting, "") == ""  # the default, $20
+    for wrong in ("none", "-1", "nan"):
+        with pytest.raises(ValueError):
+            rs.normalize(setting, wrong)
+
+
+def test_the_server_ceiling_refuses_a_second_person_once_others_used_it(
+    ledger, as_user, monkeypatch
+):
+    monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", "0.05")
+    as_user("alice")
+    iqtisad.admit("test-model", 1000, REQUEST).settle({"input": 10, "output": 5000})
+    as_user("bob")
+    with pytest.raises(BudgetExhausted) as refused:
+        iqtisad.admit("test-model", 1000, REQUEST)
+    public = refused.value.public()
+    assert public["scope"] == "server" and public["limit_usd"] == 0.05
+    assert "everyone" in str(refused.value) and "administrator" in str(refused.value)
+    assert iqtisad.summary("bob", admin=False)["spent_usd"]["day"] == 0  # bob spent nothing
+    as_user("root", roles=("admin",))
+    assert iqtisad.admit("test-model", 100, REQUEST).max_tokens == 100  # admins are not limited
+
+
+def test_others_calls_in_flight_count_against_the_server_ceiling(ledger, as_user, monkeypatch):
+    monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", "0.05")
+    as_user("alice")
+    held = iqtisad.admit("test-model", 5000, REQUEST)  # reserves nearly all of it
+    as_user("bob")
+    with pytest.raises(BudgetExhausted):
+        iqtisad.admit("test-model", 1000, REQUEST)
+    held.release()
+    assert iqtisad.admit("test-model", 1000, REQUEST).max_tokens >= 1
+
+
+def test_a_zero_ceiling_lets_no_one_but_administrators_spend(ledger, as_user, monkeypatch):
+    monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", "0")
+    as_user("alice")
+    with pytest.raises(BudgetExhausted):
+        iqtisad.admit("test-model", 100, REQUEST)
+    as_user("root", roles=("admin",))
+    assert iqtisad.admit("test-model", 100, REQUEST)
+
+
+def test_a_refunded_fee_gives_its_money_back_to_the_server_day(ledger, as_user, monkeypatch):
+    # A text Twilio surely did not send is refunded (settle_fee); the server-wide day
+    # must count only what was really spent, or refunds would use up everyone's day.
+    monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", "0.05")
+    fee = iqtisad.charge_fee("alice", 0.04, "phone:sms")
+    assert fee and iqtisad.everyone_spent_today() == pytest.approx(0.04)
+    with pytest.raises(BudgetExhausted) as refused:
+        iqtisad.charge_fee("bob", 0.02, "phone:sms")
+    assert refused.value.public()["scope"] == "server"
+    assert iqtisad.settle_fee("alice", fee, 0.01)
+    assert iqtisad.everyone_spent_today() == pytest.approx(0.01)
+    assert iqtisad.summary("alice", admin=False)["spent_usd"]["day"] == pytest.approx(0.01)
+    assert iqtisad.charge_fee("bob", 0.02, "phone:sms")  # room again
+    # A settlement never raises the amount, and a second one gives back only the rest.
+    assert iqtisad.settle_fee("alice", fee, 0.5)
+    assert iqtisad.everyone_spent_today() == pytest.approx(0.03)
+    assert iqtisad.settle_fee("alice", fee, 0.0)
+    assert iqtisad.everyone_spent_today() == pytest.approx(0.02)
+    assert not iqtisad.settle_fee("bob", fee, 0.0)  # another person's fee is not theirs
+
+
+def test_an_administrators_fee_neither_counts_nor_lowers_the_server_day(ledger, monkeypatch):
+    monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", "0.05")
+    iqtisad.charge_fee("alice", 0.03, "phone:sms")
+    fee = iqtisad.charge_fee("root", 0.03, "phone:sms", admin=True)
+    assert iqtisad.everyone_spent_today() == pytest.approx(0.03)
+    assert iqtisad.settle_fee("root", fee, 0.0)
+    assert iqtisad.everyone_spent_today() == pytest.approx(0.03)  # alice's is still counted
+
+
+# ── the built-in day under an administrator's monthly-only limit ──
+
+
+def test_the_built_in_day_holds_when_an_admin_sets_only_a_monthly_limit(ledger, monkeypatch):
+    monkeypatch.setenv("MIZAN_BUDGET_BUILTIN", "on")
+    ledger.set_limits("alice", "admin", None, 30.0)
+    assert iqtisad.effective_limits("alice", admin=False) == {"day": 1.0, "month": 30.0}
+
+
+# ── Qwen3 serverless is a paid call like the others ──
+
+
+def test_the_qwen3_endpoint_is_admitted_and_settled(ledger, as_user, monkeypatch):
+    from api import qwen3_client
+    from providers import Qwen3ServerlessProvider
+
+    monkeypatch.setenv("MIZAN_PRICE_OVERRIDES", f"{PRICE},qwen3/qwen3-0.6b-quran:10/40")
+    monkeypatch.setenv("MIZAN_BUDGET_DAILY_USD", "0.01")
+    as_user()
+    asked = []
+
+    class Client(qwen3_client.Qwen3Client):
+        """The real client with only the endpoint replaced."""
+
+        def __init__(self):
+            super().__init__(qwen3_client.Qwen3Config(enabled=True, model="qwen3-0.6b-quran"))
+
+        def _require_ready(self):
+            """This fake is the endpoint, so it is always ready."""
+
+        def _post_sync(self, messages, **options):
+            asked.append(options)
+            return qwen3_client.Qwen3Result(
+                text="ok",
+                model="qwen3-0.6b-quran",
+                usage={"prompt_tokens": 10, "completion_tokens": 20},
+            )
+
+    monkeypatch.setattr(qwen3_client, "get_client", lambda config=None: Client())
+    provider = Qwen3ServerlessProvider(qwen3_client.Qwen3Config())
+    provider.create("qwen3-0.6b-quran", 4000, "s", [{"role": "user", "content": "hi"}])
+    assert asked[0]["max_tokens"] < 4000  # capped to what $0.01 can pay for
+    spent = iqtisad.summary("alice", admin=False)["spent_usd"]["day"]
+    assert spent == pytest.approx((10 * 10 + 20 * 40) / 1e6)
+    ledger.record("alice", *iqtisad.periods("alice")[:2], "x", (0, 0), 1.0, "test")
+    with pytest.raises(BudgetExhausted):
+        provider.create("qwen3-0.6b-quran", 4000, "s", [{"role": "user", "content": "hi"}])
+    assert len(asked) == 1  # the refused call never reached the endpoint
+
+
+def answering(asked):
+    """An OpenAI-compatible endpoint that records every call it receives."""
+
+    def create(**kwargs):
+        asked.append(kwargs["model"])
+        message = SimpleNamespace(content="hi", tool_calls=None)
+        return SimpleNamespace(
+            model=kwargs["model"],
+            choices=[SimpleNamespace(finish_reason="stop", message=message)],
+            usage=SimpleNamespace(prompt_tokens=1, completion_tokens=1),
+        )
+
+    return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+
+
+def test_a_personal_agents_model_name_is_never_a_free_local_row(ledger, as_user, monkeypatch):
+    """Someone who is not an administrator chooses their own agent's provider and
+    model. A local runtime's free name chosen for another provider is that provider's
+    model, so a zero server ceiling refuses it before anything is sent."""
+    import providers
+    from api import qwen3_client
+
+    monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", "0")
+    monkeypatch.setenv("MIZAN_PRICE_OVERRIDES", f"{PRICE},qwen3/qwen3-0.6b-quran:10/40")
+    as_user()
+    hi = [{"role": "user", "content": "hi"}]
+    asked: list = []
+
+    class Qwen3(qwen3_client.Qwen3Client):
+        """The real client with only the endpoint replaced."""
+
+        def __init__(self):
+            super().__init__(qwen3_client.Qwen3Config(enabled=True, model="qwen3-0.6b-quran"))
+
+        def _require_ready(self):
+            """This fake is the endpoint, so it is always ready."""
+
+        def _post_sync(self, messages, **options):
+            asked.append(options["model"])
+            return qwen3_client.Qwen3Result(text="ok", model=options["model"], usage={})
+
+    monkeypatch.setattr(qwen3_client, "get_client", lambda config=None: Qwen3())
+    qwen3 = providers.Qwen3ServerlessProvider(qwen3_client.Qwen3Config())
+    for name in ("llama3.2", "qwen3.8", "ruh-local", "local/llama3.2"):
+        with pytest.raises(BudgetExhausted):
+            qwen3.create(name, 100, "s", hi)
+    # The same names on an OpenAI-compatible endpoint, as each provider prices them.
+    credential = "k" * 8
+    for provider_name, name in (
+        ("xai", "llama3.2"),
+        ("meta", "qwen3.8"),
+        ("gemini", "ruh-local"),
+        ("openrouter", "llama3.2"),
+        ("openrouter", "openrouter/llama3.2"),
+        ("openrouter", "someone/llama3.2"),
+        ("openai", "ruh-local"),
+    ):
+        prefix = providers.COMPATIBLE_ENDPOINTS.get(provider_name, {}).get("price_prefix", "")
+        endpoint = providers.OpenAICompatibleProvider(
+            credential, provider_name=provider_name, price_prefix=prefix
+        )
+        endpoint._client = answering(asked)
+        with pytest.raises(BudgetExhausted):
+            endpoint.create(name, 100, "s", hi)
+    # Anthropic admits the name it is given, as it is.
+    with pytest.raises(BudgetExhausted):
+        providers._admit("llama3.2", 100, REQUEST)
+    assert asked == []  # nothing reached an endpoint
+    # Ollama is a local runtime: its own llama3.2 stays free under the same ceiling.
+    ollama = providers.OllamaProvider()
+    ollama._client = answering(asked)
+    ollama.create("llama3.2", 100, "s", hi)
+    assert asked == ["llama3.2"]
+
+
+# ── admissions at the same moment, and free models ──
+
+
+def admit_together(people, monkeypatch, tokens=5000):
+    """Admit one call per person at the same moment, with the step between reading
+    what is in flight and reserving made slow, as a busy server makes it."""
+    import threading
+    import time
+
+    stats = iqtisad.Ledger.stats
+
+    def slow(self, key):
+        time.sleep(0.02)
+        return stats(self, key)
+
+    monkeypatch.setattr(iqtisad.Ledger, "stats", slow)
+    barrier = threading.Barrier(len(people))
+    admitted, refused = [], []
+
+    def call(user_id):
+        binding = bind_principal(TokenPayload(user_id, user_id, ["user"], 0, 0, "t"))
+        try:
+            barrier.wait()
+            admitted.append(iqtisad.admit("test-model", tokens, REQUEST))
+        except BudgetExhausted:
+            refused.append(user_id)
+        finally:
+            reset_principal(binding)
+
+    threads = [threading.Thread(target=call, args=(person,)) for person in people]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    return admitted, refused
+
+
+def test_calls_admitted_together_never_reserve_more_than_the_ceiling(ledger, monkeypatch):
+    monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", "0.05")
+    admitted, refused = admit_together([f"p{n}" for n in range(8)], monkeypatch)
+    assert sum(ticket.reserved for ticket in admitted) <= 0.05 + 1e-9
+    assert len(admitted) == 1 and len(refused) == 7
+
+
+def test_one_persons_calls_admitted_together_never_pass_their_limit(ledger, monkeypatch):
+    monkeypatch.setenv("MIZAN_BUDGET_DAILY_USD", "0.05")
+    admitted, _ = admit_together(["alice"] * 6, monkeypatch)
+    assert sum(ticket.reserved for ticket in admitted) <= 0.05 + 1e-9
+
+
+def test_a_free_model_still_answers_when_the_money_is_used_up(ledger, as_user, monkeypatch):
+    monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", "0")
+    monkeypatch.setenv("MIZAN_BUDGET_DAILY_USD", "0.01")
+    as_user("bob")
+    with pytest.raises(BudgetExhausted):
+        iqtisad.admit("test-model", 100, REQUEST)
+    ticket = iqtisad.admit("local/llama3", 1000, REQUEST)  # priced at $0: a local runtime
+    assert ticket.max_tokens == 1000 and ticket.reserved == 0

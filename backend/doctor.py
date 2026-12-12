@@ -549,6 +549,29 @@ def check_provider_connectivity() -> CheckResult:
     return CheckResult("Provider connectivity", CheckStatus.SKIP, "No providers to check")
 
 
+def check_trusted_proxies() -> CheckResult:
+    """Which peers may name the client for sign-up, sign-in and recovery limits. In the
+    server (``/api/doctor``) it also names a private peer that forwarded clients without
+    being trusted: every client behind it is then counted as one (docs/accounts.md)."""
+    try:
+        from security import client_address
+    except ImportError as exc:
+        return CheckResult("Trusted proxies", CheckStatus.SKIP, f"Cannot load: {exc}")
+    networks = ", ".join(str(n) for n in client_address.trusted_proxies()) or "none"
+    peer = client_address.untrusted_sender()
+    if peer:
+        return CheckResult(
+            "Trusted proxies",
+            CheckStatus.WARN,
+            f"{peer} forwards clients but is not trusted (trusted: {networks})",
+            fix_description=(
+                "Pin the compose network's subnet and set MIZAN_TRUSTED_PROXIES to it "
+                "(docs/runbook.md)"
+            ),
+        )
+    return CheckResult("Trusted proxies", CheckStatus.PASS, f"Trusted: {networks}")
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # DOCTOR ENGINE
 # ─────────────────────────────────────────────────────────────────────────────
@@ -594,6 +617,7 @@ def run_doctor(auto_fix: bool = True, check_only: bool = False) -> DoctorReport:
     report.checks.append(check_port(8000, "Backend"))
     report.checks.append(check_port(3000, "Frontend"))
     report.checks.append(check_provider_connectivity())
+    report.checks.append(check_trusted_proxies())
 
     return report
 

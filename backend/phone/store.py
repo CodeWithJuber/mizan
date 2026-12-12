@@ -235,6 +235,18 @@ def unlink(owner: str) -> bool:
         return conn.execute("DELETE FROM links WHERE owner_id = ?", (owner,)).rowcount > 0
 
 
+def erase_owner(owner: str) -> int:
+    """Deleting the account: the person's link, waiting code, call index and owed
+    settlements in the shared file. Their own file (contacts, texts, calls) sits in
+    their private folder, which account deletion removes whole. Opt-outs are the
+    other side's choice and stay."""
+    with _lock, _shared() as conn:
+        return sum(
+            conn.execute(f"DELETE FROM {table} WHERE owner_id = ?", (owner,)).rowcount  # noqa: S608
+            for table in ("links", "pending", "calls", "owed")
+        )
+
+
 def opted_out(e164: str) -> bool:
     with _shared() as conn:
         return (
