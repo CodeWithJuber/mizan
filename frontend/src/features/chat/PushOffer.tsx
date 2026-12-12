@@ -33,16 +33,18 @@ export function PushOffer() {
   useEffect(() => {
     if (runProgress) {
       started.current = runProgress.startedAt;
-      setShown(false);
       return;
     }
     const from = started.current;
     started.current = undefined;
-    if (from === undefined || streaming || Date.now() - from <= LONG_RUN_MS || dismissed()) return;
+    if (from === undefined || streaming) return;
+    const long = Date.now() - from > LONG_RUN_MS && !dismissed();
     let live = true;
-    pushState().then(
+    // The answer to "is push off here?" arrives in a callback, so the offer is set (or cleared
+    // after a short run) there, never synchronously in the effect.
+    (long ? pushState() : Promise.resolve("skipped")).then(
       (state) => {
-        if (live && state === "off") setShown(true);
+        if (live) setShown(state === "off");
       },
       () => undefined, // no offer when the browser cannot say
     );
@@ -51,7 +53,8 @@ export function PushOffer() {
     };
   }, [runProgress, streaming]);
 
-  if (!shown) return null;
+  // While a run is going the offer is out of the way; it comes back only after a run that earns it.
+  if (!shown || runProgress || streaming) return null;
 
   const notNow = () => {
     try {
@@ -79,7 +82,7 @@ export function PushOffer() {
   };
 
   return (
-    <div role="region" aria-label="Notices on this device" className="mx-auto mb-2 w-full max-w-3xl rounded-lg border bg-muted px-3 py-2 text-sm">
+    <section aria-label="Notices on this device" className="mx-auto mb-2 w-full max-w-3xl rounded-lg border bg-muted px-3 py-2 text-sm">
       <p className="font-medium">Want a notice when a long answer is ready?</p>
       <p className="text-muted-foreground">
         MIZAN keeps working after you close the tab. This device can tell you when the answer is ready.
@@ -88,6 +91,6 @@ export function PushOffer() {
         <Button size="sm" variant="outline" disabled={busy} onClick={() => void turnOn()}>Turn on</Button>
         <Button size="sm" variant="ghost" disabled={busy} onClick={notNow}>Not now</Button>
       </div>
-    </div>
+    </section>
   );
 }
