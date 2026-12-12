@@ -23,7 +23,7 @@ import os
 import re
 import threading
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -68,6 +68,8 @@ _PROVIDERS = (
 )
 _BOOL = ("true", "false")
 _LOCAL_RUNTIME_URLS = frozenset({"LLAMACPP_URL", "VLLM_URL", "LMSTUDIO_URL"})
+# An amount, or the word off: a text box, since a number box cannot hold the word.
+_AMOUNT_OR_OFF = frozenset({"MIZAN_BUDGET_ALL_DAILY_USD"})
 
 SETTINGS: tuple[Setting, ...] = (
     # ── Orchestration ──
@@ -232,6 +234,23 @@ SETTINGS: tuple[Setting, ...] = (
             "instructions aimed at the AI. evidence adds a model trained on licensed "
             "prompt-injection datasets to the patterns; rules uses the patterns alone.",
             "evidence", ("evidence", "rules")),
+    Setting("MIZAN_AUTOMATION_MAX_JOBS", "Model", "Scheduled jobs per person", "int",
+            "How many scheduled jobs (Tasks → Schedules) each person may keep. Each "
+            "runs as its owner, under their spending limit.",
+            "20", minimum=1, maximum=500),
+    Setting("MIZAN_AUTOMATION_MIN_INTERVAL_MINUTES", "Model", "Least time between runs", "int",
+            "The fewest minutes between two runs of one person's scheduled job, checked when "
+            "it is saved and again at each run, so raising it holds jobs saved before "
+            "(administrators' jobs are not held to it). 60 is at most once an hour.",
+            "60", minimum=1, maximum=1440),
+    Setting("MIZAN_AUTOMATION_RUNS_PER_PERSON", "Model", "Scheduled runs at once per person",
+            "int",
+            "How many of one person's scheduled jobs run at the same time; the rest wait "
+            "their turn while other people's jobs go ahead.",
+            "2", minimum=1, maximum=8),
+    Setting("MIZAN_AUTOMATION_RUNS_AT_ONCE", "Model", "Scheduled runs at once", "int",
+            "How many scheduled jobs run at the same time on this server.",
+            "4", minimum=1, maximum=32),
     Setting("MIZAN_MURAQABAH", "Model", "Watchers (Muraqabah)", "choice",
             "Each user's watchers run on schedule (daily, around prayers, on Hijri days, or "
             "when a page changes), quiet during salah, within a daily attention budget.",
@@ -282,6 +301,13 @@ SETTINGS: tuple[Setting, ...] = (
             "connector tool that is not read-only is never replayed. off always asks the "
             "model (docs/automatic-learning.md).",
             "on", ("on", "off")),
+    Setting("MIZAN_SKILL_REPLAY", "Model", "Replay of skills you recorded (Tadwin)", "choice",
+            "on: a request that asks for a skill the person recorded from a run and saved, "
+            "and gives every input, runs its recorded steps again with no model call; every "
+            "step that changes something asks the person first, in every mode, and a failing "
+            "step hands the rest to the model with the skill active. off: the skill is only "
+            "activated for the model to follow (docs/skill-recorder.md).",
+            "on", ("on", "off")),
     Setting("MIZAN_TADQIQ", "Model", "Audit of MIZAN's own answers (Tadqiq)", "choice",
             "on: a random sample of the answers MIZAN gave with no model call is asked of the "
             "model afterwards, in the background, without showing it MIZAN's answer, and the "
@@ -318,6 +344,14 @@ SETTINGS: tuple[Setting, ...] = (
             "float",
             "Hard limit on what each user's model calls may cost per calendar month, checked "
             "the same way as the daily limit. Empty: no limit.", "", minimum=0),
+    Setting("MIZAN_BUDGET_ALL_DAILY_USD", "Model", "Daily limit for everyone together (USD)",
+            "text",
+            "Hard limit on what all people who are not administrators may spend together in "
+            "one UTC day, on top of each person's own limit: a sign-up of many accounts "
+            "cannot spend more than this. Calls in flight count. An amount in dollars; 0: "
+            "nobody but administrators may use a paid model; off: no limit for everyone "
+            "together. Empty or reset: $20.",
+            "20", minimum=0),
     Setting("MIZAN_BUDGET_UNPRICED", "Model", "Models with no known price", "choice",
             "While a spending limit applies, a model MIZAN has no price for cannot be kept "
             "inside it. refuse blocks such calls; allow lets them run and charges what the "
@@ -430,6 +464,9 @@ SETTINGS: tuple[Setting, ...] = (
             "First progress timeout, non-streaming (s)", "int", "", "180", (), 1, 900),
     Setting("MIZAN_LLM_PROGRESS_SECONDS", "Chat limits", "Progress timeout (s)", "int",
             "Wait between meaningful progress.", "60", (), 1, 180),
+    Setting("MIZAN_LLM_THINKING_SECONDS", "Chat limits", "Silence while thinking (s)", "int",
+            "How long a Claude call may be silent while a thinking block is open; never past "
+            "the max model call.", "300", (), 1, 1800),
     Setting("MIZAN_LLM_MAX_CALL_SECONDS", "Chat limits", "Max model call (s)", "int",
             "", "600", (), 1, 1800),
     Setting("MIZAN_CHAT_RUN_SECONDS", "Chat limits", "Max chat run (s)", "int",
@@ -548,6 +585,36 @@ SETTINGS: tuple[Setting, ...] = (
             "float", "What Meta charges you per template; each is admitted by the owner's "
             "spending limits before it is sent. Empty: no templates are sent.", "",
             minimum=0, apply="restart"),
+    # ── Phone: texts and scripted calls through Twilio (docs/phone.md) ──
+    Setting("MIZAN_PHONE", "Phone", "Texts and calls", "choice",
+            "on lets people link their phone, text people and have MIZAN make scripted calls "
+            "for them through your Twilio account. Every text and call is asked first, every "
+            "time, and charged to the person's spending limits.", "off", ("on", "off")),
+    Setting("TWILIO_ACCOUNT_SID", "Phone", "Twilio: account SID", "text",
+            "AC… from the Twilio Console's account info.", ""),
+    Setting("TWILIO_AUTH_TOKEN", "Phone", "Twilio: auth token", "secret",
+            "From the Twilio Console. MIZAN signs requests with it and checks that texts and "
+            "call events really come from Twilio; it is never shown again.", ""),
+    Setting("MIZAN_PHONE_NUMBER", "Phone", "MIZAN's phone number", "text",
+            "Your Twilio number, with country code (+1 …). Calls come from it; people text it "
+            "to talk to MIZAN. Point its messaging webhook at <public URL>/api/public/twilio/sms.",
+            ""),
+    Setting("MIZAN_PHONE_MESSAGING_SERVICE_SID", "Phone", "Twilio: Messaging Service SID",
+            "text", "MG… Optional: texts go out through this service (its sender pool, opt-out "
+            "handling and A2P 10DLC registration) instead of the number above.", ""),
+    Setting("MIZAN_PHONE_SMS_USD", "Phone", "Price per text segment (USD)", "float",
+            "What one SMS segment costs you; each text is admitted by the person's spending "
+            "limits before it is sent. Empty: no texts are sent.", "", minimum=0),
+    Setting("MIZAN_PHONE_CALL_MINUTE_USD", "Phone", "Price per call minute (USD)", "float",
+            "What one minute of an outgoing call costs you. Empty: no calls are placed.", "",
+            minimum=0),
+    Setting("MIZAN_PHONE_CALL_MAX_MINUTES", "Phone", "Longest call (minutes)", "int",
+            "A call is admitted for this many minutes before it is placed and Twilio ends it "
+            "there; the person is charged for the minutes Twilio reports.", "5", minimum=1,
+            maximum=30),
+    Setting("MIZAN_PHONE_DAILY_LIMIT", "Phone", "Texts and calls per person per day", "int",
+            "Across the last 24 hours, counting link codes. 0: none.", "20", minimum=0,
+            maximum=500),
     Setting("MIZAN_STT", "Channels", "Voice input (Sama')", "choice",
             "on lets people speak to MIZAN (the composer microphone and Telegram voice notes). "
             "Speech is turned into text on this server; the audio is kept nowhere.", "on",
@@ -630,6 +697,10 @@ def normalize(setting: Setting, value: Any) -> str:
         if setting.kind == "secret" or not setting.allow_empty:
             raise ValueError("Value cannot be empty; use reset instead")
         return ""
+    if setting.key in _AMOUNT_OR_OFF:
+        if text.lower() == "off":
+            return "off"
+        return normalize(replace(setting, key="", kind="float"), text)
     if setting.kind == "choice":
         if text.lower() not in setting.choices:
             raise ValueError(f"Choose one of: {', '.join(setting.choices)}")

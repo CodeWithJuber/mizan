@@ -10,6 +10,7 @@ import {
 import {
   type AgentActivity as Activity, type ApprovalRequest, type ToolCall, toolLabel,
 } from "../utils/agentActivity";
+import { useScrollStop } from "../hooks/useScrollStop";
 
 export type ApprovalDecision = "allow" | "deny" | "always";
 
@@ -23,8 +24,9 @@ interface Props {
 export function DiffView({ diff, maxLines = 400 }: { diff: string; maxLines?: number }) {
   const lines = diff.split("\n");
   const shown = lines.slice(0, maxLines);
+  const box = useScrollStop<HTMLPreElement>(`${maxLines}\n${diff}`);
   return (
-    <pre className="text-xs font-mono overflow-x-auto rounded-md border border-border bg-gray-50 dark:bg-zinc-950 p-2 max-h-80">
+    <pre ref={box} role="group" aria-label="The change, line by line" className="text-xs font-mono overflow-x-auto rounded-md border border-border bg-gray-50 dark:bg-zinc-950 p-2 max-h-80 focus-ring">
       {shown.map((line, index) => {
         const color = line.startsWith("+++") || line.startsWith("---")
           ? "text-gray-500"

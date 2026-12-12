@@ -94,8 +94,12 @@ EDIT_TOOLS = frozenset(
 # Outward-facing actions a person decides every time, in every mode, never "always":
 # a pull request speaks for the person on GitHub (workspace/github.py); an event or a
 # to-do goes into the person's own calendar or list, perhaps a CalDAV server's
-# (taqwim/service.py, D-0074).
-ALWAYS_ASK = frozenset({"workspace_pull_request", "calendar_add_event", "todo_add"})
+# (taqwim/service.py, D-0074); a text speaks for the person to someone else, from
+# MIZAN's phone number, and costs money (phone/service.py); a call speaks for the
+# person in a synthesised voice and costs money by the minute (phone/calls.py).
+ALWAYS_ASK = frozenset(
+    {"workspace_pull_request", "calendar_add_event", "todo_add", "send_sms", "place_call"}
+)
 # Approval fatigue: this many allows in a row, each within FAST_ALLOW seconds of the
 # question, and the next question says so (a hint only; nothing is blocked).
 FAST_ALLOW = 3.0
@@ -127,6 +131,27 @@ def default_mode() -> str:
 # unattended runs may use it without a person present.
 SANDBOXED_TOOLS = frozenset({"workspace_run", "workspace_verify"})
 
+# Reads that can still send data away (in the URL): held after an injection finding.
+EXFILTRATING_READS = frozenset({"http_get", "web_fetch", "fetch_url"})
+
+# Channels whose sender cannot be proven (a text's sender number can be forged): a
+# run they start answers in words, and every tool but a few local reads waits for the
+# owner (D-0205, D-0208).
+UNPROVEN_CHANNELS = frozenset({"sms"})
+# The only tools such a run uses on its words alone: local reads that neither carry
+# data out nor change anything (the tool catalogue, the person's own memory, notes and
+# calendar, a result of this run). Everything else waits for the owner (D-0208).
+UNPROVEN_READS = frozenset(
+    {
+        "mizan_discover_tools",
+        "recall_memory",
+        "query_knowledge",
+        "read_result",
+        "calendar_read",
+        "disambiguate_sense",
+    }
+)
+
 # Tools with an ``action`` parameter whose some actions only observe. The
 # action, not the tool, decides; a missing action is the tool's default, status.
 READ_ACTIONS: dict[str, frozenset[str]] = {
@@ -151,6 +176,88 @@ def tool_category(tool_name: str, read_only_hint: bool = False, params: dict | N
     return "execute"
 
 
+# What an approval card may say about an action (approval_scope): an edit Rewind puts
+# back whole; a command it puts back only in the project's files; what leaves MIZAN (a
+# request sent, a page form submitted, a pull request, a connector's tool) it cannot.
+# ``write_file`` and ``python_exec`` act in a project only for a person who is not an
+# administrator (their sandbox project); an administrator's run on the server itself.
+REWINDABLE = frozenset({"workspace_write", "workspace_edit", "write_file"})
+SANDBOX_PROGRAMS = frozenset({"python_exec"})
+SENT_OUT = frozenset({"http_post", "shahid_submit", "workspace_pull_request"})
+# An administrator's call of these runs on the server itself, never in a project
+# (agents/base.py ``_tool_bash`` and the host tools); everyone else's runs in their own
+# sandbox project.
+ON_SERVER_FOR_ADMINS = frozenset({"bash", "python_exec", "write_file", "read_file", "list_files"})
+SCOPE_NAME_CHARS = 100
+
+
+def web_host(url: object) -> str | None:
+    """The host a request to ``url`` contacts, read by httpx, the client ``http_get`` and
+    ``http_post`` send with (agents/base.py, connectors/net_guard.py): so the card cannot
+    name another host than the one contacted (``https://good.example@evil.example/`` is
+    evil.example). In ASCII, so a look-alike name in other letters shows as the name the
+    request uses (``xn--…``); lower case, a trailing dot dropped (the same host). None for
+    what is not an http(s) address."""
+    import httpx
+
+    if not isinstance(url, str):
+        return None
+    try:
+        parsed = httpx.URL(url)
+        host = parsed.raw_host.decode("ascii")
+    except (httpx.InvalidURL, UnicodeError, ValueError, TypeError):
+        return None
+    if parsed.scheme not in ("http", "https"):
+        return None
+    host = host.lower().removesuffix(".")
+    return host or None
+
+
+def approval_scope(
+    tool_name: str,
+    params: dict | None,
+    *,
+    project: str | None = None,
+    checkpoint: bool = False,
+    on_server: bool = False,
+    scratch: bool = False,
+) -> dict:
+    """Where an action acts and whether it can be taken back, for the person deciding:
+    ``where`` (the project, the person's Scratch project, a web host, a connector, the
+    server itself) and ``undo`` (``checkpoint``: Rewind puts the files back;
+    ``files_only``: the files, not what a command did outside them; ``none``: MIZAN
+    cannot take it back). ``project`` is the name of the project the run works on
+    (``scratch``: it is the person's own Scratch project, the one a plain chat runs
+    code in), ``checkpoint`` whether this run kept one before its message,
+    ``on_server`` that the action runs on the server itself (an administrator's
+    command): then no project is named and nothing is promised. A part MIZAN does not
+    know is left out rather than guessed."""
+    from security import shell
+
+    if on_server:
+        return {"where": {"kind": "server"}, "undo": "none"}
+    args = params if isinstance(params, dict) else {}
+    scope: dict = {}
+    host = web_host(args.get("url"))
+    if tool_name.startswith("mcp__"):
+        server = tool_name.split("__")[1] if tool_name.count("__") >= 2 else ""
+        if server:
+            scope["where"] = {"kind": "connector", "name": server[:SCOPE_NAME_CHARS]}
+    elif host and not project:
+        scope["where"] = {"kind": "host", "name": host[:SCOPE_NAME_CHARS]}
+    elif project and scratch:
+        scope["where"] = {"kind": "scratch"}
+    elif project:
+        scope["where"] = {"kind": "project", "name": project[:SCOPE_NAME_CHARS]}
+    if tool_name.startswith("mcp__") or tool_name in SENT_OUT:
+        scope["undo"] = "none"
+    elif project and checkpoint and tool_name in REWINDABLE:
+        scope["undo"] = "checkpoint"
+    elif project and checkpoint and tool_name in shell.FREE_COMMAND_TOOLS | SANDBOX_PROGRAMS:
+        scope["undo"] = "files_only"
+    return scope
+
+
 def always_key(tool_name: str, params: dict | None = None) -> str:
     """What "Always in this chat" allows for a tool without a command line: the tool,
     or one action of an action tool (allowing git commits does not allow every git
@@ -173,6 +280,11 @@ def always_keys(tool_name: str, params: dict | None = None) -> list[str]:
         if command.strip():
             return [f"{tool_name}:{key}" for key in shell.grant_keys(command)]
     return [always_key(tool_name, params)]
+
+
+def granted_tool(key: str) -> str:
+    """The tool an "Always" key is for (``bash:^git commit`` → ``bash``)."""
+    return key.split(":", 1)[0]
 
 
 def allowed_always(tool_name: str, params: dict | None, granted: set[str]) -> bool:
@@ -269,6 +381,9 @@ class ApprovalContext:
     # Deferred, but a person reads the run through a client that answers its held
     # actions after it (AG-UI interrupts): the mode decides what needs them.
     attended: bool = False
+    # No one proved the request came from the owner (an inbound text): every tool but
+    # the local reads of :data:`UNPROVEN_READS` waits for the owner.
+    unproven: bool = False
 
     @property
     def unattended(self) -> bool:
@@ -278,12 +393,28 @@ class ApprovalContext:
     def was_granted(self, tool_name: str, params: dict) -> bool:
         return self.granted == (tool_name, params_digest(params))
 
+    def _drop_always(self, tool_name: str) -> None:
+        """A grant this chat holds for a tool that is asked every time is never used,
+        and is removed when met, here and in the store: else the tool would run on it
+        once an administrator takes it off ``MIZAN_ALWAYS_ASK_TOOLS``."""
+        stale = {key for key in self.always if granted_tool(key) == tool_name}
+        if stale:
+            self.always -= stale
+            _forget_grants(self.user_id, self.session_id, stale)
+
     def needs_approval(
         self, tool_name: str, read_only_hint: bool = False, params: dict | None = None
     ) -> bool:
         category = tool_category(tool_name, read_only_hint, params)
         if tool_name in always_ask_tools():
+            self._drop_always(tool_name)
             return True
+        if _ask_first.get() and (category != "read" or _ask_every.get()):
+            return True  # a recorded skill's replay: every change asks, an Always too
+        if self.unproven:
+            # Deny by default: an "Always" given in the app, a read-only hint or a
+            # project's allow rule does not cover a sender no one proved.
+            return tool_name not in UNPROVEN_READS
         if category == "read" or allowed_always(tool_name, params, self.always):
             return False
         if self.unattended:
@@ -316,6 +447,31 @@ def bind_approvals(context: ApprovalContext | None) -> Iterator[None]:
 
 def current_approvals() -> ApprovalContext | None:
     return _context.get()
+
+
+# A recorded skill replaying (agent_skills/replay.py): MIZAN acts on a past decision, so
+# every call that changes something asks the person now, whatever the chat's mode.
+_ask_first: ContextVar[bool] = ContextVar("mizan_ask_first", default=False)
+# A replayed step the person (or an Amanah hold) marked "asks first": a read asks too.
+_ask_every: ContextVar[bool] = ContextVar("mizan_ask_every", default=False)
+
+
+@contextmanager
+def asking_first(every: bool = False) -> Iterator[None]:
+    before, also = _ask_first.set(True), _ask_every.set(every)
+    try:
+        yield
+    finally:
+        _ask_every.reset(also)
+        _ask_first.reset(before)
+
+
+def asks_first(tool_name: str, read_only_hint: bool = False, params: dict | None = None) -> bool:
+    """This call changes something while a recorded skill replays, or is a step marked
+    to ask first whatever it does (docs/skill-recorder.md)."""
+    return _ask_first.get() and (
+        _ask_every.get() or tool_category(tool_name, read_only_hint, params) != "read"
+    )
 
 
 @dataclass
@@ -410,9 +566,11 @@ async def request_decision(
     reason: str = "",
     timeout: float | None = None,
     preview: dict | None = None,
+    scope: dict | None = None,
 ) -> tuple[str, str]:
     """Ask the user through the run's event sink: (allow | deny | always, the reason
-    they gave with a Deny). ``preview`` (a file change's diff) is shown on the prompt."""
+    they gave with a Deny). ``preview`` (a file change's diff) is shown on the prompt,
+    and ``scope`` (approval_scope: where it acts, whether it can be undone)."""
     from agents.events import emit, has_event_sink
 
     if not has_event_sink():
@@ -431,14 +589,23 @@ async def request_decision(
                 "reason": reason,
                 "expires_in": int(timeout),
                 **({"preview": preview} if preview else {}),
+                **({"scope": scope} if scope else {}),
+                # Asked every time, in every mode: the card offers no "Always in this chat".
+                **({"always_asks": True} if tool_name in always_ask_tools() else {}),
                 # Approval fatigue: the prompt suggests "Always" or a project rule.
                 **({"fatigue": {"quick_allows": streak}} if streak >= FATIGUE_STREAK else {}),
             },
+            # What a value too long for one event lost on the way: the card says so.
+            cuts_key="cut",
         )
         try:
             decision = str(await asyncio.wait_for(future, timeout=timeout))
         except TimeoutError:
             decision = "deny"
+        if decision == "always" and tool_name in always_ask_tools():
+            # Asked every time: an "always" from a client that offered it anyway is this
+            # one call, and nothing is kept for a later one.
+            decision = "allow"
         if decision == "always":
             for key in always_keys(tool_name, params):
                 context.always.add(key)
@@ -470,7 +637,10 @@ class ChatAlways:
             )
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(self.path, timeout=10)
+        conn = sqlite3.connect(self.path, timeout=10)
+        # A freed row is overwritten with zeros, so deleted words leave no copy in the file.
+        conn.execute("PRAGMA secure_delete = ON")
+        return conn
 
     def keys(self, owner_id: str, session_id: str) -> set[str]:
         with self._lock, self._connect() as conn:
@@ -532,12 +702,34 @@ def chat_always_store() -> ChatAlways:
     return _ALWAYS_STORES[path]
 
 
+def _forget_grants(owner_id: str, session_id: str, keys: set[str]) -> None:
+    """Remove grants that may never be used (a tool now asked every time)."""
+    try:
+        store = chat_always_store()
+        for key in keys:
+            store.remove(owner_id, session_id, key)
+    except (OSError, sqlite3.Error) as error:
+        # Still never used: needs_approval asks for an always-asked tool first.
+        logger.warning("A grant for a tool asked every time could not be removed: %s", error)
+
+
+def kept_grants(owner_id: str, session_id: str) -> set[str]:
+    """What the person allowed "always" in this chat before, less any grant for a tool
+    that is now asked every time, which is removed as it is read."""
+    keys = chat_always_store().keys(owner_id, session_id)
+    asked = always_ask_tools()
+    stale = {key for key in keys if granted_tool(key) in asked}
+    if stale:
+        _forget_grants(owner_id, session_id, stale)
+    return keys - stale
+
+
 def chat_context(owner_id: str, session_id: str, mode: str) -> ApprovalContext:
     """The approval context of a message in a web chat: a person is reading it, and
     what they allowed "always" in this chat before still holds."""
     context = ApprovalContext(owner_id, session_id, mode, interactive=True, persist_always=True)
     try:
-        context.always |= chat_always_store().keys(owner_id, session_id)
+        context.always |= kept_grants(owner_id, session_id)
     except (OSError, sqlite3.Error) as error:
         # The store lives in MIZAN_DATA_DIR; when it cannot be opened the chat goes on with
         # no remembered grants, so the person is asked again: never fewer questions, and
@@ -599,6 +791,8 @@ class HeldActions:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=10)
         conn.row_factory = sqlite3.Row
+        # A freed row is overwritten with zeros, so deleted words leave no copy in the file.
+        conn.execute("PRAGMA secure_delete = ON")
         return conn
 
     def _run(self, sql: str, params: tuple = ()) -> list[sqlite3.Row]:
@@ -841,7 +1035,14 @@ def hold_action(
 @contextmanager
 def unattended(owner_id: str, session_id: str, origin: str) -> Iterator[ApprovalContext]:
     """Bind a deferred approval context for a run no one is watching."""
-    context = ApprovalContext(owner_id, session_id, "ask", deferred=True, origin=origin)
+    context = ApprovalContext(
+        owner_id,
+        session_id,
+        "ask",
+        deferred=True,
+        origin=origin,
+        unproven=origin in UNPROVEN_CHANNELS,
+    )
     with bind_approvals(context):
         yield context
 
@@ -854,7 +1055,7 @@ def client_context(owner_id: str, session_id: str, mode: str, origin: str) -> Ap
         owner_id, session_id, mode, deferred=True, attended=True, origin=origin
     )
     try:
-        context.always |= chat_always_store().keys(owner_id, session_id)
+        context.always |= kept_grants(owner_id, session_id)
     except (OSError, sqlite3.Error) as error:
         # As in chat_context: unreadable grants mean more held actions, never fewer.
         logger.warning("Earlier 'always' grants could not be read for this chat: %s", error)

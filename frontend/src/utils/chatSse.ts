@@ -4,6 +4,46 @@ import { isRestarting } from "./restarting.ts";
 export type ChatStreamEvent = Record<string, unknown> & { type: string };
 const MAX_FRAME_CHARS = 8 * 1024 * 1024;
 
+/** Said of an answer whose stream broke after it had begun. Whether the run is still
+ *  going is told beside it, from a check of the server (`STILL_WORKING`). */
+export const CONNECTION_LOST = "Connection lost.";
+/** The server sends a heartbeat every 15 s. Three missed in a row is a connection that
+ *  died without closing: a phone that changed network, a proxy that dropped the stream. */
+export const STREAM_IDLE_MS = 45_000;
+/** A page that slept wakes with its timers already due; the bytes that waited with them
+ *  get this long to arrive before the connection is called dead. */
+export const STREAM_WAKE_GRACE_MS = 5_000;
+
+export class ConnectionLost extends Error {
+  constructor() {
+    super(CONNECTION_LOST);
+    this.name = "ConnectionLost";
+  }
+}
+
+/** One read of the stream that gives up once it has been silent too long. */
+function readOrLost(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+  return new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout>;
+    const arm = (ms: number, woke: boolean) => {
+      const due = Date.now() + ms;
+      timer = setTimeout(() => {
+        // Running long after it was due means the page slept (a locked phone).
+        if (!woke && Date.now() - due > STREAM_WAKE_GRACE_MS) arm(STREAM_WAKE_GRACE_MS, true);
+        else reject(new ConnectionLost());
+      }, ms);
+    };
+    arm(STREAM_IDLE_MS, false);
+    reader.read().then(
+      (result) => { clearTimeout(timer); resolve(result); },
+      // A browser reports a network failure in the body as a TypeError.
+      (error: unknown) => { clearTimeout(timer); reject(error instanceof TypeError ? new ConnectionLost() : error); },
+    );
+  });
+}
+
 export class SseDecoder {
   private buffered = "";
 
@@ -112,7 +152,7 @@ export async function consumeChatStream(
     while (!terminal) {
       if (options.signal.aborted)
         throw new DOMException("Generation stopped", "AbortError");
-      const { value, done } = await reader.read();
+      const { value, done } = await readOrLost(reader);
       const events = frames.push(decoder.decode(value, { stream: !done }));
       for (const event of events) {
         if (
@@ -129,10 +169,7 @@ export async function consumeChatStream(
       }
       if (done) break;
     }
-    if (!terminal)
-      throw new Error(
-        "Connection interrupted. Your partial response is preserved; check history before retrying.",
-      );
+    if (!terminal) throw new ConnectionLost();
   } finally {
     // Any parse/protocol error also closes this owned stream and cancels its producer.
     await reader.cancel().catch(() => {});

@@ -1,4 +1,4 @@
-# Bab (باب): your own MIZAN from Telegram, Slack, WhatsApp, email and on your devices
+# Bab (باب): your own MIZAN from Telegram, Slack, WhatsApp, email, your phone and on your devices
 
 When an administrator saves a Telegram bot token, MIZAN runs the bot itself. It uses long polling over the Bot API (`httpx`), so no public webhook is needed. Each user links their own Telegram account. The code is in `backend/gateway/telegram.py` and `backend/gateway/store.py`.
 
@@ -20,7 +20,7 @@ When an administrator saves a Telegram bot token, MIZAN runs the bot itself. It 
   - only private chats, and only a linked account;
   - a group, another bot, or an account that is not linked never reaches MIZAN;
   - an unlinked account is told how to link.
-- **The turn:** each message runs the same turn as the web chat: your default agent (`PUT /api/agents/default`, Khalifah when you chose none: [personal agents](personal-agents.md#the-default-agent)), your gates, Tadbir, Iqtisad. The chat is saved to MIZAN, where it shows in History. `/new` starts a new chat.
+- **The turn:** each message runs the same turn as the web chat: the agent you chose for that app ([the agent that answers](#the-agent-that-answers-in-each-app)), else your default agent (`PUT /api/agents/default`, Khalifah when you chose none: [personal agents](personal-agents.md#the-default-agent)), your gates, Tadbir, Iqtisad. The chat is saved to MIZAN, where it shows in History. `/new` starts a new chat.
 - **Voice notes:** heard on MIZAN's own server ([Sama'](sama.md)), shown back as "Heard: …" and then answered like text. A forwarded voice note is fenced as data like forwarded text.
 - **Forwarded text:** treated as quoted data inside a fence, never as your request (the same rule as pasted text, [Amanah](amanah.md)).
 - **Actions:** no one can answer an approval prompt in the middle of a run, so actions that need a person are **held** (the same as for watchers, [agentic coding](agentic-coding.md)). Each comes back as its own card after the reply: the tool, why, **the exact parameters** and their fingerprint (the first 12 characters of their SHA-256), with **Allow once / Deny**. The Allow button carries the fingerprint, so a press allows exactly what the card showed; a parameter list too long for a card gets only Deny, and is allowed from Held actions in MIZAN, where it can be read whole. A button works only for the account linked to that action's owner, and only once. Links in replies are sent without previews.
@@ -48,7 +48,18 @@ When an administrator saves a Telegram bot token, MIZAN runs the bot itself. It 
 | `POST /api/bab/email/link` | A one-time code: mail `link <code>` to MIZAN from your own address |
 | `DELETE /api/bab/email/link` | Unlink your address |
 
+| `GET /api/bab/agents` | The agent that answers you in each app: `{agents: {telegram, slack, email, whatsapp}}`, each `{channel, agent_id, agent_name, note}` |
+| `PUT /api/bab/agents/{channel}` | `{"agent_id": "…"}` (one you may use) or `null` for your default agent; another app's name 404 |
+
 Links, codes and the poll positions live in `$MIZAN_DATA_DIR/bab.db`.
+
+### The agent that answers in each app
+
+Each person may choose the agent that answers them in Telegram, Slack, email and WhatsApp, one per app (`PUT /api/bab/agents/{channel}`; kept in the person's own row of `app_agents` in `bab.db`, read and written only under their own id, so it is in no shared list such as `GET /api/preferences` and no one else's request can read or change it; a store that cannot be written answers 503 `store_unavailable`, and one that cannot be read leaves the default agent answering). Only an agent they may use (shared, or their own) can be chosen (404 otherwise). It is checked again at each message: if it was deleted or is no longer theirs, MIZAN's own agent answers, the reply ends with a note saying so, and `GET /api/bab/agents` shows the note until another is chosen. None chosen: their default agent answers, as before. Unlinking an app (`/unlink`, **Unlink**, or the `DELETE …/link` route) forgets the agent chosen for that app, and only that one (`BabStore.unlink` deletes both rows together); linking again starts with the default agent.
+
+### Settings → Connected apps
+
+One page per person (`/settings/apps`, `pages/ConnectedAppsPage.tsx`) for Telegram, Slack, email and WhatsApp, each with what this server runs ("Not running" and what an administrator saves to turn it on), the person's link (linked, or the one-time link or code to send, 10 minutes, once; **Unlink**), and "Agent that answers you in <app>": their agents by name, "Your default agent" for none, saved as it is chosen and said back ("Katib answers you here.", or the note when the chosen agent no longer stands). The link parts are the same components as the Channels page.
 
 ## Slack
 
@@ -191,3 +202,13 @@ never an unofficial client, and only as Meta's terms allow.
   `<public URL>/api/public/whatsapp` with the same verify token and subscribe
   to `messages`. The Graph API version is a setting (default `v24.0`).
   `MIZAN_WHATSAPP=off` keeps the channel off even when it is configured.
+
+## Phone (texts)
+
+Through the administrator's Twilio account a person links their own phone with a
+texted 6-digit code (Settings → Phone) and texts MIZAN's number; the answer comes back
+as a text they pay for. Unlike the channels above, who sent a text cannot be proven (a
+sender number can be forged), so a text's words are read as data: fenced under the
+person's own note, never mapped to an action, every change held for them in the app,
+an "Always" not covering it, and never training data. MIZAN can also text and call
+others for the person, always asked first. See [phone.md](phone.md).

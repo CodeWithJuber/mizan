@@ -2,8 +2,9 @@
  * The message box. Everything that is not the message lives behind "+" and
  * shows as a small removable chip only when it differs from the default:
  * deep research, the permission mode, debug compare, a model for the next
- * message, an attached project. "/" opens commands and the person's skills;
- * images can be pasted or dropped.
+ * message (picked from the providers' models), an attached project. The plug
+ * beside "+" switches this chat's connectors. "/" opens commands and the
+ * person's skills; images can be pasted or dropped.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -18,17 +19,21 @@ import { Command, CommandEmpty, CommandGroup, CommandItem, CommandList } from "@
 import { Switch } from "@/components/ui/switch";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Label } from "@/components/ui/label";
-import { Input } from "@/components/ui/input";
 import { ChatAttachments } from "../../components/ChatAttachments";
 import { VoiceInput } from "../../components/VoiceInput";
 import { PERMISSION_LABELS } from "../../components/PermissionModeSwitch";
 import { addToast } from "../../components/Toast";
+import {
+  AUDIO_TYPES, DOCUMENT_EXTENSIONS, DOCUMENT_TYPES, IMAGE_TYPES, MAX_FILE_BYTES, attachmentKind, mergeAttachments,
+} from "../../utils/chatDocuments";
 import { useApi } from "../../hooks/useApi";
 import { withHeard } from "../../utils/voice.ts";
 import { CHAT_INPUT_LIMIT } from "../../utils/chatRecovery.ts";
 import { allowedLabel, PERMISSION_MODES, type PermissionMode } from "../../utils/agentActivity";
 import { agentStarterPrompts } from "../../utils/agentSettings.ts";
 import { useSelectedAgent } from "../agents/agents";
+import { ConnectorMenu } from "../connectors/ConnectorMenuButton";
+import { LazyModelPicker } from "../models/LazyModelPicker";
 import { type SteerPriority, useChatActions, useChatState } from "./ChatProvider";
 import { PlanApproval, useAllowedAlways } from "./ChatControls";
 
@@ -43,10 +48,6 @@ const COMMANDS = [
   { name: "/web_search", description: "Search the web for the rest of the message" },
 ];
 
-const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
-const AUDIO_TYPES = ["audio/mpeg", "audio/wav", "audio/webm"];
-const MAX_BYTES = 10 * 1024 ** 2;
-const MAX_IMAGES = 4;
 
 interface Skill {
   name: string;
@@ -54,22 +55,26 @@ interface Skill {
   enabled?: boolean;
 }
 
-function Chip({ icon: Icon, label, onRemove, to }: {
+function Chip({ icon: Icon, label, onRemove, to, onClick, title }: {
   icon: typeof Plus;
   label: string;
   onRemove?: () => void;
   to?: string;
+  onClick?: () => void;
+  title?: string;
 }) {
   return (
-    <span className="inline-flex h-7 items-center gap-1.5 rounded-full border bg-background pl-2.5 pr-1 text-xs text-muted-foreground">
-      <Icon className="size-3.5 text-brand" />
-      {to ? <Link to={to} className="hover:text-foreground hover:underline">{label}</Link> : <span>{label}</span>}
+    <span title={title} className={cn("inline-flex h-7 items-center gap-1.5 rounded-full border bg-background pl-2.5 text-xs text-muted-foreground", onRemove ? "pr-0.5" : "pr-2.5")}>
+      <Icon className="size-3.5 text-brand" aria-hidden />
+      {to ? <Link to={to} className="hover:text-foreground hover:underline">{label}</Link>
+        : onClick ? <button type="button" onClick={onClick} className="rounded hover:text-foreground hover:underline focus-ring">{label}</button>
+          : <span>{label}</span>}
       {onRemove && (
         <button
           type="button"
           onClick={onRemove}
           aria-label={`Remove ${label}`}
-          className="inline-flex size-5 items-center justify-center rounded-full hover:bg-muted hover:text-foreground"
+          className="inline-flex size-6 items-center justify-center rounded-full hover:bg-muted hover:text-foreground"
         >
           <X className="size-3" />
         </button>
@@ -139,23 +144,27 @@ export function Composer() {
   const addFiles = (files: File[]) => {
     const accepted: File[] = [];
     for (const file of files) {
-      const image = IMAGE_TYPES.includes(file.type);
-      const audio = AUDIO_TYPES.includes(file.type);
-      if ((!image && !audio) || file.size > MAX_BYTES) {
-        addToast({ type: "warning", title: "Choose a PNG, JPEG, WebP, GIF or audio file under 10 MB" });
+      const kind = attachmentKind(file);
+      if (kind === "office") {
+        addToast({
+          type: "warning",
+          title: `MIZAN cannot read ${file.name} yet`,
+          description: "Word, Excel and PowerPoint files are not read yet. Save it as PDF, or paste its text into the message.",
+        });
+        continue;
+      }
+      if (kind === "unknown" || file.size > MAX_FILE_BYTES) {
+        addToast({ type: "warning", title: "Choose an image, a PDF, text, Markdown or CSV file, or audio, under 10 MB" });
         continue;
       }
       accepted.push(file);
     }
     if (!accepted.length) return;
-    actions.setAttachedFiles((previous) => {
-      const audio = accepted.filter((file) => file.type.startsWith("audio/"));
-      // Audio goes alone over the media connection; images go up to four at a time.
-      if (audio.length) return [audio[0]];
-      const images = [...previous.filter((file) => file.type.startsWith("image/")), ...accepted];
-      if (images.length > MAX_IMAGES) addToast({ type: "info", title: `Up to ${MAX_IMAGES} images per message` });
-      return images.slice(0, MAX_IMAGES);
-    });
+    // Audio goes alone over the media connection; images and documents go up to four of
+    // each, within what one request can carry.
+    const { files: kept, notes } = mergeAttachments(attachedFiles, accepted);
+    for (const note of notes) addToast({ type: "info", title: note });
+    actions.setAttachedFiles(kept);
   };
 
   const pickSlash = (name: string) => {
@@ -179,11 +188,12 @@ export function Composer() {
       <Chip key="deep" icon={Telescope} label={state.deepResearchConfirmed ? "Deep research" : "Deep research · confirm cost in +"}
         onRemove={() => actions.setAgentMode("single")} />
     ),
-    state.permissionMode !== state.defaultPermissionMode && (
-      <Chip key="mode" icon={ShieldCheck}
-        label={`${PERMISSION_LABELS[state.permissionMode].title}${state.permissionSource === "agent" ? " · set by the agent" : state.permissionSource === "project" ? " · the project's default" : ""}`}
-        onRemove={actions.resetPermissionMode} />
-    ),
+    // How much MIZAN may do on its own is always shown, the default (Full auto) included.
+    <Chip key="mode" icon={ShieldCheck}
+      label={`${PERMISSION_LABELS[state.permissionMode].title}${state.permissionSource === "agent" ? " · set by the agent" : state.permissionSource === "project" ? " · the project's default" : ""}`}
+      title={`What MIZAN may do without asking: ${PERMISSION_LABELS[state.permissionMode].hint}. Change it in +.`}
+      onClick={streaming ? undefined : () => setMenuOpen(true)}
+      onRemove={state.permissionMode !== state.defaultPermissionMode ? actions.resetPermissionMode : undefined} />,
     state.debugAllowed && state.debugOn && (
       <Chip key="debug" icon={Bug} label="Debug compare" onRemove={actions.toggleDebug} />
     ),
@@ -222,6 +232,28 @@ export function Composer() {
                 <span className="truncate">{prompt}</span>
               </button>
             ))}
+          </div>
+        )}
+        {state.steerQueue.length > 0 && (
+          <div className="mb-2 rounded-xl border bg-card px-3 py-2">
+            <p className="text-xs font-medium text-muted-foreground" aria-live="polite">
+              {state.steerQueue.length === 1 ? "1 message waits for this run" : `${state.steerQueue.length} messages wait for this run`}
+            </p>
+            <ul className="mt-1 space-y-0.5">
+              {state.steerQueue.map((item) => (
+                <li key={item.id} className="flex min-h-7 items-center gap-2 text-sm">
+                  <span className="min-w-0 flex-1 truncate" dir="auto">{item.content}</span>
+                  {item.inRun ? (
+                    <span className="shrink-0 text-xs text-muted-foreground">Added to the run</span>
+                  ) : (
+                    <Button variant="ghost" size="icon-xs" aria-label={`Remove the waiting message "${item.content.slice(0, 40)}"`}
+                      onClick={() => actions.removeQueued(item.id)}>
+                      <X />
+                    </Button>
+                  )}
+                </li>
+              ))}
+            </ul>
           </div>
         )}
         {chips.length > 0 && <div className="mb-2 flex flex-wrap gap-1.5">{chips}</div>}
@@ -312,6 +344,13 @@ export function Composer() {
                   return;
                 }
               }
+              // Esc while an input method composes a word closes its suggestions, as Enter
+              // there picks one: neither stops nor sends.
+              if (event.key === "Escape" && streaming && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                actions.stopGeneration();
+                return;
+              }
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 // While a run works, Enter adds the words to it (steering, "next").
@@ -329,7 +368,8 @@ export function Composer() {
               >
                 <Plus />
               </PopoverTrigger>
-              <PopoverContent side="top" align="start" className="w-80 p-0">
+              <PopoverContent side="top" align="start" aria-label="Attach and options"
+                className="max-h-(--available-height) w-80 overflow-y-auto p-0">
                 <div className="p-1">
                   <button
                     type="button"
@@ -339,7 +379,7 @@ export function Composer() {
                       fileRef.current?.click();
                     }}
                   >
-                    <ImagePlus className="size-4 text-muted-foreground" /> Attach images or audio
+                    <ImagePlus className="size-4 text-muted-foreground" /> Attach images, documents or audio
                   </button>
                   <button
                     type="button"
@@ -403,15 +443,10 @@ export function Composer() {
                   </RadioGroup>
                 </div>
                 <div className="space-y-2 border-t p-3">
-                  <Label htmlFor="model-override" className="text-xs font-medium text-muted-foreground">
-                    Model for the next message (optional)
-                  </Label>
-                  <Input
-                    id="model-override"
-                    placeholder="e.g. claude-opus-5-5"
-                    value={state.chatModelOverride}
-                    onChange={(event) => actions.setChatModelOverride(event.target.value.trim())}
-                  />
+                  {/* With a project the server fills in its default model first (api/main.py). */}
+                  <LazyModelPicker idPrefix="composer-model" value={state.chatModelOverride}
+                    onChange={actions.setChatModelOverride}
+                    ownModel={state.workspaceId ? "the project's, else the agent's" : agent?.model} />
                   {state.debugAllowed && (
                     <div className="flex items-center justify-between gap-3 pt-1">
                       <Label htmlFor="debug-compare" className="flex items-center gap-2 font-normal">
@@ -423,11 +458,13 @@ export function Composer() {
                 </div>
               </PopoverContent>
             </Popover>
+            {/* A chat exists on the server from its first message. */}
+            <ConnectorMenu chatId={state.messages.length > 0 ? state.sessionId : null} />
             <input
               ref={fileRef}
               type="file"
               multiple
-              accept={[...IMAGE_TYPES, ...AUDIO_TYPES].join(",")}
+              accept={[...IMAGE_TYPES, ...DOCUMENT_TYPES, ...DOCUMENT_EXTENSIONS, ...AUDIO_TYPES].join(",")}
               className="hidden"
               onChange={(event) => {
                 addFiles(Array.from(event.target.files ?? []));
@@ -451,11 +488,6 @@ export function Composer() {
             />
             {streaming ? (
               <>
-                {state.steerWaiting > 0 && (
-                  <span className="mr-1 text-xs text-muted-foreground" aria-live="polite">
-                    {state.steerWaiting} waiting
-                  </span>
-                )}
                 {input.trim() && (
                   <Popover open={steerOpen} onOpenChange={setSteerOpen}>
                     <PopoverTrigger
@@ -481,9 +513,9 @@ export function Composer() {
                     </PopoverContent>
                   </Popover>
                 )}
-                <Button size="icon" className="rounded-full bg-foreground text-background hover:bg-foreground/85"
-                  onClick={actions.stopGeneration} aria-label="Stop generating" title="Stop generating">
-                  <Square className="size-3.5 fill-current" />
+                <Button size="sm" className="rounded-full bg-foreground px-3 text-background hover:bg-foreground/85"
+                  onClick={actions.stopGeneration} title="Stop the run (Esc)">
+                  <Square className="size-3 fill-current" aria-hidden /> Stop
                 </Button>
               </>
             ) : (
@@ -494,9 +526,10 @@ export function Composer() {
             )}
           </div>
         </div>
-        <p className="mt-1.5 hidden text-center text-[11px] text-muted-foreground sm:block">
+        {/* While a run works the hint says what Enter does now, on a phone too. */}
+        <p className={cn("mt-1.5 text-center text-xs text-muted-foreground", !streaming && "hidden sm:block")}>
           {streaming
-            ? "Enter adds your words to the run that is working · Send… for now or later · Shift+Enter for a new line"
+            ? "Enter adds your words to the run that is working · Send… for now or later · Esc stops it"
             : "Enter to send · Shift+Enter for a new line · / for commands · MIZAN can be wrong; check what matters."}
         </p>
       </div>

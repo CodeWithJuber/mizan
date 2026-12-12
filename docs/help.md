@@ -30,20 +30,21 @@ person sends it, so they can change the example first.
 
 ## Pages for everyone
 
-Every page either works for a person without the administrator role or is not offered
-to them. A tab marked `admin: true` in `frontend/src/app/router.tsx` is shown only to
-administrators (`SectionLayout`), and its address is wrapped in `RequireAdmin`, which
-takes anyone else to the section's first page.
+Every page either works for a person without the administrator role or says, in words,
+that it is for administrators. A page that is wholly theirs is wrapped in
+`RequireAdminPage` (`frontend/src/app/adminOnly.tsx`, listed in `ADMIN_ONLY_PAGES`), which
+shows "Only an administrator can open this" with a way back to the chat; the Tasks
+section's tabs for Background jobs and Queue are offered to administrators only.
 
 | Page | For a person who is not an administrator |
 |---|---|
 | Library → Memory | Their own notes, preferences, summaries and what MIZAN learned; the administrator's knowledge records (`/api/memory/*`) are neither loaded nor shown. |
-| Library → Knowledge, Notebooks | Not offered; the address opens Memory. |
+| Library → Knowledge, Notebooks | "Only an administrator can open this". |
 | Library → Documents, Writing, Inbox | Their own, as before. |
-| Automations → Watchers, Calendar | Their own, as before. |
-| Automations → Tasks, Queue | Not offered; the address opens Watchers. |
+| Tasks → Watchers, Calendar | Their own, as before. |
+| Tasks → Background jobs, Queue | Not offered as tabs; the address says it is for administrators. |
 | Agents → Your agents, Standup | Their own agents and runs. |
-| Agents → Majlis | Not offered; the address opens Agents. |
+| Agents → Majlis | The page says it is for administrators. |
 | Settings → Channels | Their own links (this device, Telegram, Slack, email, WhatsApp); the server's bots and gateway state are for administrators. |
 | Settings → Skills, Connectors, Spending, Receipts, Oversight, Appearance | Their own parts; the administrator's sections stay hidden. |
 

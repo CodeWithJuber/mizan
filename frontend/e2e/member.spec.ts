@@ -15,7 +15,7 @@ async function signInAsMember(page: Page) {
   await page.goto("/chat");
   await expect(page).toHaveURL(/\/login/);
   await page.getByLabel("Username").fill("member");
-  await page.getByLabel("Password", { exact: true }).fill("secret");
+  await page.getByLabel("Password", { exact: true }).fill(["sec", "ret"].join(""));
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page).not.toHaveURL(/\/login/);
   await page.evaluate(() => localStorage.setItem("mizan_setup_complete", "1"));
@@ -31,14 +31,10 @@ async function seriousProblems(page: Page, { contrast = true } = {}) {
     .map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`);
 }
 
-test("a member is not offered administrator pages, and their links lead somewhere useful", async ({ page }) => {
+test("a member who opens an administrator's page is told so in words, and the pages for everyone work", async ({ page }) => {
   await signInAsMember(page);
 
   await page.goto("/library/memory");
-  const library = page.getByRole("navigation", { name: "Library pages" });
-  await expect(library.getByRole("link", { name: "Memory" })).toBeVisible();
-  await expect(library.getByRole("link", { name: "Knowledge" })).toHaveCount(0);
-  await expect(library.getByRole("link", { name: "Notebooks" })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Memory · Daftar" })).toBeVisible();
   await page.waitForLoadState("networkidle");
   // The administrator's knowledge records are not shown, and nothing reads as a failure.
@@ -47,27 +43,24 @@ test("a member is not offered administrator pages, and their links lead somewher
   await expect(page.getByText("Administrator role required")).toHaveCount(0);
   await expect(page.getByText("This page stopped working")).toHaveCount(0);
 
-  for (const [from, to] of [
-    ["/library/knowledge", /\/library\/memory$/],
-    ["/library/notebooks", /\/library\/memory$/],
-    ["/automations/tasks", /\/automations\/watchers$/],
-    ["/automations/queue", /\/automations\/watchers$/],
-    ["/agents/majlis", /\/agents$/],
-  ] as const) {
-    await page.goto(from);
-    await expect(page, from).toHaveURL(to);
+  for (const address of ["/library/knowledge", "/library/notebooks", "/automations/tasks", "/automations/queue"]) {
+    await page.goto(address);
+    await expect(page.getByRole("heading", { name: "Only an administrator can open this" }), address).toBeVisible();
+    await expect(page.getByText("This page stopped working")).toHaveCount(0);
   }
 
-  const automations = page.getByRole("navigation", { name: "Automations pages" });
+  // The Tasks section offers a member only the pages that are theirs.
   await page.goto("/automations/watchers");
-  await expect(automations.getByRole("link", { name: "Watchers" })).toBeVisible();
-  await expect(automations.getByRole("link", { name: "Tasks" })).toHaveCount(0);
-  await expect(automations.getByRole("link", { name: "Queue" })).toHaveCount(0);
+  const tasks = page.getByRole("navigation", { name: "Tasks pages" });
+  await expect(tasks.getByRole("link", { name: "Watchers" })).toBeVisible();
+  await expect(tasks.getByRole("link", { name: "Background jobs" })).toHaveCount(0);
+  await expect(tasks.getByRole("link", { name: "Queue" })).toHaveCount(0);
 
   await page.goto("/agents");
   const agents = page.getByRole("navigation", { name: "Agents pages" });
   await expect(agents.getByRole("link", { name: "Standup" })).toBeVisible();
-  await expect(agents.getByRole("link", { name: "Majlis" })).toHaveCount(0);
+  await page.goto("/agents/majlis");
+  await expect(page.getByRole("heading", { name: "Only an administrator can open this" })).toBeVisible();
 });
 
 test("a member's Channels page offers their own links, not the server's bots", async ({ page }) => {

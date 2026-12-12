@@ -155,6 +155,16 @@ def _witness(owner: str, result: dict, approved: list[str]) -> None:
                 "approved": approved,
             },
             f"Shahid {step.get('do')} {step.get('url', '')}"[:200],
+            # The addresses are the person's, and a page's digests could confirm a
+            # guessed address: all under their key; the readable line stays beside.
+            keyed=(
+                "url",
+                "held",
+                "approved",
+                "state_sha256",
+                "text_sha256",
+                "screenshot_sha256",
+            ),
         )
 
 

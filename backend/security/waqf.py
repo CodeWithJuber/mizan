@@ -291,6 +291,8 @@ def _receipt(by: str, kind: str, item: dict) -> None:
             },
             f"{'Paused' if kind == 'pause' else 'Resumed'}: {item.get('scope')} "
             f"{item.get('target') or ''}".strip(),
+            # Anyone may write a reason (their own pause): their words, under their key.
+            keyed=("reason",),
         )
     except Exception:  # noqa: BLE001 - the pause itself never waits on a receipt
         logger.warning("[WAQF] receipt not written", exc_info=True)

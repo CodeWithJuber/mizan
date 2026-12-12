@@ -152,6 +152,7 @@ class MizanTaskQueue:
         """Create tables and restore pending tasks from DB."""
         now = time.time()
         async with aiosqlite.connect(self._db_path) as db:
+            await db.execute("PRAGMA secure_delete = ON")
             await db.execute(_CREATE_TABLE_SQL)
             async with db.execute("PRAGMA table_info(tasks)") as cursor:
                 have = {row[1] async for row in cursor}
@@ -484,6 +485,8 @@ class MizanTaskQueue:
         for attempt in range(WRITE_TRIES):
             try:
                 async with self._writes, aiosqlite.connect(self._db_path) as db:
+                    # A freed row is overwritten with zeros: a deleted task's words leave no copy.
+                    await db.execute("PRAGMA secure_delete = ON")
                     await db.execute(sql, params)
                     await db.commit()
                 return

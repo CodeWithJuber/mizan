@@ -36,6 +36,7 @@ import math
 import os
 import re
 import sqlite3
+from collections.abc import Collection
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -43,6 +44,9 @@ from pathlib import Path
 from typing import Any, cast
 
 logger = logging.getLogger("mizan.dhikr")
+
+# Seconds a connection waits for another writer's lock before "database is locked".
+BUSY_TIMEOUT_SECONDS = 5.0
 
 # Memories an agent's run recalled, reviewed once its answer is known: only
 # those the answer used are strengthened (``settle_reviews``).
@@ -232,6 +236,17 @@ def _stateless_message(metadata: str | None) -> bool:
         return False
 
 
+def _unproven_message(metadata: str | None) -> bool:
+    """Whether a stored message came by a channel that cannot prove its sender (a
+    text: its number can be forged), so it is not the person's own word."""
+    from security.approvals import UNPROVEN_CHANNELS
+
+    try:
+        return json.loads(metadata or "{}").get("channel") in UNPROVEN_CHANNELS
+    except (ValueError, AttributeError, TypeError):
+        return False
+
+
 def _fold(text: Any) -> Any:
     """Case-fold for chat search (SQLite's own folding knows only ASCII)."""
     return text.casefold() if isinstance(text, str) else text
@@ -397,6 +412,19 @@ def memory_activation_weight(age_seconds: float, accesses: int, decay: float = 0
     return float(activation_weight(activation))
 
 
+def _holds_waiting_card(metadata: str | None, waiting: Collection[str]) -> bool:
+    """Whether a message's metadata (JSON) carries a held-action card in ``waiting``."""
+    if not waiting or not metadata:
+        return False
+    try:
+        held = json.loads(metadata).get("held")
+    except (ValueError, AttributeError):
+        return False
+    return isinstance(held, list) and any(
+        isinstance(item, dict) and str(item.get("id")) in waiting for item in held
+    )
+
+
 class DhikrMemorySystem:
     """
     Quranic memory architecture with two subsystems:
@@ -496,7 +524,12 @@ class DhikrMemorySystem:
         """Get a database connection. Reuses persistent connection for :memory: DBs."""
         if self._persistent_conn is not None:
             return self._persistent_conn
-        return sqlite3.connect(self.db_path)
+        # Another writer of the shared chat database (an account's deletion, a second
+        # chat) makes this one wait up to the timeout instead of failing at once.
+        conn = sqlite3.connect(self.db_path, timeout=BUSY_TIMEOUT_SECONDS)
+        # A freed row is overwritten with zeros, so deleted words leave no copy in the file.
+        conn.execute("PRAGMA secure_delete = ON")
+        return conn
 
     def _release_conn(self, conn: sqlite3.Connection):
         """Close connection if it's not the persistent in-memory one."""
@@ -1230,15 +1263,28 @@ class DhikrMemorySystem:
             )
         return agents
 
+    # What a chat may be bound to, each with its fixed read and write statements.
+    _BINDING_SQL = {
+        "workspace_id": (
+            "SELECT workspace_id FROM chat_sessions WHERE session_id = ? AND owner_id = ?",
+            "UPDATE chat_sessions SET workspace_id = ? WHERE session_id = ? AND owner_id = ?",
+        ),
+        "agent_id": (
+            "SELECT agent_id FROM chat_sessions WHERE session_id = ? AND owner_id = ?",
+            "UPDATE chat_sessions SET agent_id = ? WHERE session_id = ? AND owner_id = ?",
+        ),
+    }
+    _BOUND_COLUMNS = tuple(_BINDING_SQL)
+
     def _session_table(self, conn):
         conn.execute(
             "CREATE TABLE IF NOT EXISTS chat_sessions "
             "(session_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, title TEXT)"
         )
-        # The chat's own name (the sidebar's title) and the project it works on,
-        # added in place to older databases.
+        # The chat's own name (the sidebar's title), the project it works on and the
+        # agent that answers it, added in place to older databases.
         existing = {row[1] for row in conn.execute("PRAGMA table_info(chat_sessions)").fetchall()}
-        for column in ("title", "workspace_id"):
+        for column in ("title", *self._BOUND_COLUMNS):
             if column in existing:
                 continue
             try:
@@ -1329,19 +1375,42 @@ class DhikrMemorySystem:
         finally:
             self._release_conn(conn)
 
-    async def session_workspace(self, owner_id: str, session_id: str) -> str | None:
-        """The project one of the owner's chats is bound to, if any."""
+    async def _session_binding(self, owner_id: str, session_id: str, column: str) -> str | None:
+        select, _update = self._BINDING_SQL[column]
         conn = self._get_conn()
         try:
             self._session_table(conn)
-            row = conn.execute(
-                "SELECT workspace_id FROM chat_sessions WHERE session_id = ? AND owner_id = ?",
-                (session_id, owner_id),
-            ).fetchone()
+            row = conn.execute(select, (session_id, owner_id)).fetchone()
             conn.commit()
             return row[0] if row and row[0] else None
         finally:
             self._release_conn(conn)
+
+    async def _bind_session(
+        self, owner_id: str, session_id: str, column: str, value: str | None, *, adopt_legacy: bool
+    ) -> bool:
+        _select, update = self._BINDING_SQL[column]
+        conn = self._get_conn()
+        try:
+            self._session_table(conn)
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                allowed = self._claim_session(
+                    conn, session_id, owner_id, create=False, adopt_legacy=adopt_legacy
+                )
+                if allowed:
+                    conn.execute(update, (value or None, session_id, owner_id))
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+            return allowed
+        finally:
+            self._release_conn(conn)
+
+    async def session_workspace(self, owner_id: str, session_id: str) -> str | None:
+        """The project one of the owner's chats is bound to, if any."""
+        return await self._session_binding(owner_id, session_id, "workspace_id")
 
     async def bind_session_workspace(
         self,
@@ -1353,27 +1422,28 @@ class DhikrMemorySystem:
     ) -> bool:
         """Bind one of the owner's chats to a project (``None`` unbinds). The caller has
         already checked the project is the owner's. False when the chat is not theirs."""
-        conn = self._get_conn()
-        try:
-            self._session_table(conn)
-            conn.execute("BEGIN IMMEDIATE")
-            try:
-                allowed = self._claim_session(
-                    conn, session_id, owner_id, create=False, adopt_legacy=adopt_legacy
-                )
-                if allowed:
-                    conn.execute(
-                        "UPDATE chat_sessions SET workspace_id = ? "
-                        "WHERE session_id = ? AND owner_id = ?",
-                        (workspace_id or None, session_id, owner_id),
-                    )
-                conn.commit()
-            except BaseException:
-                conn.rollback()
-                raise
-            return allowed
-        finally:
-            self._release_conn(conn)
+        return await self._bind_session(
+            owner_id, session_id, "workspace_id", workspace_id, adopt_legacy=adopt_legacy
+        )
+
+    async def session_agent(self, owner_id: str, session_id: str) -> str | None:
+        """The agent that answers one of the owner's chats, if one was chosen."""
+        return await self._session_binding(owner_id, session_id, "agent_id")
+
+    async def bind_session_agent(
+        self,
+        owner_id: str,
+        session_id: str,
+        agent_id: str | None,
+        *,
+        adopt_legacy: bool = False,
+    ) -> bool:
+        """Bind one of the owner's chats to an agent (``None``: no agent chosen). The
+        caller has already checked the owner may use it. False when the chat is not
+        theirs."""
+        return await self._bind_session(
+            owner_id, session_id, "agent_id", agent_id, adopt_legacy=adopt_legacy
+        )
 
     async def save_message(
         self,
@@ -1439,23 +1509,58 @@ class DhikrMemorySystem:
                     str(meta.get("notice_id") or "") in wanted
                 ):
                     gone.append(message_id)
-            if not gone:
-                return 0
-            with conn:
-                reviewed = conn.execute(
-                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'muhasaba_reviews'"
-                ).fetchone()
-                for start in range(0, len(gone), 500):  # under SQLite's variable limit
-                    batch = gone[start : start + 500]
-                    marks = ",".join("?" for _ in batch)  # only "?" marks reach the SQL
-                    conn.execute(f"DELETE FROM agent_messages WHERE id IN ({marks})", batch)  # noqa: S608
-                    if reviewed:
-                        conn.execute(
-                            f"DELETE FROM muhasaba_reviews WHERE message_id IN ({marks})",  # noqa: S608
-                            batch,
-                        )
-                conn.execute("DELETE FROM session_summaries WHERE session_id = ?", (session_id,))
-            return len(gone)
+            return self._delete_messages(conn, session_id, gone)
+        finally:
+            self._release_conn(conn)
+
+    @staticmethod
+    def _delete_messages(conn: sqlite3.Connection, session_id: str, gone: list[str]) -> int:
+        """Delete these messages of one chat with their Muhasaba reviews, and drop the
+        chat's running summary so it is rebuilt from what is left; returns how many."""
+        if not gone:
+            return 0
+        with conn:
+            reviewed = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'muhasaba_reviews'"
+            ).fetchone()
+            for start in range(0, len(gone), 500):  # under SQLite's variable limit
+                batch = gone[start : start + 500]
+                marks = ",".join("?" for _ in batch)  # only "?" marks reach the SQL
+                conn.execute(f"DELETE FROM agent_messages WHERE id IN ({marks})", batch)  # noqa: S608
+                if reviewed:
+                    conn.execute(
+                        f"DELETE FROM muhasaba_reviews WHERE message_id IN ({marks})",  # noqa: S608
+                        batch,
+                    )
+            conn.execute("DELETE FROM session_summaries WHERE session_id = ?", (session_id,))
+        return len(gone)
+
+    async def keep_latest_messages(
+        self, session_id: str, keep: int, *, waiting: Collection[str] = ()
+    ) -> int:
+        """Keep only the newest ``keep`` messages of one chat (a scheduled job's own chat,
+        which would otherwise grow with every run); returns how many went. An older
+        answer whose card holds a held action in ``waiting`` (still to be decided) stays,
+        with the message that asked for it. Only ``session_id``'s messages are read, so
+        the caller decides whose chat is touched."""
+        conn = self._get_conn()
+        try:
+            rows = conn.execute(
+                "SELECT id, role, metadata FROM agent_messages WHERE session_id = ? "
+                "ORDER BY created_at DESC, rowid DESC",
+                (session_id,),
+            ).fetchall()
+            keep = max(0, keep)
+            kept = {row[0] for row in rows[:keep]}
+            for index in range(keep, len(rows)):
+                if _holds_waiting_card(rows[index][2], waiting):
+                    kept.add(rows[index][0])
+                    asked = rows[index + 1] if index + 1 < len(rows) else None
+                    if asked is not None and asked[1] == "user":
+                        kept.add(asked[0])
+            return self._delete_messages(
+                conn, session_id, [row[0] for row in rows if row[0] not in kept]
+            )
         finally:
             self._release_conn(conn)
 
@@ -1559,8 +1664,10 @@ class DhikrMemorySystem:
         Assistant replies are not facts or training labels. Legacy sessions
         without an owner are deliberately excluded, including for admins. Only
         real chats are recalled: messages sent as ``stateless`` (tests,
-        evaluations) never are, and neither is a message Amanah reads as an
-        instruction aimed at the AI, since in another chat it is outside text.
+        evaluations) never are, nor words that came by text (a sender that
+        cannot be proven, so not the person's statement), and neither is a
+        message Amanah reads as an instruction aimed at the AI, since in
+        another chat it is outside text.
         """
         if not owner_id:
             return []
@@ -1579,7 +1686,9 @@ class DhikrMemorySystem:
             self._release_conn(conn)
         from tadbir import amanah
 
-        rows = [row for row in rows if not _stateless_message(row[4])]
+        rows = [
+            row for row in rows if not _stateless_message(row[4]) and not _unproven_message(row[4])
+        ]
         candidates = about(query, rows)
         wanted = max(0, min(limit, 5))
         selected: list = []

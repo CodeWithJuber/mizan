@@ -9,10 +9,18 @@ groups (`backend/runtime_settings.py`) are:
   research's cost cap per run (`DEEP_RESEARCH_MAX_COST_USD`, $0.50: [research.md](research.md)), Lisan's
   models, provider and default model, chat effort and output limits, owned-model-only mode, projects
   per user, background tasks of the queue at once (`MIZAN_QUEUE_CONCURRENCY`, 1–8, default 3, read
-  when MIZAN starts: [task-queue.md](task-queue.md)). `MIZAN_REPLAY` (`on` by default, `off` in tests) lets a request repeated in the same
+  when MIZAN starts: [task-queue.md](task-queue.md)), scheduled jobs per person
+  (`MIZAN_AUTOMATION_MAX_JOBS`, 1–500, default 20, read at each save), the least time between two
+  runs of a person's job (`MIZAN_AUTOMATION_MIN_INTERVAL_MINUTES`, 1–1440, default 60, checked at
+  each save and again at each run, so raising it holds jobs saved before; administrators' jobs
+  are not held to it), and how many scheduled runs go at once
+  (`MIZAN_AUTOMATION_RUNS_PER_PERSON`, 1–8, default 2, and `MIZAN_AUTOMATION_RUNS_AT_ONCE`, 1–32,
+  default 4, read at each run: [automation.md](automation.md)). `MIZAN_REPLAY` (`on` by default, `off` in tests) lets a request repeated in the same
   form be answered by running the tool steps of earlier verified runs again, with no model call,
   only when every argument has a known source and the evidence clears its bar; an irreversible
-  step is never replayed ([automatic-learning.md](automatic-learning.md#athar-replay-of-verified-runs))
+  step is never replayed ([automatic-learning.md](automatic-learning.md#athar-replay-of-verified-runs)).
+  `MIZAN_SKILL_REPLAY` (`on`) runs a skill a person recorded and saved again when a request gives
+  every input, every change asked first ([skill-recorder.md](skill-recorder.md))
 - Agents: the default permission mode of a chat that sends none
   (`MIZAN_DEFAULT_PERMISSION_MODE`, `auto`), tools that ask a person in every mode
   (`MIZAN_ALWAYS_ASK_TOOLS`, empty), the package check before installs
@@ -54,6 +62,13 @@ groups (`backend/runtime_settings.py`) are:
   project skills
 - Channels: Telegram, Discord and Slack tokens, MIZAN's mailbox, WhatsApp, and
   voice input (Sama')
+- Phone: texts and scripted calls through Twilio (`MIZAN_PHONE`, `off`), the
+  account (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` sealed), MIZAN's number
+  (`MIZAN_PHONE_NUMBER`) or a Messaging Service (`MIZAN_PHONE_MESSAGING_SERVICE_SID`),
+  the prices you pay (`MIZAN_PHONE_SMS_USD` per text part, `MIZAN_PHONE_CALL_MINUTE_USD`
+  per call minute; empty turns texts or calls off), the longest call
+  (`MIZAN_PHONE_CALL_MAX_MINUTES`, 5) and texts and calls per person a day
+  (`MIZAN_PHONE_DAILY_LIMIT`, 20) ([phone.md](phone.md))
 
 Each setting shows where its value comes from: **Set here**, **From server
 .env**, or **Default**.
@@ -100,4 +115,4 @@ They stay in the server's `.env`.
 
 ## Who may sign up and the built-in limit
 
-`MIZAN_SIGNUP` (open | invite | closed, Security) sets who may create an account (`docs/accounts.md`). `MIZAN_BUDGET_BUILTIN` (on | off, Model) controls the $1 a day limit that applies to people who are not administrators while no daily limit is set (`docs/iqtisad.md`).
+`MIZAN_SIGNUP` (open | invite | closed, Security) sets who may create an account (`docs/accounts.md`). `MIZAN_BUDGET_BUILTIN` (on | off, Model) controls the $1 a day limit that applies to people who are not administrators while no daily limit is set (`docs/iqtisad.md`). `MIZAN_BUDGET_ALL_DAILY_USD` (text, Model, default 20) bounds what everyone who is not an administrator spends together in one UTC day: an amount in dollars, `0` lets nobody but administrators use a paid model, the word `off` removes the ceiling, and an empty value or reset means $20 (`docs/iqtisad.md`).

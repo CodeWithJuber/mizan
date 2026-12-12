@@ -15,6 +15,7 @@ import { AskAdmin } from "../components/AskAdmin";
 import { addToast } from "../components/Toast";
 import { config } from "../config";
 import { authFetch } from "../utils/authFetch";
+import { createDraft } from "../features/skills/recorder";
 import {
   grouped,
   highlights,
@@ -280,6 +281,15 @@ function RunReplay({ id, owner, onJudged }: { id: string; owner?: string; onJudg
       onJudged();
     }, (error: unknown) => addToast({ type: "error", title: "Not saved", description: error instanceof Error ? error.message : undefined }));
 
+  // Tadwin (docs/skill-recorder.md): a run that finished well becomes a skill draft,
+  // reviewed on the Skills page before it is ever used.
+  const record = useMutation({
+    mutationFn: () => createDraft(id),
+    onSuccess: (draft) => navigate(`/settings/skills?tab=drafts&draft=${encodeURIComponent(draft.id)}`),
+    onError: (error: unknown) =>
+      addToast({ type: "error", title: "Not saved as a skill", description: error instanceof Error ? error.message : undefined }),
+  });
+
   if (run.isLoading) return <p className="text-sm text-muted-foreground">Loading…</p>;
   if (!run.data) return <p className="text-sm text-muted-foreground">This run is no longer kept.</p>;
   return (
@@ -295,6 +305,11 @@ function RunReplay({ id, owner, onJudged }: { id: string; owner?: string; onJudg
         <Button size="sm" variant="outline" onClick={() => void judge("sound")}>Sound</Button>
         <Button size="sm" variant="destructive" onClick={() => void judge("flawed")}>Flawed</Button>
         {!owner && <AskAdmin kind="run" refId={id} />}
+        {!owner && run.data.status === "complete" && (
+          <Button size="sm" variant="outline" disabled={record.isPending} onClick={() => record.mutate()}>
+            {record.isPending ? "Making a draft…" : "Save as skill"}
+          </Button>
+        )}
         {!owner && run.data.status === "interrupted" && run.data.session && (
           <Button size="sm" onClick={() => navigate(`/chat/${encodeURIComponent(run.data.session)}?continue=${id}`)}>
             Continue in its chat
@@ -364,7 +379,8 @@ export function RunRecords({ admin }: { admin: boolean }) {
         <section className="card space-y-2 p-4" aria-labelledby="reviews-title">
           <h2 id="reviews-title" className="font-medium">Sampled for review (administrators)</h2>
           <p className="text-sm text-muted-foreground">
-            A share of runs (MIZAN_REVIEW_RATE) of people who chose review: on.
+            A random share of the runs of people who agreed to have their runs reviewed. The share is the{" "}
+            <span title="MIZAN_REVIEW_RATE">review rate</span> in Settings → Developer → System settings.
           </p>
           <RunList rows={reviews.data?.runs ?? []} owner onJudged={reload} />
           {Object.keys(reviews.data?.scorecard ?? {}).length > 0 && (

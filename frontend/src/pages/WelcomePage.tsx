@@ -445,9 +445,9 @@ export default function WelcomePage({
                     </div>
                   </div>
                   {healthResult[p.id] === false && (
-                    <p className="text-xs text-red-500 mt-2">
-                      Not configured yet — add your key in Settings → AI
-                      Providers, then test again.
+                    <p className="text-xs text-destructive mt-2">
+                      Not configured yet — add your key in Settings → Developer →
+                      Models &amp; providers, then test again.
                     </p>
                   )}
                 </div>

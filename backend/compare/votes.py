@@ -45,6 +45,8 @@ def _connect(path: Path) -> sqlite3.Connection:
     """The store, brought up to date."""
     conn = sqlite3.connect(path, timeout=10)
     conn.row_factory = sqlite3.Row
+    # A freed row is overwritten with zeros, so deleted words leave no copy in the file.
+    conn.execute("PRAGMA secure_delete = ON")
     with conn:
         conn.execute("CREATE TABLE IF NOT EXISTS votes (id TEXT PRIMARY KEY)")
         present = {row[1] for row in conn.execute("PRAGMA table_info(votes)")}

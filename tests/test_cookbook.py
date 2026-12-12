@@ -564,6 +564,9 @@ def test_a_pull_streams_ollamas_progress_and_leaves_a_receipt(api, monkeypatch):
     assert events[-1] == 'event: done\ndata: {"status": "success"}'
     receipts = sakk.store().receipts(api.admin_id, kind="system")
     assert any("example:8b" in r["display"] for r in receipts)
+    # The tag the administrator typed is in the hashed body only under their key.
+    pulled = [r for r in receipts if r.get("action") == "ollama_pull"]
+    assert pulled and pulled[0]["tag"] == sakk.store().mac(api.admin_id, "example:8b")
 
 
 def test_an_ollama_error_is_passed_on(api, monkeypatch):

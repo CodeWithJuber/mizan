@@ -87,6 +87,7 @@ from providers import (
     DEFAULT_CLAUDE_MODEL,
     REASONING_EFFORT,
     REQUESTED_EFFORT,
+    TOOLS_HELD,
     BaseLLMProvider,
     IncompleteToolCall,
     ProviderRefusal,
@@ -99,6 +100,7 @@ from providers import (
     get_default_model,
     normalize_model_for_provider,
     note_overflow,
+    provider_error_status,
     provider_retry_delay,
     token_scale,
     weak_tier,
@@ -122,7 +124,12 @@ from response_policy import (
     RESPONSE_POLICY,
     reply_defaults,
 )
-from security.approvals import current_approvals, request_decision, tool_category
+from security.approvals import (
+    EXFILTRATING_READS,
+    current_approvals,
+    request_decision,
+    tool_category,
+)
 from security.auth import current_user_id, request_has_role
 from security.izn import PermissionLevel
 from security.validation import (
@@ -161,6 +168,11 @@ _TOOL_CUTOFF_PROMPT = (
     "arguments were complete, so it was NOT executed. Issue it again. If its input is large "
     "(for example a long file), split the work into several smaller tool calls.]"
 )
+_INTERRUPTED_PROMPT = (
+    "[System: the model provider interrupted your reply before it was complete; the text "
+    "above is what the user already has. Continue exactly where it stopped: do not repeat "
+    "it and do not summarize it. If you were about to call a tool, call it now.]"
+)
 _BUDGET_WRAP_UP_PROMPT = (
     "[System: this run has reached the token or cost limit its agent sets. Do not call "
     "tools. Report to the user what was completed, what remains, and the exact next "
@@ -185,6 +197,14 @@ _STOP_NOTICES = {
 _BUDGET_REPORT_TOKENS = 1024
 # Characters of one tool result fed back to the model (MIZAN_TOOL_RESULT_CHARS).
 _DEFAULT_TOOL_RESULT_CHARS = 20_000
+
+
+def _unproven() -> bool:
+    """A request no one proved came from the owner (an inbound text): the approval
+    context its turn binds says so (``unproven``, D-0205). Its words are data, and
+    nothing MIZAN does about its answer reaches outside (D-0210)."""
+    bound = current_approvals()
+    return bool(bound is not None and bound.unproven)
 
 
 def _outcome(result: Any) -> str:
@@ -295,6 +315,57 @@ _EXECUTION_REQUEST = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 _RETRACT_MARKER = "\n[Retract]\n"
+
+
+class _TurnText:
+    """What one request's model loop has shown so far, kept piece by piece, so the draft
+    of its last model call can be withdrawn without the steps written before it."""
+
+    def __init__(self) -> None:
+        self.text = ""
+        self._pieces: list[tuple[int, int]] = []  # (characters the loop yielded, characters shown)
+
+    def add(self, yielded: str, shown: str) -> None:
+        self.text += shown
+        self._pieces.append((len(yielded), len(shown)))
+
+    def withdraw(self, yielded_chars: int | None) -> str:
+        """Take back the last ``yielded_chars`` the loop yielded (None: everything);
+        returns what was shown of them, which is what a transport drops."""
+        left = len(self.text) if yielded_chars is None else yielded_chars
+        shown = 0
+        while left > 0 and self._pieces:
+            yielded, seen = self._pieces.pop()
+            left -= yielded
+            shown += seen
+        if left or yielded_chars is None:
+            # Not at a piece boundary: all of it goes, never half of a withdrawn draft.
+            shown = len(self.text)
+            self._pieces.clear()
+        cut = len(self.text) - shown
+        taken, self.text = self.text[cut:], self.text[:cut]
+        return taken
+
+
+# A progress note is a sentence or two; anything longer is cut, never the answer.
+_NOTE_CHARS = 600
+
+
+def progress_note(text: Any) -> str | None:
+    """A note the model wrote between tool calls, as a status line for the run's
+    timeline: plain text, cut short, without what an injected instruction wanted
+    said (Amanah, as for the answer). Never answer text and never kept as the answer."""
+    from tadbir import amanah
+
+    note = " ".join(str(text or "").split())
+    if not note:
+        return None
+    if len(note) > _NOTE_CHARS:
+        note = note[: _NOTE_CHARS - 1].rstrip() + "…"
+    note, _ = amanah.scrub(note, amanah.payload(amanah.tainted()))
+    return note.strip() or None
+
+
 _CAPABILITY_NUDGE = (
     "[System: You DO have working tools in MIZAN. Do not tell the user you cannot run code, "
     "browse, download or use tools. Call mizan_discover_tools with a short English query for "
@@ -478,6 +549,11 @@ SUBTASK_PREFIX = (
     + subagents.REPORT_FORMAT
     + "\n\nTask: "
 )
+# A run a text message started (its sender can be forged): what the held card says.
+_UNPROVEN_REASON = (
+    "A text message asked for this, and who sent a text cannot be proven, so MIZAN does "
+    "nothing on a text's word alone: allow it only if you asked for it."
+)
 _AMANAH_REASON = (
     "Content read earlier in this run tried to instruct the AI. MIZAN asks before any "
     "action that changes something: confirm this is what you want."
@@ -492,8 +568,6 @@ _LANGUAGE_ONLY_NOTE = (
 )
 # Hermes-style learned skills: an agent saves a task that worked as a skill of its user's.
 SKILL_WRITE_MAX_BYTES = 32 * 1024
-# Reads that can still send data away (in the URL): held after an injection finding.
-EXFILTRATING_READS = frozenset({"http_get", "web_fetch", "fetch_url"})
 # 'Azm (3:159): a decision the person stated, kept so later chats start from it.
 RECORD_DECISION_SCHEMA = {
     "name": "record_decision",
@@ -1149,8 +1223,16 @@ class BaseAgent:
 
     @staticmethod
     def _approval_preview(tool_name: str, params: dict) -> dict | None:
-        """The diff a project edit or write would make, or the files a pull request
-        would propose, shown before the person decides."""
+        """The diff a project edit or write would make, the files a pull request
+        would propose, or a text's number, words and price, shown before the person
+        decides."""
+        from phone import gate as phone_gate
+
+        if tool_name in phone_gate.TOOLS:
+            card: dict | None = phone_gate.preview(
+                current_user_id() or "", tool_name, params, admin=request_has_role("admin")
+            )
+            return card
         if tool_name == "workspace_pull_request":
             try:
                 from workspace import github
@@ -1173,6 +1255,68 @@ class BaseAgent:
             return cast(dict | None, preview)
         except Exception:  # noqa: BLE001 - the prompt still shows the parameters
             return None
+
+    @staticmethod
+    def _approval_scope(tool_name: str, params: dict) -> dict:
+        """Where the action acts and whether Rewind can take it back, for the approval
+        card, read from where the tool runs: the server itself for an administrator's
+        host command; else the project it acts in (the chat's bound project; with none
+        bound the one a project tool's ``workspace_id`` names, as selected_workspace
+        takes it; with neither, the person's Scratch project for their host tools
+        (``_sandbox_project``) and ``workspace_run``) and whether this run kept a
+        checkpoint of it before its message (security.approvals.approval_scope)."""
+        from security import shell
+        from security.approvals import ON_SERVER_FOR_ADMINS, approval_scope
+
+        if tool_name in ON_SERVER_FOR_ADMINS and request_has_role("admin"):
+            return cast(dict, approval_scope(tool_name, params, on_server=True))
+        project: str | None = None
+        checkpoint = scratch = False
+        # Everyone else's host tools run in their own sandbox project.
+        sandboxed = tool_name in ON_SERVER_FOR_ADMINS
+        if sandboxed or tool_name.startswith("workspace_") or tool_name in shell.FREE_COMMAND_TOOLS:
+            try:
+                from skills.builtin.coding_workspace import SCRATCH_PROJECT
+                from workspace.context import bound_workspace_id, turn_checkpoint
+                from workspace.store import WorkspaceStore
+
+                named = params.get("workspace_id") if isinstance(params, dict) else None
+                # Only a project tool acts in the project its arguments name; a command
+                # without one runs where it always does.
+                if not tool_name.startswith("workspace_") or not isinstance(named, str):
+                    named = None
+                workspace_id = bound_workspace_id() or named
+                user_id = current_user_id()
+                if workspace_id:
+                    project = next(
+                        (
+                            str(item["name"])
+                            for item in WorkspaceStore(user_id or "").list()
+                            if item["id"] == workspace_id
+                        ),
+                        None,
+                    )
+                elif user_id and (sandboxed or tool_name == "workspace_run"):
+                    # Read, never made here: the tool makes it when it runs.
+                    scratch, project = True, SCRATCH_PROJECT
+                    workspace_id = next(
+                        (
+                            str(item["id"])
+                            for item in WorkspaceStore(user_id).list()
+                            if item.get("name") == SCRATCH_PROJECT
+                        ),
+                        None,
+                    )
+                checkpoint = bool(project) and turn_checkpoint(workspace_id) is not None
+            except Exception:  # noqa: BLE001 - the card then names no project
+                logger.debug("Approval scope: the project could not be read", exc_info=True)
+                project, checkpoint, scratch = None, False, False
+        return cast(
+            dict,
+            approval_scope(
+                tool_name, params, project=project, checkpoint=checkpoint, scratch=scratch
+            ),
+        )
 
     @staticmethod
     def _connector_schemas() -> list[dict]:
@@ -1229,15 +1373,19 @@ class BaseAgent:
         cls, approvals: Any, rule: str | None, tool_name: str, read_only: bool, params: dict
     ) -> bool:
         """The permission mode wants a person for this call. A project's allow rule
-        stands in for the mode, except for a tool the admin made always ask, and for a
-        command the shell computes or redirects outside auto mode (a rule cannot vouch
-        for text it never saw)."""
-        if rule != "allow":
+        stands in for the mode, except for a tool the admin made always ask, a change
+        while a recorded skill replays, a command the shell computes or redirects
+        outside auto mode (a rule cannot vouch for text it never saw), and a turn a
+        text started."""
+        if rule != "allow" or getattr(approvals, "unproven", False):
+            # A rule vouches for the project's owner, never for a sender no one proved.
             return bool(approvals.needs_approval(tool_name, read_only, params))
-        from security.approvals import always_ask_tools
+        from security.approvals import always_ask_tools, asks_first
 
-        return tool_name in always_ask_tools() or (
-            approvals.mode != "auto" and cls._opaque(tool_name, params)
+        return (
+            tool_name in always_ask_tools()
+            or asks_first(tool_name, read_only, params)
+            or (approvals.mode != "auto" and cls._opaque(tool_name, params))
         )
 
     @staticmethod
@@ -1295,6 +1443,10 @@ class BaseAgent:
         from skills.builtin.taqwim_calendar import allows_user_calendar_tool
 
         if allows_user_calendar_tool(tool_name, self.skill_registry, native_tools=self.tools):
+            return True
+        from skills.builtin.phone import allows_user_phone_tool
+
+        if allows_user_phone_tool(tool_name, self.skill_registry, native_tools=self.tools):
             return True
         if tool_name.startswith("mcp__"):
             # Only the signed-in user's own connector tools, never another source.
@@ -1962,6 +2114,8 @@ class BaseAgent:
             "tool_result_chars", _DEFAULT_TOOL_RESULT_CHARS, 2_000, 500_000
         )
         tool_cutoffs = 0
+        resumed_after_error = False
+        sent_tools: list[dict] = []  # the tools the last tool-carrying request offered
         self._lower_effort = False
         capability_nudged = False
         provider_retries = 0
@@ -2082,6 +2236,17 @@ class BaseAgent:
                 # Results kept by ref can be read on: offered only once there are some.
                 request_tools = [*request_tools, harness.READ_RESULT_SCHEMA]
             offered_names = {schema["name"] for schema in request_tools}
+            if request_tools:
+                sent_tools = request_tools
+            # A continuation or wrap-up may call nothing. Where the provider can be told
+            # so, the request keeps the tools of the turn before it; the others are sent
+            # none. Either way a tool the model asks for here is never run (below).
+            held_tools = (
+                sent_tools
+                if not request_tools and getattr(self.ai_client, "holds_tools", False)
+                else []
+            )
+            call_tools = held_tools or request_tools
             if (
                 request_tools
                 and siyaq.every()
@@ -2096,7 +2261,7 @@ class BaseAgent:
                 since_checkpoint = 0
             self._compact_run_messages(messages)
             max_tokens = self._fit_request_to_window(
-                system_prompt, messages, request_tools, max_tokens
+                system_prompt, messages, call_tools, max_tokens
             )
 
             # A failed stream may already have been accepted and billed. Never
@@ -2105,13 +2270,14 @@ class BaseAgent:
             response = None
             streamed_text = False
             text_before_call = accumulated_text
+            self._call_tools_held = bool(held_tools)
             try:
                 if stream:
                     final_holder: dict = {}
                     async for text_chunk in self._streaming_create(
                         system_prompt,
                         messages,
-                        request_tools,
+                        call_tools,
                         max_tokens,
                         temperature,
                         final_holder,
@@ -2125,7 +2291,7 @@ class BaseAgent:
                 else:
                     # Call the model via unified provider
                     response = await self._blocking_create(
-                        system_prompt, messages, request_tools, max_tokens, temperature
+                        system_prompt, messages, call_tools, max_tokens, temperature
                     )
             except IncompleteToolCall as cutoff:
                 # The call completed (not an uncertain failure): its tool input
@@ -2172,17 +2338,31 @@ class BaseAgent:
                 # the same request may be sent again. Anything ambiguous, or a
                 # call that already produced visible text, is never replayed.
                 delay = provider_retry_delay(provider_error, provider_retries)
-                if (
-                    delay is None
-                    or provider_retries >= _MAX_PROVIDER_RETRIES
-                    or accumulated_text != text_before_call
-                ):
+                streamed = accumulated_text[len(text_before_call) :]
+                if delay is not None and streamed and not resumed_after_error:
+                    # The provider said mid-answer that it stopped (an overload inside
+                    # the stream). Nothing of this call ran, so what the person already
+                    # read stays as history and the answer goes on from it: once a run.
+                    resumed_after_error = True
+                    if streamed.strip():
+                        messages.append(
+                            {"role": "assistant", "content": [{"type": "text", "text": streamed}]}
+                        )
+                        messages.append({"role": "user", "content": _INTERRUPTED_PROMPT})
+                    logger.warning(
+                        "[FIKR] Provider stopped mid-answer (HTTP %s); continuing in %.1fs",
+                        provider_error_status(provider_error),
+                        delay,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                if delay is None or provider_retries >= _MAX_PROVIDER_RETRIES or streamed:
                     raise
                 provider_retries += 1
                 model_calls -= 1
                 logger.warning(
                     "[FIKR] Provider rejected the request (HTTP %s); retry %d/%d in %.1fs",
-                    getattr(provider_error, "status_code", "?"),
+                    provider_error_status(provider_error),
                     provider_retries,
                     _MAX_PROVIDER_RETRIES,
                     delay,
@@ -2190,7 +2370,9 @@ class BaseAgent:
                 await asyncio.sleep(delay)
                 continue
             finally:
-                self._call_effort = None  # never carried past this call
+                # Neither is carried past this call.
+                self._call_effort = None
+                self._call_tools_held = False
 
             # Collect text output and tool calls from this turn. In streaming
             # mode the text was already yielded live above.
@@ -2485,7 +2667,8 @@ class BaseAgent:
                 messages.append(
                     {"role": "user", "content": _CAPABILITY_NUDGE if denial else _EXECUTION_NUDGE}
                 )
-                accumulated_text = ""
+                accumulated_text = text_before_call
+                self._withdrawn_chars: int | None = len(new_text)
                 yield _RETRACT_MARKER
                 continue
 
@@ -2504,7 +2687,10 @@ class BaseAgent:
                 logger.info("[FIKR] Final answer after a change; one checklist turn first")
                 messages.append({"role": "assistant", "content": assistant_turn_content(response)})
                 messages.append({"role": "user", "content": harness.PRECOMPLETION_PROMPT})
-                accumulated_text = ""
+                # Only this call's draft is withdrawn: what the run wrote before its
+                # tools stays in the reply, as the person already read it.
+                accumulated_text = text_before_call
+                self._withdrawn_chars = len(new_text)
                 raise_next = self._sandwich_effort("verify")  # the verification call
                 yield _RETRACT_MARKER
                 continue
@@ -2757,6 +2943,10 @@ class BaseAgent:
                     result["ahl"]["referral"] = phrase("ahl_ruling", language)
                 return
             ledger = (result.get("isnad") or {}).get("ledger") or []
+            # A turn started by a text asks only the person's own ilm, as a question
+            # about the deen does: its claims may hold what a forged text got recalled,
+            # and Wikipedia and a web search are outside (D-0210).
+            own_only = _unproven()
 
             async def web(query: str) -> Any:
                 if not self._chat_tool_allowed("web_search"):
@@ -2774,8 +2964,9 @@ class BaseAgent:
                 store=self.adaptive,
                 user_id=current_user_id() or "",
                 language=language,
-                web=web,
+                web=None if own_only else web,
                 answer=text,
+                own_only=own_only,
             )
         except Exception:  # noqa: BLE001 - asking never loses the answer
             logger.debug("Ahl al-Dhikr skipped", exc_info=True)
@@ -2864,6 +3055,7 @@ class BaseAgent:
         self._provider_attempt_started = True
         effort = self._effort_for_call()
         effort_token = REASONING_EFFORT.set(effort) if effort else None
+        on_hold = TOOLS_HELD.set(True) if getattr(self, "_call_tools_held", False) else None
         try:
             deadline = asyncio.timeout(provider_limits().total)
             try:
@@ -2891,6 +3083,8 @@ class BaseAgent:
         finally:
             if effort_token is not None:
                 REASONING_EFFORT.reset(effort_token)
+            if on_hold is not None:
+                TOOLS_HELD.reset(on_hold)
             self._record_provider_attempt(started, "create", outcome)
 
     def _effort_for_call(self) -> str | None:
@@ -2899,6 +3093,13 @@ class BaseAgent:
         if getattr(self, "_lower_effort", False):
             return "low"
         return cast(str | None, getattr(self, "_call_effort", None))
+
+    def _take_withdrawn(self) -> int | None:
+        """The length the loop gave for the draft it just withdrew, read once: a later
+        retract that names none withdraws the whole turn, never an earlier draft's length."""
+        count = getattr(self, "_withdrawn_chars", None)
+        self._withdrawn_chars = None
+        return count if isinstance(count, int) else None
 
     def _completion_metadata(self) -> dict:
         call = getattr(self, "_last_llm_call", None)
@@ -2946,7 +3147,7 @@ class BaseAgent:
                 ),
             )
         progress_lock = Lock()
-        progress = {"seen": False, "at": llm_start}
+        progress = {"seen": False, "at": llm_start, "thinking": False}
 
         def observed_progress() -> None:
             # Text, tool argument and reasoning deltas count (the model is
@@ -2956,15 +3157,27 @@ class BaseAgent:
             with progress_lock:
                 progress.update(seen=True, at=time.perf_counter())
 
+        def observed_thinking(opened: bool) -> None:
+            # Hidden thinking streams nothing until its block closes: while one is
+            # open, the silence is the model thinking (MIZAN_LLM_THINKING_SECONDS).
+            with progress_lock:
+                progress.update(seen=True, at=time.perf_counter(), thinking=opened)
+
         def remaining_budget() -> tuple[float, str]:
             now = time.perf_counter()
             with progress_lock:
-                seen, last = progress["seen"], progress["at"]
-            progress_deadline = float(last) + (limits.progress if seen else limits.first_progress)
+                seen, last, thinking = progress["seen"], progress["at"], progress["thinking"]
+            if thinking:
+                allowance, phase = limits.thinking, "thinking"
+            elif seen:
+                allowance, phase = limits.progress, "progress"
+            else:
+                allowance, phase = limits.first_progress, "first_progress"
+            progress_deadline = float(last) + allowance
             total_deadline = llm_start + limits.total
             if total_deadline <= progress_deadline:
                 return total_deadline - now, "total"
-            return progress_deadline - now, "progress" if seen else "first_progress"
+            return progress_deadline - now, phase
 
         def publish(kind: str, payload: Any) -> bool:
             if stopped.is_set() or loop.is_closed():
@@ -3014,6 +3227,12 @@ class BaseAgent:
                 progress_setter = getattr(stream_ctx, "set_progress_callback", None)
                 if callable(progress_setter):
                     progress_setter(observed_progress)
+                thinking_setter = getattr(stream_ctx, "set_thinking_callback", None)
+                if callable(thinking_setter):
+                    thinking_setter(observed_thinking)
+                note_setter = getattr(stream_ctx, "set_note_callback", None)
+                if callable(note_setter):
+                    note_setter(lambda text: publish("note", text))
                 if stopped.is_set():
                     return
                 with stream_ctx as s:
@@ -3034,12 +3253,16 @@ class BaseAgent:
                 active_stream.clear()
             publish("done", final)
 
-        # The call's effort travels with the copied context into the provider thread.
+        # The call's effort, and whether its tools are on hold, travel with the copied
+        # context into the provider thread.
         effort = self._effort_for_call()
         effort_token = REASONING_EFFORT.set(effort) if effort else None
+        on_hold = TOOLS_HELD.set(True) if getattr(self, "_call_tools_held", False) else None
         runner_context = copy_context()
         if effort_token is not None:
             REASONING_EFFORT.reset(effort_token)
+        if on_hold is not None:
+            TOOLS_HELD.reset(on_hold)
         runner_future = loop.run_in_executor(None, runner_context.run, _runner)
         completed = False
         outcome = "failed"
@@ -3061,6 +3284,10 @@ class BaseAgent:
                     raise ProviderDeadlineExceeded(phase) from None
                 if kind == "text":
                     yield payload
+                elif kind == "note":
+                    note = progress_note(payload)
+                    if note:
+                        await emit_event("note", {"text": note})
                 elif kind == "error":
                     raise payload
                 else:
@@ -3483,6 +3710,14 @@ class BaseAgent:
         denied = harness.denied_by(agent_settings.of(getattr(self, "config", None)), tool_name)
         if denied is not None:
             return harness.refusal(tool_name, denied)
+        # A connector the person switched off in this chat is refused before anyone is
+        # asked to approve it, wherever the call comes from (connectors.switches).
+        if tool_name.startswith("mcp__"):
+            from connectors import switches
+
+            switched_off = switches.refusal(current_user_id() or "", tool_name)
+            if switched_off is not None:
+                return switched_off
         from tadbir import trace
 
         # The AGI test's injected faults and fixed pages (bound only during a test run).
@@ -3624,6 +3859,10 @@ class BaseAgent:
                 "approval_required": True,
             }
         doubt, wara_note = "", None
+        from phone import gate as phone_gate
+
+        if tool_name in phone_gate.TOOLS:
+            params = dict(params)  # the gate seals the card into this call, not the caller's
         if approvals is None or not approvals.blocks(tool_name, read_only, params):
             refusal, doubt, wara_note = await self._doubt(tool_name, params)
             if refusal is not None:
@@ -3660,11 +3899,17 @@ class BaseAgent:
                     if asks
                     else "This project's rules ask before this action"
                     if rule == "ask"
+                    else _UNPROVEN_REASON
+                    if approvals.unproven
                     else "The shell computes or redirects part of this command, so the "
                     "project's allow rule cannot vouch for it"
                     if rule == "allow"
                     else ""
                 )
+                if doubt and doubt not in reason:
+                    # What gives doubt (a text's number and words, a protected path) is
+                    # shown on the card whichever gate asked.
+                    reason = f"{reason} {doubt}".strip()
                 if approvals.deferred:
                     # No one is watching this run: keep the exact action for
                     # its owner to allow or deny later; never run it now.
@@ -3684,6 +3929,7 @@ class BaseAgent:
                     params,
                     reason=reason,
                     preview=self._approval_preview(tool_name, params),
+                    scope=self._approval_scope(tool_name, params),
                 )
                 if decision == "deny":
                     # The person's reason is their own words: the agent changes course by it.
@@ -3713,6 +3959,41 @@ class BaseAgent:
         if refusal is not None:
             return refusal, "", None
         reasons = [self._protected_reason(tool_name, params)]
+        from phone import gate as phone_gate
+
+        if tool_name in phone_gate.TOOLS:
+            # A text or a call: refused before anyone is asked when it may not go (who,
+            # STOP, the daily limit, money), else the card names the number, the words
+            # and the price. A held one the owner allowed was checked when it was held.
+            # The card's seal goes into the call, so the approval (its params digest) and
+            # the send cover exactly the number, words and price shown (D-0208).
+            from phone.service import SHOWN
+
+            approvals = current_approvals()
+            granted = approvals is not None and approvals.was_granted(tool_name, params)
+            refusal, card, sealed = phone_gate.check(
+                current_user_id() or "",
+                tool_name,
+                params,
+                granted=granted,
+                admin=request_has_role("admin"),
+            )
+            if (
+                refusal is not None
+                and approvals is not None
+                and refusal.get("code") == "changed_since_shown"
+            ):
+                # Allowed, but it would now send something else: ask again, never send.
+                from security.approvals import hold_action
+
+                again = replace(approvals, deferred=True, granted=None, interactive=False)
+                held_id = hold_action(again, tool_name, {**params, SHOWN: sealed}, card)
+                return {**refusal, "held_for_approval": held_id}, "", None
+            if refusal is not None:
+                return refusal, "", None
+            if not granted:
+                params[SHOWN] = sealed
+            reasons.append(card)
         note = None
         from security import wara
 
@@ -4342,13 +4623,17 @@ Match the requested depth and self-correct errors."""
         if context_blocks:
             messages.append({"role": "user", "content": "\n\n".join(context_blocks)})
         # Keep the task opaque and last; context must not masquerade as a later request.
-        # Images the user attached to this turn go with it (Basar).
-        from perception import basar
+        # Images the user attached to this turn go with it (Basar), and the documents,
+        # fenced as outside data after the person's words (Qira'ah).
+        from perception import basar, qiraah
 
+        request = qiraah.attach(task)
         messages.append(
             {
                 "role": "user",
-                "content": basar.content(f"{CURRENT_REQUEST_START}\n{task}\n{CURRENT_REQUEST_END}"),
+                "content": basar.content(
+                    f"{CURRENT_REQUEST_START}\n{request}\n{CURRENT_REQUEST_END}"
+                ),
             }
         )
 
@@ -4662,6 +4947,12 @@ Match the requested depth and self-correct errors."""
         from workspace.context import bind_chat_session, reset_chat_session
 
         session_binding = bind_chat_session((context or {}).get("session_id"))
+        from connectors import switches as _switches
+        from security.auth import current_user_id as _run_owner
+
+        # The chat whose connector switches this run obeys; a nested run that names no
+        # chat (a sub-agent, a delegate) keeps its parent's.
+        switch_binding = _switches.bind_run(_run_owner() or "", (context or {}).get("session_id"))
         language_binding = _language_only.set(False)
         workspace_binding = _workspace_only.set(None)
         # The agent's own settings for this run: who directs the work and how much
@@ -4693,6 +4984,7 @@ Match the requested depth and self-correct errors."""
         # MIZAN_SUBAGENTS_MAX as it is now: never shared with another run or chat.
         self._subtask_slots = subagents.pool()
         from api import iqtisad
+        from perception import qiraah
         from tadbir import amanah
 
         # Pasted text that tries to instruct the AI is known before the model
@@ -4701,7 +4993,8 @@ Match the requested depth and self-correct errors."""
         held_back = (
             stream_callback is not None
             and isinstance(task, str)
-            and bool(amanah.scan_message(task))
+            # The turn's documents are pasted material too (Qira'ah).
+            and bool(amanah.scan_message(qiraah.attach(task)))
         )
         # Nazm: a request that asks for a form MIZAN can count ("exactly three
         # sentences", "as JSON") is answered whole once the form is checked, for
@@ -4880,6 +5173,7 @@ Match the requested depth and self-correct errors."""
                 "nazm",
                 "talaqqi",
                 "research",
+                "watcher",
             ):
                 if key in result:
                     result["usage"][key] = result[key]
@@ -5024,6 +5318,7 @@ Match the requested depth and self-correct errors."""
             if self.state in {"acting", "thinking"}:
                 self.state = "resting"
             reset_chat_session(session_binding)
+            _switches.reset(switch_binding)
             _language_only.reset(language_binding)
             _workspace_only.reset(workspace_binding)
             _agent_mode.reset(mode_binding)
@@ -5104,6 +5399,7 @@ Match the requested depth and self-correct errors."""
     ) -> str:
         """The model's ReAct loop for one request; returns the text it answered with.
         ``self._turn_text`` holds what streamed so far, for a failure partway."""
+        turn = _TurnText()
         full_response = self._turn_text = ""
         after_tool = False
         async for chunk in self.think(
@@ -5111,12 +5407,16 @@ Match the requested depth and self-correct errors."""
         ):
             if chunk == _RETRACT_MARKER:
                 # The loop withdrew a draft (a false capability denial, or a final answer
-                # held for the PreCompletion checklist). What of it already streamed is
-                # withdrawn from the live reply too: the transport drops this text.
-                if stream_callback and full_response:
-                    await stream_callback("", chunk_type="retract", text=full_response)
-                full_response = self._turn_text = ""
+                # held for the PreCompletion checklist): the text of its last model call
+                # only. What of it already streamed is withdrawn from the live reply too:
+                # the transport drops this text, and the steps written before it stay.
+                taken = turn.withdraw(self._take_withdrawn())
+                if stream_callback and taken:
+                    await stream_callback("", chunk_type="retract", text=taken)
+                full_response = self._turn_text = turn.text
+                after_tool = bool(full_response)  # what follows starts its own paragraph
                 continue
+            yielded = chunk
             if after_tool and chunk and not chunk.startswith("\n[Tool:"):
                 # Words written after a tool ran start a new paragraph, not the end
                 # of the sentence before the tool ("…in `App.jsx`.Progress is…").
@@ -5137,8 +5437,8 @@ Match the requested depth and self-correct errors."""
                 if stream_callback:
                     await stream_callback("", chunk_type="tool_use", tool_name=tool_name)
             else:
-                full_response += chunk
-                self._turn_text = full_response
+                turn.add(yielded, chunk)
+                full_response = self._turn_text = turn.text
                 if stream_callback:
                     await stream_callback(chunk)
 
@@ -5293,10 +5593,12 @@ Match the requested depth and self-correct errors."""
             logger.debug("[HAWA] scan skipped: %s", hawa_err)
 
         # Amanah: text the user pasted (an email, a page, a review) may carry an
-        # instruction aimed at the AI. It is material to work on, not a request.
+        # instruction aimed at the AI. It is material to work on, not a request, and so
+        # is a document attached to the turn (Qira'ah).
+        from perception import qiraah
         from tadbir import amanah
 
-        pasted_findings = amanah.scan_message(str(task))
+        pasted_findings = amanah.scan_message(qiraah.attach(str(task)))
         if pasted_findings:
             amanah.taint(pasted_findings)
             self._faculty_guidance = (
@@ -5327,9 +5629,18 @@ Match the requested depth and self-correct errors."""
         researched = bool((context or {}).get("research_reports"))
         if researched:
             _language_only.set(True)  # execute() restores the flag when this run ends
+        # A request no one proved came from the owner (an inbound text): its words are
+        # data, so no recipe or replay acts on them; the model answers, and every change
+        # it chooses waits for the owner (approvals: ``unproven``, D-0205).
+        unproven = _unproven()
         # Athar: a repeated request whose verified steps all have a known source
         # and enough evidence is answered by running them again, with no model call.
-        if not researched and not _evaluation_only.get() and len(_execution_stack.get()) <= 1:
+        if (
+            not researched
+            and not unproven
+            and not _evaluation_only.get()
+            and len(_execution_stack.get()) <= 1
+        ):
             from tadbir import athar
 
             try:
@@ -5344,7 +5655,7 @@ Match the requested depth and self-correct errors."""
 
         # Tadbir: MIZAN's own architecture handles what it understands (plan,
         # tools, verification); the language model is only its language faculty.
-        if not researched and not _evaluation_only.get():
+        if not researched and not unproven and not _evaluation_only.get():
             from tadbir import Tadbir
 
             try:
@@ -5681,6 +5992,7 @@ Match the requested depth and self-correct errors."""
                         recovery, f"Retrying with correction: {correction_plan.get('fix', '')}"
                     )
                     # Attempt corrected execution
+                    corrected = _TurnText()
                     corrected_response = ""
                     async for chunk in self.think(
                         f"[RETRY] Previous attempt failed with: {error_str[:200]}\n"
@@ -5691,11 +6003,10 @@ Match the requested depth and self-correct errors."""
                         qalb_reading=qalb_reading,
                     ):
                         if chunk == _RETRACT_MARKER:
-                            if stream_callback and corrected_response:
-                                await stream_callback(
-                                    "", chunk_type="retract", text=corrected_response
-                                )
-                            corrected_response = ""
+                            taken = corrected.withdraw(self._take_withdrawn())
+                            if stream_callback and taken:
+                                await stream_callback("", chunk_type="retract", text=taken)
+                            corrected_response = corrected.text
                             continue
                         # Tool markers are UI events, not user-facing text — filter
                         # them exactly like the main path does.
@@ -5710,7 +6021,8 @@ Match the requested depth and self-correct errors."""
                                     "", chunk_type="tool_use", tool_name=tool_name
                                 )
                         else:
-                            corrected_response += chunk
+                            corrected.add(chunk, chunk)
+                            corrected_response = corrected.text
                             if stream_callback:
                                 await stream_callback(chunk)
 
@@ -5776,7 +6088,7 @@ Match the requested depth and self-correct errors."""
                     if isinstance(e, ProviderRefusal)
                     else {
                         "error_code": "provider_unavailable",
-                        "provider_status": getattr(e, "status_code", None),
+                        "provider_status": provider_error_status(e),
                     }
                     if provider_retry_delay(e, 0) is not None
                     else {"error_code": "provider_credit", "provider_status": 402}

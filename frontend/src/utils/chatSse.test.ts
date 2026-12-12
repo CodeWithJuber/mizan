@@ -1,4 +1,4 @@
-import { SseDecoder, consumeChatStream } from "./chatSse.ts";
+import { SseDecoder, consumeChatStream, ConnectionLost } from "./chatSse.ts";
 let checks = 0;
 function check(name: string, ok: boolean) {
   if (!ok) throw new Error(name);
@@ -68,7 +68,7 @@ try {
     },
   );
 } catch (error) {
-  interrupted = (error as Error).message.includes("partial response");
+  interrupted = error instanceof ConnectionLost && (error as Error).message === "Connection lost.";
 }
 check("missing terminal event is visible interruption", interrupted);
 let malformed = false;

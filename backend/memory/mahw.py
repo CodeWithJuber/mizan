@@ -43,6 +43,7 @@ logger = logging.getLogger("mizan.mahw")
 # match means a copy survived.
 PIECE = 20
 MAX_PROBES = 400
+DOCUMENT_PROBES = 200  # pieces of a chat's erased documents, beside the messages' own
 
 _LOCKS: dict[str, asyncio.Lock] = {}
 
@@ -65,7 +66,11 @@ def private_dir(owner: str) -> Path:
 def _connect(path: str | Path) -> sqlite3.Connection | None:
     if not path or not Path(path).exists():
         return None
-    return sqlite3.connect(str(path), timeout=10)
+    conn = sqlite3.connect(str(path), timeout=10)
+    # What a delete frees is overwritten with zeros as it goes, so an erased sentence
+    # does not stay readable in a freed page of a shared database (D-0410).
+    conn.execute("PRAGMA secure_delete = ON")
+    return conn
 
 
 def _run(path: str | Path, sql: str, params: Sequence[Any] = ()) -> int:
@@ -464,6 +469,24 @@ def _owner_places(
             "SELECT COUNT(*) FROM handoffs WHERE instr(text, ?) > 0 OR instr(about, ?) > 0",
             (),
         ),
+        (
+            "phone texts",
+            str(Path(learner).parent / "phone.sqlite3") if learner else "",
+            "SELECT COUNT(*) FROM texts WHERE instr(body, ?) > 0",
+            (),
+        ),
+        (
+            "phone calls",
+            str(Path(learner).parent / "phone.sqlite3") if learner else "",
+            "SELECT COUNT(*) FROM calls WHERE instr(script, ?) > 0 OR instr(questions, ?) > 0",
+            (),
+        ),
+        (
+            "call answers",
+            str(Path(learner).parent / "phone.sqlite3") if learner else "",
+            "SELECT COUNT(*) FROM answers WHERE instr(answer, ?) > 0",
+            (),
+        ),
     ]
 
 
@@ -499,7 +522,8 @@ async def erase_chat(
         return await asyncio.to_thread(_finish_chat, private, owner, session_id, parts, left)
 
 
-def _image_shas(metadata_rows: Any) -> set[str]:
+def _attached(metadata_rows: Any, key: str = "images", field: str = "sha") -> set[str]:
+    """The ids of the files the messages carried: images by ``sha``, documents by ``id``."""
     found: set[str] = set()
     for raw in metadata_rows:
         try:
@@ -508,10 +532,28 @@ def _image_shas(metadata_rows: Any) -> set[str]:
             continue
         if not isinstance(metadata, dict):
             continue
-        for item in metadata.get("images") or []:
-            if isinstance(item, dict) and item.get("sha"):
-                found.add(str(item["sha"]))
+        for item in metadata.get(key) or []:
+            if isinstance(item, dict) and item.get(field):
+                found.add(str(item[field]))
     return found
+
+
+def _image_shas(metadata_rows: Any) -> set[str]:
+    return _attached(metadata_rows)
+
+
+def _document_ids(metadata_rows: Any) -> set[str]:
+    return _attached(metadata_rows, "documents", "id")
+
+
+def _forget_connector_switches(owner: str, session_id: str) -> int:
+    """Which connectors the person switched off in this chat (ids only, no words)."""
+    from connectors import switches
+
+    try:
+        return int(switches.forget_chat(owner, session_id))
+    except OSError:  # an unwritable store: the chat is still erased; reported as 0
+        return 0
 
 
 def _erase_chat_rows(
@@ -524,6 +566,7 @@ def _erase_chat_rows(
     )
     ids = [row[0] for row in messages]
     images = _image_shas(row[3] for row in messages)
+    documents = _document_ids(row[3] for row in messages)
     asked = [str(row[2] or "") for row in messages if row[1] == "user" and row[2]]
     texts = [str(row[2] or "") for row in messages if row[2]]
     summary = _select(
@@ -549,6 +592,24 @@ def _erase_chat_rows(
     from perception import basar
 
     removed["images"] = basar.erase(owner, [sha for sha in images if sha not in shown_elsewhere])
+    # Documents attached in this chat (Qira'ah): the kept text goes too, unless another
+    # of the owner's chats still carries the same file.
+    read_elsewhere = _document_ids(
+        row[0]
+        for row in _select(
+            chat_db,
+            "SELECT m.metadata FROM agent_messages m JOIN chat_sessions s "
+            "ON s.session_id = m.session_id WHERE s.owner_id = ? "
+            "AND m.metadata LIKE '%\"documents\"%'",
+            (owner,),
+        )
+    )
+    from perception import qiraah
+
+    erased = [sha for sha in documents if sha not in read_elsewhere]
+    # Their texts are looked for in the other stores too: a copy is a trace.
+    erased_texts = [doc.text for sha in erased if (doc := qiraah.load(owner, sha)) is not None]
+    removed["documents"] = qiraah.erase(owner, erased)
     removed["chat summary"] = _run(
         chat_db, "DELETE FROM session_summaries WHERE session_id = ?", (session_id,)
     )
@@ -654,6 +715,15 @@ def _erase_chat_rows(
         removed["run records"] = katib.forget_chat(owner, session_id)
     except Exception:  # noqa: BLE001 - the chat is still erased; reported as 0
         removed["run records"] = 0
+    # Skill drafts made from those runs (docs/skill-recorder.md); a skill the person
+    # saved from one stays theirs and no longer names the chat.
+    from agent_skills import drafts as skill_drafts
+
+    try:
+        saved_skills = skill_drafts.saved_from(owner, session_id)
+        removed["skill drafts"] = skill_drafts.forget_chat(owner, session_id)
+    except Exception:  # noqa: BLE001 - the chat is still erased; reported as 0
+        saved_skills, removed["skill drafts"] = 0, 0
     # Cases the person handed to an administrator about this chat, its runs or held actions.
     from security import escalation
 
@@ -673,6 +743,14 @@ def _erase_chat_rows(
         removed["regression tasks"] = ibrah.forget_chat(session_id)
     except Exception:  # noqa: BLE001 - the chat is still erased; reported as 0
         removed["regression tasks"] = 0
+    # Links that share this chat, an answer in it or one of its files (docs/sharing.md):
+    # each snapshot and its code. A copy left behind is found by the check below.
+    from sharing import store as shares
+
+    try:
+        removed["shared links"] = shares.forget_chat(owner, session_id)
+    except Exception:  # noqa: BLE001 - the chat is still erased; reported as 0
+        removed["shared links"] = 0
     folder = private_dir(owner)
     learner = folder / "learner.sqlite3"
     rows = _select(
@@ -706,7 +784,17 @@ def _erase_chat_rows(
     planned = azm.forget_chat(owner, session_id)
     removed["decisions"] = planned["decisions"]
     removed["hand-off notes"] = planned["handoffs"]
+    # Texts and calls the chat asked for, with each call's spoken answers (docs/phone.md).
+    from phone import store as phone_store
+
+    try:
+        dialled = phone_store.forget_chat(owner, session_id)
+    except phone_store.Unavailable:  # the chat is still erased; reported as 0
+        dialled = {"texts": 0, "calls": 0}
+    removed["phone texts"] = dialled["texts"]
+    removed["phone calls"] = dialled["calls"]
     removed["debug runs"] = _delete_in(folder / "debug_runs.db", "debug_runs", "prompt", asked)
+    removed["connector switches"] = _forget_connector_switches(owner, session_id)
     kept = [
         "Action receipts (Sakk) stay: which tool ran and how it ended, with keyed "
         "digests only; no words from this chat are in them"
@@ -716,9 +804,15 @@ def _erase_chat_rows(
             f"{unlinked} preference(s) you set in this chat stay in your Daftar "
             "(forget them there); they no longer point to this chat"
         )
+    if saved_skills:
+        kept.append(
+            f"{saved_skills} skill(s) you saved from this chat's runs stay in your skills "
+            "(delete them there); they no longer point to this chat"
+        )
     return {
         "removed": removed,
         "texts": texts,
+        "documents": erased_texts,
         "note_ids": note_ids,
         "kept": kept,
         "chat_db": chat_db,
@@ -744,7 +838,9 @@ def _finish_chat(private: Any, owner: str, session_id: str, parts: dict, vectors
     places = _owner_places(
         parts["chat_db"], private.db_path, parts["learner"], parts["debug"], owner, session_id
     )
-    probes = pieces(parts["texts"])
+    # A document's pieces have their own share, so a long file never crowds out the
+    # pieces of the messages.
+    probes = pieces(parts["texts"]) + pieces(parts["documents"], DOCUMENT_PROBES)
     checks, traces, where = _probe(places, probes, kept_text)
     from imtihan import ibrah
 
@@ -753,6 +849,16 @@ def _finish_chat(private: Any, owner: str, session_id: str, parts: dict, vectors
     checks, traces = checks + more, traces + found
     if found:
         where["regression tasks"] = found
+    from sharing import store as shares
+
+    try:
+        shared = [_normal(" ".join(_strings(item))) for item in shares.snapshots(owner)]
+    except Exception:  # noqa: BLE001 - an unreadable store is checked as empty
+        shared = []
+    more, found = _probe_held(shared, probes, kept_text)
+    checks, traces = checks + more, traces + found
+    if found:
+        where["shared links"] = found
     return _receipt(
         owner,
         "chat",

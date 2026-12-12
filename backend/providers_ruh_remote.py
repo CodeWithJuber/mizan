@@ -17,6 +17,23 @@ from providers import BaseLLMProvider, ContentBlock, LLMResponse
 logger = logging.getLogger("mizan.providers.ruh_remote")
 
 
+def _count(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _job_usage(result: dict, bound: int) -> dict[str, int]:
+    """What a finished job is charged: the worker's own token counts, and its
+    whole bound for an answer it did not count (never the parser's zero)."""
+    output = result.get("output")
+    usage = output.get("usage") if isinstance(output, dict) else None
+    usage = usage if isinstance(usage, dict) else {}
+    answer = _count(usage.get("completion_tokens"))
+    charged = {"output": bound if answer is None else answer}
+    if (prompt := _count(usage.get("prompt_tokens"))) is not None:
+        charged["input"] = prompt
+    return charged
+
+
 class RuhRemoteProvider(BaseLLMProvider):
     """Remote Ruh Model provider via RunPod Serverless."""
 
@@ -80,9 +97,42 @@ class RuhRemoteProvider(BaseLLMProvider):
         tools: list[dict] | None = None,
         temperature: float | None = None,
     ) -> LLMResponse:
-        """Generate a response via the RunPod endpoint."""
-        payload = {"input": self._build_input(max_tokens, system, messages, tools, temperature)}
-        result = self._run_job(payload)
+        """Generate a response via the RunPod endpoint.
+
+        Every job is paid on the server's RunPod account, so Iqtisad admits it
+        first (priced as ``runpod/<provider>`` through ``MIZAN_PRICE_OVERRIDES``;
+        an unpriced job is refused for anyone not an administrator), the job is
+        sent with the bound it was admitted for, and it is charged once: a job
+        the endpoint refuses (a 4xx other than 429) costs nothing, a job that
+        ran is charged its reported tokens, or its whole bound when it reported
+        none.
+        """
+        import urllib.error
+
+        from api import iqtisad
+
+        ceiling = getattr(self, "max_output_tokens", None) or max_tokens
+        bound = min(max_tokens, ceiling) if isinstance(max_tokens, int) else max_tokens
+        # Validate before any money is held: a malformed request is never charged.
+        self._build_input(max_tokens, system, messages, tools, temperature)
+        ticket = iqtisad.admit(
+            f"runpod/{self.provider_name}", bound, (system, messages, tools), priced_only=True
+        )
+        payload = {
+            "input": self._build_input(ticket.max_tokens, system, messages, tools, temperature)
+        }
+        try:
+            result = self._run_job(payload)
+        except urllib.error.HTTPError as exc:
+            if 400 <= exc.code < 500 and exc.code != 429:
+                ticket.release()
+            else:
+                ticket.settle({"output": ticket.max_tokens})
+            raise
+        except BaseException:
+            ticket.settle({"output": ticket.max_tokens})
+            raise
+        ticket.settle(_job_usage(result, ticket.max_tokens))
         return self._parse_output(result)
 
     def _build_input(self, max_tokens, system, messages, tools, temperature) -> dict:

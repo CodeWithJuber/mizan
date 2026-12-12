@@ -231,9 +231,14 @@ def _prune_compare_store() -> None:
         del _COMPARE_STORE[cid]
 
 
-async def _one_completion(model: str, prompt: str, sem: asyncio.Semaphore) -> tuple[str, bool]:
-    """The model's answer and whether it came: a failure is marked here, not read back
-    from the text, which a model could write itself."""
+async def _one_completion(
+    model: str, prompt: str, sem: asyncio.Semaphore
+) -> tuple[str, bool, Exception | None]:
+    """The model's answer, whether it came, and Iqtisad's refusal when the call was
+    not admitted: a failure is marked here, not read back from the text, which a
+    model could write itself."""
+    from api.iqtisad import BudgetExhausted
+
     async with sem:
         try:
             text, _, _ = await _chat_completion(
@@ -242,10 +247,12 @@ async def _one_completion(model: str, prompt: str, sem: asyncio.Semaphore) -> tu
                 [{"role": "user", "content": prompt}],
                 max_tokens=1500,
             )
-            return text, True
+            return text, True, None
+        except BudgetExhausted as refused:
+            return "", False, refused
         except Exception as e:  # noqa: BLE001
             logger.warning("compare completion failed for %s: %s", model, e)
-            return f"[model unavailable: {str(e)[:150]}]", False
+            return f"[model unavailable: {str(e)[:150]}]", False, None
 
 
 def _merge_answer(judge_data: dict) -> str:
@@ -256,6 +263,19 @@ def _merge_answer(judge_data: dict) -> str:
     out += ["", "## CONTESTED (models disagree or single-source)"]
     out += [f"- {c}" for c in contested] or ["- (none identified)"]
     return "\n".join(out)
+
+
+def _budget_exhausted(refused: Exception) -> HTTPException:
+    """Iqtisad's refusal of a paid call as the 402 every paid route answers."""
+    public = getattr(refused, "public", None)
+    return HTTPException(
+        402,
+        {
+            "code": "budget_exhausted",
+            "detail": str(refused),
+            "budget": public() if callable(public) else {},
+        },
+    )
 
 
 async def _run_judge(prompt: str, blind: list[BlindResult]) -> dict:
@@ -289,17 +309,25 @@ async def _run_judge(prompt: str, blind: list[BlindResult]) -> dict:
 # mapping); a plain CompareResponse would drop it.
 @router.post("/api/compare", response_model=CompareResponse | RevealResponse)
 async def compare(req: CompareRequest):
-    """Fan one prompt out to N models concurrently; blind labels only."""
+    """Fan one prompt out to N models concurrently; blind labels only.
+
+    Every call is admitted by Iqtisad; when one is refused (the money is used up, or
+    a paid model has no price), the round is not kept and the answer is 402
+    `budget_exhausted`. Answers other models already gave are charged.
+    """
     if len(set(req.models)) != len(req.models):
         raise HTTPException(400, "models must be distinct")
     _prune_compare_store()
     compare_id = f"cmp-{uuid.uuid4().hex[:12]}"
     sem = asyncio.Semaphore(4)
     answers = await asyncio.gather(*(_one_completion(m, req.prompt, sem) for m in req.models))
+    refused = next((why for _, _, why in answers if why is not None), None)
+    if refused is not None:
+        raise _budget_exhausted(refused)
     mapping = {label: model for label, model in zip(_LABELS, req.models, strict=False)}
     results = [
         BlindResult(label=label, response=text)
-        for label, (text, _) in zip(_LABELS, answers, strict=False)
+        for label, (text, _, _) in zip(_LABELS, answers, strict=False)
     ]
     _COMPARE_STORE[compare_id] = {
         "created_at": time.time(),
@@ -307,7 +335,7 @@ async def compare(req: CompareRequest):
         "prompt": req.prompt,
         "mapping": mapping,
         "results": results,
-        "unavailable": any(not came for _, came in answers),
+        "unavailable": any(not came for _, came, _ in answers),
         # Set by the first reveal; a vote counts only with it (docs/compare.md).
         "revealed": False,
         "voted": None,
@@ -371,7 +399,14 @@ async def reveal(compare_id: str, req: RevealRequest):
         reason=reason,
     )
     if req.judge:
-        judge_data = await _run_judge(entry["prompt"], entry["results"])
+        from api.iqtisad import BudgetExhausted
+
+        try:
+            judge_data = await _run_judge(entry["prompt"], entry["results"])
+        except BudgetExhausted as refused:
+            # The round stays revealed (a vote sent with it counts); reveal it again
+            # without the judge to see the mapping.
+            raise _budget_exhausted(refused) from None
         out.judge = judge_data
         out.merged_answer = _merge_answer(judge_data)
     return out

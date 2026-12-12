@@ -33,6 +33,25 @@ describe("SourcesAndChecks", () => {
     expect(screen.queryByText("Raw metadata (debug)")).toBeNull();
   });
 
+  it("says plainly how many links the model wrote that MIZAN did not open", () => {
+    const sidq = { mode: "strict", passed: true, links: { unopened: 2 } };
+    render(<SourcesAndChecks meta={{ sidq } as unknown as MessageUsageMeta} />);
+    const row = screen.getByRole("button", { expanded: false });
+    expect(row.textContent).toContain("2 links not opened");
+    fireEvent.click(row);
+    expect(screen.getByText("2 links were written by the model. MIZAN did not open them.")).toBeTruthy();
+    expect(screen.queryByText(/actions claimed without a receipt, and links/)).toBeNull();
+    cleanup();
+    render(<SourcesAndChecks meta={{ sidq: { ...sidq, links: { unopened: 1 } } } as unknown as MessageUsageMeta} />);
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    expect(screen.getByText("1 link was written by the model. MIZAN did not open it.")).toBeTruthy();
+    cleanup();
+    const { container } = render(
+      <SourcesAndChecks meta={{ sidq: { mode: "strict", passed: true } } as unknown as MessageUsageMeta} />,
+    );
+    expect(container.innerHTML).toBe("");
+  });
+
   it("notes drift from the project's goal only when the alarm is on, and stops nothing", () => {
     const niyyah = {
       scope: "project", goal: "A todo list app", goal_source: "stated", work: 2, drift: 1, cusum: 1.3,
@@ -49,6 +68,25 @@ describe("SourcesAndChecks", () => {
       <SourcesAndChecks meta={{ niyyah: { ...niyyah, alarm: false } } as unknown as MessageUsageMeta} />,
     );
     expect(container.innerHTML).toBe("");
+  });
+
+  it("never shows a chip that only says Details: the row names what it holds", () => {
+    render(<SourcesAndChecks meta={{ completion_status: "evidence_observed" } as MessageUsageMeta} />);
+    const row = screen.getByRole("button", { expanded: false });
+    expect(row.textContent).toContain("Tool results observed");
+    expect(row.textContent).not.toContain("Details");
+    cleanup();
+    // Debug mode with nothing measured: no row that opens onto nothing.
+    const { container } = render(<SourcesAndChecks meta={{} as MessageUsageMeta} cognitive={{}} debug />);
+    expect(container.innerHTML).toBe("");
+  });
+
+  it("says each check in plain words, its name as a tooltip, and nothing under 12 px", () => {
+    const sidq = { checked: 2, corrected: [{ kind: "arithmetic", before: "2+2=5", after: "2+2=4" }], removed: [], flagged: [] };
+    const { container } = render(<SourcesAndChecks meta={{ isnad, sidq } as unknown as MessageUsageMeta} />);
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    expect(screen.getByText("Sources — what supports each claim").getAttribute("title")).toMatch(/^Isnad/);
+    expect(container.innerHTML).not.toMatch(/text-\[(9|10|11)px\]/);
   });
 
   it("shows the raw metadata only in debug mode", () => {

@@ -11,19 +11,22 @@ Secured with Wali Guardian, Izn Permissions, and Input Validation
 import asyncio
 import contextlib
 import functools
+import hashlib
 import json
 import logging
 import os
+import sqlite3
 import sys
 import time
 import unicodedata
 import uuid
+import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
 from ag_ui.core import RunAgentInput as AguiRunInput
 from fastapi import (
@@ -120,6 +123,7 @@ from security.auth import (
     set_request_roles,
     verify_password,
 )
+from security.client_address import ClientAddress, limit_key
 from security.izn import IznPermission
 from security.validation import InputValidator
 from security.wali import RateLimiter, SecurityConfig, WaliGuardian
@@ -428,25 +432,24 @@ async def lifespan(app: FastAPI):
 
     async def watch_for_users() -> None:
         # Muraqabah: each user's watchers, judged against salah and attention.
-        from automation import muraqabah
-
         await asyncio.sleep(30)
         while True:
             if os.getenv("MIZAN_MURAQABAH", "on").lower() not in {"off", "0", "false", "no"}:
                 try:
-                    await muraqabah.tick(
-                        _muraqabah_store(),
-                        datetime.now(UTC),
-                        run_task=_watcher_task,
-                        deliver=_watcher_deliver,
-                        read_page=_watcher_page,
-                    )
+                    await _muraqabah_pass(datetime.now(UTC))
                 except Exception as exc:
                     logger.warning("Muraqabah pass failed: %s", exc)
             try:
                 await _remind_held()
             except Exception as exc:  # noqa: BLE001 - the held actions stay listed in MIZAN
                 logger.warning("Held-action reminders not sent: %s", exc)
+            try:
+                from phone import calls as phone_calls
+
+                # Calls past their longest length with no report: asked of Twilio, settled.
+                await phone_calls.sweep()
+            except Exception as exc:  # noqa: BLE001 - asked again in a minute
+                logger.warning("Phone calls not settled: %s", type(exc).__name__)
             await asyncio.sleep(60)
 
     watch_task = asyncio.create_task(watch_for_users())
@@ -679,6 +682,9 @@ _PUBLIC_API = {
 _PUBLIC_API_PREFIXES = ("/api/workspaces/preview/",)
 # Read-only pages anyone may see (the reliability scorecard, signed Sakk roots).
 _OPEN_API_PREFIXES = ("/api/public/",)
+# Writes under an admin-only write prefix that every person makes on their own things
+# (the Skill Recorder's drafts of their own runs: docs/skill-recorder.md).
+_OWNER_WRITES = ("/api/skills/drafts", "/api/skills/recordings")
 _ADMIN_PREFIXES = (
     "/api/status",
     "/api/cookbook",
@@ -695,7 +701,8 @@ _ADMIN_PREFIXES = (
     "/api/owned/export",
     "/api/owned/research",
     "/api/owned/learning",
-    "/api/automation",
+    # Schedules (/api/automation/jobs) are everyone's own; webhooks stay with administrators.
+    "/api/automation/webhooks",
     "/api/channels",
     "/api/gateway",
     "/api/doctor",
@@ -739,7 +746,7 @@ async def enforce_api_access(request: HTTPConnection):
                 "/api/sandbox",
                 "/api/memory",
             )
-        )
+        ) and not path.startswith(_OWNER_WRITES)
     if administrative and not principal.has_role("admin"):
         raise HTTPException(403, "Administrator role required")
     binding = bind_principal(principal)
@@ -854,7 +861,19 @@ async def credentials_first(request: Request, call_next):
         )
     ):
         return await call_next(request)
-    return JSONResponse(status_code=401, content=error_body(401, "Authentication required"))
+    refusal = _credential_refusal(
+        request.headers.get("authorization"), request.headers.get("x-api-key")
+    )
+    return JSONResponse(status_code=401, content=error_body(401, refusal))
+
+
+def _credential_refusal(authorization: str | None, api_key: str | None) -> str:
+    """Why a credential is refused, in plain words: an account whose deletion has
+    begun refuses its own genuine credentials from that moment."""
+    owner = auth.credential_owner(authorization, api_key)
+    if owner and auth.being_deleted(owner):
+        return "This account is being deleted."
+    return "Authentication required"
 
 
 # ===== SECURITY HEADERS MIDDLEWARE =====
@@ -890,8 +909,8 @@ async def security_headers_middleware(request: Request, call_next):
         f"style-src 'self' 'unsafe-inline'{cdn}; img-src 'self' data:{cdn and ' https://fastapi.tiangolo.com'}"
     )
 
-    # Referrer policy
-    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    # Referrer policy (a route may set a stricter one: share links send none)
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
 
     # Permissions policy
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
@@ -921,7 +940,16 @@ _ERROR_CODES = {
 
 
 def error_body(status: int, detail: Any) -> dict:
-    message = detail if isinstance(detail, str) else "The request is not valid"
+    # A detail that carries its own message ({"code", "message"}) gives the envelope that
+    # message, so the two never disagree.
+    said = detail.get("message") if isinstance(detail, dict) else None
+    message = (
+        detail
+        if isinstance(detail, str)
+        else said
+        if isinstance(said, str)
+        else "The request is not valid"
+    )
     return {
         "detail": detail,
         "error": {
@@ -984,7 +1012,7 @@ async def require_auth(
     """Require authentication - raises 401 if not authenticated"""
     token = auth.extract_token(authorization, x_api_key)
     if not token:
-        raise HTTPException(401, "Authentication required")
+        raise HTTPException(401, _credential_refusal(authorization, x_api_key))
     set_request_roles(token.roles)
     return token
 
@@ -1011,6 +1039,14 @@ class AgentCreate(BaseModel):
     settings: AgentSettingsPatch | None = None
     # Shared with everyone (administrators only; anyone else's agent is their own).
     shared: bool | None = None
+    # No model of its own: it uses MIZAN's default model and moves when that changes.
+    follow_default: bool = False
+
+    @model_validator(mode="after")
+    def _follow_or_choose(self) -> "AgentCreate":
+        if self.follow_default and (self.provider is not None or self.model is not None):
+            raise ValueError("Choose a model, or follow MIZAN's default model, not both")
+        return self
 
 
 class AgentUpdate(BaseModel):
@@ -1054,6 +1090,15 @@ class ImageIn(BaseModel):
     data: str = Field(..., min_length=8, max_length=14_000_000)
 
 
+class DocumentIn(BaseModel):
+    """A document attached to a chat message (Qira'ah): its name as shown and its bytes.
+    What kind of file it is comes from the bytes, never from the name."""
+
+    name: str = Field(..., min_length=1, max_length=255)
+    # base64 of the file, with or without a data: prefix (10 MB of file at most)
+    data: str = Field(..., min_length=4, max_length=14_000_000)
+
+
 class CodingFix(BaseModel):
     """An error the person asked MIZAN to fix ("Fix with MIZAN" on the preview)."""
 
@@ -1073,6 +1118,9 @@ class StreamChatMessage(ChatMessage):
     permission_mode: str | None = Field(None, pattern=r"^(auto|auto_edits|ask|plan)$")
     # Images the user attached (Basar): shown to the model with this message.
     images: list[ImageIn] = Field(default_factory=list, max_length=4)
+    # Documents the user attached (Qira'ah): PDF, text, Markdown or CSV, read on the
+    # server and given to the model as outside data with this message and the next.
+    documents: list[DocumentIn] = Field(default_factory=list, max_length=4)
     # The agents' internal telemetry ("thinking" events, cognitive scores) is
     # sent only when asked for (the web app's thinking panel); by default the
     # stream carries the answer, its status and its receipts.
@@ -1150,8 +1198,12 @@ MINIMUM_AGE = 16  # the owner's decision of 30 Oct 2026 (docs/consent.md)
 
 class RegisterRequest(LoginRequest):
     invite: str = Field("", max_length=100, description="One-time invite code (invite mode).")
+    # The same rule as EmailRequest.address, or empty: a newline never reaches a header.
     email: str = Field(
-        "", max_length=254, description="Optional, only where the server can send mail."
+        "",
+        max_length=254,
+        pattern=r"^(|[^@\s]+@[^@\s]+\.[^@\s]+)$",
+        description="Optional, only where the server can send mail.",
     )
     age_16_or_older: bool = Field(
         False, description=f"The person confirms they are {MINIMUM_AGE} or older."
@@ -1163,6 +1215,14 @@ class ShuraRequest(BaseModel):
     context: dict = {}
 
 
+def _checked_zone(value: str | None) -> str | None:
+    from automation.qadr import valid_zone
+
+    if value and not valid_zone(value):
+        raise ValueError("Unknown time zone (use an IANA name such as Europe/London)")
+    return value or None
+
+
 class ScheduleJobRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
     cron: str = Field(..., min_length=1, max_length=100)
@@ -1172,6 +1232,14 @@ class ScheduleJobRequest(BaseModel):
     # run; fresh_copy: each run works on a new copy of it (docs/automation.md).
     workspace_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     fresh_copy: bool = False
+    # Your time zone: the cron is read on your clock, so 09:00 stays 09:00 when the
+    # clocks change (none: UTC).
+    tz: str | None = Field(default=None, max_length=64)
+
+    @field_validator("tz")
+    @classmethod
+    def _known_zone(cls, value: str | None) -> str | None:
+        return _checked_zone(value)
 
 
 class JobUpdateRequest(BaseModel):
@@ -1184,6 +1252,13 @@ class JobUpdateRequest(BaseModel):
     # off (read from the fields sent, so null is a change, not "left out").
     workspace_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     fresh_copy: bool | None = None
+    # Its zone; sent as null, back to UTC (left out, unchanged).
+    tz: str | None = Field(default=None, max_length=64)
+
+    @field_validator("tz")
+    @classmethod
+    def _known_zone(cls, value: str | None) -> str | None:
+        return _checked_zone(value)
 
 
 class WebhookCreateRequest(BaseModel):
@@ -1336,7 +1411,9 @@ def _rate_headers(limiter: RateLimiter, key: str) -> dict[str, str]:
 @app.post("/api/auth/login")
 async def login(req: LoginRequest, request: Request):
     """Authenticate and get JWT token"""
-    client = request.client.host if request.client else "unknown"
+    from security import accounts
+
+    client = limit_key(request.client.host) if request.client else "unknown"
     keys = (f"ip:{client}", f"user:{req.username.casefold()}")
     for key in keys:
         if _login_failures.peek(key) < 1:
@@ -1349,7 +1426,9 @@ async def login(req: LoginRequest, request: Request):
     if not user:
         for key in keys:
             _login_failures.check(key)
-        wali.audit.log("login_failed", {"username": req.username}, severity="warning")
+        # A keyed tag, never the typed name (it may be a password typed in the wrong field).
+        tag = accounts.name_tag(req.username)
+        wali.audit.log("login_failed", {"name_hmac": tag}, severity="warning")
         # Add delay on failed login to prevent brute force attacks
         await asyncio.sleep(1)
         raise HTTPException(
@@ -1364,8 +1443,49 @@ async def login(req: LoginRequest, request: Request):
 # Sign-ups per client address (a forged forwarded address cannot be spread across
 # names, but a person can make a few accounts, not thousands): 5 a minute by default.
 _signup_attempts = RateLimiter(per_minute=5, burst=5)
+# Open sign-ups per client address per UTC day, keyed like the login limiter: each
+# account may spend the built-in daily limit, so this bounds what one address gains by
+# making accounts (MIZAN_BUDGET_ALL_DAILY_USD bounds everyone together). An invite is
+# an administrator's own choice and is not counted.
+SIGNUPS_PER_DAY = 3
+_signup_days: dict[str, tuple[str, int]] = {}
 # Recovery, reset and forgot-password answers: counted like failed sign-ins.
 _recovery_failures = RateLimiter(per_minute=5, burst=5)
+# Mail MIZAN sends for accounts (confirmations, resets): three an hour per person and
+# per address, so nobody can make MIZAN's mailbox flood an address.
+_account_mail = RateLimiter(per_minute=3 / 60, burst=3)
+
+
+def _signups_today(key: str) -> int:
+    day, count = _signup_days.get(key, ("", 0))
+    return count if day == datetime.now(UTC).date().isoformat() else 0
+
+
+def _count_signup(key: str) -> None:
+    today = datetime.now(UTC).date().isoformat()
+    for old in [k for k, (day, _) in _signup_days.items() if day != today]:
+        del _signup_days[old]
+    _signup_days[key] = (today, _signups_today(key) + 1)
+
+
+def _until_utc_midnight() -> int:
+    now = datetime.now(UTC)
+    tomorrow = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return max(1, int((tomorrow - now).total_seconds()))
+
+
+def _mail_wait(user_id: str, address: str) -> int:
+    """0 when one more account mail may go to this person and address (and counts it),
+    else the seconds until one may."""
+    from security import accounts
+
+    keys = (f"mail-user:{user_id}", f"mail-to:{accounts.digest(address.strip().lower())}")
+    wait = int(max(_account_mail.wait_seconds(key) for key in keys))
+    if wait:
+        return wait
+    for key in keys:
+        _account_mail.check(key)
+    return 0
 
 
 def _signup_mode() -> str:
@@ -1374,7 +1494,9 @@ def _signup_mode() -> str:
 
 
 def _client_key(request: Request, prefix: str) -> str:
-    return f"{prefix}:{request.client.host if request.client else 'unknown'}"
+    """The key of an account limit (sign-ups, recovery tries): the client's address,
+    an IPv6 client's /64."""
+    return f"{prefix}:{limit_key(request.client.host) if request.client else 'unknown'}"
 
 
 def _limited(limiter: RateLimiter, key: str, message: str) -> None:
@@ -1399,16 +1521,29 @@ async def signup_info():
 
     return SignupInfo(
         mode=_signup_mode(),
-        email=accounts.mail_config() is not None,
+        email=_mail_ready(),
         min_length=accounts.MIN_PASSWORD_LENGTH,
     )
+
+
+def _mail_ready() -> bool:
+    """Mail for accounts needs MIZAN's mailbox and its public address: a link in a
+    mail must open from the reader's own mail program."""
+    from security import accounts
+
+    config = accounts.mail_config()
+    return config is not None and config.public_url.startswith(("https://", "http://"))
 
 
 def _send_email_link(address: str, kind: str, token: str) -> bool:
     from security import accounts
 
-    base = (accounts.mail_config().public_url if accounts.mail_config() else "") or ""
-    link = f"{base}/login?{kind}=1&k={token}"
+    if not _mail_ready():
+        return False
+    # The code is after the "#": a browser never sends the fragment, so no access log, proxy
+    # or Referer header holds a code that is good for 30 minutes. The page reads it, takes it
+    # out of the address and posts it.
+    link = f"{accounts.mail_config().public_url}/login?{kind}=1#k={token}"
     if kind == "confirm":
         subject, text = (
             "Confirm your email for MIZAN",
@@ -1441,11 +1576,15 @@ async def register(req: RegisterRequest, request: Request):
         raise _plain_error(
             403, "Sign-up is closed on this server. Ask an administrator for an account."
         )
-    _limited(
-        _signup_attempts,
-        _client_key(request, "signup"),
-        "Too many sign-ups from here; try again later",
-    )
+    signups = _client_key(request, "signup")
+    _limited(_signup_attempts, signups, "Too many sign-ups from here; try again later")
+    if mode == "open" and _signups_today(signups) >= SIGNUPS_PER_DAY:
+        raise HTTPException(
+            429,
+            f"{SIGNUPS_PER_DAY} accounts were already made from this address today. "
+            "Try again tomorrow, or ask an administrator for an invite.",
+            headers={"Retry-After": str(_until_utc_midnight())},
+        )
     if not req.age_16_or_older:
         raise HTTPException(
             422, f"MIZAN is for people aged {MINIMUM_AGE} or older; confirm your age to sign up"
@@ -1463,18 +1602,31 @@ async def register(req: RegisterRequest, request: Request):
     for u in auth._users.values():
         if u.username == req.username:
             raise HTTPException(409, "Username already exists")
+    # Checked before the account is made: one made without codes could never recover.
+    _need_codes()
     if mode == "invite" and not accounts.store().use_invite(req.invite.strip()):
         raise invite_refused
 
     user = auth.create_user(req.username, req.password, roles=["user"])
+    if mode == "open":
+        _count_signup(signups)  # no await since the check: two sign-ups cannot both pass
     token = auth.create_token(user)
     codes = accounts.store().new_recovery_codes(user.id)
-    email_pending = False
-    if req.email.strip() and accounts.mail_config() is not None:
-        link = accounts.store().set_email(user.id, req.email)
-        email_pending = await asyncio.to_thread(
-            _send_email_link, req.email.strip(), "confirm", link
-        )
+    email_pending, email_problem = False, None
+    address = req.email.strip()
+    if address and _mail_ready():
+        # The account and its codes are made: a mail that cannot go never undoes them.
+        try:
+            if not _mail_wait(user.id, address):
+                link = accounts.store().set_email(user.id, address)
+                email_pending = await asyncio.to_thread(_send_email_link, address, "confirm", link)
+        except Exception as exc:  # noqa: BLE001 - reported to the person, never a 500
+            logger.warning("Sign-up confirmation mail failed: %s", type(exc).__name__)
+        if not email_pending:
+            email_problem = (
+                "The confirmation mail could not be sent. Your account is ready; add your "
+                "address again later in Settings."
+            )
     wali.audit.log(
         "user_registered",
         {"username": req.username, "user_id": user.id, "age_attested": MINIMUM_AGE},
@@ -1485,6 +1637,7 @@ async def register(req: RegisterRequest, request: Request):
         "username": user.username,
         "recovery_codes": codes,
         "email_pending": email_pending,
+        "email_problem": email_problem,
     }
 
 
@@ -1495,6 +1648,18 @@ class RecoverRequest(BaseModel):
 
 
 _RECOVERY_REFUSED = "That did not work. Check the name and the code, or ask for a new one."
+_CODES_UNAVAILABLE = (
+    "This server cannot make or check recovery codes right now (its key cannot be read). "
+    "An administrator needs to restore connectors.key; try again later."
+)
+
+
+def _need_codes() -> None:
+    """503 before anything is made or looked up when recovery codes cannot work."""
+    from security import accounts
+
+    if not accounts.codes_ready():
+        raise _plain_error(503, _CODES_UNAVAILABLE)
 
 
 @app.post("/api/auth/recover")
@@ -1503,24 +1668,28 @@ async def recover(req: RecoverRequest, request: Request):
     The answer is the same whether the name exists or not."""
     from security import accounts
 
-    keys = (_client_key(request, "recover"), f"recover-user:{req.username.casefold()}")
-    for key in keys:
-        if _recovery_failures.peek(key) < 1:
-            raise HTTPException(
-                429, "Too many tries; wait a while", headers=_rate_headers(_recovery_failures, key)
-            )
+    # Counted per client address only (which bounds every (address, name) pair):
+    # wrong codes sent from elsewhere never lock a name's owner out.
+    key = _client_key(request, "recover")
+    if _recovery_failures.peek(key) < 1:
+        raise HTTPException(
+            429, "Too many tries; wait a while", headers=_rate_headers(_recovery_failures, key)
+        )
     problem = accounts.check_password(req.new_password, req.username)
     if problem:  # said before a code is spent, and says nothing about the name
         raise HTTPException(422, problem)
+    _need_codes()  # before the name is looked up: the same answer for every name
     user = auth.find_by_username(req.username)
     valid = bool(user) and accounts.store().use_recovery_code(user.id, req.code)  # type: ignore[union-attr]
     if not valid:
-        for key in keys:
-            _recovery_failures.check(key)
-        wali.audit.log("recovery_failed", {"username": req.username}, severity="warning")
+        _recovery_failures.check(key)
+        # A keyed tag of what was typed (a password typed in the wrong field never lands here).
+        typed = accounts.name_tag(req.username)
+        wali.audit.log("recovery_failed", {"name_hmac": typed}, severity="warning")
         raise HTTPException(400, _RECOVERY_REFUSED)
     auth.set_password(user.id, req.new_password)  # type: ignore[union-attr]
     auth.revoke_all(user.id)  # type: ignore[union-attr]
+    auth.end_api_keys(user.id)  # type: ignore[union-attr]
     wali.audit.log("password_recovered", {"user_id": user.id})  # type: ignore[union-attr]
     return {"recovered": True}
 
@@ -1530,7 +1699,7 @@ class PasswordChange(BaseModel):
     new_password: str = Field(..., min_length=1, max_length=200)
 
 
-def _check_current(user: TokenPayload, password: str, request: Request) -> UserRecord:
+async def _check_current(user: TokenPayload, password: str, request: Request) -> UserRecord:
     record = auth.get_user(user.user_id)
     key = f"pw:{user.user_id}"
     if _login_failures.peek(key) < 1:
@@ -1539,7 +1708,11 @@ def _check_current(user: TokenPayload, password: str, request: Request) -> UserR
             "Too many wrong passwords; wait a minute",
             headers=_rate_headers(_login_failures, key),
         )
-    if record is None or not verify_password(password, record.password_hash):
+    # The hash takes a quarter of a second of CPU on purpose: in a worker thread, so the
+    # one server process keeps answering everyone else meanwhile.
+    if record is None or not await asyncio.to_thread(
+        verify_password, password, record.password_hash
+    ):
         _login_failures.check(key)
         wali.audit.log("password_check_failed", {"user_id": user.user_id}, severity="warning")
         raise HTTPException(403, "That is not your current password.")
@@ -1550,19 +1723,21 @@ def _check_current(user: TokenPayload, password: str, request: Request) -> UserR
 async def change_password(
     req: PasswordChange, request: Request, user: TokenPayload = Depends(require_auth)
 ):
-    """Change your password; every other session of yours ends, this one continues."""
+    """Change your password; every other session of yours and every API key end, this
+    session continues."""
     from security import accounts
 
     if user.jti.startswith("apikey_"):
         raise HTTPException(400, "Sign in with your password to change it")
-    record = _check_current(user, req.current_password, request)
+    record = await _check_current(user, req.current_password, request)
     problem = accounts.check_password(req.new_password, record.username)
     if problem:
         raise HTTPException(422, problem)
     auth.set_password(record.id, req.new_password)
     auth.revoke_all(record.id)
-    wali.audit.log("password_changed", {"user_id": record.id})
-    return {"changed": True, "token": auth.create_token(record)}
+    ended = auth.end_api_keys(record.id)
+    wali.audit.log("password_changed", {"user_id": record.id, "api_keys_ended": ended})
+    return {"changed": True, "token": auth.create_token(record), "api_keys_ended": ended}
 
 
 class PasswordOnly(BaseModel):
@@ -1576,7 +1751,8 @@ async def new_recovery_codes(
     """Make a new set of eight codes; the old set stops working. Shown once."""
     from security import accounts
 
-    record = _check_current(user, req.password, request)
+    record = await _check_current(user, req.password, request)
+    _need_codes()
     codes = accounts.store().new_recovery_codes(record.id)
     wali.audit.log("recovery_codes_renewed", {"user_id": record.id})
     return {"recovery_codes": codes}
@@ -1587,9 +1763,7 @@ class EmailRequest(BaseModel):
 
 
 def _need_mail() -> None:
-    from security import accounts
-
-    if accounts.mail_config() is None:
+    if not _mail_ready():
         raise HTTPException(404, "This server cannot send email.")
 
 
@@ -1599,6 +1773,13 @@ async def add_email(req: EmailRequest, user: TokenPayload = Depends(require_auth
     from security import accounts
 
     _need_mail()
+    wait = _mail_wait(user.user_id, req.address)
+    if wait:
+        raise HTTPException(
+            429,
+            "MIZAN sent enough account mail for now; try again within the hour.",
+            headers={"Retry-After": str(wait)},
+        )
     link = accounts.store().set_email(user.user_id, req.address)
     sent = await asyncio.to_thread(_send_email_link, req.address, "confirm", link)
     wali.audit.log("email_added", {"user_id": user.user_id})
@@ -1623,10 +1804,14 @@ async def confirm_email(req: TokenBody, request: Request):
     from security import accounts
 
     _limited(_recovery_failures, _client_key(request, "confirm"), "Too many tries; wait a while")
-    owner = accounts.store().use_link(req.token, "confirm")
+    try:
+        owner = accounts.store().confirm(req.token)
+    except accounts.AddressTaken:
+        raise HTTPException(
+            409, "That address is already confirmed for another account. Use another address."
+        ) from None
     if owner is None:
         raise HTTPException(400, "That link has expired or was already used.")
-    accounts.store().confirm_email(owner)
     wali.audit.log("email_confirmed", {"user_id": owner})
     return {"confirmed": True}
 
@@ -1643,8 +1828,9 @@ async def forgot_password(req: ForgotRequest, request: Request):
     _need_mail()
     _limited(_recovery_failures, _client_key(request, "forgot"), "Too many tries; wait a while")
     owner = accounts.store().user_for_confirmed_address(req.address)
-    if owner:
-        one_time = accounts.store().new_link(owner, "reset", accounts.RESET_TTL)
+    # Past the hourly mail limit nothing is sent, and the answer stays the same.
+    if owner and not _mail_wait(owner, req.address.strip()):
+        one_time = accounts.store().new_link(owner, "reset", accounts.RESET_TTL, req.address)
         await asyncio.to_thread(_send_email_link, req.address.strip(), "reset", one_time)
         wali.audit.log("reset_link_sent", {"user_id": owner})
     return {"sent": True}
@@ -1671,6 +1857,7 @@ async def reset_password(req: ResetRequest, request: Request):
         raise HTTPException(400, "That link has expired or was already used.")
     auth.set_password(owner, req.new_password)
     auth.revoke_all(owner)
+    auth.end_api_keys(owner)
     wali.audit.log("password_reset", {"user_id": owner})
     return {"reset": True}
 
@@ -1738,6 +1925,21 @@ def _has_active_run(user_id: str) -> bool:
     return any(t.status == "running" for t in task_queue.owned_by(user_id))
 
 
+# One deletion at a time, from its checks to the account's removal (two administrators
+# deleting each other must leave one). Per event loop: tests run several.
+_DELETION_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _deletion_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _DELETION_LOCKS.get(loop)
+    if lock is None:
+        lock = _DELETION_LOCKS[loop] = asyncio.Lock()
+    return lock
+
+
 @app.delete("/api/auth/account")
 async def delete_account(
     req: AccountDeletion, request: Request, user: TokenPayload = Depends(require_auth)
@@ -1745,43 +1947,70 @@ async def delete_account(
     """Delete your account: your password again, then everything of yours (every store
     in ``docs/accounts.md``), then the account. Data goes first; when a step fails the
     account stays, the answer is 503 naming the steps, and asking again finishes."""
-    from security import erasure
-
     if user.jti.startswith("apikey_"):
         raise HTTPException(400, "Sign in with your password to delete your account")
-    record = _check_current(user, req.password, request)
-    if "admin" in record.roles and not any(
-        other.id != record.id and other.enabled and "admin" in other.roles
-        for other in auth._users.values()
-    ):
-        raise HTTPException(
-            409,
-            "You are the only administrator. Make someone else an administrator first, "
-            "then delete your account.",
-        )
-    if _has_active_run(record.id):
-        raise HTTPException(
-            409,
-            "One of your chats or tasks is still running. Stop it or wait for it to finish, "
-            "then delete your account.",
-        )
+    record = await _check_current(user, req.password, request)
+    async with _deletion_lock():
+        if auth.get_user(record.id) is None:
+            raise HTTPException(409, "Your account was already deleted.")
+        if "admin" in record.roles and not any(
+            other.id != record.id and other.enabled and "admin" in other.roles
+            for other in auth._users.values()
+        ):
+            raise HTTPException(
+                409,
+                "You are the only administrator. Make someone else an administrator first, "
+                "then delete your account.",
+            )
+        if _has_active_run(record.id):
+            raise HTTPException(
+                409,
+                "One of your chats or tasks is still running. Stop it or wait for it to "
+                "finish, then delete your account.",
+            )
+        # From here every credential of the person is refused (HTTP, API key, WebSocket),
+        # so nothing new is written into a store after its step erased it.
+        auth.begin_deletion(record.id)
+        try:
+            return await _erase_account(record, user)
+        finally:
+            auth.end_deletion(record.id)
+
+
+async def _erase_account(record: UserRecord, user: TokenPayload) -> dict:
+    import sqlite3
+
+    from security import erasure
+
     wali.audit.log("account_deletion_started", {"user_id": record.id})
     try:
-        removed, failed = await erasure.run(
-            erasure.Targets(
-                user_id=record.id,
-                memory=memory,
-                private=await _own_memory(user),
-                scheduler=scheduler,
-                triggers=trigger_manager,
-                task_queue=task_queue,
-                delete_agents=_delete_user_agents,
-                drop_live=_drop_live_state,
-                forget_session=_forget_session,
-            )
+        # Opened before any step runs: when the person's own memory (read by the chats
+        # step) cannot be opened, nothing is erased and the answer names that step. The
+        # first opening makes its tables, in a worker thread (no one else can open it
+        # now: the person's credentials are refused while this runs).
+        if not user.has_role("admin"):
+            await asyncio.to_thread(_private_memory, user)
+        targets = erasure.Targets(
+            user_id=record.id,
+            memory=memory,
+            private=await _own_memory(user),
+            scheduler=scheduler,
+            triggers=trigger_manager,
+            task_queue=task_queue,
+            delete_agents=_delete_user_agents,
+            drop_live=_drop_live_state,
+            forget_session=_forget_session,
         )
-    except erasure.Refused:
-        raise HTTPException(409, "Your account is already being deleted.") from None
+    except (OSError, sqlite3.Error) as exc:
+        logger.warning(
+            "Account deletion could not open the person's memory: %s", type(exc).__name__
+        )
+        removed, failed = {}, ["chats"]
+    else:
+        try:
+            removed, failed = await erasure.run(targets)
+        except erasure.Refused:
+            raise HTTPException(409, "Your account is already being deleted.") from None
     if failed:
         wali.audit.log(
             "account_deletion_incomplete",
@@ -2045,6 +2274,17 @@ def _default_agent_key(user_id: str) -> str:
     return f"default_agent:{user_id}"
 
 
+def _own_preference_keys(user_id: str) -> frozenset[str]:
+    """The keys of the preferences store that belong to one person. Every other key
+    is the server's (the active provider and model, keys an administrator saved)."""
+    return frozenset({_default_agent_key(user_id)})
+
+
+# Server-wide preference keys a person who is not an administrator may read. None:
+# the web app reads its own settings from owner-scoped routes, not from this store.
+_SHARED_PREFERENCES: frozenset[str] = frozenset()
+
+
 async def _default_agent_id(user_id: str) -> str | None:
     """The person's own default agent, when it still exists and they may use it."""
     if not user_id:
@@ -2065,17 +2305,88 @@ async def _default_agent_id(user_id: str) -> str | None:
 
 async def _default_agent_for(user_id: str):
     """The agent channels (Telegram, email, WhatsApp) and watchers use for this person:
-    their default agent, else Khalifah."""
+    their default agent, else MIZAN's own (Khalifah), else ``_fallback_agent``."""
     chosen = await _default_agent_id(user_id)
-    return active_agents.get(chosen) if chosen else _tadbir_coordinator()
+    if chosen:
+        return active_agents.get(chosen)
+    return _mizan_own_agent() or _fallback_agent(user_id) or _tadbir_coordinator()
+
+
+def _mizan_own_agent():
+    """MIZAN's own agent: a shared agent no person owns, Khalifah first. It answers a chat
+    that names no agent when the person chose none for the chat and has no default.
+
+    An agent with an owner is never MIZAN's own, an administrator's shared one included.
+    When no ownerless shared agent runs, MIZAN has none (``None``): no agent is shown as
+    MIZAN's own, ``PATCH /api/chat/{id}`` with ``agent_id: null`` unbinds the chat, and a
+    chat, channel or watcher is answered by ``_fallback_agent`` under its own name; only
+    when that finds none either does a channel keep its older ``_tadbir_coordinator``
+    (D-0094)."""
+    ownerless = [
+        agent
+        for agent in active_agents.values()
+        if getattr(agent, "shared", True) and getattr(agent, "owner_id", None) is None
+    ]
+    ownerless.sort(key=lambda agent: getattr(agent, "role", "") != "khalifah")  # stable
+    return ownerless[0] if ownerless else None
+
+
+def _agent_key(agent) -> str | None:
+    """The id an agent is kept under in ``active_agents``: its own ``id``, else its key."""
+    if agent is None:
+        return None
+    own = getattr(agent, "id", None)
+    if isinstance(own, str) and own:
+        return own
+    return next((key for key, value in active_agents.items() if value is agent), None)
+
+
+def _fallback_agent(user_id: str | None):
+    """The agent that answers when MIZAN has no agent of its own: the person's own agent
+    first, then a shared one; never someone else's private agent, for an administrator
+    either (D-0094)."""
+    agents = list(active_agents.values())
+    own = [a for a in agents if user_id and getattr(a, "owner_id", None) == user_id]
+    shared = [a for a in agents if getattr(a, "shared", True)]
+    return (own or shared or [None])[0]
+
+
+async def _chat_agent(user: TokenPayload, session_id: str, requested: str | None):
+    """The agent (a template) that answers this message, and what the chat is bound to
+    after it (``_UNSET``: unchanged).
+
+    A message naming an agent the person may use is answered by it and binds the chat
+    to it. One naming someone else's own agent is answered by MIZAN's own, and the chat
+    keeps its agent. One naming an agent that no longer exists names none. A message
+    naming none is answered by the chat's agent, then the person's default agent, then
+    MIZAN's own; a chat bound to an agent that is gone (or no longer theirs) is unbound.
+    """
+    named = active_agents.get(requested) if requested else None
+    stored = await memory.session_agent(user.user_id, session_id)
+    if named is not None:
+        if not _agent_visible(user, named):
+            return _mizan_own_agent() or _fallback_agent(user.user_id), _UNSET
+        return named, (named.id if stored != named.id else _UNSET)
+    rebind: Any = _UNSET
+    if stored:
+        bound = active_agents.get(stored)
+        if bound is not None and _agent_visible(user, bound):
+            return bound, _UNSET
+        rebind = None
+    default_id = await _default_agent_id(user.user_id)
+    chosen = (active_agents.get(default_id) if default_id else None) or _mizan_own_agent()
+    return chosen or _fallback_agent(user.user_id), rebind
 
 
 _UNSET: Any = object()
 
 
-async def _agent_view(user: Any, agent, *, template=None, default_id: Any = _UNSET) -> dict:
+async def _agent_view(
+    user: Any, agent, *, template=None, default_id: Any = _UNSET, own_id: Any = _UNSET
+) -> dict:
     """An agent as this caller sees it: whether they may change it, whether it is their
-    default, and its persona only when they may change it."""
+    default, and its persona only when they may change it. A listing passes
+    ``default_id`` and ``own_id`` (MIZAN's own agent's id) found once for all its agents."""
     template = template or agent
     data: dict = dict(agent.to_dict())
     data["id"] = template.id
@@ -2088,6 +2399,13 @@ async def _agent_view(user: Any, agent, *, template=None, default_id: Any = _UNS
     if default_id is _UNSET:
         default_id = await _default_agent_id(caller.user_id) if caller is not None else None
     data["is_default"] = bool(default_id and default_id == template.id)
+    # No model of its own: it moves with MIZAN's default model (POST /api/agents with
+    # follow_default, DELETE /api/agents/{id}/model).
+    data["follows_default"] = not isinstance(template.config.get("provider_override"), dict)
+    if own_id is _UNSET:
+        own = _mizan_own_agent()
+        own_id = own.id if own is not None else None
+    data["mizan_own"] = own_id is not None and own_id == template.id
     if not editable:
         data.pop("system_prompt", None)
     from tadbir import martaba
@@ -2122,8 +2440,11 @@ async def _build_agent(
     settings: dict | None,
     capabilities: list[str] | None = None,
     shared: bool | None = None,
+    follow_default: bool = False,
 ):
-    """Resolve a provider once, then persist the validated agent before publishing it."""
+    """Resolve a provider once, then persist the validated agent before publishing it.
+    ``follow_default``: built with MIZAN's default model and kept without a model of its
+    own, so it moves with the default (``_switch_all_agents``, a restart)."""
     _settings_allowed(user, settings)
     caller = _caller(user)
     if caller is not None and not caller.has_role("admin"):
@@ -2176,6 +2497,8 @@ async def _build_agent(
         "provider": agent.ai_client.provider_name,
         "model": agent.ai_model,
     }
+    if follow_default:
+        agent.config.pop("provider_override", None)
     # Administrators make agents for everyone unless they say otherwise; anyone
     # else's agent is their own.
     admin = caller is None or caller.has_role("admin")
@@ -2208,14 +2531,18 @@ async def list_agents(
     ``limit``/``offset`` page through them."""
     visible = [agent for agent in active_agents.values() if _agent_visible(user, agent)]
     default_id = await _default_agent_id(user.user_id)
+    own = _mizan_own_agent()
+    own_id = own.id if own is not None else None
     agents_data = []
     for agent in visible[offset : offset + limit]:
         if user.has_role("admin"):
-            d = await _agent_view(user, agent, default_id=default_id)
+            d = await _agent_view(user, agent, default_id=default_id, own_id=own_id)
             d["load"] = balancer.load_weights.get(agent.id, 0)
         else:
             private = await chat_agent_for(user, agent)
-            d = await _agent_view(user, private, template=agent, default_id=default_id)
+            d = await _agent_view(
+                user, private, template=agent, default_id=default_id, own_id=own_id
+            )
         agents_data.append(d if detail else _agent_summary(d))
     return {"agents": agents_data, "total": len(visible), "offset": offset}
 
@@ -2234,6 +2561,7 @@ async def create_new_agent(req: AgentCreate, user: TokenPayload | None = Depends
         settings=req.settings.model_dump(exclude_unset=True) if req.settings else None,
         capabilities=req.capabilities,
         shared=req.shared,
+        follow_default=req.follow_default,
     )
     return await _agent_view(user, agent)
 
@@ -2330,10 +2658,12 @@ async def clone_agent(agent_id: str, user: TokenPayload = Depends(require_auth))
     from agents import agent_settings
 
     template = _visible_agent(user, agent_id)
-    override = template.config.get("provider_override") or {}
+    override = template.config.get("provider_override")
+    follows = not isinstance(override, dict)
+    override = override or {}
     provider = override.get("provider") or getattr(template.ai_client, "provider_name", None)
-    if provider is not None and not _provider_startable(provider):
-        provider = None  # its provider cannot start now: the default provider instead
+    if follows or (provider is not None and not _provider_startable(provider)):
+        provider = None  # it follows the default, or its own provider cannot start now
     agent = await _build_agent(
         user,
         name=f"{template.name} (copy)"[:100],
@@ -2345,6 +2675,7 @@ async def clone_agent(agent_id: str, user: TokenPayload = Depends(require_auth))
         else None,
         settings=agent_settings.of(template.config),
         shared=False if not _agent_admin(user) else None,
+        follow_default=follows,
     )
     return await _agent_view(user, agent)
 
@@ -2498,6 +2829,37 @@ async def set_agent_model(
 
     wali.audit.log("agent_model_changed", {"agent_id": agent_id, "model": req.model})
     return {"agent_id": agent_id, "provider": req.provider, "model": req.model}
+
+
+@app.delete("/api/agents/{agent_id}/model")
+async def follow_default_model(
+    agent_id: str, user: TokenPayload | None = Depends(get_current_user)
+):
+    """An agent you own (administrators: any) gives up its own model and uses MIZAN's
+    default model again, moving when the default changes. 400 when no default is ready."""
+    agent = _editable_agent(user, agent_id)
+    runtime = get_provider_status()
+    provider_name = runtime.get("active")
+    model = runtime.get("default_model") or (
+        get_default_model(provider_name) if provider_name else None
+    )
+    provider = create_provider(provider=provider_name, model=model) if model else None
+    if provider is None or not model:
+        raise HTTPException(
+            400, "MIZAN's default model is not ready: set up a provider in Settings first"
+        )
+    model = normalize_model_for_provider(model, provider.provider_name)
+    async with agent_settings_lock(agent):
+        agent.config.pop("provider_override", None)
+        agent.ai_client, agent.ai_model = provider, model
+        agent.config["model"] = model
+        agent.provider_warning = None
+        agent._config_revision = getattr(agent, "_config_revision", 0) + 1
+    await memory.save_agent_profile(_agent_profile(agent))
+    if view := _broadcast_view(agent):  # someone's own agent is told to no one else
+        await manager.broadcast({"type": "agent_updated", "agent": view})
+    wali.audit.log("agent_model_changed", {"agent_id": agent_id, "model": "default"})
+    return await _agent_view(user, agent)
 
 
 # === TASKS ===
@@ -2948,6 +3310,9 @@ async def delete_chat(session_id: str, user: TokenPayload = Depends(require_auth
     )
     active_sessions.pop(session_id, None)
     _stream_runs.pop(key, None)
+    # A scheduled job's own chat: its runs no longer point at it, and say it was erased
+    # (the job's next run starts the chat again, empty).
+    scheduler.forget_chat(user.user_id, session_id)
     from security import sakk
 
     sakk.record(
@@ -2965,7 +3330,8 @@ async def delete_chat(session_id: str, user: TokenPayload = Depends(require_auth
 
 class ChatUpdate(BaseModel):
     """Name a chat (``title``), bind it to one of the user's projects (``workspace_id``)
-    or unbind it (``workspace_id: null``): at least one of the two."""
+    or unbind it (``workspace_id: null``), or choose the agent that answers it
+    (``agent_id``; null: MIZAN's own): at least one of these."""
 
     title: str | None = Field(
         None, description="The chat's name: 1-120 characters after trimming, one line."
@@ -2975,6 +3341,12 @@ class ChatUpdate(BaseModel):
         min_length=1,
         max_length=100,
         description="The project this chat works on; null unbinds it.",
+    )
+    agent_id: str | None = Field(
+        None,
+        min_length=1,
+        max_length=100,
+        description="The agent that answers this chat (shared or your own); null: MIZAN's own.",
     )
 
     @field_validator("title")
@@ -2994,9 +3366,9 @@ class ChatUpdate(BaseModel):
 
     @model_validator(mode="after")
     def _something_to_change(self) -> "ChatUpdate":
-        sent = self.model_fields_set & {"title", "workspace_id"}
+        sent = self.model_fields_set & {"title", "workspace_id", "agent_id"}
         if not sent:
-            raise ValueError("Send a title, a workspace_id, or both")
+            raise ValueError("Send a title, a workspace_id or an agent_id")
         if "title" in sent and self.title is None:
             raise ValueError("A chat title cannot be empty")
         return self
@@ -3005,9 +3377,18 @@ class ChatUpdate(BaseModel):
 @app.patch("/api/chat/{session_id}")
 async def update_chat(session_id: str, req: ChatUpdate, user: TokenPayload = Depends(require_auth)):
     """Name one of the user's chats (the chat list shows the title and searches it),
-    or bind it to one of their projects so its messages work on that project."""
+    bind it to one of their projects so its messages work on that project, or choose the
+    agent that answers its messages that name none."""
     await authorize_session(session_id, user)
     answer: dict[str, Any] = {"session_id": session_id}
+    chosen_agent: str | None = None
+    if "agent_id" in req.model_fields_set:
+        # Checked before anything changes: an agent this person may not use is a 404.
+        if req.agent_id is not None:
+            chosen_agent = _visible_agent(user, req.agent_id).id
+        else:
+            own = _mizan_own_agent()
+            chosen_agent = own.id if own is not None else None
     if "workspace_id" in req.model_fields_set:
         if req.workspace_id:
             from workspace.context import authorize_owned_workspace
@@ -3016,6 +3397,10 @@ async def update_chat(session_id: str, req: ChatUpdate, user: TokenPayload = Dep
         if not await memory.bind_session_workspace(user.user_id, session_id, req.workspace_id):
             raise HTTPException(404, "Session not found")  # erased meanwhile
         answer["workspace_id"] = req.workspace_id
+    if "agent_id" in req.model_fields_set:
+        if not await memory.bind_session_agent(user.user_id, session_id, chosen_agent):
+            raise HTTPException(404, "Session not found")  # erased meanwhile
+        answer["agent_id"] = chosen_agent
     if "title" in req.model_fields_set:
         if not await memory.rename_session(user.user_id, session_id, req.title):
             raise HTTPException(404, "Session not found")
@@ -3036,10 +3421,10 @@ def chat_failure_payload(result: dict) -> dict:
     """Expose only fixed public errors, retaining the execution's final receipt."""
     public_errors = {
         "output_budget_exhausted": "The model reached its output limit before producing an answer. Try a smaller request or another model.",
-        "provider_timeout": "The response model exceeded its wait limit. No automatic retry was made; upstream completion is unconfirmed.",
+        "provider_timeout": "The model took too long to answer, so MIZAN stopped waiting. What it had written is kept above. Ask again, or try a smaller request or another model.",
         "chat_run_timeout": "This chat reached its run time limit. No automatic retry was made; check saved history before sending more work.",
         "model_refused": "The model declined this request. Rephrase it or choose another model.",
-        "provider_unavailable": "The model provider returned an error and stayed unavailable after automatic retries and fallback models. Try again in a moment or choose another model.",
+        "provider_unavailable": "The model provider was overloaded or returned an error, and stayed that way through MIZAN's automatic retries. What it had written is kept above. Ask again in a moment, or choose another model.",
         "provider_rate_limited": "The selected model is rate-limited by its provider right now (free models are often busy). Try again in a minute, or choose another model.",
         "provider_credit": "The model provider's account has run out of credit (HTTP 402), so it refused the request before answering. An administrator needs to add credit at the provider; until then only short answers may get through.",
         "own_model_not_ready": "MIZAN's own model (Ruh) is selected as the language model, but it cannot answer in words yet: it returned no text. An administrator can choose a hosted model again in Settings → Providers. MIZAN's own recipes (Quran, hadith, calculations, code, and answers it learned) still work.",
@@ -3100,6 +3485,13 @@ def _budget_message(budget: dict) -> str:
         )
     if budget.get("reason") == "unavailable":
         return "MIZAN cannot read its spending ledger right now, so no paid model call may run."
+    if budget.get("scope") == "server":
+        return (
+            "Today's model spending for everyone on this server is used up, so MIZAN did not "
+            "send this to the model. It renews at midnight UTC, or an administrator can raise "
+            "it. MIZAN's own tools (Quran, hadith, calculations, dates) still work without "
+            "the model."
+        )
     word = "daily" if budget.get("period") == "day" else "monthly"
     limit = budget.get("limit_usd")
     amount = f" of ${float(limit):.2f}" if isinstance(limit, (int, float)) else ""
@@ -3171,6 +3563,100 @@ def _prepare_images(owner: str, images: list[ImageIn]) -> list[Any]:
         basar.store(owner, image)
         prepared.append(image)
     return prepared
+
+
+_DOCUMENT_STATUS = {"document_unsupported": 415, "document_too_large": 413, "document_busy": 503}
+# What the composer sends with one message at most, images and documents together
+# (frontend/src/utils/chatDocuments.ts MAX_TOTAL_BYTES); a client that sends more is refused.
+MAX_ATTACHMENT_BYTES = 36 * 1024 * 1024
+
+
+def _attachment_bytes(items: list[ImageIn] | list[DocumentIn]) -> int:
+    """How many bytes base64 attachments decode to, counted without decoding them."""
+    total = 0
+    for item in items:
+        body = item.data.split(",", 1)[1] if item.data.startswith("data:") else item.data
+        total += len(body) * 3 // 4 - body[-2:].count("=")
+    return total
+
+
+def _check_attachments(images: list[ImageIn], documents: list[DocumentIn]) -> None:
+    if _attachment_bytes(images) + _attachment_bytes(documents) > MAX_ATTACHMENT_BYTES:
+        raise HTTPException(
+            413,
+            {
+                "code": "attachments_too_large",
+                "message": "The files attached to this message are more than 36 MB together. "
+                "Send fewer or smaller files, or send them over more than one message.",
+            },
+        )
+
+
+async def _read_documents(owner: str, documents: list[DocumentIn]) -> list[Any]:
+    """Each attached document read (Qira'ah), all of them before any is kept: a file
+    MIZAN cannot read is refused before anything runs, with a plain sentence saying why,
+    and leaves nothing on disk (:func:`_keep_documents` keeps them once the message that
+    names them is saved)."""
+    from perception import qiraah
+
+    prepared = []
+    for item in documents:
+        name = qiraah.clean_name(item.name)
+        try:
+            raw = await asyncio.to_thread(basar.decode, item.data)
+        except basar.ImageError:
+            raise HTTPException(
+                422,
+                {
+                    "code": "document_unreadable",
+                    "message": f"{name} did not arrive whole. Attach it again.",
+                },
+            ) from None
+        try:
+            document = await qiraah.read(name, raw, owner=owner)
+        except qiraah.DocumentError as exc:
+            raise HTTPException(
+                _DOCUMENT_STATUS.get(exc.code, 422), {"code": exc.code, "message": str(exc)}
+            ) from None
+        prepared.append(document)
+    return prepared
+
+
+def _keep_documents(owner: str, documents: list[Any]) -> None:
+    """The texts of a saved message's documents, kept so the next turn can read them."""
+    from perception import qiraah
+
+    for document in documents:
+        try:
+            qiraah.store(owner, document)
+        except OSError as exc:  # the turn still reads it; the next one will not
+            logger.warning("A document's text could not be kept: %s", type(exc).__name__)
+
+
+def _user_metadata(message: dict) -> dict:
+    metadata = message.get("metadata") or {}
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            metadata = {}
+    return metadata if isinstance(metadata, dict) else {}
+
+
+async def _earlier_documents(owner: str, session_id: str) -> list[Any]:
+    """The documents of the user's previous message in this chat, if it had any."""
+    from perception import qiraah
+
+    try:
+        recent = await memory.get_messages(session_id, limit=6)
+    except Exception:  # noqa: BLE001 - no history: nothing to read
+        return []
+    for message in reversed(recent):
+        if message.get("role") != "user":
+            continue
+        ids = [str(item.get("id", "")) for item in _user_metadata(message).get("documents") or []]
+        return [doc for sha in ids if (doc := qiraah.load(owner, sha)) is not None]
+    return []
 
 
 async def _earlier_images(owner: str, session_id: str) -> list[Any]:
@@ -3284,6 +3770,15 @@ async def _chat_turn(
             "Too many messages; wait a moment",
             headers=_rate_headers(_chat_messages, f"user:{user.user_id}"),
         )
+    if req.model_override:
+        # A model no provider here serves is refused before the chat is created
+        # (model_invalid | model_unknown | model_not_configured; api/model_choice.py).
+        from api import model_choice
+
+        try:
+            model_choice.check(req.model_override)
+        except model_choice.ModelRefused as refused:
+            raise HTTPException(422, {"code": refused.code, "message": refused.message}) from None
     await authorize_session(req.session_id, user, create=True)
     # The project this message works on: the one sent, else the one the chat is bound to.
     stored_workspace = await memory.session_workspace(user.user_id, req.session_id)
@@ -3319,15 +3814,29 @@ async def _chat_turn(
             pass
     project_defaults = project_settings["defaults"]
     chosen_model = req.model_override or project_defaults.get("model")
+    if chosen_model and not req.model_override:
+        # A project's saved default is checked like a message's own choice (it may
+        # name a model no provider here serves any more), before anything is claimed.
+        from api import model_choice
+
+        try:
+            model_choice.check(chosen_model)
+        except model_choice.ModelRefused as refused:
+            raise HTTPException(
+                422,
+                {
+                    "code": refused.code,
+                    "message": f"The project's default model: {refused.message} "
+                    "Change it in the project's settings.",
+                },
+            ) from None
     chosen_effort = req.effort or project_defaults.get("effort")
-    agent_id = (
-        req.agent_id or await _default_agent_id(user.user_id) or next(iter(active_agents), None)
-    )
+    # The chat's agent answers a message that names none (docs/personal-agents.md).
+    template, chat_agent_binding = await _chat_agent(user, req.session_id, req.agent_id)
+    agent_id = _agent_key(template)
     if agent_id not in active_agents and not req.content.startswith("/"):
         raise HTTPException(503, "No agents available")
-    agent = (
-        await chat_agent_for(user, active_agents[agent_id]) if agent_id in active_agents else None
-    )
+    agent = await chat_agent_for(user, template) if agent_id in active_agents else None
     resume = None
     if req.continue_run:
         # Checked before the request is claimed: a refusal leaves the chat free.
@@ -3336,6 +3845,10 @@ async def _chat_turn(
         resume = await asyncio.to_thread(katib.resumable, user.user_id, req.continue_run)
         if resume is None or resume["session"] != req.session_id:
             raise HTTPException(404, "No interrupted run of yours to continue in this chat")
+    _check_attachments(req.images, req.documents)
+    # A PDF is read in a bounded process of its own; a document MIZAN cannot read stops
+    # here, before any document or image of the message is kept (no message would name them).
+    documents = await _read_documents(user.user_id, req.documents)
     # Decoding and re-encoding is CPU work; keep it off the event loop.
     attached = await asyncio.to_thread(_prepare_images, user.user_id, req.images)
     request_id, message_id = str(req.request_id), str(uuid.uuid4())
@@ -3345,10 +3858,11 @@ async def _chat_turn(
         request_id,
         req.session_id,
         message_id,
-        # The receipt keeps which images were sent, never the images themselves.
+        # The receipt keeps which images and documents were sent, never the files.
         {
-            **req.model_dump(mode="json", exclude={"images"}),
+            **req.model_dump(mode="json", exclude={"images", "documents"}),
             "images": [image.sha for image in attached],
+            "documents": [document.sha for document in documents],
         },
     )
     if previous:
@@ -3414,6 +3928,9 @@ async def _chat_turn(
     if req.workspace_id and req.workspace_id != stored_workspace:
         # Sending with a project binds the chat to it, so later messages keep it.
         await memory.bind_session_workspace(user.user_id, req.session_id, req.workspace_id)
+    if chat_agent_binding is not _UNSET:
+        # Sending with an agent binds the chat to it; an agent that is gone is unbound.
+        await memory.bind_session_agent(user.user_id, req.session_id, chat_agent_binding)
     channel = ChatEventChannel(
         session_id=req.session_id, message_id=message_id, request_id=request_id
     )
@@ -3643,10 +4160,20 @@ async def _chat_turn(
             # Images shown with this turn: the ones attached now, or with no new
             # ones, those of the message just before it ("is image ka HTML banao").
             seen = attached or await _earlier_images(user.user_id, req.session_id)
+            # Documents read with this turn: the ones attached now, or those of the
+            # message just before it ("ab iska khulasa likho").
+            read_now = documents or await _earlier_documents(user.user_id, req.session_id)
             if workspace_id:
                 turn_checkpoint = await _turn_checkpoint(
                     channel, user.user_id, workspace_id, req.session_id, request_id
                 )
+                if turn_checkpoint and workspace_context:
+                    # An approval card promises Rewind only from this message's own
+                    # checkpoint (agents/base.py _approval_scope).
+                    kept = workspace_context.bind_turn_checkpoint(
+                        workspace_id, turn_checkpoint["id"]
+                    )
+                    busy.callback(workspace_context.reset_turn_checkpoint, kept)
             user_message_id = await memory.save_message(
                 req.session_id,
                 "user",
@@ -3657,10 +4184,15 @@ async def _chat_turn(
                     # "Rewind code to before this message" restores this checkpoint.
                     **({"checkpoint": turn_checkpoint} if turn_checkpoint else {}),
                     **({"images": [image.meta() for image in attached]} if attached else {}),
+                    # Only each document's id, name and kind: its text is kept apart.
+                    **({"documents": [doc.meta() for doc in documents]} if documents else {}),
                     # Never recalled in the user's other chats (Dhikr.recall_conversations).
                     **({"stateless": True} if req.stateless else {}),
                 },
             )
+            # Kept only now that a message names them, so Mahw finds every one it keeps.
+            if documents:
+                await asyncio.to_thread(_keep_documents, user.user_id, documents)
             session["history"].append({"role": "user", "content": req.content})
             ledger.update(user.user_id, request_id, "running")
             lease.update(status="running", phase="context_preparation")
@@ -3702,7 +4234,7 @@ async def _chat_turn(
             if cmd_result.get("is_command"):
                 result = {"success": True, "result": cmd_result["response"], "usage": {}}
             else:
-                await channel.emit("typing", agent=agent.name)
+                await channel.emit("typing", agent=agent.name, agent_id=agent_id)
                 from agents.provider_limits import chat_run_seconds, run_clock
 
                 async def phase_cb(phase: str):
@@ -3776,6 +4308,7 @@ async def _chat_turn(
                             context["resume"] = resume
                         await phase_cb("queued")
                         from agents import research, steering
+                        from perception import qiraah
 
                         with (
                             stateless.bind(req.stateless),
@@ -3783,6 +4316,11 @@ async def _chat_turn(
                             bind_approvals(approval_context),
                             bind_timezone(req.timezone),
                             basar.bind(seen),
+                            # The documents go to the model beside the task, never in it:
+                            # Fahm, Tadbir's recipes, Qasd's learning, the learner and
+                            # "remember" read the person's words alone, so a document
+                            # never maps to an action (Qira'ah).
+                            qiraah.bind(read_now),
                             # Messages sent while this run works join it (Steer, "next").
                             steering.bind(user.user_id, req.session_id),
                             # AG-UI: what this run holds becomes its interrupts.
@@ -3892,6 +4430,7 @@ async def _chat_turn(
                 usage=result.get("usage", {}),
                 **chat_completion_receipt(result),
                 agent=agent.name if agent else None,
+                agent_id=agent_id,
                 success=True,
                 workspace_id=chat_workspace,
                 checkpoint=turn_checkpoint,
@@ -4066,6 +4605,11 @@ async def _agui(run: AguiRunInput, user: TokenPayload, agent_id: str | None):
         raise HTTPException(422, "Send a user message, or answer the run's interrupts in resume")
     held = agui.Held()
     inner: ChatStreamingResponse | None = None
+    named = agent_id or turn.props.get("agent_id")
+    if named and named not in active_agents:
+        # An AG-UI client names its agent: one that is not running is refused, as
+        # before (the web chat answers a stale page's deleted agent instead, D-0087).
+        raise HTTPException(503, "No agents available")
     if turn.message is not None:
         try:
             req = StreamChatMessage(
@@ -4177,11 +4721,17 @@ async def chat(
     await memory.save_message(req.session_id, "user", req.content)
     session["history"].append({"role": "user", "content": req.content})
 
-    agent_id = req.agent_id or (list(active_agents.keys())[0] if active_agents else None)
-    agent = active_agents.get(agent_id) if agent_id else None
-
-    if agent:
-        agent = await chat_agent_for(user, agent)
+    # As in the streamed chat: the agent named, else the chat's, the person's default,
+    # MIZAN's own (docs/personal-agents.md).
+    template, chat_agent_binding = (
+        await _chat_agent(user, req.session_id, req.agent_id)
+        if active_agents and user is not None
+        else (None, _UNSET)
+    )
+    if user is not None and chat_agent_binding is not _UNSET:
+        await memory.bind_session_agent(user.user_id, req.session_id, chat_agent_binding)
+    agent_id = _agent_key(template)
+    agent = await chat_agent_for(user, template) if template is not None else None
 
     # Check for in-chat commands
     cmd_result = await handle_command(
@@ -5191,12 +5741,13 @@ async def _deny_escalated(case: dict, admin: TokenPayload, words: str) -> bool:
             "held": held_id,
             "tool": item["tool"],
             "decision": "deny",
-            "params_sha256": item["params_sha256"],
+            "params": item["params_sha256"],
             "via": "escalation",
             "role": "administrator",
             "by": admin.user_id,
         },
         f"{item['tool']} · denied by an administrator you asked",
+        keyed=("params",),
     )
     return True
 
@@ -5418,14 +5969,16 @@ async def _decide_held(
             "held": held_id,
             "tool": item["tool"],
             "decision": decision,
-            # The receipt names exactly what was decided on, and by whom.
-            "params_sha256": item["params_sha256"],
+            # The receipt names exactly what was decided on (the parameters' fingerprint,
+            # under the owner's key: a plain one could test a guess of them), and by whom.
+            "params": item["params_sha256"],
             "via": via,
             "role": "checker" if checker else "owner",
             **({"by": user.user_id} if checker else {}),
         },
         f"{item['tool']} · {'allowed' if decision == 'allow' else 'denied'} by "
         f"{'an administrator' if checker else 'you'}",
+        keyed=("params",),
     )
     if item["status"] == "waiting":
         # Dual control: one of the two allowed it; it runs after the other does.
@@ -5509,6 +6062,72 @@ async def revoke_chat_always(session_id: str, key: str, user: TokenPayload = Dep
     return {"session_id": session_id, "revoked": key}
 
 
+# --- Per-chat connector switches (connectors/switches.py) ---
+
+
+class ChatConnectorRow(BaseModel):
+    id: str
+    name: str
+    transport: str
+    status: str
+    enabled: bool
+    usable: bool
+    tools: int
+    on: bool
+
+
+class ChatConnectorsView(BaseModel):
+    session_id: str
+    readable: bool
+    total: int
+    limit: int
+    offset: int
+    connectors: list[ChatConnectorRow]
+
+
+class ChatConnectorsBody(BaseModel):
+    off: list[str] = Field(default_factory=list, max_length=50)
+
+    @field_validator("off")
+    @classmethod
+    def _ids(cls, value: list[str]) -> list[str]:
+        if any(not item or len(item) > 64 for item in value):
+            raise ValueError("Each connector id is 1 to 64 characters")
+        return value
+
+
+@app.get("/api/chat/{session_id}/connectors", response_model=ChatConnectorsView)
+async def list_chat_connectors(
+    session_id: str,
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    user: TokenPayload = Depends(require_auth),
+):
+    """The person's connectors and whether each is on in this chat (all on until
+    switched off; ``readable`` false = the saved choices could not be read, so every
+    connector is off here until they choose again)."""
+    from connectors import switches
+
+    await authorize_session(session_id, user)
+    return switches.listing(user.user_id, session_id, limit=limit, offset=offset)
+
+
+@app.put("/api/chat/{session_id}/connectors", response_model=ChatConnectorsView)
+async def set_chat_connectors(
+    session_id: str, body: ChatConnectorsBody, user: TokenPayload = Depends(require_auth)
+):
+    """Save the complete set of connectors switched off in this chat (idempotent).
+    Every id must be one of the person's own connectors, else 422 ``unknown_connector``."""
+    from connectors import switches
+
+    await authorize_session(session_id, user)
+    try:
+        switches.replace(user.user_id, session_id, body.off)
+    except switches.UnknownConnector as exc:
+        raise HTTPException(422, {"code": exc.code, "message": str(exc)}) from exc
+    return switches.listing(user.user_id, session_id)
+
+
 @app.get("/api/chat/{session_id}")
 async def get_chat_history(
     session_id: str,
@@ -5517,17 +6136,22 @@ async def get_chat_history(
     user: TokenPayload = Depends(require_auth),
 ):
     """Newest ``limit`` messages; pass ``before=<message id>`` to page further back.
-    ``workspace_id`` is the project the chat is bound to (null when none)."""
+    ``workspace_id`` is the project the chat is bound to and ``agent_id`` the agent that
+    answers it (null when none, or when that agent is gone or no longer yours)."""
     await authorize_session(session_id, user)
     limit = max(1, min(limit, 500))
     page = await memory.get_messages(session_id, limit=limit + 1, before_id=before)
     has_more = len(page) > limit
     messages = page[1:] if has_more else page
+    bound_agent = active_agents.get(await memory.session_agent(user.user_id, session_id) or "")
     return {
         "session_id": session_id,
         "messages": messages,
         "has_more": has_more,
         "workspace_id": await memory.session_workspace(user.user_id, session_id),
+        "agent_id": bound_agent.id
+        if bound_agent is not None and _agent_visible(user, bound_agent)
+        else None,
     }
 
 
@@ -6091,8 +6715,11 @@ def _muraqabah_store():
 
 
 def _owner_token(owner_id: str) -> TokenPayload | None:
+    """Who a channel message, watcher or held decision acts for. ``None`` while the
+    account is being deleted: like the person's own credentials, nothing may act for
+    it then (D-0217)."""
     record = auth.get_user(owner_id)
-    if record is None:
+    if record is None or auth.being_deleted(owner_id):
         return None
     return TokenPayload(
         user_id=record.id,
@@ -6125,12 +6752,15 @@ async def _run_unattended(
     workspace_id: str | None = None,
     fresh_copy: bool = False,
     job_id: str | None = None,
+    session_id: str | None = None,
 ) -> dict:
     """A run no one is watching (a schedule, a trigger, the queue): it acts as its
     owner, through that owner's own agent and gates, and every action that needs
     a person is held for them instead of run. With ``workspace_id`` it works on that
     project of the owner's (or a fresh copy of it), bound as a chat turn binds one;
-    a project that is gone, not theirs or busy raises ``jobs.ProjectUnavailable``."""
+    a project that is gone, not theirs or busy raises ``jobs.ProjectUnavailable``.
+    With ``session_id`` (a scheduled job's own chat) it runs in that chat, and what it
+    holds names it."""
     from security import approvals
     from workspace import jobs
 
@@ -6140,30 +6770,80 @@ async def _run_unattended(
         return {"error": "No owner to act for"}
     own = await chat_agent_for(user, agent)
     binding = bind_principal(user)
+    chat = {"session_id": session_id} if session_id else None
+
+    async def run() -> dict:
+        return cast(dict, await (own.execute(task, chat) if chat else own.execute(task)))
+
     try:
         with (
-            approvals.unattended(user.user_id, f"unattended:{origin}", origin),
+            approvals.unattended(user.user_id, session_id or f"unattended:{origin}", origin),
             await owner_consent(user.user_id),
         ):
             if not workspace_id:
-                return cast(dict, await own.execute(task))
+                return await run()
             async with jobs.bound(
                 user.user_id, workspace_id, fresh_copy, origin, job_id=job_id
             ) as project:
-                result = cast(dict, await own.execute(task))
+                result = await run()
             return {**result, "project": project}
     finally:
         reset_principal(binding)
 
 
+AGENT_GONE_NOTE = (
+    "The agent this was set to use is no longer one you may use, so MIZAN's own agent "
+    "did it. Choose another agent to change that."
+)
+
+
+async def _chosen_agent(owner_id: str | None, agent_id: str | None) -> tuple[Any, str | None]:
+    """The agent a run made for someone who is not there uses (a schedule, a watcher, a
+    messaging app), and a note when it is not the one chosen. The agent it names, while
+    its owner may still use it (shared or their own); MIZAN's own agent, with a note,
+    once that agent is gone or no longer theirs; their default agent when it names none.
+    A run with no owner gets the named agent back, and is refused where it runs."""
+    if not agent_id:
+        return (await _default_agent_for(owner_id or "")), None
+    chosen = active_agents.get(agent_id)
+    principal = _unattended_principal(owner_id)
+    if chosen is not None and (principal is None or _agent_visible(principal, chosen)):
+        return chosen, None
+    return _tadbir_coordinator(), AGENT_GONE_NOTE
+
+
 async def _automation_run(
     task: str, agent_id: str | None, owner_id: str | None, origin: str, **project
 ):
-    """A scheduled job's or a webhook trigger's run, as its owner (on its project)."""
-    aid = agent_id or (choose_agent_for_task(task) if active_agents else None)
-    if aid and aid in active_agents:
-        return await _run_unattended(active_agents[aid], task, owner_id, origin, **project)
-    return {"error": "No agent available"}
+    """A webhook trigger's run (and any job's), as its owner (on its project)."""
+    template, _note = await _chosen_agent(owner_id, agent_id)
+    if template is None:
+        return {"error": "No agent available"}
+    return await _run_unattended(template, task, owner_id, origin, **project)
+
+
+def job_session(owner_id: str, job_id: str) -> str:
+    """The chat a scheduled job's runs are kept in: one per job, its owner's."""
+    return "schedule-" + hashlib.sha256(f"{owner_id}:{job_id}".encode()).hexdigest()[:16]
+
+
+async def _keep_job_chat(chat: str, owner_id: str) -> None:
+    """A job's chat keeps its last runs only (each the task and its answer), as its run
+    history does: older messages go, with their checks, so it never grows without end.
+    An older run whose held action still waits keeps its card (and its task) until the
+    action is decided; when the waiting list cannot be read, nothing is trimmed."""
+    from automation.qadr import RUNS_KEPT
+    from security.approvals import held_store
+
+    try:
+        waiting = {
+            str(item.get("id"))
+            for item in held_store().pending(owner_id)
+            if item.get("session_id") == chat
+        }
+        await memory.keep_latest_messages(chat, 2 * RUNS_KEPT, waiting=waiting)
+    except Exception as exc:  # noqa: BLE001 - the run itself is done and recorded
+        logger.warning("A scheduled job's chat was not trimmed: %s", exc)
 
 
 async def _scheduled_run(
@@ -6175,14 +6855,77 @@ async def _scheduled_run(
     fresh_copy: bool = False,
     job_id: str | None = None,
 ):
-    return await _automation_run(
-        task, agent_id, owner_id, "schedule",
-        workspace_id=workspace_id, fresh_copy=fresh_copy, job_id=job_id,
-    )  # fmt: skip
+    """A scheduled job's run, as its owner, with the agent it names (checked again
+    now). Run by Qadr, it is kept in the job's own chat (the task as the person's
+    message, the answer as MIZAN's) and returns what the run history records."""
+    from automation.qadr import failure, running_job
+    from security.approvals import collecting_held
+
+    template, note = await _chosen_agent(owner_id, agent_id)
+    if template is None:
+        return {"error": "No agent available"}
+    job = running_job()
+    chat = (
+        job_session(owner_id, job) if owner_id and job and _unattended_principal(owner_id) else None
+    )
+    if chat and owner_id:
+        await memory.authorize_session(chat, owner_id, create=True)
+        await memory.save_message(chat, "user", task, metadata={"schedule": job})
+    try:
+        with collecting_held() as found:
+            result = await _run_unattended(
+                template, task, owner_id, "schedule", session_id=chat,
+                workspace_id=workspace_id, fresh_copy=fresh_copy, job_id=job_id,
+            )  # fmt: skip
+            held = list(found)
+    except Exception as exc:
+        if chat and owner_id:
+            # Plain words and the error's code; the exception's own text is in the log
+            # (Qadr logs it with the job's id).
+            code, said = failure(exc)
+            await memory.save_message(
+                chat, "assistant", said,
+                metadata={"schedule": job, "status": "error", "error_code": code},
+            )  # fmt: skip
+            await _keep_job_chat(chat, owner_id)
+        raise
+    if chat and owner_id:
+        failed = bool(result.get("error"))
+        text = str(result.get("result") or result.get("response") or result.get("error") or "")
+        if held:
+            waiting = ", ".join(sorted({str(item.get("tool")) for item in held}))
+            text = (f"{text}\n\n" if text else "") + f"_Waiting for your approval: {waiting}._"
+        if note:
+            text = (f"{text}\n\n" if text else "") + f"_{note}_"
+        await memory.save_message(
+            chat, "assistant", text or "—",
+            metadata={"schedule": job, "status": "error" if failed else "complete",
+                      **({"held": held} if held else {}), "usage": result.get("usage") or {}},
+        )  # fmt: skip
+        await _keep_job_chat(chat, owner_id)
+    return {
+        **result,
+        "chat_id": chat,
+        "agent_name": getattr(template, "name", None),
+        "agent_note": note,
+        **({"held": held} if held else {}),
+    }
 
 
 async def _triggered_run(task: str, agent_id: str | None, owner_id: str | None):
     return await _automation_run(task, agent_id, owner_id, "trigger")
+
+
+def _job_pacing(owner_id: str) -> int | None:
+    """The fewest minutes between two runs of ``owner_id``'s job, checked again at each
+    run so a minimum raised after a job was saved holds for it too; administrators'
+    jobs are not held to it (as when they are saved)."""
+    from automation.qadr import min_interval_minutes
+
+    user = auth.get_user(owner_id) if owner_id else None
+    if user is not None and "admin" in user.roles:
+        return None
+    return int(min_interval_minutes())
 
 
 def _start_automation():
@@ -6192,6 +6935,7 @@ def _start_automation():
 
     store = automation_store.default_store()
     scheduler.set_executor(_scheduled_run)
+    scheduler.set_pacing(_job_pacing)
     trigger_manager.set_executor(_triggered_run)
     try:
         scheduler.load(store)
@@ -6201,21 +6945,39 @@ def _start_automation():
     return store
 
 
+async def _muraqabah_pass(now: datetime) -> dict[str, int]:
+    """One pass of every person's watchers (the loop runs it each minute). A watcher whose
+    owner's account is gone or switched off is not run, as a scheduled job is not: it
+    stays due until its owner may sign in again."""
+    from automation import muraqabah
+
+    counts = await muraqabah.tick(
+        _muraqabah_store(),
+        now,
+        run_task=_watcher_task,
+        deliver=_watcher_deliver,
+        read_page=_watcher_page,
+        owner_active=lambda owner: _unattended_principal(owner) is not None,
+    )
+    return cast(dict[str, int], counts)
+
+
 async def _watcher_task(owner_id: str, task: str) -> str:
     """Run a watcher's task as its owner, through their own agent and its gates;
-    actions that need a person are held for the owner (no one is watching)."""
+    actions that need a person are held for the owner (no one is watching). An owner
+    whose account is gone or switched off gets nothing run."""
     from automation import muraqabah
     from security import approvals
 
-    user = _owner_token(owner_id)
-    # The watcher's own agent when it names one the owner may use, else their default.
-    chosen = active_agents.get(muraqabah.current_watcher_agent() or "")
-    template = (
-        chosen
-        if chosen is not None and user is not None and _agent_visible(user, chosen)
-        else await _default_agent_for(owner_id)
-    )
-    if user is None or template is None:
+    user = _unattended_principal(owner_id)
+    if user is None:
+        return ""
+    # The watcher's own agent while the owner may use it (else MIZAN's own, with a
+    # note in its run history); their default agent when it names none.
+    template, note = await _chosen_agent(owner_id, muraqabah.current_watcher_agent())
+    if note:
+        muraqabah.note_run(note)
+    if template is None:
         return ""
 
     agent = await chat_agent_for(user, template)
@@ -6239,8 +7001,9 @@ async def _watcher_task(owner_id: str, task: str) -> str:
 
 
 async def _watcher_page(owner_id: str, url: str) -> str | None:
-    """A watched page's text, read through the web tool and Amanah, as the owner."""
-    user = _owner_token(owner_id)
+    """A watched page's text, read through the web tool and Amanah, as the owner (none
+    for an owner whose account is gone or switched off)."""
+    user = _unattended_principal(owner_id)
     template = _tadbir_coordinator()
     if user is None or template is None:
         return None
@@ -6323,8 +7086,9 @@ async def _bab_turn(
     from tadbir import waqt
 
     user = _owner_token(owner_id)
-    # The person's default agent answers their channels (Khalifah when they chose none).
-    template = await _default_agent_for(owner_id)
+    # The agent chosen for this app answers it (Connected apps); none chosen: the
+    # person's default agent (Khalifah when they chose none either).
+    template, agent_note = await _agent_for_app(owner_id, channel)
     if user is None or template is None:
         return "MIZAN cannot answer right now: no agent is running.", []
     if live is not None and not _chat_messages.check(f"user:{owner_id}"):
@@ -6332,6 +7096,8 @@ async def _bab_turn(
     await memory.authorize_session(session_id, owner_id, create=True)
     await memory.save_message(session_id, "user", text, metadata={"channel": channel})
     agent = await chat_agent_for(user, template)
+    # The answer names the agent that answered, never this person's private copy of it.
+    answering_id = str(getattr(agent, "_template_id", None) or getattr(agent, "id", "") or "")
     session = active_sessions.setdefault(session_id, {"history": []})
     workspace_id = await _chat_project(owner_id, session_id) if live is not None else None
     binding = bind_principal(user)
@@ -6371,8 +7137,13 @@ async def _bab_turn(
             if live is not None
             else nullcontext(),
             collecting_held() as found,
-            # Meta's terms s.4.7: WhatsApp data never trains or improves a model.
-            stateless.no_training(channel) if channel == "whatsapp" else nullcontext(),
+            # Meta's terms s.4.7: WhatsApp data never trains or improves a model; a
+            # text's words are outside text (its sender is unproven), never training data.
+            stateless.no_training(channel) if channel in {"whatsapp", "sms"} else nullcontext(),
+            # A text's sender can be forged: nothing is learned or kept from its turn.
+            stateless.no_learning(channel)
+            if channel in approvals.UNPROVEN_CHANNELS
+            else nullcontext(),
             consent_bindings(context.get("user_preferences") or []),
         ):
             result = await agent.execute(text, context)
@@ -6388,6 +7159,7 @@ async def _bab_turn(
         for note in (
             (usage.get("sidq") or {}).get("note"),
             (usage.get("ahl") or {}).get("referral"),
+            agent_note,
         ):
             if note:
                 reply = f"{reply}\n\n_{note}_"
@@ -6401,7 +7173,7 @@ async def _bab_turn(
         reply, metadata = failure["message"], {"status": "error", "channel": channel, **failure}
     if held:
         metadata["held"] = held
-    await memory.save_message(session_id, "assistant", reply, metadata=metadata)
+    await memory.save_message(session_id, "assistant", reply, answering_id, metadata=metadata)
     return reply, held
 
 
@@ -6766,6 +7538,130 @@ async def _bab_hear(owner_id: str, session_id: str, audio: bytes, mime: str) -> 
     return str(heard.text)
 
 
+async def _hear_attached(user: TokenPayload, session_id: str, data: dict) -> dict:
+    """A recording attached in the chat by someone who is not an administrator, heard
+    by Sama' as the microphone's is: on this server, within their day's seconds. The
+    words are shown, never sent; the chat page shows ``batin`` as the reply."""
+    import base64
+    import binascii
+
+    from gateway import store as bab_store
+    from perception import sama
+
+    encoded = str(data.get("audio_base64") or "")
+    if len(encoded) > (sama.MAX_BYTES + 2) // 3 * 4:
+        words = "The recording was not heard: it is over 2 MB; send a shorter one."
+    elif not wali.check_rate_limit(f"stt:{user.user_id}")["allowed"]:
+        words = "The recording was not heard: too many recordings at once; wait a moment."
+    else:
+        try:
+            audio = base64.b64decode(encoded, validate=True)
+            heard = await sama.hear(
+                audio,
+                sama.kind_of(audio),
+                owner=user.user_id,
+                store=bab_store.store(),
+                earlier=await _earlier_words(session_id, user),
+            )
+            text = heard.text.strip()
+            words = (
+                f"Heard in your recording: {text}"
+                if text
+                else "No words were heard in your recording."
+            )
+        except (binascii.Error, ValueError) as exc:  # HearingError is a ValueError
+            reason = str(exc) if isinstance(exc, sama.HearingError) else "it could not be read"
+            words = f"The recording was not heard: {reason.rstrip('.')}."
+    if data.get("image_base64"):
+        words += " An image goes with an ordinary message: send it again on its own."
+    return {
+        "perception": {"sam": {}, "basar": {}, "fuad": {}, "nutq": None, "basirah": None},
+        "roots_identified": {},
+        "key_terms": [],
+        "zahir": "",
+        "batin": words,
+        "has_vision": False,
+        "has_audio": True,
+        "heard_by": "sama",
+    }
+
+
+BAB_APPS = ("telegram", "slack", "email", "whatsapp")
+
+
+def _app_agent_choice(owner_id: str, channel: str) -> str | None:
+    """The agent this person chose for one app, from their own row in the Bab store;
+    None when they chose none or it cannot be read (their default agent answers)."""
+    from gateway import store as bab_store
+
+    if channel not in BAB_APPS:
+        return None
+    try:
+        chosen = bab_store.store().app_agent(owner_id, channel)
+    except (OSError, sqlite3.Error) as exc:
+        logger.warning("The agent chosen for a messaging app could not be read: %s", exc)
+        return None
+    return str(chosen) if chosen else None
+
+
+async def _agent_for_app(owner_id: str, channel: str) -> tuple[Any, str | None]:
+    """The agent that answers this person in a messaging app: the one they chose for
+    it (Settings → Connected apps) while they may still use it, else MIZAN's own with
+    a note; none chosen: their default agent."""
+    return await _chosen_agent(owner_id, _app_agent_choice(owner_id, channel))
+
+
+class AppAgentRequest(BaseModel):
+    # One of your agents (shared or your own); null: your default agent answers.
+    agent_id: str | None = Field(None, max_length=100)
+
+
+async def _app_agent_view(user: TokenPayload, channel: str) -> dict:
+    chosen = _app_agent_choice(user.user_id, channel)
+    agent = active_agents.get(chosen) if chosen else None
+    usable = agent is not None and _agent_visible(user, agent)
+    return {
+        "channel": channel,
+        "agent_id": chosen or None,
+        "agent_name": getattr(agent, "name", None) if usable else None,
+        # A choice that no longer stands: MIZAN's own agent answers until it is changed.
+        "note": AGENT_GONE_NOTE if chosen and not usable else None,
+    }
+
+
+@app.get("/api/bab/agents")
+async def app_agents(user: TokenPayload = Depends(require_auth)):
+    """The agent that answers you in each messaging app (none: your default agent)."""
+    return {"agents": {channel: await _app_agent_view(user, channel) for channel in BAB_APPS}}
+
+
+@app.put("/api/bab/agents/{channel}")
+async def set_app_agent(
+    channel: str, req: AppAgentRequest, user: TokenPayload = Depends(require_auth)
+):
+    """Choose the agent that answers you in one messaging app; null goes back to your
+    default agent. Only an agent you may use (shared or your own) can be chosen. The
+    choice is kept under your own id only: no one else's request reads or changes it."""
+    from gateway import store as bab_store
+
+    if channel not in BAB_APPS:
+        raise HTTPException(404, "No such messaging app")
+    if req.agent_id:
+        _visible_agent(user, req.agent_id)
+    try:
+        bab_store.store().set_app_agent(user.user_id, channel, req.agent_id or None)
+    except (OSError, sqlite3.Error) as exc:
+        logger.warning("The agent chosen for a messaging app could not be saved: %s", exc)
+        raise HTTPException(
+            503,
+            {
+                "code": "store_unavailable",
+                "message": "Your choice could not be saved just now. Try again in a minute.",
+            },
+        ) from exc
+    return await _app_agent_view(user, channel)
+
+
 @app.get("/api/bab/telegram")
 async def telegram_status(user: TokenPayload = Depends(require_auth)):
     """Whether MIZAN runs a Telegram bot, and whether your account is linked."""
@@ -6992,6 +7888,188 @@ async def whatsapp_unlink(user: TokenPayload = Depends(require_auth)):
     return {"unlinked": bab_store.store().unlink("whatsapp", user.user_id)}
 
 
+# ── Phone: texts and scripted calls through Twilio (docs/phone.md) ──────────
+
+
+class PhoneLinkIn(BaseModel):
+    number: str = Field(min_length=3, max_length=40)
+    region: str = Field(default="", max_length=2, pattern=r"^[A-Za-z]{0,2}$")
+
+
+class PhoneCodeIn(BaseModel):
+    code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+
+async def _phone(call: Callable[[], Any]) -> Any:
+    """One phone call into the service: a typed refusal as its status, storage
+    trouble as a 503 (never a number or a code in the log)."""
+    from phone import store as phone_store
+    from phone.service import PhoneError
+
+    try:
+        found = call()
+        return await found if asyncio.iscoroutine(found) else found
+    except PhoneError as exc:
+        raise HTTPException(exc.status, {"code": exc.code, "message": str(exc)}) from None
+    except phone_store.Unavailable:
+        logger.warning("[PHONE] storage unavailable")
+        raise HTTPException(
+            503, {"code": "unavailable", "message": "Phone storage is unavailable; try later"}
+        ) from None
+
+
+class PhoneNameIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+
+
+class PhoneContactIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    number: str = Field(min_length=3, max_length=40)
+    region: str = Field(default="", max_length=2, pattern=r"^[A-Za-z]{0,2}$")
+
+
+def _phone_page(items: list[dict], total: int, limit: int, offset: int) -> dict[str, Any]:
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+@app.get("/api/phone")
+async def phone_status(user: TokenPayload = Depends(require_auth)):
+    """Whether texts and calls are set up, your linked phone, the name your texts
+    carry, today's count and prices."""
+    from phone import service as phone
+    from phone import store as phone_store
+
+    def shown() -> dict[str, Any]:
+        found = phone.status(user.user_id)
+        return {
+            **found,
+            "name": phone_store.name_get(user.user_id),
+            "name_suggested": user.username,
+        }
+
+    return await _phone(lambda: asyncio.to_thread(shown))
+
+
+@app.patch("/api/phone")
+async def phone_name(body: PhoneNameIn, user: TokenPayload = Depends(require_auth)):
+    """Set the name your texts are signed with and your calls say they are for."""
+    from phone import store as phone_store
+
+    name = await _phone(lambda: asyncio.to_thread(phone_store.name_set, user.user_id, body.name))
+    if not name:
+        raise HTTPException(422, {"code": "invalid_name", "message": "Give a name to sign with"})
+    return {"name": name}
+
+
+@app.get("/api/phone/contacts")
+async def phone_contacts(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Your contacts: names you may say in a chat to text or call them."""
+    from phone import store as phone_store
+
+    items, total = await _phone(
+        lambda: asyncio.to_thread(phone_store.contacts, user.user_id, limit, offset)
+    )
+    return _phone_page(items, total, limit, offset)
+
+
+@app.post("/api/phone/contacts", status_code=201)
+async def phone_contact_add(body: PhoneContactIn, user: TokenPayload = Depends(require_auth)):
+    """Add a contact you typed (premium-rate and emergency numbers are refused)."""
+    from phone import service as phone
+
+    return await _phone(
+        lambda: asyncio.to_thread(
+            phone.add_contact, user.user_id, body.name, body.number, body.region or None
+        )
+    )
+
+
+@app.delete("/api/phone/contacts/{contact_id}")
+async def phone_contact_remove(contact_id: str, user: TokenPayload = Depends(require_auth)):
+    """Remove one of your contacts."""
+    from phone import store as phone_store
+
+    removed = await _phone(
+        lambda: asyncio.to_thread(phone_store.contact_remove, user.user_id, contact_id[:64])
+    )
+    if not removed:
+        raise HTTPException(404, {"code": "not_found", "message": "No such contact"})
+    return {"removed": True}
+
+
+@app.get("/api/phone/texts")
+async def phone_texts(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Texts MIZAN sent for you (codes show no code), newest first, each with its cost."""
+    from phone import store as phone_store
+
+    items, total = await _phone(
+        lambda: asyncio.to_thread(phone_store.texts, user.user_id, limit, offset)
+    )
+    return _phone_page(items, total, limit, offset)
+
+
+@app.get("/api/phone/calls")
+async def phone_calls(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Calls MIZAN placed for you, newest first: the words, the most admitted and the cost."""
+    from phone import store as phone_store
+
+    items, total = await _phone(
+        lambda: asyncio.to_thread(phone_store.calls, user.user_id, limit, offset)
+    )
+    return _phone_page(items, total, limit, offset)
+
+
+@app.get("/api/phone/calls/{call_id}")
+async def phone_call(call_id: str, user: TokenPayload = Depends(require_auth)):
+    """One of your calls with the callee's spoken answers as text (another's: 404)."""
+    from phone import store as phone_store
+
+    found = await _phone(lambda: asyncio.to_thread(phone_store.call, user.user_id, call_id[:64]))
+    if found is None:
+        raise HTTPException(404, {"code": "not_found", "message": "No such call"})
+    return found
+
+
+@app.post("/api/phone/link")
+async def phone_link(body: PhoneLinkIn, user: TokenPayload = Depends(require_auth)):
+    """Text a 6-digit code to your phone (charged as one text); it works for 10 minutes."""
+    from phone import service as phone
+
+    return await _phone(
+        lambda: phone.start_link(
+            user.user_id, body.number, body.region or None, admin="admin" in user.roles
+        )
+    )
+
+
+@app.post("/api/phone/link/confirm")
+async def phone_link_confirm(body: PhoneCodeIn, user: TokenPayload = Depends(require_auth)):
+    """Link your phone with the code it received (five wrong codes end that code)."""
+    from phone import service as phone
+
+    return await _phone(lambda: asyncio.to_thread(phone.confirm_link, user.user_id, body.code))
+
+
+@app.delete("/api/phone/link")
+async def phone_unlink(user: TokenPayload = Depends(require_auth)):
+    """Unlink your phone: texts from it are no longer read as yours."""
+    from phone import service as phone
+
+    return {"unlinked": await _phone(lambda: asyncio.to_thread(phone.unlink, user.user_id))}
+
+
 class PlaceRequest(BaseModel):
     city: str = Field(default="", max_length=120)
     lat: float | None = Field(default=None, ge=-90, le=90)
@@ -7155,6 +8233,24 @@ async def run_watcher(watcher_id: str, user: TokenPayload = Depends(require_auth
     await muraqabah.fire(store, watcher, now, _watcher_task, _watcher_page)
     counts = await muraqabah.deliver_waiting(store, now, _watcher_deliver)
     return {"ran": watcher_id, **counts}
+
+
+@app.get("/api/muraqabah/watchers/{watcher_id}/runs")
+async def watcher_runs(
+    watcher_id: str,
+    user: TokenPayload = Depends(require_auth),
+    limit: Annotated[int, Query(ge=1, le=10)] = 10,
+):
+    """One of your watchers' last firings, newest first: when, what came of it (a
+    notice, nothing to say, held for your approval, failed), the notice it left and
+    what became of that notice, and a note when its agent was not the one chosen."""
+    store = _muraqabah_store()
+    if store.watcher(user.user_id, watcher_id) is None:
+        raise HTTPException(404, "No such watcher")
+    return {
+        "runs": store.runs(user.user_id, watcher_id, limit),
+        "session_id": muraqabah_session(user.user_id),
+    }
 
 
 @app.get("/api/muraqabah/notices")
@@ -7848,6 +8944,54 @@ async def _own_writing(owner: str, doc_id: str) -> dict:
     return found
 
 
+@app.get("/api/files")
+async def list_files(
+    limit: int = Query(30, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=5000),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Your files, newest first: what your agents made in your chats (artifacts, with
+    their versions) and the documents you saved (Writing). Each names the chat it came
+    from and whether that chat can still be opened; read one through
+    ``GET /api/artifacts/{id}`` or ``GET /api/writing/{id}``."""
+    from api import artifacts as artifact_store
+    from api import files
+    from writing import store as writing
+
+    owner, wanted = user.user_id, offset + limit + 1
+    made = await asyncio.to_thread(artifact_store.list_artifacts, user_id=owner, limit=wanted)
+
+    def saved() -> list[dict]:
+        rows: list[dict] = []
+        while len(rows) < wanted:
+            page = writing.listing(owner, limit=200, offset=len(rows), sources=True)
+            rows += page["documents"]
+            if len(rows) >= page["total"] or not page["documents"]:
+                break
+        return rows
+
+    documents_unavailable = False
+    try:
+        documents = await asyncio.to_thread(saved)
+    except writing.Unavailable as exc:
+        # The artifacts are still worth listing; the page says the rest is missing.
+        logger.warning("[FILES] documents unavailable: %s", exc)
+        documents, documents_unavailable = [], True
+    page, next_offset = files.merge(made, documents, limit=limit, offset=offset)
+    owners = {
+        chat: await memory.session_owner(chat) for chat in {i["chat_id"] for i in page} if chat
+    }
+    for item in page:
+        item["chat_open"] = bool(item["chat_id"]) and owners.get(item["chat_id"]) == owner
+    return {
+        "files": page,
+        "limit": limit,
+        "offset": offset,
+        "next_offset": next_offset,
+        **({"documents_unavailable": True} if documents_unavailable else {}),
+    }
+
+
 @app.get("/api/writing")
 async def list_writing(
     limit: int = Query(50, ge=1, le=200),
@@ -7871,7 +9015,8 @@ async def create_writing(req: WritingCreate, user: TokenPayload = Depends(requir
 @app.post("/api/writing/from-chat")
 async def writing_from_chat(req: WritingFromChat, user: TokenPayload = Depends(require_auth)):
     """Save one of MIZAN's answers in your own chat as a new document: its words, the
-    sources its research read and each claim's Isnad grade."""
+    sources its research read, the sources asked about its claims, Sidq's checks and
+    each claim's Isnad grade."""
     from writing import chat as writing_chat
     from writing import store as writing
 
@@ -8358,13 +9503,63 @@ async def upload_file(
 # === PROVIDERS (Ruh al-Ilm - روح العلم) ===
 
 
+class ModelChoice(BaseModel):
+    id: str
+    name: str
+    provider: str
+    provider_name: str
+    input_per_million: float | None
+    output_per_million: float | None
+    context: int
+    vision: bool
+    default: bool
+
+
+class ModelChoices(BaseModel):
+    default: str
+    total: int
+    limit: int
+    offset: int
+    models: list[ModelChoice]
+
+
+@app.get("/api/models", response_model=ModelChoices)
+async def list_model_choices(
+    search: str = Query("", max_length=100),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+):
+    """The models a person may pick for a chat: those of providers configured here,
+    from their live lists, with price per million tokens (null when unknown)."""
+    from api import model_choice
+
+    rows = model_choice.search(await model_choice.available(), search)
+    return {
+        "default": str(get_provider_status().get("default_model") or ""),
+        "total": len(rows),
+        "limit": limit,
+        "offset": offset,
+        "models": rows[offset : offset + limit],
+    }
+
+
 @app.get("/api/providers")
-async def list_providers():
+async def list_providers(user: TokenPayload = Depends(require_auth)):
     """
     List all LLM providers with their status, models, and configuration.
-    Inspired by OpenClaw's multi-provider architecture.
+    Inspired by OpenClaw's multi-provider architecture. A local server's address
+    (``base_url``) is the server's network and shown to administrators only.
     """
-    return get_provider_status()
+    status = get_provider_status()
+    if user.has_role("admin"):
+        return status
+    return {
+        **status,
+        "providers": [
+            {key: value for key, value in provider.items() if key != "base_url"}
+            for provider in status.get("providers", [])
+        ],
+    }
 
 
 @app.get("/api/providers/{provider_name}/models")
@@ -8419,13 +9614,20 @@ async def list_provider_models(
 
 
 @app.get("/api/providers/{provider_name}/health")
-async def provider_health(provider_name: str):
+async def provider_health(provider_name: str, user: TokenPayload = Depends(require_auth)):
     """
     Health check for a specific provider.
-    Verifies API keys are valid and the provider is reachable.
+    Verifies API keys are valid and the provider is reachable. Anyone who is not an
+    administrator reads only whether it is healthy: the rest (the account's spend
+    and limit, a failure's text, an endpoint) is the server's.
     """
     result = await check_provider_health(provider_name)
-    return result
+    if user.has_role("admin"):
+        return result
+    return {
+        "provider": result.get("provider", provider_name),
+        "healthy": bool(result.get("healthy")),
+    }
 
 
 class ProviderSwitchRequest(BaseModel):
@@ -8605,6 +9807,7 @@ async def cookbook_pull(req: CookbookPull, user: TokenPayload = Depends(require_
         "system",
         {"action": "ollama_pull", "tag": req.tag},
         f"Ollama pull · {req.tag}",
+        keyed=("tag",),
     )
 
     async def progress() -> AsyncIterator[str]:
@@ -8891,10 +10094,14 @@ async def owned_export(user: TokenPayload = Depends(require_auth)):
 
 
 @app.get("/api/preferences")
-async def get_preferences():
-    """Return all persisted user preferences."""
+async def get_preferences(user: TokenPayload = Depends(require_auth)):
+    """Saved preferences. An administrator reads them all; anyone else only the keys
+    that are theirs (their default agent), decided from who is signed in."""
     prefs = await memory.get_all_preferences()
-    return {"preferences": prefs}
+    if user.has_role("admin"):
+        return {"preferences": prefs}
+    readable = _own_preference_keys(user.user_id) | _SHARED_PREFERENCES
+    return {"preferences": {key: value for key, value in prefs.items() if key in readable}}
 
 
 @app.post("/api/preferences")
@@ -10528,14 +11735,17 @@ async def public_panel_answer(code: str, req: PanelSelfAnswers, request: Request
     }
 
 
-def _open_rate_limit(request: Request) -> None:
+def _open_rate_limit(
+    request: Request, scope: str = "public", headers: dict[str, str] | None = None
+) -> None:
     client = request.client.host if request.client else "unknown"
-    found = wali.check_rate_limit(f"public:{client}")
+    found = wali.check_rate_limit(f"{scope}:{client}")
     if not found["allowed"]:
         raise HTTPException(
             429,
             "Too many requests; try again in a minute",
             headers={
+                **(headers or {}),
                 "Retry-After": str(found["retry_after"]),
                 "RateLimit-Limit": str(found["limit"]),
                 "RateLimit-Remaining": "0",
@@ -10577,6 +11787,140 @@ async def whatsapp_webhook(request: Request):
     except ValueError:
         raise HTTPException(400, "Not JSON") from None
     return {"accepted": bot.accept(payload) if isinstance(payload, dict) else 0}
+
+
+_phone_locks: dict[str, asyncio.Lock] = {}
+
+
+async def _phone_text_turn(found: Any) -> None:
+    """One text from a linked phone: a turn of the owner's chat (its words as data),
+    answered by a text the owner pays for. Never logs the number or the words."""
+    from phone import inbound
+
+    try:
+        if not _chat_messages.check(f"user:{found.owner}"):
+            return  # a flood of texts (or forged ones) costs the owner nothing more
+        user = _owner_token(found.owner)
+        admin = bool(user is not None and "admin" in user.roles)
+        lock = _phone_locks.setdefault(found.owner, asyncio.Lock())
+        async with lock:
+            # Counted toward the daily limit before any turn: past it, no turn, no reply.
+            refused = await asyncio.to_thread(inbound.admit, found.owner, admin=admin)
+            if refused:
+                note = await asyncio.to_thread(inbound.notice, found.owner, refused)
+                if note:
+                    await memory.authorize_session(found.session_id, found.owner, create=True)
+                    await memory.save_message(
+                        found.session_id,
+                        "assistant",
+                        note,
+                        metadata={"channel": "sms", "status": "notice", "code": refused},
+                    )
+                return
+            answer, held = await _bab_turn(found.owner, found.session_id, found.text, "sms")
+        await inbound.reply(
+            found.owner, found.sender, answer, held, chat_id=found.session_id, admin=admin
+        )
+    except Exception:  # noqa: BLE001 - one text must not stop the channel
+        logger.exception("[PHONE] text not answered")
+
+
+@app.post("/api/public/twilio/sms")
+async def twilio_sms(request: Request, background_tasks: BackgroundTasks):
+    """Twilio's webhook for a text to MIZAN's number: read only when Twilio signed it
+    for MIZAN's public address with the account's token (docs/phone.md)."""
+    from phone import inbound
+    from phone import service as phone
+
+    cfg = phone.config()
+    if not cfg.texts():
+        raise HTTPException(404, "Texts are not set up on this MIZAN")
+    body = await _webhook_body(request)  # streamed, capped at 1 MB, before the signature
+    fields = inbound.form(body)
+    if not inbound.signed(fields, request.headers.get("x-twilio-signature"), cfg) or not (
+        inbound.ours(fields, cfg)
+    ):
+        _open_rate_limit(request)  # unsigned callers are limited; Twilio is not
+        raise HTTPException(403, "Not signed by Twilio for this MIZAN")
+    try:
+        found = await asyncio.to_thread(inbound.read, fields)
+    except Exception:  # noqa: BLE001 - the phone store; Twilio retries a 5xx
+        logger.warning("[PHONE] inbound text not read")
+        raise HTTPException(503, "Try again later") from None
+    if found.kind == "turn":
+        # Twilio waits 15 s for this answer; the turn and its reply run after it.
+        background_tasks.add_task(_phone_text_turn, found)
+    return Response(content=inbound.EMPTY_TWIML, media_type="text/xml")
+
+
+def _call_ref(ref: str) -> bool:
+    """A call's webhook reference as MIZAN makes them (``secrets.token_urlsafe``)."""
+    return 16 <= len(ref) <= 64 and ref.isascii() and all(c.isalnum() or c in "-_" for c in ref)
+
+
+async def _twilio_voice(request: Request, path: str, ref: str) -> tuple[Any, dict[str, list[str]]]:
+    """A voice webhook's fields, only when Twilio signed them for MIZAN's address of
+    this call with the account's token; 404 while calls are off."""
+    from phone import inbound
+    from phone import service as phone
+
+    cfg = phone.config()
+    if not cfg.calls() or not _call_ref(ref):
+        raise HTTPException(404, "Calls are not set up on this MIZAN")
+    fields = inbound.form(await _webhook_body(request))
+    if not inbound.signed(
+        fields, request.headers.get("x-twilio-signature"), cfg, path=path
+    ) or not inbound.ours(fields, cfg):
+        _open_rate_limit(request)
+        raise HTTPException(403, "Not signed by Twilio for this MIZAN")
+    return cfg, fields
+
+
+async def _twiml(make: Callable[[], str]) -> Response:
+    try:
+        document = await asyncio.to_thread(make)
+    except Exception:  # noqa: BLE001 - the phone store; never a number or words in the log
+        logger.warning("[PHONE] call words not read")
+        from phone import calls
+
+        document = calls.HANGUP
+    return Response(content=document, media_type="text/xml")
+
+
+@app.post("/api/public/twilio/voice/{ref}")
+async def twilio_voice(request: Request, ref: str):
+    """Twilio asks what a call MIZAN placed says: first that an AI assistant is calling
+    for the person and nothing is recorded, then the script and the first question."""
+    from phone import calls
+
+    cfg, _ = await _twilio_voice(request, f"{calls.VOICE_PATH}/{ref}", ref)
+    return await _twiml(lambda: calls.start(cfg, ref))
+
+
+@app.post("/api/public/twilio/voice/{ref}/answer/{step}")
+async def twilio_voice_answer(request: Request, ref: str, step: int):
+    """The callee's spoken answer to one question, as Twilio's words: kept, then the
+    next question (or thanks and goodbye)."""
+    from phone import calls
+
+    if not 0 <= step < calls.MAX_QUESTIONS:
+        raise HTTPException(404, "No such question")
+    cfg, fields = await _twilio_voice(request, f"{calls.VOICE_PATH}/{ref}/answer/{step}", ref)
+    return await _twiml(lambda: calls.answered(cfg, ref, step, fields))
+
+
+@app.post("/api/public/twilio/voice/{ref}/status", status_code=204)
+async def twilio_voice_status(request: Request, ref: str):
+    """Twilio's report of a call's state; when it ends, its cost is settled once."""
+    from phone import calls
+
+    cfg, fields = await _twilio_voice(request, f"{calls.VOICE_PATH}/{ref}/status", ref)
+    try:
+        await asyncio.to_thread(calls.ended, cfg, ref, fields)
+    except Exception:  # noqa: BLE001 - Twilio retries a 5xx; the charge is claimed once
+        logger.warning("[PHONE] call status not kept")
+        raise HTTPException(503, "Try again later") from None
+    return Response(status_code=204)
 
 
 @app.post("/api/public/webhooks/{webhook_id}", status_code=202)
@@ -10636,6 +11980,349 @@ async def public_sakk(request: Request):
     _open_rate_limit(request)
     store = sakk.store()
     return {"public_key": store.public_key(), "roots": store.roots(30)}
+
+
+# === SHARE LINKS (docs/sharing.md) ===
+# A read-only snapshot of a chat, one answer or a file, opened by anyone with the
+# link and no account. The code is shown once and kept only as its SHA-256.
+
+_SHARE_HEADERS = {
+    "X-Robots-Tag": "noindex, nofollow",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
+
+
+def _share_code_filter() -> None:
+    from sharing import store as share_store
+
+    access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(found, share_store.CodeFilter) for found in access.filters):
+        access.addFilter(share_store.CodeFilter())
+
+
+_share_code_filter()
+
+
+class ShareCreate(BaseModel):
+    """A link to one of your chats, to one answer in it (``message_id``) or to one of
+    its files (``file_id``): at most one of the two."""
+
+    chat_id: str = Field(..., min_length=1, max_length=100)
+    message_id: str | None = Field(None, min_length=1, max_length=100)
+    file_id: str | None = Field(None, min_length=1, max_length=100)
+    expires_in_days: Literal[1, 7, 30] | None = Field(
+        7, description="The link stops opening after 1, 7 or 30 days; null: never."
+    )
+    title: str | None = Field(None, max_length=120, description="A name for the link.")
+
+    @model_validator(mode="after")
+    def _one_thing(self) -> "ShareCreate":
+        if self.message_id and self.file_id:
+            raise ValueError("Share one answer or one file, not both")
+        return self
+
+
+class ShareUpdate(BaseModel):
+    """Take a new snapshot for the same link (``refresh``), set a new expiry counted
+    from now (``expires_in_days``), or both."""
+
+    refresh: bool = False
+    expires_in_days: Literal[1, 7, 30] | None = None
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> "ShareUpdate":
+        if not self.refresh and "expires_in_days" not in self.model_fields_set:
+            raise ValueError("Send refresh: true, an expires_in_days, or both")
+        return self
+
+
+def _share_build(
+    owner: str, chat_id: str, messages: list[dict], message_id: str | None, title: str
+) -> dict | None:
+    """A chat or answer snapshot, each answer's tool steps read from its own run record
+    (Katib) as plain words. Runs in a thread: the records are read from disk."""
+    from security import katib
+    from sharing import snapshot as share_snapshot
+
+    def steps_for(run: str) -> list[dict]:
+        if not run:
+            return []
+        try:
+            record = katib.replay(owner, run)
+        except Exception:  # noqa: BLE001 - no record, no steps; the words are still shared
+            return []
+        steps: list[dict] = share_snapshot.steps_from_record(record, chat_id)
+        return steps
+
+    built: dict | None
+    if message_id:
+        built = share_snapshot.build_message(messages, message_id, steps_for, title)
+    else:
+        built = share_snapshot.build_chat(messages, steps_for, title)
+    return built
+
+
+async def _share_snapshot(
+    user: TokenPayload,
+    chat_id: str,
+    message_id: str | None,
+    file_id: str | None,
+    title: str,
+) -> tuple[str, str, dict]:
+    """(kind, ref, snapshot) of what a person asks to share. Anything that is not
+    theirs, or not in that chat, is 404."""
+    from sharing import snapshot as share_snapshot
+
+    await authorize_session(chat_id, user)
+    if file_id:
+        from api.artifacts import get_artifact
+
+        artifact = await asyncio.to_thread(get_artifact, user_id=user.user_id, artifact_id=file_id)
+        if artifact is None or artifact.get("session_id") != chat_id:
+            raise HTTPException(404, "No file with that id in this chat")
+        built = share_snapshot.build_file(artifact)
+        if title.strip():
+            built["title"] = share_snapshot.title_from([], title)
+        return "file", file_id, built
+    messages = await memory.get_messages(chat_id, limit=None)
+    found = await asyncio.to_thread(
+        _share_build, user.user_id, chat_id, messages, message_id, title
+    )
+    if found is None:
+        raise HTTPException(404, "No answer with that id in this chat")
+    if not found.get("messages"):
+        raise HTTPException(
+            422, {"code": "nothing_to_share", "message": "This chat has no messages yet"}
+        )
+    return ("message", str(message_id), found) if message_id else ("chat", "", found)
+
+
+class _NoReceipt(Exception):
+    """A share's Sakk receipt could not be written."""
+
+
+async def _share_receipt(owner: str, kind: str, row: dict, display: str) -> None:
+    """A Sakk receipt naming the share and its chat by keyed digests only. No receipt,
+    no live link: a failure raises, and the caller undoes or refuses the change."""
+    from security import sakk
+
+    def write() -> None:
+        mac = sakk.store().mac
+        fields = {
+            "share": mac(owner, row["id"]),
+            "chat": mac(owner, row["chat_id"]),
+            "shares": row["kind"],  # chat | message | file ("kind" is the receipt's own)
+            "expires": row.get("expires"),
+        }
+        sakk.record(owner, kind, fields, display)
+
+    try:
+        await asyncio.to_thread(write)
+    except Exception as exc:
+        logger.warning("[SHARE] %s receipt not written: %s", kind, type(exc).__name__)
+        raise _NoReceipt from exc
+
+
+def _receipt_failed(message: str) -> HTTPException:
+    return HTTPException(503, {"code": "receipt_failed", "message": message})
+
+
+@app.post("/api/shares/preview")
+async def preview_share(req: ShareCreate, user: TokenPayload = Depends(require_auth)):
+    """What a link made now would show, exactly as a reader sees it. Nothing is kept."""
+    from sharing import snapshot as share_snapshot
+
+    _, _, built = await _share_snapshot(
+        user, req.chat_id, req.message_id, req.file_id, req.title or ""
+    )
+    view = share_snapshot.public_view({**built, "taken": datetime.now(UTC).isoformat()})
+    # For the person only: how many values Satr and the capability-link mask hid.
+    return {**view, "hidden": int(built.get("hidden") or 0)}
+
+
+@app.post("/api/shares", status_code=201)
+async def create_share(req: ShareCreate, user: TokenPayload = Depends(require_auth)):
+    """A new read-only link. ``code`` is returned this once and kept only as its
+    SHA-256: a lost link is revoked and made again."""
+    from sharing import store as share_store
+
+    kind, ref, built = await _share_snapshot(
+        user, req.chat_id, req.message_id, req.file_id, req.title or ""
+    )
+    try:
+        row, code = await asyncio.to_thread(
+            share_store.create,
+            user.user_id,
+            kind=kind,
+            chat_id=req.chat_id,
+            ref=ref,
+            snapshot=built,
+            days=req.expires_in_days,
+        )
+    except share_store.Full:
+        raise HTTPException(
+            409,
+            {
+                "code": "too_many_shares",
+                "message": f"You keep {share_store.MAX_SHARES} links; revoke one first",
+            },
+        ) from None
+    try:
+        await _share_receipt(user.user_id, "share", row, f"{kind} shared by link")
+    except _NoReceipt:
+        await asyncio.to_thread(share_store.revoke, user.user_id, row["id"])
+        raise _receipt_failed(
+            "The link was not made: its receipt could not be written. Try again later."
+        ) from None
+    return {"share": row, "code": code, "path": f"/s/{code}"}
+
+
+@app.get("/api/shares")
+async def list_shares(
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Your links, newest first, with views and expiry; never their codes."""
+    from sharing import store as share_store
+
+    rows, total = await asyncio.to_thread(share_store.listing, user.user_id, limit, offset)
+    return {"shares": rows, "total": total, "limit": limit, "offset": offset}
+
+
+@app.patch("/api/shares/{share_id}")
+async def update_share(share_id: str, req: ShareUpdate, user: TokenPayload = Depends(require_auth)):
+    """A new snapshot of the same chat, answer or file for the same link, and/or a new
+    expiry counted from now. Another person's link is 404."""
+    from sharing import store as share_store
+
+    current = await asyncio.to_thread(share_store.get, user.user_id, share_id[:64])
+    if current is None:
+        raise HTTPException(404, "No link with that id")
+    built = None
+    if req.refresh:
+        _, _, built = await _share_snapshot(
+            user, current["chat_id"], current["message_id"], current["file_id"], current["title"]
+        )
+    expires = (
+        share_store.expiry(req.expires_in_days)
+        if "expires_in_days" in req.model_fields_set
+        else share_store.KEEP
+    )
+    # The receipt comes first: a change no receipt records is never made.
+    try:
+        await _share_receipt(
+            user.user_id,
+            "share_update",
+            {**current, "expires": current["expires"] if expires is share_store.KEEP else expires},
+            "shared link updated",
+        )
+    except _NoReceipt:
+        raise _receipt_failed(
+            "The link was not changed: its receipt could not be written. Try again later."
+        ) from None
+    row = await asyncio.to_thread(
+        share_store.update, user.user_id, current["id"], snapshot=built, expires=expires
+    )
+    if row is None:
+        raise HTTPException(404, "No link with that id")
+    return row
+
+
+@app.delete("/api/shares/{share_id}")
+async def revoke_share(share_id: str, user: TokenPayload = Depends(require_auth)):
+    """Turn a link off for good: its snapshot and code are deleted."""
+    from sharing import store as share_store
+
+    # Off first, then the receipt: a missing receipt must never keep a link open.
+    row = await asyncio.to_thread(share_store.revoke, user.user_id, share_id[:64])
+    if row is None:
+        raise HTTPException(404, "No link with that id")
+    try:
+        await _share_receipt(user.user_id, "share_revoke", row, "shared link revoked")
+    except _NoReceipt:
+        raise _receipt_failed(
+            "The link is turned off, but its receipt could not be written."
+        ) from None
+    return {"revoked": row["id"]}
+
+
+async def _shared(code: str, request: Request, *, count: bool = False) -> tuple[str, dict]:
+    """(owner, snapshot) a live code opens. Expired, revoked and unknown codes are the
+    same 404, so a reader cannot tell which."""
+    from sharing import store as share_store
+
+    _open_rate_limit(request, "public", _SHARE_HEADERS)
+    found: tuple[str, dict] | None = await asyncio.to_thread(share_store.opened, code, count=count)
+    if found is None:
+        raise HTTPException(404, "This link is not valid or was turned off", headers=_SHARE_HEADERS)
+    return found
+
+
+@app.get("/api/public/share/{code}")
+async def public_share(code: str, request: Request):
+    """A shared snapshot, read with no account. Each answered request counts one view."""
+    from sharing import snapshot as share_snapshot
+
+    _, snapshot = await _shared(code, request, count=True)
+    return JSONResponse(share_snapshot.public_view(snapshot), headers=_SHARE_HEADERS)
+
+
+@app.get("/api/public/share/{code}/images/{sha}")
+async def public_share_image(code: str, sha: str, request: Request):
+    """An image a shared snapshot shows, only through its code; no other image. A live
+    code's pictures have their own budget (``store.PictureBudget``), so a page of them
+    loads whole; a wrong code counts against the address's public bucket."""
+    from sharing import store as share_store
+
+    found = await asyncio.to_thread(share_store.pictures, code)
+    if found is None:
+        _open_rate_limit(request, "public", _SHARE_HEADERS)
+        raise HTTPException(404, "This link is not valid or was turned off", headers=_SHARE_HEADERS)
+    owner, shown = found
+    client = request.client.host if request.client else "unknown"
+    wait = share_store.picture_budget.take(share_store.digest(code), client, len(shown))
+    if wait:
+        raise HTTPException(
+            429,
+            "Too many requests; try again in a minute",
+            headers={**_SHARE_HEADERS, "Retry-After": str(wait)},
+        )
+    image = await asyncio.to_thread(basar.load, owner, sha) if sha in shown else None
+    if image is None:
+        raise HTTPException(404, "Image not found", headers=_SHARE_HEADERS)
+    return Response(
+        content=image.data,
+        media_type=image.media_type,
+        headers={**_SHARE_HEADERS, "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@app.get("/api/public/share/{code}/file")
+async def public_share_file(code: str, request: Request):
+    """A shared file as a download with its name. Text is sent as plain text, so a
+    shared page or script never runs on MIZAN's own address."""
+    from urllib.parse import quote
+
+    from sharing import snapshot as share_snapshot
+
+    _, snapshot = await _shared(code, request)
+    if snapshot.get("kind") != "file":
+        raise HTTPException(404, "This link has no file", headers=_SHARE_HEADERS)
+    data, media, name = share_snapshot.download(snapshot)
+    plain = "".join(ch if 32 <= ord(ch) < 127 and ch not in '"\\' else "_" for ch in name)
+    return Response(
+        content=data,
+        media_type=media,
+        headers={
+            **_SHARE_HEADERS,
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": (
+                f"attachment; filename=\"{plain}\"; filename*=UTF-8''{quote(name, safe='')}"
+            ),
+        },
+    )
 
 
 # === SAKK (صك) — tamper-evident action receipts ===
@@ -10772,13 +12459,36 @@ def _owned_trigger(user: TokenPayload, webhook_id: str):
     return trigger
 
 
-def _checked_cron(cron: str) -> str:
-    from automation.qadr import valid_cron
+def _checked_cron(cron: str, user: TokenPayload) -> str:
+    """A schedule that can be kept: 5 cron fields, a day that exists, and, for everyone
+    but administrators, no two runs closer than ``min_interval_minutes()``."""
+    from automation import qadr
 
-    if not valid_cron(cron):
+    if not qadr.valid_cron(cron):
         raise HTTPException(
             422, "Enter 5 cron fields: minute hour day month weekday (for example 0 9 * * *)"
         )
+    if qadr.never_runs(cron):
+        raise HTTPException(
+            422,
+            {
+                "code": "schedule_never_runs",
+                "message": "This schedule would never run: it names a day that does not "
+                "exist (such as 31 February). Choose another day.",
+            },
+        )
+    if not user.has_role("admin"):
+        least = qadr.min_interval_minutes()
+        gap = qadr.shortest_gap(cron)
+        if gap is not None and gap < least:
+            raise HTTPException(
+                422,
+                {
+                    "code": "schedule_too_often",
+                    "message": f"Schedules can run at most {qadr.interval_words(least)}. "
+                    "Choose a schedule with more time between runs.",
+                },
+            )
     return cron
 
 
@@ -10805,12 +12515,55 @@ async def _webhook_body(request: Request) -> bytes:
     return b"".join(chunks)
 
 
+def max_jobs() -> int:
+    """Scheduled jobs one person may keep (``MIZAN_AUTOMATION_MAX_JOBS``, 1-500, default
+    20), read on each save so an administrator's change applies without a restart."""
+    try:
+        value = int(os.getenv("MIZAN_AUTOMATION_MAX_JOBS", "") or 20)
+    except ValueError:
+        value = 20
+    return max(1, min(value, 500))
+
+
+def _min_interval() -> int:
+    from automation.qadr import min_interval_minutes
+
+    return int(min_interval_minutes())
+
+
 @app.get("/api/automation/jobs")
-async def list_jobs(user: TokenPayload = Depends(require_auth)):
-    """Your scheduled jobs (administrators: everyone's), each with its owner"""
+async def list_jobs(
+    user: TokenPayload = Depends(require_auth),
+    # Annotated keeps the defaults plain ints, so the route is still callable directly.
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+):
+    """Your scheduled jobs (administrators: everyone's), each with its owner, a page at
+    a time (oldest first)."""
+    visible = [job for job in scheduler.list_jobs() if _automation_visible(user, job["owner_id"])]
     return {
-        "jobs": [job for job in scheduler.list_jobs() if _automation_visible(user, job["owner_id"])]
+        "jobs": visible[offset : offset + limit],
+        "total": len(visible),
+        "limit": limit,
+        "offset": offset,
+        "max_jobs": max_jobs(),
+        # The least time between two runs of your jobs (none for administrators): the
+        # schedule picker offers nothing closer.
+        "min_interval_minutes": None if user.has_role("admin") else _min_interval(),
     }
+
+
+@app.get("/api/automation/jobs/{job_id}/runs")
+async def list_job_runs(
+    job_id: str,
+    user: TokenPayload = Depends(require_auth),
+    limit: Annotated[int, Query(ge=1, le=10)] = 10,
+):
+    """One of your jobs' last runs, newest first: when, how it ended (done, held,
+    failed), its chat, its run record and the agent that ran it (with a note when it
+    was not the one chosen)."""
+    _owned_job(user, job_id)
+    return {"runs": scheduler.runs(job_id, limit)}
 
 
 @app.post("/api/automation/jobs")
@@ -10820,9 +12573,20 @@ async def create_job(req: ScheduleJobRequest, user: TokenPayload = Depends(requi
     fresh copy of it each run (``fresh_copy``, counted against your project quota)."""
     from workspace import jobs
 
-    _checked_cron(req.cron)
+    _checked_cron(req.cron, user)
     if req.agent_id:
         _visible_agent(user, req.agent_id)
+    limit = max_jobs()
+    kept = sum(1 for job in scheduler.list_jobs() if job.get("owner_id") == user.user_id)
+    if kept >= limit:
+        raise HTTPException(
+            409,
+            {
+                "code": "job_limit",
+                "message": f"You have {kept} scheduled jobs, the most one person may keep "
+                f"({limit}). Delete one you no longer need, then save this one.",
+            },
+        )
     jobs.check_saved(user.user_id, req.workspace_id, req.fresh_copy)
     job = await scheduler.add_job(
         req.name,
@@ -10832,6 +12596,7 @@ async def create_job(req: ScheduleJobRequest, user: TokenPayload = Depends(requi
         owner_id=user.user_id,
         workspace_id=req.workspace_id,
         fresh_copy=req.fresh_copy,
+        tz=req.tz,
     )
     wali.audit.log("job_created", {"name": req.name, "cron": req.cron, "owner": user.user_id})
     return job.to_dict()
@@ -10848,8 +12613,10 @@ async def update_job(
 
     job = _owned_job(user, job_id)
     changes = req.model_dump(exclude_none=True, exclude={"workspace_id", "fresh_copy"})
+    if "tz" in req.model_fields_set:
+        changes["tz"] = req.tz  # sent as null: back to UTC
     if "cron" in changes:
-        _checked_cron(changes["cron"])
+        _checked_cron(changes["cron"], user)
     if changes.get("agent_id"):
         _visible_agent(user, changes["agent_id"])
     if job.owner_id is None:
@@ -11104,6 +12871,232 @@ async def execute_skill(
         return result
     except Exception as e:
         raise HTTPException(500, f"Skill execution error: {str(e)}") from e
+
+
+# === SKILL RECORDER (Tadwin): a run or a browser recording into a reviewed skill ===
+# docs/skill-recorder.md. Every route is the caller's own (another person's run or draft
+# is a 404), open to every signed-in person (``_OWNER_WRITES``). A draft is not a skill
+# until its person saves it.
+
+from agent_skills.recorder import Recording as SkillRecording  # noqa: E402
+
+
+class SkillDraftFromRun(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    run_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class SkillDraftInputChange(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    name: str = Field(min_length=1, max_length=40)
+    rename: str | None = Field(None, max_length=40)
+    label: str | None = Field(None, max_length=80)
+    remove: bool = False
+
+
+class SkillDraftStepChange(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    n: int = Field(ge=1, le=100)
+    asks_first: bool | None = None
+    remove: bool = False
+
+
+class SkillDraftChange(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    name: str | None = Field(None, max_length=64)
+    description: str | None = Field(None, max_length=1024)
+    when_to_use: str | None = Field(None, max_length=500)
+    parameters: list[SkillDraftInputChange] | None = Field(None, max_length=40)
+    steps: list[SkillDraftStepChange] | None = Field(None, max_length=100)
+
+
+class SkillDraftOut(BaseModel):
+    id: str
+    name: str
+    description: str
+    when_to_use: str
+    source: dict
+    request: str
+    parameters: list[dict]
+    steps: list[dict]
+    preview: dict
+    findings: list[dict]
+    created: float
+    updated: float
+
+
+class SkillDraftPage(BaseModel):
+    items: list[SkillDraftOut]
+    total: int
+    limit: int
+    offset: int
+
+
+class SkillDraftSaved(BaseModel):
+    name: str
+    digest: str
+    held: bool
+
+
+class SkillDraftDeleted(BaseModel):
+    deleted: bool
+
+
+def _draft_error(status: int, code: str, message: str) -> HTTPException:
+    return HTTPException(status, {"code": code, "message": message})
+
+
+def _draft_id(draft_id: str) -> str:
+    import re
+
+    if not re.fullmatch(r"[0-9a-f]{32}", draft_id):
+        raise HTTPException(404, "Draft not found")
+    return draft_id
+
+
+async def _skill_drafts(work: Any, *args: Any, **kwargs: Any) -> Any:
+    """A draft-store call off the event loop, its refusals as typed errors."""
+    import sqlite3
+
+    from agent_skills import drafts
+
+    try:
+        return await asyncio.to_thread(work, *args, **kwargs)
+    except drafts.DraftError as exc:
+        status = 409 if exc.code in {"name_taken", "too_many_drafts"} else 422
+        raise _draft_error(status, exc.code, exc.message) from None
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        logger.warning("[RECORDER] draft store unavailable: %s", type(exc).__name__)
+        raise _draft_error(
+            503, "store_unavailable", "Your skill drafts cannot be read right now; try again."
+        ) from None
+
+
+def _skill_prose(user: TokenPayload):
+    """The person's own default agent's model names the skill (their budget); a model
+    that cannot answer leaves the prose MIZAN made from their words."""
+    from tadbir.lisan import Lisan
+
+    async def ask(system: str, text: str, tokens: int, task: str) -> str:
+        template = await _default_agent_for(user.user_id)
+        if template is None:
+            raise RuntimeError("no agent")
+        agent = await chat_agent_for(user, template)
+        binding = bind_principal(user)
+        try:
+            return str(await Lisan(agent).ask(system, text, tokens, task=task))
+        finally:
+            reset_principal(binding)
+
+    return ask
+
+
+def _recorder_rate(user: TokenPayload) -> None:
+    key = f"user:{user.user_id}"
+    if not _chat_messages.check(key):
+        raise HTTPException(429, "Too many requests; wait a moment",
+                            headers=_rate_headers(_chat_messages, key))  # fmt: skip
+
+
+@app.post("/api/skills/drafts", response_model=SkillDraftOut)
+async def create_skill_draft(req: SkillDraftFromRun, user: TokenPayload = Depends(require_auth)):
+    """A draft skill from one of the caller's finished runs (its Katib record)."""
+    from agent_skills import drafts, recorder
+    from memory import stateless
+
+    _recorder_rate(user)
+    with await owner_consent(user.user_id):
+        learns = stateless.learns()
+    if not learns:
+        raise _draft_error(
+            409, "learning_off", "Learning is off for you, so MIZAN keeps nothing from your runs."
+        )
+    try:
+        draft = await asyncio.to_thread(recorder.from_run, user.user_id, req.run_id)
+    except recorder.NotRecordable as exc:
+        raise _draft_error(409, exc.code, exc.message) from None
+    if draft is None:
+        raise HTTPException(404, "Run not found")
+    draft = await recorder.with_prose(draft, _skill_prose(user))
+    return await _skill_drafts(drafts.create, user.user_id, draft)
+
+
+@app.post("/api/skills/recordings", response_model=SkillDraftOut)
+async def record_skill(req: SkillRecording, user: TokenPayload = Depends(require_auth)):
+    """A draft skill from browser steps the caller's paired device recorded: a field
+    names its parameter, never what was typed (a ``value`` is refused, 422)."""
+    from agent_skills import drafts, recorder
+
+    _recorder_rate(user)
+    try:
+        draft = recorder.from_recording(req)
+    except recorder.NotRecordable as exc:
+        raise _draft_error(422, exc.code, exc.message) from None
+    draft = await recorder.with_prose(draft, _skill_prose(user))
+    return await _skill_drafts(drafts.create, user.user_id, draft)
+
+
+@app.get("/api/skills/drafts", response_model=SkillDraftPage)
+async def list_skill_drafts(
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=10_000),
+    user: TokenPayload = Depends(require_auth),
+):
+    from agent_skills import drafts
+
+    items, total = await _skill_drafts(drafts.page, user.user_id, limit=limit, offset=offset)
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+@app.get("/api/skills/drafts/{draft_id}", response_model=SkillDraftOut)
+async def get_skill_draft(draft_id: str, user: TokenPayload = Depends(require_auth)):
+    from agent_skills import drafts
+
+    found = await _skill_drafts(drafts.get, user.user_id, _draft_id(draft_id))
+    if found is None:
+        raise HTTPException(404, "Draft not found")
+    return found
+
+
+@app.patch("/api/skills/drafts/{draft_id}", response_model=SkillDraftOut)
+async def change_skill_draft(
+    draft_id: str, req: SkillDraftChange, user: TokenPayload = Depends(require_auth)
+):
+    """The caller's edits: name, description, when to use it, inputs (rename, label,
+    remove) and steps (remove; a step that changes something always asks first)."""
+    from agent_skills import drafts
+
+    changes = req.model_dump(exclude_none=True)
+    changed = await _skill_drafts(drafts.update, user.user_id, _draft_id(draft_id), changes)
+    if changed is None:
+        raise HTTPException(404, "Draft not found")
+    return changed
+
+
+@app.post("/api/skills/drafts/{draft_id}/save", response_model=SkillDraftSaved)
+async def save_skill_draft(draft_id: str, user: TokenPayload = Depends(require_auth)):
+    """Write the draft as the caller's skill. One Amanah finds an instruction in waits
+    for their Trust, as any such skill does."""
+    from agent_skills import drafts
+
+    saved = await _skill_drafts(drafts.save, user.user_id, _draft_id(draft_id))
+    if saved is None:
+        raise HTTPException(404, "Draft not found")
+    wali.audit.log("skill_recorded", {"name": saved["name"], "held": saved["held"]})
+    return saved
+
+
+@app.delete("/api/skills/drafts/{draft_id}", response_model=SkillDraftDeleted)
+async def delete_skill_draft(draft_id: str, user: TokenPayload = Depends(require_auth)):
+    from agent_skills import drafts
+
+    if not await _skill_drafts(drafts.delete, user.user_id, _draft_id(draft_id)):
+        raise HTTPException(404, "Draft not found")
+    return {"deleted": True}
 
 
 # === GATEWAY (Bab) ===
@@ -11387,8 +13380,9 @@ class RuhTokenizeRequest(BaseModel):
 
 
 @app.get("/api/ruh/status")
-async def get_ruh_model_status():
-    """Get Rūḥ Model availability and configuration."""
+async def get_ruh_model_status(user: TokenPayload = Depends(require_auth)):
+    """Get Rūḥ Model availability and configuration. The chat models are those of the
+    agents the caller may see; the checkpoint's path is shown to administrators only."""
     ruh_enabled = os.getenv("RUH_ENABLED", "").lower() in ("true", "1", "yes")
     ruh_path = os.getenv("RUH_MODEL_PATH", "")
     agents = [*active_agents.values(), *_user_agents.values()]
@@ -11397,7 +13391,7 @@ async def get_ruh_model_status():
     ]
     return {
         "enabled": ruh_enabled,
-        "model_path": ruh_path,
+        "model_path": ruh_path if user.has_role("admin") else "",
         "device": os.getenv("RUH_DEVICE", "cpu"),
         "loaded": any(getattr(p, "_loaded", False) for p in local_providers),
         "checkpoint_exists": bool(ruh_path and Path(ruh_path).exists()),
@@ -11408,7 +13402,7 @@ async def get_ruh_model_status():
         "active_chat_models": sorted(
             {
                 f"{getattr(a.ai_client, 'provider_name', 'unavailable')}: {a.ai_model}"
-                for a in active_agents.values()
+                for a in _visible_agents(user).values()
             }
         ),
         "automatic_weight_training": False,
@@ -11421,7 +13415,15 @@ async def ruh_generate(
     req: RuhGenerateRequest,
     user: TokenPayload | None = Depends(get_current_user),
 ):
-    """Generate text using the local Rūḥ Model."""
+    """Generate text with the Rūḥ Model.
+
+    On the RunPod endpoint when one is configured: a paid job, admitted by
+    Iqtisad like any model call (402 `budget_exhausted` when the money is used
+    up or the job has no price for someone not an administrator); otherwise on
+    the local checkpoint.
+    """
+    from api.iqtisad import BudgetExhausted
+
     ruh_enabled = os.getenv("RUH_ENABLED", "").lower() in ("true", "1", "yes")
     if not ruh_enabled:
         raise HTTPException(503, "Rūḥ Model is not enabled")
@@ -11454,6 +13456,10 @@ async def ruh_generate(
         }
     except HTTPException:
         raise
+    except BudgetExhausted as exc:
+        raise HTTPException(
+            402, {"code": "budget_exhausted", "detail": str(exc), "budget": exc.public()}
+        ) from None
     except Exception as exc:
         logger.error("Rūḥ generation failed: %s", exc)
         raise HTTPException(500, f"Generation failed: {exc}") from exc
@@ -12175,11 +14181,9 @@ async def get_model_architecture():
 # Declared after every fixed /api/ruh/... route: a path parameter here would
 # otherwise answer /api/ruh/checkpoints and /api/ruh/architecture as an agent id.
 @app.get("/api/ruh/{agent_id}")
-async def get_ruh_energy(agent_id: str):
-    """Get Ruh energy state for an agent."""
-    if agent_id not in active_agents:
-        raise HTTPException(404, "Agent not found")
-    agent = active_agents[agent_id]
+async def get_ruh_energy(agent_id: str, user: TokenPayload = Depends(require_auth)):
+    """Get Ruh energy state for an agent you may use."""
+    agent = _visible_agent(user, agent_id)
     state = agent.ruh.get_state(agent_id)
     return {
         "agent_id": agent_id,
@@ -12320,7 +14324,7 @@ async def extensibility_status():
 async def websocket_endpoint(websocket: WebSocket, client_id: str, token: str | None = None):
     user = auth.verify_token(token) if token else None
     if not user:
-        await websocket.close(code=4401, reason="Authentication required")
+        await websocket.close(code=4401, reason=_credential_refusal(f"Bearer {token}", None))
         return
     principal_binding = bind_principal(user)
     # The path label is only a client hint; never use it as a routing key.
@@ -12356,6 +14360,13 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str, token: str | 
     try:
         while True:
             data = await websocket.receive_json()
+            # The token is read again for every message: a revoked token, or an account
+            # whose deletion has begun, ends an open socket too.
+            if not auth.verify_token(token or ""):
+                await websocket.close(
+                    code=4401, reason=_credential_refusal(f"Bearer {token}", None)
+                )
+                break
 
             # Rate limit WebSocket messages
             rl = wali.check_rate_limit(f"ws:{client_id}")
@@ -12370,7 +14381,9 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str, token: str | 
                 continue
 
             msg_type = data.get("type", "chat")
-            if msg_type in {"task", "multimodal"} and not user.has_role("admin"):
+            # A recording attached in the chat is heard by Sama' for everyone (below).
+            recording = msg_type == "multimodal" and bool(data.get("audio_base64"))
+            if msg_type in {"task", "multimodal"} and not user.has_role("admin") and not recording:
                 await manager.send_required(
                     client_id, {"type": "error", "message": "Administrator role required"}
                 )
@@ -12431,12 +14444,18 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str, token: str | 
                     continue
 
                 agent = None
-                if agent_id and agent_id in active_agents:
-                    agent = active_agents[agent_id]
-                elif active_agents:
-                    agent = await _default_agent_for(user.user_id)
+                if active_agents:
+                    # As in the web chat: the agent named, else the chat's, the
+                    # person's default, MIZAN's own (docs/personal-agents.md).
+                    agent, chat_agent_binding = await _chat_agent(user, session_id, agent_id)
+                    if chat_agent_binding is not _UNSET:
+                        await memory.bind_session_agent(
+                            user.user_id, session_id, chat_agent_binding
+                        )
 
                 if agent:
+                    # Saved answers name the agent itself, never this person's copy.
+                    answering_id = agent.id
                     agent = await chat_agent_for(user, agent)
                     session = active_sessions.get(session_id)
                     if session is None:
@@ -12448,7 +14467,7 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str, token: str | 
                         }
                     active_sessions[session_id] = session
 
-                    await memory.save_message(session_id, "user", content, agent.id)
+                    await memory.save_message(session_id, "user", content, answering_id)
                     session["history"].append({"role": "user", "content": content})
 
                     message_id = str(uuid.uuid4())
@@ -12459,6 +14478,7 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str, token: str | 
                         {
                             "type": "typing",
                             "agent": agent.name,
+                            "agent_id": answering_id,
                             "session_id": session_id,
                             "message_id": message_id,
                         },
@@ -12582,7 +14602,7 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str, token: str | 
                             session_id,
                             "assistant",
                             response_text,
-                            agent.id,
+                            answering_id,
                             metadata={
                                 "status": "cancelled",
                                 "completion_status": "incomplete",
@@ -12615,7 +14635,7 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str, token: str | 
                         session_id,
                         "assistant",
                         str(final),
-                        agent.id,
+                        answering_id,
                         metadata={
                             "usage": result.get("usage", {}),
                             **chat_completion_receipt(result),
@@ -12687,6 +14707,7 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str, token: str | 
                             **chat_completion_receipt(result),
                             "content": str(final),
                             "agent": agent.name,
+                            "agent_id": answering_id,
                             "session_id": session_id,
                             "message_id": message_id,
                             "success": result.get("success", True),
@@ -12756,6 +14777,18 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str, token: str | 
                 except HTTPException:
                     await manager.send_required(
                         client_id, {"type": "error", "message": "Session not found"}
+                    )
+                    continue
+                if not user.has_role("admin"):
+                    # The shared agent's perception and the paid speech services stay
+                    # administrators'; anyone else's recording is heard on this server.
+                    await manager.send_required(
+                        client_id,
+                        {
+                            "type": "perception_result",
+                            "session_id": session_id,
+                            "result": await _hear_attached(user, session_id, data),
+                        },
                     )
                     continue
                 text = data.get("content", "")
@@ -12995,6 +15028,9 @@ for feature in (
 # Added last so this pure ASGI layer surrounds the security HTTP middleware.
 # The response wrapper inside that middleware cannot bypass transport deadlines.
 app.add_middleware(ChatTransportGuard)
+# Outermost: every limit counted per client address reads request.client, so it is set
+# from a trusted proxy's own headers before anything else runs (docs/accounts.md).
+app.add_middleware(ClientAddress)
 
 
 if __name__ == "__main__":

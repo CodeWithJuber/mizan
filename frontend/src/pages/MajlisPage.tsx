@@ -14,6 +14,8 @@ import type {
 } from "../types";
 import { useToast } from "../components/Toast";
 import TadbirLearning from "../components/TadbirLearning";
+import { useIsAdmin } from "../app/auth";
+import { AdminOnly } from "../app/adminOnly";
 
 const NAFS_STYLES: Record<
   string,
@@ -101,7 +103,11 @@ interface LeaderboardAgent {
 
 export default function MajlisPage({ api, addTerminalLine }: PageProps) {
   const { addToast } = useToast();
-  const [activeTab, setActiveTab] = useState("agents");
+  // The agents, halaqahs, knowledge and leaderboard run on `/api/skills/execute`, which is
+  // for administrators; what MIZAN learned from a person's own work is everyone's.
+  const admin = useIsAdmin();
+  const [chosenTab, setActiveTab] = useState("agents");
+  const activeTab = admin ? chosenTab : "learning";
   const [agents, setAgents] = useState<MajlisAgent[]>([]);
   const [halaqahs, setHalaqahs] = useState<Halaqah[]>([]);
   const [knowledge, setKnowledge] = useState<KnowledgeItem[]>([]);
@@ -182,10 +188,11 @@ export default function MajlisPage({ api, addTerminalLine }: PageProps) {
   }, [exec]);
 
   useEffect(() => {
+    if (!admin) return;
     loadAgents();
     loadHalaqahs();
     loadLeaderboard();
-  }, [loadAgents, loadHalaqahs, loadLeaderboard]);
+  }, [admin, loadAgents, loadHalaqahs, loadLeaderboard]);
 
   const registerAgent = async () => {
     setBusyKey("register", true);
@@ -369,7 +376,9 @@ export default function MajlisPage({ api, addTerminalLine }: PageProps) {
           { id: "knowledge", label: "Knowledge" },
           { id: "leaderboard", label: "Leaderboard" },
           { id: "learning", label: "Learning" },
-        ].map((tab) => (
+        ]
+          .filter((tab) => admin || tab.id === "learning")
+          .map((tab) => (
           <button
             key={tab.id}
             className={`tab ${activeTab === tab.id ? "active" : ""}`}
@@ -388,6 +397,7 @@ export default function MajlisPage({ api, addTerminalLine }: PageProps) {
 
       <div className="page-body">
         {activeTab === "learning" && <TadbirLearning api={api} />}
+        {!admin && <AdminOnly what="The agents, halaqahs, shared knowledge and leaderboard" />}
 
         {activeTab === "agents" && (
           <>

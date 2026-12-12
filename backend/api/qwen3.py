@@ -16,7 +16,10 @@ Use cases:
 
 Every entry point raises :class:`Qwen3Unavailable` (→ HTTP 503) when the
 flag is off or the endpoint cannot serve, so callers fall back to the
-pre-existing behavior instead of silently degrading.
+pre-existing behavior instead of silently degrading. The endpoint is paid: the
+client admits every call through Iqtisad, and a refusal is HTTP 402
+``budget_exhausted`` before anything is sent (the best-effort rerank of
+/v1/disambiguate keeps its deterministic answer instead).
 """
 
 from __future__ import annotations
@@ -29,7 +32,9 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from starlette.responses import StreamingResponse
+from starlette.types import Receive, Scope, Send
 
+from api.iqtisad import BudgetExhausted
 from api.qwen3_client import (
     Qwen3Config,
     Qwen3Error,
@@ -41,6 +46,7 @@ from api.qwen3_client import (
 )
 from api.qwen3_understanding import analyze_understanding
 from api.ruh_disambiguate import DisambiguateRequest, DisambiguateResponse
+from security.auth import request_has_role
 
 logger = logging.getLogger("mizan.api.qwen3")
 
@@ -113,6 +119,14 @@ class GroundedAnalysisResponse(BaseModel):
 # ---------------------------------------------------------------------------
 # Error mapping
 # ---------------------------------------------------------------------------
+
+
+def _refused(exc: BudgetExhausted) -> HTTPException:
+    """The person's (or the server's) money is used up: nothing was sent."""
+    return HTTPException(
+        status_code=402,
+        detail={"code": "budget_exhausted", "detail": str(exc), "budget": exc.public()},
+    )
 
 
 def _http_from_qwen3(exc: Qwen3Error) -> HTTPException:
@@ -243,9 +257,21 @@ def maybe_rerank_disambiguation(
 ) -> dict[str, Any] | None:
     """Flag-gated rerank for the /v1/disambiguate endpoint.
 
-    Returns None when the flag is off or Qwen3 cannot rerank — the caller
-    keeps the deterministic result untouched (the fallback).
+    Returns None when the flag is off, Qwen3 cannot rerank or the person's budget
+    cannot pay for it — the caller keeps the deterministic result untouched (the
+    fallback).
     """
+    try:
+        return _rerank_disambiguation(word, context, alternatives)
+    except BudgetExhausted:
+        logger.info("qwen3 rerank not paid for (budget used up); keeping deterministic order")
+        return None
+
+
+def _rerank_disambiguation(
+    word: str, context: str, alternatives: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """The rerank itself; ``BudgetExhausted`` passes through to the caller."""
     if not qwen3_enabled():
         return None
     order = rerank_senses_sync(word, context, alternatives)
@@ -468,10 +494,23 @@ async def grounded_qa(question: str, paragraph: str, **opts: Any) -> dict[str, A
 # ---------------------------------------------------------------------------
 
 
+_HEALTH_FOR_EVERYONE = ("enabled", "configured", "reachable")
+
+
 @router.get("/health", summary="Qwen3 integration status (never exposes the API key)")
 async def qwen3_health(probe: bool = False) -> dict[str, Any]:
-    report: dict[str, Any] = await get_client().health(probe=probe)
-    return report
+    """Whether the Qwen3 endpoint is on, configured and (probed) up.
+
+    Administrators see the whole report (endpoint host, model, limits, probe
+    error); everyone else sees only whether it is up.
+    """
+    try:
+        report: dict[str, Any] = await get_client().health(probe=probe)
+    except BudgetExhausted as exc:  # the probe is a paid call like any other
+        raise _refused(exc) from exc
+    if request_has_role("admin"):
+        return report
+    return {key: report[key] for key in _HEALTH_FOR_EVERYONE if key in report}
 
 
 @router.post("/chat", response_model=ChatResponse, summary="Qwen3 chat + understanding layer")
@@ -485,9 +524,27 @@ async def qwen3_chat(req: ChatRequest) -> ChatResponse:
             temperature=req.temperature,
             include_understanding=req.include_understanding,
         )
+    except BudgetExhausted as exc:
+        raise _refused(exc) from exc
     except Qwen3Error as exc:
         raise _http_from_qwen3(exc) from exc
     return ChatResponse(**out)
+
+
+class _SettledStream(StreamingResponse):
+    """A stream that settles its admitted call however the response ends: Starlette
+    skips a response's background task when the client goes away, so a reservation
+    would otherwise stay held."""
+
+    def __init__(self, settle: Any, content: Any, **kwargs: Any) -> None:
+        super().__init__(content, **kwargs)
+        self._settle = settle
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._settle()
 
 
 def _sse_frame(kind: str, data: dict[str, Any]) -> str:
@@ -502,18 +559,25 @@ async def qwen3_chat_stream(req: ChatRequest) -> StreamingResponse:
         )
     client = get_client()
     messages = [m.model_dump() for m in req.messages]
+    # Admitted here, so a refusal is a 402 before any byte of the stream is sent.
+    try:
+        stream = client.stream(
+            messages,
+            system=req.system,
+            model=req.model,
+            max_tokens=req.max_tokens,
+            temperature=req.temperature,
+        )
+    except BudgetExhausted as exc:
+        raise _refused(exc) from exc
+    except Qwen3Error as exc:
+        raise _http_from_qwen3(exc) from exc
 
     async def event_gen():
         yield _sse_frame("start", {"model": client.config.model})
         parts: list[str] = []
         try:
-            async for delta in client.generate_stream(
-                messages,
-                system=req.system,
-                model=req.model,
-                max_tokens=req.max_tokens,
-                temperature=req.temperature,
-            ):
+            async for delta in stream:
                 parts.append(delta)
                 yield _sse_frame("token", {"delta": delta})
         except Qwen3Error as exc:
@@ -527,7 +591,7 @@ async def qwen3_chat_stream(req: ChatRequest) -> StreamingResponse:
                 logger.warning("qwen3 stream understanding failed: %s", exc)
         yield _sse_frame("done", {"model": client.config.model, "usage": {}})
 
-    return StreamingResponse(event_gen(), media_type="text/event-stream")
+    return _SettledStream(stream.close, event_gen(), media_type="text/event-stream")
 
 
 @router.post(
@@ -543,6 +607,8 @@ async def qwen3_grounded_qa(req: GroundedQARequest) -> GroundedQAResponse:
             max_tokens=req.max_tokens,
             temperature=req.temperature,
         )
+    except BudgetExhausted as exc:
+        raise _refused(exc) from exc
     except Qwen3Error as exc:
         raise _http_from_qwen3(exc) from exc
     return GroundedQAResponse(**out)
@@ -561,6 +627,8 @@ async def qwen3_grounded_analysis(req: GroundedAnalysisRequest) -> GroundedAnaly
             max_tokens=req.max_tokens,
             temperature=req.temperature,
         )
+    except BudgetExhausted as exc:
+        raise _refused(exc) from exc
     except Qwen3Error as exc:
         raise _http_from_qwen3(exc) from exc
     return GroundedAnalysisResponse(**out)
@@ -586,7 +654,10 @@ async def qwen3_disambiguate(req: DisambiguateRequest) -> DisambiguateResponse:
     )
     d = result.to_dict()
     resp = rd.response_from_result(d)
-    reranked = maybe_rerank_disambiguation(req.word, req.context, list(d["alternatives"]))
+    try:
+        reranked = _rerank_disambiguation(req.word, req.context, list(d["alternatives"]))
+    except BudgetExhausted as exc:
+        raise _refused(exc) from exc
     if reranked is None:
         raise HTTPException(
             status_code=503,

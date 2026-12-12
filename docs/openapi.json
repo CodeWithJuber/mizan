@@ -143,7 +143,7 @@
   "/api/auth/password": {
    "post": {
     "summary": "Change Password",
-    "description": "Change your password; every other session of yours ends, this one continues.",
+    "description": "Change your password; every other session of yours and every API key end, this\nsession continues.",
     "operationId": "change_password_api_auth_password_post",
     "parameters": [
      {
@@ -2012,6 +2012,83 @@
       "apiKey": []
      }
     ]
+   },
+   "delete": {
+    "summary": "Follow Default Model",
+    "description": "An agent you own (administrators: any) gives up its own model and uses MIZAN's\ndefault model again, moving when the default changes. 400 when no default is ready.",
+    "operationId": "follow_default_model_api_agents__agent_id__model_delete",
+    "parameters": [
+     {
+      "name": "agent_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Agent Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
    }
   },
   "/api/tasks": {
@@ -2517,7 +2594,7 @@
    },
    "patch": {
     "summary": "Update Chat",
-    "description": "Name one of the user's chats (the chat list shows the title and searches it),\nor bind it to one of their projects so its messages work on that project.",
+    "description": "Name one of the user's chats (the chat list shows the title and searches it),\nbind it to one of their projects so its messages work on that project, or choose the\nagent that answers its messages that name none.",
     "operationId": "update_chat_api_chat__session_id__patch",
     "parameters": [
      {
@@ -2604,7 +2681,7 @@
    },
    "get": {
     "summary": "Get Chat History",
-    "description": "Newest ``limit`` messages; pass ``before=<message id>`` to page further back.\n``workspace_id`` is the project the chat is bound to (null when none).",
+    "description": "Newest ``limit`` messages; pass ``before=<message id>`` to page further back.\n``workspace_id`` is the project the chat is bound to and ``agent_id`` the agent that\nanswers it (null when none, or when that agent is gone or no longer yours).",
     "operationId": "get_chat_history_api_chat__session_id__get",
     "parameters": [
      {
@@ -6212,6 +6289,199 @@
     ]
    }
   },
+  "/api/chat/{session_id}/connectors": {
+   "get": {
+    "summary": "List Chat Connectors",
+    "description": "The person's connectors and whether each is on in this chat (all on until\nswitched off; ``readable`` false = the saved choices could not be read, so every\nconnector is off here until they choose again).",
+    "operationId": "list_chat_connectors_api_chat__session_id__connectors_get",
+    "parameters": [
+     {
+      "name": "session_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Session Id"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 100,
+       "minimum": 1,
+       "default": 50,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 0,
+       "default": 0,
+       "title": "Offset"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ChatConnectorsView"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "put": {
+    "summary": "Set Chat Connectors",
+    "description": "Save the complete set of connectors switched off in this chat (idempotent).\nEvery id must be one of the person's own connectors, else 422 ``unknown_connector``.",
+    "operationId": "set_chat_connectors_api_chat__session_id__connectors_put",
+    "parameters": [
+     {
+      "name": "session_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Session Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ChatConnectorsBody"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ChatConnectorsView"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/chat/memory/summary": {
    "get": {
     "summary": "Get Conversation Memory Summary",
@@ -8618,6 +8888,165 @@
     ]
    }
   },
+  "/api/bab/agents": {
+   "get": {
+    "summary": "App Agents",
+    "description": "The agent that answers you in each messaging app (none: your default agent).",
+    "operationId": "app_agents_api_bab_agents_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/bab/agents/{channel}": {
+   "put": {
+    "summary": "Set App Agent",
+    "description": "Choose the agent that answers you in one messaging app; null goes back to your\ndefault agent. Only an agent you may use (shared or your own) can be chosen. The\nchoice is kept under your own id only: no one else's request reads or changes it.",
+    "operationId": "set_app_agent_api_bab_agents__channel__put",
+    "parameters": [
+     {
+      "name": "channel",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Channel"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/AppAgentRequest"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/bab/telegram": {
    "get": {
     "summary": "Telegram Status",
@@ -9663,6 +10092,897 @@
     ]
    }
   },
+  "/api/phone": {
+   "get": {
+    "summary": "Phone Status",
+    "description": "Whether texts and calls are set up, your linked phone, the name your texts\ncarry, today's count and prices.",
+    "operationId": "phone_status_api_phone_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "patch": {
+    "summary": "Phone Name",
+    "description": "Set the name your texts are signed with and your calls say they are for.",
+    "operationId": "phone_name_api_phone_patch",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PhoneNameIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/phone/contacts": {
+   "get": {
+    "summary": "Phone Contacts",
+    "description": "Your contacts: names you may say in a chat to text or call them.",
+    "operationId": "phone_contacts_api_phone_contacts_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 200,
+       "minimum": 1,
+       "default": 50,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 0,
+       "default": 0,
+       "title": "Offset"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "post": {
+    "summary": "Phone Contact Add",
+    "description": "Add a contact you typed (premium-rate and emergency numbers are refused).",
+    "operationId": "phone_contact_add_api_phone_contacts_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PhoneContactIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/phone/contacts/{contact_id}": {
+   "delete": {
+    "summary": "Phone Contact Remove",
+    "description": "Remove one of your contacts.",
+    "operationId": "phone_contact_remove_api_phone_contacts__contact_id__delete",
+    "parameters": [
+     {
+      "name": "contact_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Contact Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/phone/texts": {
+   "get": {
+    "summary": "Phone Texts",
+    "description": "Texts MIZAN sent for you (codes show no code), newest first, each with its cost.",
+    "operationId": "phone_texts_api_phone_texts_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 200,
+       "minimum": 1,
+       "default": 50,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 0,
+       "default": 0,
+       "title": "Offset"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/phone/calls": {
+   "get": {
+    "summary": "Phone Calls",
+    "description": "Calls MIZAN placed for you, newest first: the words, the most admitted and the cost.",
+    "operationId": "phone_calls_api_phone_calls_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 200,
+       "minimum": 1,
+       "default": 50,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 0,
+       "default": 0,
+       "title": "Offset"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/phone/calls/{call_id}": {
+   "get": {
+    "summary": "Phone Call",
+    "description": "One of your calls with the callee's spoken answers as text (another's: 404).",
+    "operationId": "phone_call_api_phone_calls__call_id__get",
+    "parameters": [
+     {
+      "name": "call_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Call Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/phone/link": {
+   "post": {
+    "summary": "Phone Link",
+    "description": "Text a 6-digit code to your phone (charged as one text); it works for 10 minutes.",
+    "operationId": "phone_link_api_phone_link_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PhoneLinkIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "delete": {
+    "summary": "Phone Unlink",
+    "description": "Unlink your phone: texts from it are no longer read as yours.",
+    "operationId": "phone_unlink_api_phone_link_delete",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/phone/link/confirm": {
+   "post": {
+    "summary": "Phone Link Confirm",
+    "description": "Link your phone with the code it received (five wrong codes end that code).",
+    "operationId": "phone_link_confirm_api_phone_link_confirm_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PhoneCodeIn"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/muraqabah": {
    "get": {
     "summary": "Muraqabah Overview",
@@ -10069,6 +11389,97 @@
       "schema": {
        "type": "string",
        "title": "Watcher Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/muraqabah/watchers/{watcher_id}/runs": {
+   "get": {
+    "summary": "Watcher Runs",
+    "description": "One of your watchers' last firings, newest first: when, what came of it (a\nnotice, nothing to say, held for your approval, failed), the notice it left and\nwhat became of that notice, and a note when its agent was not the one chosen.",
+    "operationId": "watcher_runs_api_muraqabah_watchers__watcher_id__runs_get",
+    "parameters": [
+     {
+      "name": "watcher_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Watcher Id"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 10,
+       "minimum": 1,
+       "default": 10,
+       "title": "Limit"
       }
      },
      {
@@ -11999,6 +13410,100 @@
     ]
    }
   },
+  "/api/files": {
+   "get": {
+    "summary": "List Files",
+    "description": "Your files, newest first: what your agents made in your chats (artifacts, with\ntheir versions) and the documents you saved (Writing). Each names the chat it came\nfrom and whether that chat can still be opened; read one through\n``GET /api/artifacts/{id}`` or ``GET /api/writing/{id}``.",
+    "operationId": "list_files_api_files_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 100,
+       "minimum": 1,
+       "default": 30,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 5000,
+       "minimum": 0,
+       "default": 0,
+       "title": "Offset"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/writing": {
    "get": {
     "summary": "List Writing",
@@ -12173,7 +13678,7 @@
   "/api/writing/from-chat": {
    "post": {
     "summary": "Writing From Chat",
-    "description": "Save one of MIZAN's answers in your own chat as a new document: its words, the\nsources its research read and each claim's Isnad grade.",
+    "description": "Save one of MIZAN's answers in your own chat as a new document: its words, the\nsources its research read, the sources asked about its claims, Sidq's checks and\neach claim's Isnad grade.",
     "operationId": "writing_from_chat_api_writing_from_chat_post",
     "parameters": [
      {
@@ -14520,11 +16025,119 @@
     ]
    }
   },
+  "/api/models": {
+   "get": {
+    "summary": "List Model Choices",
+    "description": "The models a person may pick for a chat: those of providers configured here,\nfrom their live lists, with price per million tokens (null when unknown).",
+    "operationId": "list_model_choices_api_models_get",
+    "parameters": [
+     {
+      "name": "search",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "string",
+       "maxLength": 100,
+       "default": "",
+       "title": "Search"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 200,
+       "minimum": 1,
+       "default": 50,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 0,
+       "default": 0,
+       "title": "Offset"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ModelChoices"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/providers": {
    "get": {
     "summary": "List Providers",
-    "description": "List all LLM providers with their status, models, and configuration.\nInspired by OpenClaw's multi-provider architecture.",
+    "description": "List all LLM providers with their status, models, and configuration.\nInspired by OpenClaw's multi-provider architecture. A local server's address\n(``base_url``) is the server's network and shown to administrators only.",
     "operationId": "list_providers_api_providers_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
     "responses": {
      "200": {
       "description": "Successful Response",
@@ -14533,9 +16146,19 @@
         "schema": {}
        }
       }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
      }
     },
-    "x-mizan-access": "user",
+    "x-mizan-access": "user (more for admin)",
     "security": [
      {
       "bearer": []
@@ -14636,7 +16259,7 @@
   "/api/providers/{provider_name}/health": {
    "get": {
     "summary": "Provider Health",
-    "description": "Health check for a specific provider.\nVerifies API keys are valid and the provider is reachable.",
+    "description": "Health check for a specific provider.\nVerifies API keys are valid and the provider is reachable. Anyone who is not an\nadministrator reads only whether it is healthy: the rest (the account's spend\nand limit, a failure's text, an endpoint) is the server's.",
     "operationId": "provider_health_api_providers__provider_name__health_get",
     "parameters": [
      {
@@ -14646,6 +16269,38 @@
       "schema": {
        "type": "string",
        "title": "Provider Name"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
       }
      }
     ],
@@ -14669,7 +16324,7 @@
       }
      }
     },
-    "x-mizan-access": "user",
+    "x-mizan-access": "user (more for admin)",
     "security": [
      {
       "bearer": []
@@ -15951,8 +17606,42 @@
   "/api/preferences": {
    "get": {
     "summary": "Get Preferences",
-    "description": "Return all persisted user preferences.",
+    "description": "Saved preferences. An administrator reads them all; anyone else only the keys\nthat are theirs (their default agent), decided from who is signed in.",
     "operationId": "get_preferences_api_preferences_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
     "responses": {
      "200": {
       "description": "Successful Response",
@@ -15961,9 +17650,19 @@
         "schema": {}
        }
       }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
      }
     },
-    "x-mizan-access": "user",
+    "x-mizan-access": "user (more for admin)",
     "security": [
      {
       "bearer": []
@@ -15978,16 +17677,16 @@
     "description": "Save one or more preferences. Body: {\"key\": \"value\", ...}",
     "operationId": "save_preferences_api_preferences_post",
     "requestBody": {
+     "required": true,
      "content": {
       "application/json": {
        "schema": {
-        "additionalProperties": true,
         "type": "object",
+        "additionalProperties": true,
         "title": "Req"
        }
       }
-     },
-     "required": true
+     }
     },
     "responses": {
      "200": {
@@ -20799,6 +22498,145 @@
     "x-mizan-access": "public"
    }
   },
+  "/api/public/twilio/sms": {
+   "post": {
+    "summary": "Twilio Sms",
+    "description": "Twilio's webhook for a text to MIZAN's number: read only when Twilio signed it\nfor MIZAN's public address with the account's token (docs/phone.md).",
+    "operationId": "twilio_sms_api_public_twilio_sms_post",
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     }
+    },
+    "x-mizan-access": "public"
+   }
+  },
+  "/api/public/twilio/voice/{ref}": {
+   "post": {
+    "summary": "Twilio Voice",
+    "description": "Twilio asks what a call MIZAN placed says: first that an AI assistant is calling\nfor the person and nothing is recorded, then the script and the first question.",
+    "operationId": "twilio_voice_api_public_twilio_voice__ref__post",
+    "parameters": [
+     {
+      "name": "ref",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Ref"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "public"
+   }
+  },
+  "/api/public/twilio/voice/{ref}/answer/{step}": {
+   "post": {
+    "summary": "Twilio Voice Answer",
+    "description": "The callee's spoken answer to one question, as Twilio's words: kept, then the\nnext question (or thanks and goodbye).",
+    "operationId": "twilio_voice_answer_api_public_twilio_voice__ref__answer__step__post",
+    "parameters": [
+     {
+      "name": "ref",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Ref"
+      }
+     },
+     {
+      "name": "step",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "integer",
+       "title": "Step"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "public"
+   }
+  },
+  "/api/public/twilio/voice/{ref}/status": {
+   "post": {
+    "summary": "Twilio Voice Status",
+    "description": "Twilio's report of a call's state; when it ends, its cost is settled once.",
+    "operationId": "twilio_voice_status_api_public_twilio_voice__ref__status_post",
+    "parameters": [
+     {
+      "name": "ref",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Ref"
+      }
+     }
+    ],
+    "responses": {
+     "204": {
+      "description": "Successful Response"
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "public"
+   }
+  },
   "/api/public/webhooks/{webhook_id}": {
    "post": {
     "summary": "Public Webhook",
@@ -20905,6 +22743,549 @@
       "content": {
        "application/json": {
         "schema": {}
+       }
+      }
+     }
+    },
+    "x-mizan-access": "public"
+   }
+  },
+  "/api/shares/preview": {
+   "post": {
+    "summary": "Preview Share",
+    "description": "What a link made now would show, exactly as a reader sees it. Nothing is kept.",
+    "operationId": "preview_share_api_shares_preview_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ShareCreate"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/shares": {
+   "post": {
+    "summary": "Create Share",
+    "description": "A new read-only link. ``code`` is returned this once and kept only as its\nSHA-256: a lost link is revoked and made again.",
+    "operationId": "create_share_api_shares_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ShareCreate"
+       }
+      }
+     }
+    },
+    "responses": {
+     "201": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "get": {
+    "summary": "List Shares",
+    "description": "Your links, newest first, with views and expiry; never their codes.",
+    "operationId": "list_shares_api_shares_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 100,
+       "minimum": 1,
+       "default": 20,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 0,
+       "default": 0,
+       "title": "Offset"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/shares/{share_id}": {
+   "patch": {
+    "summary": "Update Share",
+    "description": "A new snapshot of the same chat, answer or file for the same link, and/or a new\nexpiry counted from now. Another person's link is 404.",
+    "operationId": "update_share_api_shares__share_id__patch",
+    "parameters": [
+     {
+      "name": "share_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Share Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ShareUpdate"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "delete": {
+    "summary": "Revoke Share",
+    "description": "Turn a link off for good: its snapshot and code are deleted.",
+    "operationId": "revoke_share_api_shares__share_id__delete",
+    "parameters": [
+     {
+      "name": "share_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Share Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/public/share/{code}": {
+   "get": {
+    "summary": "Public Share",
+    "description": "A shared snapshot, read with no account. Each answered request counts one view.",
+    "operationId": "public_share_api_public_share__code__get",
+    "parameters": [
+     {
+      "name": "code",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Code"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "public"
+   }
+  },
+  "/api/public/share/{code}/images/{sha}": {
+   "get": {
+    "summary": "Public Share Image",
+    "description": "An image a shared snapshot shows, only through its code; no other image. A live\ncode's pictures have their own budget (``store.PictureBudget``), so a page of them\nloads whole; a wrong code counts against the address's public bucket.",
+    "operationId": "public_share_image_api_public_share__code__images__sha__get",
+    "parameters": [
+     {
+      "name": "code",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Code"
+      }
+     },
+     {
+      "name": "sha",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Sha"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "public"
+   }
+  },
+  "/api/public/share/{code}/file": {
+   "get": {
+    "summary": "Public Share File",
+    "description": "A shared file as a download with its name. Text is sent as plain text, so a\nshared page or script never runs on MIZAN's own address.",
+    "operationId": "public_share_file_api_public_share__code__file_get",
+    "parameters": [
+     {
+      "name": "code",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Code"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
        }
       }
      }
@@ -21367,9 +23748,32 @@
   "/api/automation/jobs": {
    "get": {
     "summary": "List Jobs",
-    "description": "Your scheduled jobs (administrators: everyone's), each with its owner",
+    "description": "Your scheduled jobs (administrators: everyone's), each with its owner, a page at\na time (oldest first).",
     "operationId": "list_jobs_api_automation_jobs_get",
     "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 500,
+       "minimum": 1,
+       "default": 100,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "minimum": 0,
+       "default": 0,
+       "title": "Offset"
+      }
+     },
      {
       "name": "authorization",
       "in": "header",
@@ -21423,7 +23827,7 @@
       }
      }
     },
-    "x-mizan-access": "admin",
+    "x-mizan-access": "user (more for admin)",
     "security": [
      {
       "bearer": []
@@ -21501,7 +23905,98 @@
       }
      }
     },
-    "x-mizan-access": "admin",
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/automation/jobs/{job_id}/runs": {
+   "get": {
+    "summary": "List Job Runs",
+    "description": "One of your jobs' last runs, newest first: when, how it ended (done, held,\nfailed), its chat, its run record and the agent that ran it (with a note when it\nwas not the one chosen).",
+    "operationId": "list_job_runs_api_automation_jobs__job_id__runs_get",
+    "parameters": [
+     {
+      "name": "job_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Job Id"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 10,
+       "minimum": 1,
+       "default": 10,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
     "security": [
      {
       "bearer": []
@@ -21590,7 +24085,7 @@
       }
      }
     },
-    "x-mizan-access": "admin",
+    "x-mizan-access": "user",
     "security": [
      {
       "bearer": []
@@ -21667,7 +24162,7 @@
       }
      }
     },
-    "x-mizan-access": "admin",
+    "x-mizan-access": "user",
     "security": [
      {
       "bearer": []
@@ -21746,7 +24241,7 @@
       }
      }
     },
-    "x-mizan-access": "admin",
+    "x-mizan-access": "user",
     "security": [
      {
       "bearer": []
@@ -21823,7 +24318,7 @@
       }
      }
     },
-    "x-mizan-access": "admin",
+    "x-mizan-access": "user",
     "security": [
      {
       "bearer": []
@@ -22537,6 +25032,591 @@
     ]
    }
   },
+  "/api/skills/drafts": {
+   "post": {
+    "summary": "Create Skill Draft",
+    "description": "A draft skill from one of the caller's finished runs (its Katib record).",
+    "operationId": "create_skill_draft_api_skills_drafts_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SkillDraftFromRun"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SkillDraftOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "get": {
+    "summary": "List Skill Drafts",
+    "operationId": "list_skill_drafts_api_skills_drafts_get",
+    "parameters": [
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 100,
+       "minimum": 1,
+       "default": 20,
+       "title": "Limit"
+      }
+     },
+     {
+      "name": "offset",
+      "in": "query",
+      "required": false,
+      "schema": {
+       "type": "integer",
+       "maximum": 10000,
+       "minimum": 0,
+       "default": 0,
+       "title": "Offset"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SkillDraftPage"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/skills/recordings": {
+   "post": {
+    "summary": "Record Skill",
+    "description": "A draft skill from browser steps the caller's paired device recorded: a field\nnames its parameter, never what was typed (a ``value`` is refused, 422).",
+    "operationId": "record_skill_api_skills_recordings_post",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Recording"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SkillDraftOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/skills/drafts/{draft_id}": {
+   "get": {
+    "summary": "Get Skill Draft",
+    "operationId": "get_skill_draft_api_skills_drafts__draft_id__get",
+    "parameters": [
+     {
+      "name": "draft_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Draft Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SkillDraftOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "patch": {
+    "summary": "Change Skill Draft",
+    "description": "The caller's edits: name, description, when to use it, inputs (rename, label,\nremove) and steps (remove; a step that changes something always asks first).",
+    "operationId": "change_skill_draft_api_skills_drafts__draft_id__patch",
+    "parameters": [
+     {
+      "name": "draft_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Draft Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SkillDraftChange"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SkillDraftOut"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   },
+   "delete": {
+    "summary": "Delete Skill Draft",
+    "operationId": "delete_skill_draft_api_skills_drafts__draft_id__delete",
+    "parameters": [
+     {
+      "name": "draft_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Draft Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SkillDraftDeleted"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
+  "/api/skills/drafts/{draft_id}/save": {
+   "post": {
+    "summary": "Save Skill Draft",
+    "description": "Write the draft as the caller's skill. One Amanah finds an instruction in waits\nfor their Trust, as any such skill does.",
+    "operationId": "save_skill_draft_api_skills_drafts__draft_id__save_post",
+    "parameters": [
+     {
+      "name": "draft_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Draft Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SkillDraftSaved"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/gateway/status": {
    "get": {
     "summary": "Gateway Status",
@@ -23229,8 +26309,42 @@
   "/api/ruh/status": {
    "get": {
     "summary": "Get Ruh Model Status",
-    "description": "Get Rūḥ Model availability and configuration.",
+    "description": "Get Rūḥ Model availability and configuration. The chat models are those of the\nagents the caller may see; the checkpoint's path is shown to administrators only.",
     "operationId": "get_ruh_model_status_api_ruh_status_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
     "responses": {
      "200": {
       "description": "Successful Response",
@@ -23239,9 +26353,19 @@
         "schema": {}
        }
       }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
      }
     },
-    "x-mizan-access": "user",
+    "x-mizan-access": "user (more for admin)",
     "security": [
      {
       "bearer": []
@@ -23255,7 +26379,7 @@
   "/api/ruh/generate": {
    "post": {
     "summary": "Ruh Generate",
-    "description": "Generate text using the local Rūḥ Model.",
+    "description": "Generate text with the Rūḥ Model.\n\nOn the RunPod endpoint when one is configured: a paid job, admitted by\nIqtisad like any model call (402 `budget_exhausted` when the money is used\nup or the job has no price for someone not an administrator); otherwise on\nthe local checkpoint.",
     "operationId": "ruh_generate_api_ruh_generate_post",
     "parameters": [
      {
@@ -24316,7 +27440,7 @@
   "/api/ruh/{agent_id}": {
    "get": {
     "summary": "Get Ruh Energy",
-    "description": "Get Ruh energy state for an agent.",
+    "description": "Get Ruh energy state for an agent you may use.",
     "operationId": "get_ruh_energy_api_ruh__agent_id__get",
     "parameters": [
      {
@@ -24326,6 +27450,38 @@
       "schema": {
        "type": "string",
        "title": "Agent Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
       }
      }
     ],
@@ -25410,7 +28566,7 @@
      "modes"
     ],
     "summary": "Compare",
-    "description": "Fan one prompt out to N models concurrently; blind labels only.",
+    "description": "Fan one prompt out to N models concurrently; blind labels only.\n\nEvery call is admitted by Iqtisad; when one is refused (the money is used up, or\na paid model has no price), the round is not kept and the answer is 402\n`budget_exhausted`. Answers other models already gave are charged.",
     "operationId": "compare_api_compare_post",
     "requestBody": {
      "content": {
@@ -30439,6 +33595,105 @@
     ]
    }
   },
+  "/api/connectors/{server_id}/openapi/refresh": {
+   "post": {
+    "tags": [
+     "connectors"
+    ],
+    "summary": "Refresh Openapi",
+    "description": "Read an API connector's document again (from its address, or a new file).\nOperations whose description, schema or method changed are held until trusted;\nnew ones are offered and ask first; the address the calls go to never moves.",
+    "operationId": "refresh_openapi_api_connectors__server_id__openapi_refresh_post",
+    "parameters": [
+     {
+      "name": "server_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Server Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "anyOf": [
+         {
+          "$ref": "#/components/schemas/OpenApiSource"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "title": "Body"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/connectors/{server_id}/oauth/status": {
    "get": {
     "tags": [
@@ -31970,6 +35225,7 @@
      "qwen3"
     ],
     "summary": "Qwen3 integration status (never exposes the API key)",
+    "description": "Whether the Qwen3 endpoint is on, configured and (probed) up.\n\nAdministrators see the whole report (endpoint host, model, limits, probe\nerror); everyone else sees only whether it is up.",
     "operationId": "qwen3_health_api_v1_qwen3_health_get",
     "parameters": [
      {
@@ -32007,7 +35263,7 @@
       }
      }
     },
-    "x-mizan-access": "user",
+    "x-mizan-access": "user (more for admin)",
     "security": [
      {
       "bearer": []
@@ -32419,6 +35675,11 @@
        }
       ],
       "title": "Shared"
+     },
+     "follow_default": {
+      "type": "boolean",
+      "title": "Follow Default",
+      "default": false
      }
     },
     "type": "object",
@@ -32967,6 +36228,24 @@
     ],
     "title": "Annotation"
    },
+   "AppAgentRequest": {
+    "properties": {
+     "agent_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 100
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Agent Id"
+     }
+    },
+    "type": "object",
+    "title": "AppAgentRequest"
+   },
    "ApprovalDecision": {
     "properties": {
      "decision": {
@@ -33457,6 +36736,109 @@
     ],
     "title": "CalendarSourceIn"
    },
+   "ChatConnectorRow": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "transport": {
+      "type": "string",
+      "title": "Transport"
+     },
+     "status": {
+      "type": "string",
+      "title": "Status"
+     },
+     "enabled": {
+      "type": "boolean",
+      "title": "Enabled"
+     },
+     "usable": {
+      "type": "boolean",
+      "title": "Usable"
+     },
+     "tools": {
+      "type": "integer",
+      "title": "Tools"
+     },
+     "on": {
+      "type": "boolean",
+      "title": "On"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "transport",
+     "status",
+     "enabled",
+     "usable",
+     "tools",
+     "on"
+    ],
+    "title": "ChatConnectorRow"
+   },
+   "ChatConnectorsBody": {
+    "properties": {
+     "off": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array",
+      "maxItems": 50,
+      "title": "Off"
+     }
+    },
+    "type": "object",
+    "title": "ChatConnectorsBody"
+   },
+   "ChatConnectorsView": {
+    "properties": {
+     "session_id": {
+      "type": "string",
+      "title": "Session Id"
+     },
+     "readable": {
+      "type": "boolean",
+      "title": "Readable"
+     },
+     "total": {
+      "type": "integer",
+      "title": "Total"
+     },
+     "limit": {
+      "type": "integer",
+      "title": "Limit"
+     },
+     "offset": {
+      "type": "integer",
+      "title": "Offset"
+     },
+     "connectors": {
+      "items": {
+       "$ref": "#/components/schemas/ChatConnectorRow"
+      },
+      "type": "array",
+      "title": "Connectors"
+     }
+    },
+    "type": "object",
+    "required": [
+     "session_id",
+     "readable",
+     "total",
+     "limit",
+     "offset",
+     "connectors"
+    ],
+    "title": "ChatConnectorsView"
+   },
    "ChatPreferenceValue": {
     "properties": {
      "value": {
@@ -33594,11 +36976,25 @@
       ],
       "title": "Workspace Id",
       "description": "The project this chat works on; null unbinds it."
+     },
+     "agent_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 100,
+        "minLength": 1
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Agent Id",
+      "description": "The agent that answers this chat (shared or your own); null: MIZAN's own."
      }
     },
     "type": "object",
     "title": "ChatUpdate",
-    "description": "Name a chat (``title``), bind it to one of the user's projects (``workspace_id``)\nor unbind it (``workspace_id: null``): at least one of the two."
+    "description": "Name a chat (``title``), bind it to one of the user's projects (``workspace_id``)\nor unbind it (``workspace_id: null``), or choose the agent that answers it\n(``agent_id``; null: MIZAN's own): at least one of these."
    },
    "CheckpointCreate": {
     "properties": {
@@ -33831,7 +37227,8 @@
        "http",
        "sse",
        "stdio",
-       "agui"
+       "agui",
+       "openapi"
       ],
       "title": "Transport"
      },
@@ -33896,6 +37293,16 @@
         "type": "null"
        }
       ]
+     },
+     "openapi": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/OpenApiSource"
+       },
+       {
+        "type": "null"
+       }
+      ]
      }
     },
     "type": "object",
@@ -33939,7 +37346,8 @@
          "http",
          "sse",
          "stdio",
-         "agui"
+         "agui",
+         "openapi"
         ]
        },
        {
@@ -34815,6 +38223,29 @@
     },
     "type": "object",
     "title": "DiscoverRequest"
+   },
+   "DocumentIn": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "maxLength": 255,
+      "minLength": 1,
+      "title": "Name"
+     },
+     "data": {
+      "type": "string",
+      "maxLength": 14000000,
+      "minLength": 4,
+      "title": "Data"
+     }
+    },
+    "type": "object",
+    "required": [
+     "name",
+     "data"
+    ],
+    "title": "DocumentIn",
+    "description": "A document attached to a chat message (Qira'ah): its name as shown and its bytes.\nWhat kind of file it is comes from the bytes, never from the name."
    },
    "DocumentPart": {
     "properties": {
@@ -36270,6 +39701,18 @@
        }
       ],
       "title": "Fresh Copy"
+     },
+     "tz": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 64
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Tz"
      }
     },
     "type": "object",
@@ -36544,6 +39987,109 @@
      "content"
     ],
     "title": "Message"
+   },
+   "ModelChoice": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "provider": {
+      "type": "string",
+      "title": "Provider"
+     },
+     "provider_name": {
+      "type": "string",
+      "title": "Provider Name"
+     },
+     "input_per_million": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Input Per Million"
+     },
+     "output_per_million": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Output Per Million"
+     },
+     "context": {
+      "type": "integer",
+      "title": "Context"
+     },
+     "vision": {
+      "type": "boolean",
+      "title": "Vision"
+     },
+     "default": {
+      "type": "boolean",
+      "title": "Default"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "provider",
+     "provider_name",
+     "input_per_million",
+     "output_per_million",
+     "context",
+     "vision",
+     "default"
+    ],
+    "title": "ModelChoice"
+   },
+   "ModelChoices": {
+    "properties": {
+     "default": {
+      "type": "string",
+      "title": "Default"
+     },
+     "total": {
+      "type": "integer",
+      "title": "Total"
+     },
+     "limit": {
+      "type": "integer",
+      "title": "Limit"
+     },
+     "offset": {
+      "type": "integer",
+      "title": "Offset"
+     },
+     "models": {
+      "items": {
+       "$ref": "#/components/schemas/ModelChoice"
+      },
+      "type": "array",
+      "title": "Models"
+     }
+    },
+    "type": "object",
+    "required": [
+     "default",
+     "total",
+     "limit",
+     "offset",
+     "models"
+    ],
+    "title": "ModelChoices"
    },
    "ModelInfo": {
     "properties": {
@@ -36847,6 +40393,39 @@
     ],
     "title": "Observation"
    },
+   "OpenApiSource": {
+    "properties": {
+     "spec_url": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 500,
+        "minLength": 1
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Spec Url"
+     },
+     "document": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 2000000,
+        "minLength": 1
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Document"
+     }
+    },
+    "type": "object",
+    "title": "OpenApiSource",
+    "description": "Where an API connector's OpenAPI document comes from: its address, or the\ndocument itself (a file the person chose)."
+   },
    "OwnPauseRequest": {
     "properties": {
      "reason": {
@@ -36971,6 +40550,88 @@
      "reason"
     ],
     "title": "PauseRequest"
+   },
+   "PhoneCodeIn": {
+    "properties": {
+     "code": {
+      "type": "string",
+      "maxLength": 6,
+      "minLength": 6,
+      "pattern": "^\\d{6}$",
+      "title": "Code"
+     }
+    },
+    "type": "object",
+    "required": [
+     "code"
+    ],
+    "title": "PhoneCodeIn"
+   },
+   "PhoneContactIn": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "maxLength": 60,
+      "minLength": 1,
+      "title": "Name"
+     },
+     "number": {
+      "type": "string",
+      "maxLength": 40,
+      "minLength": 3,
+      "title": "Number"
+     },
+     "region": {
+      "type": "string",
+      "maxLength": 2,
+      "pattern": "^[A-Za-z]{0,2}$",
+      "title": "Region",
+      "default": ""
+     }
+    },
+    "type": "object",
+    "required": [
+     "name",
+     "number"
+    ],
+    "title": "PhoneContactIn"
+   },
+   "PhoneLinkIn": {
+    "properties": {
+     "number": {
+      "type": "string",
+      "maxLength": 40,
+      "minLength": 3,
+      "title": "Number"
+     },
+     "region": {
+      "type": "string",
+      "maxLength": 2,
+      "pattern": "^[A-Za-z]{0,2}$",
+      "title": "Region",
+      "default": ""
+     }
+    },
+    "type": "object",
+    "required": [
+     "number"
+    ],
+    "title": "PhoneLinkIn"
+   },
+   "PhoneNameIn": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "maxLength": 60,
+      "minLength": 1,
+      "title": "Name"
+     }
+    },
+    "type": "object",
+    "required": [
+     "name"
+    ],
+    "title": "PhoneNameIn"
    },
    "PlaceRequest": {
     "properties": {
@@ -37589,6 +41250,112 @@
     ],
     "title": "RecordedCall"
    },
+   "RecordedClick": {
+    "properties": {
+     "do": {
+      "type": "string",
+      "const": "click",
+      "title": "Do"
+     },
+     "selector": {
+      "type": "string",
+      "maxLength": 300,
+      "minLength": 1,
+      "title": "Selector"
+     },
+     "label": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Label"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "do",
+     "selector",
+     "label"
+    ],
+    "title": "RecordedClick"
+   },
+   "RecordedFill": {
+    "properties": {
+     "do": {
+      "type": "string",
+      "const": "fill",
+      "title": "Do"
+     },
+     "selector": {
+      "type": "string",
+      "maxLength": 300,
+      "minLength": 1,
+      "title": "Selector"
+     },
+     "label": {
+      "type": "string",
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Label"
+     },
+     "parameter": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,39}$",
+      "title": "Parameter"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "do",
+     "selector",
+     "label",
+     "parameter"
+    ],
+    "title": "RecordedFill"
+   },
+   "RecordedGoto": {
+    "properties": {
+     "do": {
+      "type": "string",
+      "const": "goto",
+      "title": "Do"
+     },
+     "url": {
+      "type": "string",
+      "pattern": "^https://[^\\s]{1,1990}$",
+      "title": "Url"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "do",
+     "url"
+    ],
+    "title": "RecordedGoto"
+   },
+   "RecordedPress": {
+    "properties": {
+     "do": {
+      "type": "string",
+      "const": "press",
+      "title": "Do"
+     },
+     "key": {
+      "type": "string",
+      "pattern": "^(Enter|Tab|Escape|ArrowDown|ArrowUp|Space|Backspace)$",
+      "title": "Key"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "do",
+     "key"
+    ],
+    "title": "RecordedPress"
+   },
    "RecordedSide": {
     "properties": {
      "status": {
@@ -37614,6 +41381,67 @@
      "tools"
     ],
     "title": "RecordedSide"
+   },
+   "Recording": {
+    "properties": {
+     "device_id": {
+      "type": "string",
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._:-]+$",
+      "title": "Device Id"
+     },
+     "name": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 80
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "steps": {
+      "items": {
+       "oneOf": [
+        {
+         "$ref": "#/components/schemas/RecordedGoto"
+        },
+        {
+         "$ref": "#/components/schemas/RecordedClick"
+        },
+        {
+         "$ref": "#/components/schemas/RecordedFill"
+        },
+        {
+         "$ref": "#/components/schemas/RecordedPress"
+        }
+       ],
+       "discriminator": {
+        "propertyName": "do",
+        "mapping": {
+         "click": "#/components/schemas/RecordedClick",
+         "fill": "#/components/schemas/RecordedFill",
+         "goto": "#/components/schemas/RecordedGoto",
+         "press": "#/components/schemas/RecordedPress"
+        }
+       }
+      },
+      "type": "array",
+      "maxItems": 40,
+      "minItems": 1,
+      "title": "Steps"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "device_id",
+     "steps"
+    ],
+    "title": "Recording"
    },
    "RecoverRequest": {
     "properties": {
@@ -37668,6 +41496,7 @@
      "email": {
       "type": "string",
       "maxLength": 254,
+      "pattern": "^(|[^@\\s]+@[^@\\s]+\\.[^@\\s]+)$",
       "title": "Email",
       "description": "Optional, only where the server can send mail.",
       "default": ""
@@ -38862,6 +42691,18 @@
       "type": "boolean",
       "title": "Fresh Copy",
       "default": false
+     },
+     "tz": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 64
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Tz"
      }
     },
     "type": "object",
@@ -39019,6 +42860,107 @@
     ],
     "title": "SettingsUpdate"
    },
+   "ShareCreate": {
+    "properties": {
+     "chat_id": {
+      "type": "string",
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Chat Id"
+     },
+     "message_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 100,
+        "minLength": 1
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Message Id"
+     },
+     "file_id": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 100,
+        "minLength": 1
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "File Id"
+     },
+     "expires_in_days": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "enum": [
+         1,
+         7,
+         30
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Expires In Days",
+      "description": "The link stops opening after 1, 7 or 30 days; null: never.",
+      "default": 7
+     },
+     "title": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 120
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Title",
+      "description": "A name for the link."
+     }
+    },
+    "type": "object",
+    "required": [
+     "chat_id"
+    ],
+    "title": "ShareCreate",
+    "description": "A link to one of your chats, to one answer in it (``message_id``) or to one of\nits files (``file_id``): at most one of the two."
+   },
+   "ShareUpdate": {
+    "properties": {
+     "refresh": {
+      "type": "boolean",
+      "title": "Refresh",
+      "default": false
+     },
+     "expires_in_days": {
+      "anyOf": [
+       {
+        "type": "integer",
+        "enum": [
+         1,
+         7,
+         30
+        ]
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Expires In Days"
+     }
+    },
+    "type": "object",
+    "title": "ShareUpdate",
+    "description": "Take a new snapshot for the same link (``refresh``), set a new expiry counted\nfrom now (``expires_in_days``), or both."
+   },
    "ShuraRequest": {
     "properties": {
      "question": {
@@ -39062,6 +43004,320 @@
      "min_length"
     ],
     "title": "SignupInfo"
+   },
+   "SkillDraftChange": {
+    "properties": {
+     "name": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 64
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Name"
+     },
+     "description": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 1024
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Description"
+     },
+     "when_to_use": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 500
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "When To Use"
+     },
+     "parameters": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/SkillDraftInputChange"
+        },
+        "type": "array",
+        "maxItems": 40
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Parameters"
+     },
+     "steps": {
+      "anyOf": [
+       {
+        "items": {
+         "$ref": "#/components/schemas/SkillDraftStepChange"
+        },
+        "type": "array",
+        "maxItems": 100
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Steps"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "title": "SkillDraftChange"
+   },
+   "SkillDraftDeleted": {
+    "properties": {
+     "deleted": {
+      "type": "boolean",
+      "title": "Deleted"
+     }
+    },
+    "type": "object",
+    "required": [
+     "deleted"
+    ],
+    "title": "SkillDraftDeleted"
+   },
+   "SkillDraftFromRun": {
+    "properties": {
+     "run_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$",
+      "title": "Run Id"
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "run_id"
+    ],
+    "title": "SkillDraftFromRun"
+   },
+   "SkillDraftInputChange": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "maxLength": 40,
+      "minLength": 1,
+      "title": "Name"
+     },
+     "rename": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 40
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Rename"
+     },
+     "label": {
+      "anyOf": [
+       {
+        "type": "string",
+        "maxLength": 80
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Label"
+     },
+     "remove": {
+      "type": "boolean",
+      "title": "Remove",
+      "default": false
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "name"
+    ],
+    "title": "SkillDraftInputChange"
+   },
+   "SkillDraftOut": {
+    "properties": {
+     "id": {
+      "type": "string",
+      "title": "Id"
+     },
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "description": {
+      "type": "string",
+      "title": "Description"
+     },
+     "when_to_use": {
+      "type": "string",
+      "title": "When To Use"
+     },
+     "source": {
+      "additionalProperties": true,
+      "type": "object",
+      "title": "Source"
+     },
+     "request": {
+      "type": "string",
+      "title": "Request"
+     },
+     "parameters": {
+      "items": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "type": "array",
+      "title": "Parameters"
+     },
+     "steps": {
+      "items": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "type": "array",
+      "title": "Steps"
+     },
+     "preview": {
+      "additionalProperties": true,
+      "type": "object",
+      "title": "Preview"
+     },
+     "findings": {
+      "items": {
+       "additionalProperties": true,
+       "type": "object"
+      },
+      "type": "array",
+      "title": "Findings"
+     },
+     "created": {
+      "type": "number",
+      "title": "Created"
+     },
+     "updated": {
+      "type": "number",
+      "title": "Updated"
+     }
+    },
+    "type": "object",
+    "required": [
+     "id",
+     "name",
+     "description",
+     "when_to_use",
+     "source",
+     "request",
+     "parameters",
+     "steps",
+     "preview",
+     "findings",
+     "created",
+     "updated"
+    ],
+    "title": "SkillDraftOut"
+   },
+   "SkillDraftPage": {
+    "properties": {
+     "items": {
+      "items": {
+       "$ref": "#/components/schemas/SkillDraftOut"
+      },
+      "type": "array",
+      "title": "Items"
+     },
+     "total": {
+      "type": "integer",
+      "title": "Total"
+     },
+     "limit": {
+      "type": "integer",
+      "title": "Limit"
+     },
+     "offset": {
+      "type": "integer",
+      "title": "Offset"
+     }
+    },
+    "type": "object",
+    "required": [
+     "items",
+     "total",
+     "limit",
+     "offset"
+    ],
+    "title": "SkillDraftPage"
+   },
+   "SkillDraftSaved": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "title": "Name"
+     },
+     "digest": {
+      "type": "string",
+      "title": "Digest"
+     },
+     "held": {
+      "type": "boolean",
+      "title": "Held"
+     }
+    },
+    "type": "object",
+    "required": [
+     "name",
+     "digest",
+     "held"
+    ],
+    "title": "SkillDraftSaved"
+   },
+   "SkillDraftStepChange": {
+    "properties": {
+     "n": {
+      "type": "integer",
+      "maximum": 100.0,
+      "minimum": 1.0,
+      "title": "N"
+     },
+     "asks_first": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ],
+      "title": "Asks First"
+     },
+     "remove": {
+      "type": "boolean",
+      "title": "Remove",
+      "default": false
+     }
+    },
+    "additionalProperties": false,
+    "type": "object",
+    "required": [
+     "n"
+    ],
+    "title": "SkillDraftStepChange"
    },
    "SkillExecuteRequest": {
     "properties": {
@@ -39325,6 +43581,14 @@
       "type": "array",
       "maxItems": 4,
       "title": "Images"
+     },
+     "documents": {
+      "items": {
+       "$ref": "#/components/schemas/DocumentIn"
+      },
+      "type": "array",
+      "maxItems": 4,
+      "title": "Documents"
      },
      "thinking": {
       "type": "boolean",

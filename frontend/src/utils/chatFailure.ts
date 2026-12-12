@@ -68,7 +68,7 @@ export function chatFailureFields(
 export function restoredMessageFields(
   content: string,
   metadata: Record<string, unknown> = {},
-): Pick<ChatMessage, "content" | "error" | "meta" | "model" | "stopped" | "interrupted" | "requestId" | "messageId" | "held" | "images" | "artifacts" | "checkpoint"> {
+): Pick<ChatMessage, "content" | "error" | "meta" | "model" | "stopped" | "interrupted" | "requestId" | "messageId" | "held" | "images" | "documents" | "artifacts" | "checkpoint"> {
   const failure = metadata.status === "error"
     ? chatFailureFields({ ...metadata, content }) : undefined;
   const meta = failure?.meta ?? messageUsage(metadata);
@@ -82,6 +82,7 @@ export function restoredMessageFields(
     interrupted: !failure && (metadata.status === "cancelled" || metadata.partial === true),
     held: heldActions(metadata.held),
     images: keptImages(metadata.images),
+    documents: keptDocuments(metadata.documents),
     artifacts: keptArtifacts(metadata.artifacts),
     checkpoint: checkpointRef(metadata.checkpoint),
   };
@@ -116,6 +117,17 @@ export function keptImages(value: unknown): ChatMessage["images"] {
   return items.length ? items : undefined;
 }
 
+/** The documents a user message carried (Qira'ah): each by its kept id and name only. */
+export function keptDocuments(value: unknown): ChatMessage["documents"] {
+  if (!Array.isArray(value)) return undefined;
+  const items = value.flatMap((item) =>
+    record(item) && typeof item.id === "string" && /^[0-9a-f]{64}$/.test(item.id) && typeof item.name === "string"
+      ? [{ id: item.id, name: item.name, kind: typeof item.kind === "string" ? item.kind : undefined }]
+      : [],
+  );
+  return items.length ? items : undefined;
+}
+
 function heldActions(value: unknown): ChatMessage["held"] {
   if (!Array.isArray(value)) return undefined;
   const items = value.flatMap((item) =>
@@ -125,6 +137,18 @@ function heldActions(value: unknown): ChatMessage["held"] {
   );
   return items.length ? items : undefined;
 }
+
+/** Files MIZAN cannot read, or cannot read now, are refused before anything runs
+ * (HTTP 413/415/422/503): a document it cannot read, its PDF readers busy, or more
+ * than the composer's 36 MB of files together. */
+export const DOCUMENT_REFUSALS = [
+  "document_unsupported",
+  "document_scanned",
+  "document_unreadable",
+  "document_too_large",
+  "document_busy",
+  "attachments_too_large",
+];
 
 /** JSON failures may be returned directly or inside an HTTP detail object. */
 export function failureEnvelope(body: unknown): Record<string, unknown> | undefined {
@@ -136,4 +160,5 @@ export function failureEnvelope(body: unknown): Record<string, unknown> | undefi
   // project_claimed: a background job is working in the chat's project (HTTP 409).
   if (["chat_stream_active", "request_already_submitted", "chat_capacity", "chat_capacity_reached", "project_claimed"].includes(String(candidate.code)))
     return candidate;
+  if (DOCUMENT_REFUSALS.includes(String(candidate.code))) return candidate;
 }

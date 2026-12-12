@@ -56,10 +56,15 @@ history, cache) outlives it.
 
 ## What you can check afterwards
 
-Each step is a signed receipt in your Sakk chain (`/api/sakk`). A receipt holds:
+Each step is a signed receipt in your Sakk chain (`/api/sakk`). A receipt holds,
+each as a keyed digest under your own key (D-0411), never the words themselves:
 - the full address, fragment included;
 - the SHA-256 of the page's accessibility snapshot, its text and the screenshot;
 - what was held and what you approved.
+
+`/api/sakk/verify` checks them; with the address in hand you can test that a
+receipt names it, and nobody without your key can. When your account is deleted
+the key goes with it (`docs/sakk.md`, When an account is deleted).
 
 The screenshot is kept with the chat like an image you sent (`/api/media/{sha}`),
 and deleting the chat (Mahw) deletes it. The page's text is outside content:

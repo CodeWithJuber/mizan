@@ -3,15 +3,17 @@
  * visit opens first, starts downloading as soon as the shell runs.
  */
 import { lazy, Suspense, type ReactNode } from "react";
-import { createBrowserRouter, Link, Navigate, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { createBrowserRouter, Link, Navigate, Outlet, useLocation, useNavigate, type RouteObject } from "react-router-dom";
 import { useApi } from "../hooks/useApi";
 import { useSocketStatus } from "../realtime/socket";
 import { addTerminalLine } from "../realtime/terminal";
 import { AppShell } from "./AppShell";
+import { RequireAdminPage } from "./adminOnly";
 import { RequireAdmin, RequireAuth } from "./RequireAuth";
 import { useIsAdmin } from "./auth";
 import { RouteError } from "./ErrorBoundary";
 import { SectionLayout } from "./SectionLayout";
+import { TasksSection } from "./TasksSection";
 import { SettingsLayout } from "./SettingsLayout";
 import { PageFallback } from "./PageFallback";
 import { chatForNoticeLink, takeLegacyTab } from "./legacyTabs";
@@ -31,23 +33,29 @@ const StandupPage = lazy(() => import("../pages/StandupPage"));
 const MemoryPage = lazy(() => import("../pages/MemoryPage"));
 const KnowledgePage = lazy(() => import("../pages/KnowledgePage"));
 const DocumentsPage = lazy(() => import("../pages/DocumentsPage"));
+const FilesPage = lazy(() => import("../pages/FilesPage"));
 const WritingPage = lazy(() => import("../pages/WritingPage"));
 // The editor (TipTap) loads with its route only.
 const WritingEditorPage = lazy(() => import("../pages/WritingEditorPage"));
 const InboxPage = lazy(() => import("../pages/InboxPage"));
+const SharedLinksPage = lazy(() => import("../pages/SharedLinksPage"));
 const NotebookPage = lazy(() => import("../pages/NotebookPage"));
 const WatchersPage = lazy(() => import("../pages/WatchersPage"));
 const CalendarPage = lazy(() => import("../pages/CalendarPage"));
 const AutomationPage = lazy(() => import("../pages/AutomationPage"));
 const TasksPage = lazy(() => import("../pages/TasksPage"));
+const TasksHome = lazy(() => import("../pages/TasksHome"));
 const QueuePage = lazy(() => import("../pages/QueuePage"));
 const SecurityPage = lazy(() => import("../pages/SecurityPage"));
+const AccountPage = lazy(() => import("../pages/AccountPage"));
 const AppearancePage = lazy(() => import("../pages/AppearancePage"));
 const ChannelsPage = lazy(() => import("../pages/ChannelsPage"));
+const ConnectedAppsPage = lazy(() => import("../pages/ConnectedAppsPage"));
 const ConnectorsPage = lazy(() => import("../pages/ConnectorsPage"));
 const SkillsPage = lazy(() => import("../pages/SkillsPage"));
 const SpendingPanel = lazy(() => import("../components/SpendingPanel"));
 const SakkPanel = lazy(() => import("../components/SakkPanel"));
+const PhonePage = lazy(() => import("../pages/PhonePage"));
 const SettingsPage = lazy(() => import("../pages/SettingsPage"));
 const ProvidersPage = lazy(() => import("../pages/ProvidersPage"));
 const DeveloperPage = lazy(() => import("../pages/DeveloperPage"));
@@ -127,7 +135,7 @@ function Home() {
 
 const page = (element: ReactNode) => ({ element });
 
-export const router = createBrowserRouter([
+export const routes: RouteObject[] = [
   {
     path: "/login",
     errorElement: <RouteError />,
@@ -153,11 +161,11 @@ export const router = createBrowserRouter([
       { path: "code/:projectId/settings", element: <ProjectSettingsPage /> },
       {
         path: "agents",
-        element: <SectionLayout title="Agents" tabs={[{ to: "/agents", label: "Your agents", end: true }, { to: "/agents/standup", label: "Standup" }, { to: "/agents/majlis", label: "Majlis", admin: true }]} />,
+        element: <SectionLayout title="Agents" tabs={[{ to: "/agents", label: "Your agents", end: true }, { to: "/agents/standup", label: "Standup" }, { to: "/agents/majlis", label: "Majlis" }]} />,
         children: [
           { index: true, element: <AgentsPage /> },
           { path: "standup", ...page(<StandupPage />) },
-          { path: "majlis", element: <RequireAdmin to="/agents"><WithApi page={MajlisPage} /></RequireAdmin> },
+          { path: "majlis", ...page(<WithApi page={MajlisPage} />) },
         ],
       },
       {
@@ -167,46 +175,46 @@ export const router = createBrowserRouter([
             title="Library"
             tabs={[
               { to: "/library/memory", label: "Memory" },
-              { to: "/library/knowledge", label: "Knowledge", admin: true },
+              { to: "/library/knowledge", label: "Knowledge" },
               { to: "/library/documents", label: "Documents" },
               { to: "/library/writing", label: "Writing" },
+              { to: "/library/files", label: "Files" },
               { to: "/library/inbox", label: "Inbox" },
-              { to: "/library/notebooks", label: "Notebooks", admin: true },
+              { to: "/library/notebooks", label: "Notebooks" },
+              { to: "/library/shared", label: "Shared links" },
             ]}
           />
         ),
         children: [
           { index: true, element: <Navigate to="memory" replace /> },
           { path: "memory", element: <MemoryPage /> },
-          { path: "knowledge", element: <RequireAdmin to="/library/memory"><KnowledgePage /></RequireAdmin> },
+          { path: "knowledge", element: <RequireAdminPage><KnowledgePage /></RequireAdminPage> },
           { path: "documents", element: <DocumentsPage /> },
           { path: "writing", element: <WritingPage /> },
           { path: "writing/:docId", element: <WritingEditorPage /> },
+          { path: "files", element: <FilesPage /> },
           { path: "inbox", element: <InboxPage /> },
-          { path: "notebooks", element: <RequireAdmin to="/library/memory"><WithApi page={NotebookPage} /></RequireAdmin> },
+          { path: "notebooks", ...page(<RequireAdminPage><WithApi page={NotebookPage} /></RequireAdminPage>) },
+          { path: "shared", element: <SharedLinksPage /> },
         ],
       },
       {
-        path: "automations",
-        element: (
-          <SectionLayout
-            title="Automations"
-            tabs={[
-              { to: "/automations/watchers", label: "Watchers" },
-              { to: "/automations/calendar", label: "Calendar" },
-              { to: "/automations/schedules", label: "Schedules & webhooks" },
-              { to: "/automations/tasks", label: "Tasks", admin: true },
-              { to: "/automations/queue", label: "Queue", admin: true },
-            ]}
-          />
-        ),
+        // The Tasks section: the Tasks home and the automations pages share one title and
+        // tab row; the automations pages keep their addresses.
+        element: <TasksSection />,
         children: [
-          { index: true, element: <Navigate to="watchers" replace /> },
-          { path: "watchers", ...page(<WithApi page={WatchersPage} />) },
-          { path: "calendar", element: <CalendarPage /> },
-          { path: "schedules", ...page(<WithApi page={AutomationPage} />) },
-          { path: "tasks", element: <RequireAdmin to="/automations/watchers"><TasksPage /></RequireAdmin> },
-          { path: "queue", element: <RequireAdmin to="/automations/watchers"><QueuePage /></RequireAdmin> },
+          { path: "tasks", element: <TasksHome /> },
+          {
+            path: "automations",
+            children: [
+              { index: true, element: <Navigate to="watchers" replace /> },
+              { path: "watchers", ...page(<WithApi page={WatchersPage} />) },
+              { path: "calendar", element: <CalendarPage /> },
+              { path: "schedules", ...page(<WithApi page={AutomationPage} />) },
+              { path: "tasks", element: <RequireAdminPage><TasksPage /></RequireAdminPage> },
+              { path: "queue", element: <RequireAdminPage><QueuePage /></RequireAdminPage> },
+            ],
+          },
         ],
       },
       {
@@ -214,14 +222,16 @@ export const router = createBrowserRouter([
         element: <SettingsLayout />,
         children: [
           { index: true, element: <Navigate to="account" replace /> },
-          { path: "account", ...page(<WithApi page={SecurityPage} />) },
+          { path: "account", element: <AccountPage /> },
           { path: "appearance", element: <AppearancePage /> },
           { path: "channels", ...page(<WithApi page={ChannelsPage} />) },
+          { path: "apps", ...page(<WithApi page={ConnectedAppsPage} />) },
           { path: "connectors", ...page(<WithApi page={ConnectorsPage} />) },
           { path: "skills", ...page(<WithApi page={SkillsPage} />) },
           { path: "spending", element: <SpendingRoute /> },
           { path: "receipts", element: <ReceiptsRoute /> },
           { path: "oversight", element: <OversightPage /> },
+          { path: "phone", element: <PhonePage /> },
           // Debug compare: administrators, and everyone when MIZAN_DEBUG_MODE=users.
           { path: "developer/debug", element: <Panel><DebugPage /></Panel> },
           {
@@ -235,6 +245,8 @@ export const router = createBrowserRouter([
               { path: "keys", element: <Settings section="providers" /> },
               { path: "bots", element: <Settings section="channels" /> },
               { path: "security", element: <Settings section="security" /> },
+              // The administrators' console: tokens, the audit log, accounts and invite codes.
+              { path: "accounts", ...page(<WithApi page={SecurityPage} />) },
               { path: "vault", element: <Settings section="vault" /> },
               { path: "memory", element: <Settings section="memory" /> },
               { path: "about", element: <Developer tab="system" /> },
@@ -257,7 +269,9 @@ export const router = createBrowserRouter([
       { path: "*", element: <NotFound /> },
     ],
   },
-]);
+];
+
+export const router = createBrowserRouter(routes);
 
 
 function SettingsOutlet() {

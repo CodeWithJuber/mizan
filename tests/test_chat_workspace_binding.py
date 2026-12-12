@@ -164,6 +164,35 @@ def test_a_bound_chat_works_on_its_project_with_a_checkpoint_before_each_turn(ap
     assert all(m["metadata"]["checkpoint"]["workspace_id"] == mine for m in asked)
 
 
+def test_the_run_knows_this_messages_own_checkpoint_and_none_when_it_failed(api, monkeypatch):
+    """What an approval card may promise Rewind goes back to (agents/base.py
+    _approval_scope): the checkpoint kept before this message, never an older one."""
+    main, client, tokens, users, memory, agent = api
+    store, mine = project(users["amina"])
+    kept = []
+    original = agent.execute
+
+    async def execute(content, context, **callbacks):
+        kept.append(workspace_context.turn_checkpoint(workspace_context.bound_workspace_id()))
+        return await original(content, context, **callbacks)
+
+    monkeypatch.setattr(agent, "execute", execute)
+    events = send(client, tokens["amina"], "chat-k", workspace_id=mine)
+    mark = next(event for event in events if event["type"] == "checkpoint")
+    assert kept == [mark["checkpoint_id"]]
+    assert workspace_context.turn_checkpoint(mine) is None  # not left bound after the run
+
+    def fail(self, *args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(WorkspaceStore, "checkpoint", fail)
+    events = send(client, tokens["amina"], "chat-k")
+    assert any(event["type"] == "checkpoint" and event.get("error") for event in events)
+    # An older checkpoint exists, but this message's own was not made: nothing promised.
+    assert store.checkpoints(mine)
+    assert kept[1] is None
+
+
 def test_a_deleted_project_unbinds_the_chat_and_the_chat_goes_on(api):
     main, client, tokens, users, memory, agent = api
     store, mine = project(users["amina"])
@@ -259,6 +288,27 @@ def test_a_button_reaches_tadbir_on_the_chats_approval_context(api, monkeypatch)
     assert seen == [{"fix": error}, {"plan_approved": True}]
 
 
+def test_a_projects_default_model_is_checked_like_a_messages_own(api, monkeypatch):
+    """A stale or unknown project default is refused with a sentence naming the project's
+    settings, as a message's own choice is; a message's own model still wins."""
+    main, client, tokens, users, memory, agent = api
+    store, workspace = project(users["amina"])
+    store.set_settings(workspace, defaults={"model": "made-up-model"})
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-" + "ant-" + uuid.uuid4().hex)
+    body = {"session_id": "chat-m", "content": "add dark mode", "workspace_id": workspace}
+    refused = client.post(
+        "/api/chat/stream",
+        json=body | {"request_id": str(uuid.uuid4())},
+        headers=tokens["amina"],
+    )
+    assert refused.status_code == 422, refused.text
+    detail = refused.json()["detail"]
+    assert detail["code"] == "model_unknown" and "project's settings" in detail["message"]
+    events = send(client, tokens["amina"], "chat-m", workspace_id=workspace,
+                  model_override="claude-opus-5-5")  # fmt: skip
+    assert events
+
+
 def test_a_projects_defaults_fill_what_a_message_leaves_out(api, monkeypatch):
     """Coding workspace FR-006: the project's model, effort and mode apply to a message
     that names none; a message's own choice wins; the project's cap is bound for the run."""
@@ -289,6 +339,8 @@ def test_a_projects_defaults_fill_what_a_message_leaves_out(api, monkeypatch):
         return await original(content, context, **callbacks)
 
     monkeypatch.setattr(agent, "execute", execute)
+    # The message's own model must be one this server can call (api/model_choice.py).
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-" + "ant-" + uuid.uuid4().hex)
     send(client, tokens["amina"], workspace_id=workspace)
     send(
         client,

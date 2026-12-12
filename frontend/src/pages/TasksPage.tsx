@@ -1,4 +1,4 @@
-/** Tasks: give the selected agent a background job and watch its output. */
+/** Background jobs (administrators): give the selected agent a job and watch its output. */
 import { PageTitle } from "../app/PageTitle";
 import { useState } from "react";
 import { Play } from "lucide-react";
@@ -25,7 +25,7 @@ export default function TasksPage() {
   const run = () => {
     if (!task.trim()) return;
     if (!sendSocket({ type: "task", task, agent_id: agent?.id })) {
-      addToast({ type: "warning", title: "Not connected", description: "Tasks run over the live connection; wait for it to reconnect." });
+      addToast({ type: "warning", title: "Not connected", description: "Background jobs run over the live connection; wait for it to reconnect." });
       return;
     }
     addTerminalLine(`$ ${task}`, "gold");

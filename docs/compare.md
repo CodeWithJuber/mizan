@@ -4,6 +4,12 @@
 
 The code is `backend/api/modes.py` (the routes), `backend/compare/votes.py` (the vote store) and `backend/compare/rank.py` (the model); the page is `frontend/src/components/ComparePanel.tsx` with `frontend/src/features/compare/`.
 
+Each model's call is a paid call admitted by [Iqtisad](iqtisad.md) like a chat's. When one is refused (your money is used up, or a paid model such as a RunPod job has no price), `POST /api/compare` answers **402** with `detail.code` `budget_exhausted` and `detail.budget`, and no round is kept; answers the other models already gave are charged.
+
+The judge (`judge: true` on the round or on a reveal) is one more paid call. Refused, it is the same **402**. The round stays revealed and a vote sent with that reveal still counts; reveal it again without the judge to see the mapping.
+
+Known limit: the models are asked at the same time, so when one is refused the answers the others already gave are charged and thrown away. Nothing is spent past your limit (each call was admitted), but it is your money for answers you do not see. Leave out a model you have no money or price for, or start with two models.
+
 ## A vote counts only before the reveal
 
 A blind vote is worth something only while you do not know which model wrote which answer. Once the names are shown, a vote can follow a liking for a model rather than for the answer. So:

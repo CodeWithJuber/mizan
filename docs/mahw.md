@@ -2,11 +2,13 @@
 
 Deleting a chat, or forgetting a note, removes it from every place MIZAN keeps it. It also removes what MIZAN derived from it. MIZAN then checks that nothing is left and gives you a receipt. The code is in `backend/memory/mahw.py`.
 
+Mahw's deletes, like every connection MIZAN opens to a shared database, overwrite what they free (`PRAGMA secure_delete = ON`, D-0410), so an erased sentence is not left readable in a freed page of the file ([accounts.md](accounts.md), No copy left in a freed page).
+
 ## What deleting a chat removes
 
 | Store | What goes |
 |---|---|
-| Chat | Its title, its messages, its running summary, its request receipts, Muhasaba's reviews of its answers, its artifacts (with their versions), its plan file, actions held for it, and the images attached in it (Basar), unless another of your chats still shows the same picture |
+| Chat | Its title, its messages, its running summary, its request receipts, Muhasaba's reviews of its answers, its artifacts (with their versions), its plan file, actions held for it, the images attached in it (Basar), unless another of your chats still shows the same picture, and the text of the documents attached in it (Qira'ah, [basar.md](basar.md#documents-in-a-chat)), unless another of your chats still carries the same file |
 | Your notes | Notes made from this chat (source `chat:<id>`), with their vectors, and the memory-strength reviews logged for them (`memory_reviews`: grade and time, no words). A memory-strength fit adopted after those reviews were logged goes back to FSRS's defaults ([Tadhkir](quranic-algorithms.md#fitted-on-mizans-own-log-tadhkirrest-run-by-nawm)) |
 | What MIZAN learned while answering | Task records, wisdom, and knowledge-graph entries (with their links) for the chat's requests. Also the intents (Qasd), wording (Ta'allum), programs (Hifz), source-settled sentences (Ahl al-Dhikr's `ilm`), answers kept to give again (Talaqqi, which name their chat) and repair lessons (Tajriba) learned from those requests. A repair lesson names the chats it was learned in; one also used in another chat goes too, because its words or its repair came from the erased chat |
 | Learning record | The chat's notes in the live learning record (Sijill, Agents → Majlis → Learning now) and the failure signatures it gave the instruction harness (Tajdid) |
@@ -17,6 +19,7 @@ Deleting a chat, or forgetting a note, removes it from every place MIZAN keeps i
 | Language reader | A version of MIZAN's own language reader that learned the chat's reviewed words while resting is dropped, and the newest version that did not becomes the current one (weights cannot have one text subtracted; [Ruh reader](ruh-reader.md)) |
 | Debug mode | Saved comparison runs of the chat's requests |
 | AGI-test regression tasks (Ibrah) | Tasks an administrator made from the chat's answers (**Add to regression suite**), each of which names its chat and keeps the request it tests, in `$MIZAN_DATA_DIR/imtihan/ibrah.jsonl` and the hand-written `tasks/ibrah.jsonl` ([Ibrah from use](imtihan.md#ibrah-from-use)) |
+| Share links | Every link made from the chat is turned off and its snapshot deleted, so the link stops opening ([sharing.md](sharing.md)) |
 | Pathways (Masalik) | Rebuilt from the notes and task records you keep. A Hebbian update cannot be subtracted, so the network is rebuilt rather than edited. 5,000 records take under a second |
 
 A preference you set in the chat stays in your Daftar. It is a setting, not part of the conversation, and you can forget it there. It stops pointing to the deleted chat.
@@ -27,7 +30,7 @@ A chat that is still answering cannot be deleted (409). Stop it first.
 
 ## The check
 
-After erasing, Mahw cuts every erased text (messages, summary, notes) into 20-character pieces, at most 400 of them. A 20-character run of someone's words almost never recurs by chance. It looks for each piece in:
+After erasing, Mahw cuts every erased text (messages, summary, notes) into 20-character pieces, at most 400 of them, and the text of the chat's erased documents into at most 200 more, so a long file never crowds out the messages' own pieces. A 20-character run of someone's words almost never recurs by chance. It looks for each piece in:
 
 - your remaining chat messages and summaries
 - notes
@@ -38,6 +41,7 @@ After erasing, Mahw cuts every erased text (messages, summary, notes) into 20-ch
 - debug runs
 - decisions and hand-off notes
 - the AGI test's regression tasks (Ibrah)
+- the snapshots of your other share links
 
 It also asks the vector store whether the erased notes' vectors are gone.
 

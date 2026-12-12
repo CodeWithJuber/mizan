@@ -4,9 +4,9 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-451 routes in 76 areas.
+491 routes in 80 areas.
 
-Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [calendar](#calendar) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [inbox](#inbox) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [todos](#todos) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [writing](#writing) · [yaqin](#yaqin)
+Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [calendar](#calendar) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [files](#files) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [inbox](#inbox) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [models](#models) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [phone](#phone) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shares](#shares) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [todos](#todos) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [writing](#writing) · [yaqin](#yaqin)
 
 ## admin
 
@@ -57,6 +57,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | PUT | `/api/agents/{agent_id}` | user | Change an agent's name, model, persona or settings (each setting merged on its own; null resets it). Its record (tasks, success, Nafs) is kept. |
 | POST | `/api/agents/{agent_id}/clone` | user | A copy of an agent you may use, as your own ("<name> (copy)"). The persona is copied only when you may see it. |
 | GET | `/api/agents/{agent_id}/export` | user | The agent as ``mizan-agent/1`` JSON, for POST /api/agents/import here or on another server (no keys, no memory, no record). The persona is included only when you may see it. |
+| DELETE | `/api/agents/{agent_id}/model` | user | An agent you own (administrators: any) gives up its own model and uses MIZAN's default model again, moving when the default changes. 400 when no default is ready. |
 | POST | `/api/agents/{agent_id}/model` | user | Set the model of an agent you own (administrators: any); others keep theirs. |
 
 ## agui
@@ -89,7 +90,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | POST | `/api/auth/login` | public | Authenticate and get JWT token |
 | POST | `/api/auth/logout` | user | End this token now (it stays revoked across restarts); with ``everywhere``, every token the account was given before now. |
 | GET | `/api/auth/me` | user | Who this credential belongs to, its roles, when the token expires, and the server's default permission mode for chats. |
-| POST | `/api/auth/password` | user | Change your password; every other session of yours ends, this one continues. |
+| POST | `/api/auth/password` | user | Change your password; every other session of yours and every API key end, this session continues. |
 | POST | `/api/auth/recover` | public | Choose a new password with one of the eight recovery codes; each works once. The answer is the same whether the name exists or not. |
 | POST | `/api/auth/recovery-codes` | user | Make a new set of eight codes; the old set stops working. Shown once. |
 | POST | `/api/auth/register` | public | Register a new user aged 16 or older (docs/consent.md): chats with an Islamic assistant reveal religious belief, a special category of personal data, and a younger child needs a parent's consent. Eight one-time recovery codes come back once (docs/accounts.md). |
@@ -100,12 +101,13 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 
 | Method | Path | Who | What it does |
 |---|---|---|---|
-| GET | `/api/automation/jobs` | admin | Your scheduled jobs (administrators: everyone's), each with its owner |
-| POST | `/api/automation/jobs` | admin | Create a scheduled job; it runs as you, and what needs you is held for you. On one of your projects (``workspace_id``), checked now and at each run, or on a fresh copy of it each run (``fresh_copy``, counted against your project quota). |
-| DELETE | `/api/automation/jobs/{job_id}` | admin | Remove one of your scheduled jobs |
-| PATCH | `/api/automation/jobs/{job_id}` | admin | Change or pause one of your jobs. An administrator saving a job that has no owner (made before jobs had owners) becomes its owner. Its project (or a fresh copy of it) is changed only by the job's owner, checked as when the job is saved. |
-| DELETE | `/api/automation/jobs/{job_id}/copies` | admin | Delete every copy one of your jobs made except the newest, as the Code page deletes a project (its sandbox session stopped first). A copy a run is working in is skipped (``busy``); running it again deletes nothing more. |
-| GET | `/api/automation/jobs/{job_id}/copies` | admin | The projects one of your fresh-copy jobs made, newest first, and the one that "Delete old copies" keeps (the newest). |
+| GET | `/api/automation/jobs` | user (more for admin) | Your scheduled jobs (administrators: everyone's), each with its owner, a page at a time (oldest first). |
+| POST | `/api/automation/jobs` | user | Create a scheduled job; it runs as you, and what needs you is held for you. On one of your projects (``workspace_id``), checked now and at each run, or on a fresh copy of it each run (``fresh_copy``, counted against your project quota). |
+| DELETE | `/api/automation/jobs/{job_id}` | user | Remove one of your scheduled jobs |
+| PATCH | `/api/automation/jobs/{job_id}` | user | Change or pause one of your jobs. An administrator saving a job that has no owner (made before jobs had owners) becomes its owner. Its project (or a fresh copy of it) is changed only by the job's owner, checked as when the job is saved. |
+| DELETE | `/api/automation/jobs/{job_id}/copies` | user | Delete every copy one of your jobs made except the newest, as the Code page deletes a project (its sandbox session stopped first). A copy a run is working in is skipped (``busy``); running it again deletes nothing more. |
+| GET | `/api/automation/jobs/{job_id}/copies` | user | The projects one of your fresh-copy jobs made, newest first, and the one that "Delete old copies" keeps (the newest). |
+| GET | `/api/automation/jobs/{job_id}/runs` | user | One of your jobs' last runs, newest first: when, how it ended (done, held, failed), its chat, its run record and the agent that ran it (with a note when it was not the one chosen). |
 | GET | `/api/automation/webhooks` | admin | Your webhook triggers (administrators: everyone's); secrets are masked |
 | POST | `/api/automation/webhooks` | admin | Create a webhook trigger that runs as you. With a secret (yours, or `signed: true` for a new one) it is called at /api/public/webhooks/{id} and accepts only calls signed with it; the secret is in this answer only. |
 | DELETE | `/api/automation/webhooks/{webhook_id}` | admin | Remove one of your webhooks |
@@ -125,6 +127,8 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 
 | Method | Path | Who | What it does |
 |---|---|---|---|
+| GET | `/api/bab/agents` | user | The agent that answers you in each messaging app (none: your default agent). |
+| PUT | `/api/bab/agents/{channel}` | user | Choose the agent that answers you in one messaging app; null goes back to your default agent. Only an agent you may use (shared or your own) can be chosen. The choice is kept under your own id only: no one else's request reads or changes it. |
 | GET | `/api/bab/email` | user | Whether MIZAN reads its own mailbox, its address, and whether your address is linked. |
 | DELETE | `/api/bab/email/link` | user | Email unlink |
 | POST | `/api/bab/email/link` | user | A one-time code (10 minutes): mail "link <code>" to MIZAN from your own address. |
@@ -179,10 +183,12 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | GET | `/api/chat/sessions/list` | user | The user's chats, newest first; ``limit``/``offset`` page through them and ``next_offset`` is where the next page starts (null at the end). ``q`` keeps the chats whose title or first message holds it (any case; ``%`` and ``_`` are plain characters); a blank ``q`` lists every chat. |
 | POST | `/api/chat/stream` | user | One authenticated POST produces one SSE stream; it is never replayed. |
 | DELETE | `/api/chat/{session_id}` | user | Delete a chat and everything MIZAN derived from it (Mahw). The answer is a receipt: what was removed from each store, how many checks ran over what is left, and how many traces were found (none, when it worked). |
-| GET | `/api/chat/{session_id}` | user | Newest ``limit`` messages; pass ``before=<message id>`` to page further back. ``workspace_id`` is the project the chat is bound to (null when none). |
-| PATCH | `/api/chat/{session_id}` | user | Name one of the user's chats (the chat list shows the title and searches it), or bind it to one of their projects so its messages work on that project. |
+| GET | `/api/chat/{session_id}` | user | Newest ``limit`` messages; pass ``before=<message id>`` to page further back. ``workspace_id`` is the project the chat is bound to and ``agent_id`` the agent that answers it (null when none, or when that agent is gone or no longer yours). |
+| PATCH | `/api/chat/{session_id}` | user | Name one of the user's chats (the chat list shows the title and searches it), bind it to one of their projects so its messages work on that project, or choose the agent that answers its messages that name none. |
 | GET | `/api/chat/{session_id}/always` | user | What the user allowed "always" in this chat; each can be revoked. |
 | DELETE | `/api/chat/{session_id}/always/{key:path}` | user | Ask again before this tool (or tool action, or kind of command) in this chat, from now on. A command's key may hold a slash. |
+| GET | `/api/chat/{session_id}/connectors` | user | The person's connectors and whether each is on in this chat (all on until switched off; ``readable`` false = the saved choices could not be read, so every connector is off here until they choose again). |
+| PUT | `/api/chat/{session_id}/connectors` | user | Save the complete set of connectors switched off in this chat (idempotent). Every id must be one of the person's own connectors, else 422 ``unknown_connector``. |
 | GET | `/api/chat/{session_id}/run-state` | user | Chat run state |
 | POST | `/api/chat/{session_id}/steer` | user | Add words to your run that is working in this chat: it reads them before its next step (priority "next"). 409 when no run of yours works there: send it as a message. |
 | POST | `/api/chat/{session_id}/stop` | user | Stop the user's active run in this chat (the Stop button). A dropped connection never does this: the run goes on and saves its answer. |
@@ -221,6 +227,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | POST | `/api/connectors/{server_id}/disconnect` | user | Disconnect connector |
 | GET | `/api/connectors/{server_id}/logs` | user | The last 200 lines: connections, errors, the server's own log messages and, for a process on the host, what it wrote to stderr. |
 | GET | `/api/connectors/{server_id}/oauth/status` | user | For the sign-in window: pending · connected · error (with why). |
+| POST | `/api/connectors/{server_id}/openapi/refresh` | user | Read an API connector's document again (from its address, or a new file). Operations whose description, schema or method changed are held until trusted; new ones are offered and ask first; the address the calls go to never moves. |
 | GET | `/api/connectors/{server_id}/prompts` | user | Connector prompts |
 | POST | `/api/connectors/{server_id}/prompts/get` | user | One prompt filled in with its arguments: ``{description, messages: [{role, text}]}``. |
 | GET | `/api/connectors/{server_id}/resources` | user | Connector resources |
@@ -314,6 +321,12 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | POST | `/api/federation/discover` | admin | Discover agents by capability. |
 | POST | `/api/federation/route` | admin | Route a task to the best agent via Federation intelligence. |
 | GET | `/api/federation/status` | admin | Get federation network status. |
+
+## files
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/files` | user | Your files, newest first: what your agents made in your chats (artifacts, with their versions) and the documents you saved (Writing). Each names the chat it came from and whether that chat can still be opened; read one through ``GET /api/artifacts/{id}`` or ``GET /api/writing/{id}``. |
 
 ## gateway
 
@@ -463,6 +476,12 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 |---|---|---|---|
 | GET | `/api/middleware` | admin | List all registered middleware pipelines. |
 
+## models
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/models` | user | The models a person may pick for a chat: those of providers configured here, from their live lists, with price per million tokens (null when unknown). |
+
 ## modes
 
 | Method | Path | Who | What it does |
@@ -482,6 +501,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | DELETE | `/api/muraqabah/watchers/{watcher_id}` | user | Delete watcher |
 | PATCH | `/api/muraqabah/watchers/{watcher_id}` | user | Update watcher |
 | POST | `/api/muraqabah/watchers/{watcher_id}/run` | user | Run a watcher now; its notice is judged like any other (salah, attention). |
+| GET | `/api/muraqabah/watchers/{watcher_id}/runs` | user | One of your watchers' last firings, newest first: when, what came of it (a notice, nothing to say, held for your approval, failed), the notice it left and what became of that notice, and a note when its agent was not the one chosen. |
 
 ## nafs
 
@@ -519,6 +539,22 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 |---|---|---|---|
 | POST | `/api/perception/analyze` | admin | Analyze multimodal input through the QCA perception pipeline. |
 
+## phone
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/phone` | user | Whether texts and calls are set up, your linked phone, the name your texts carry, today's count and prices. |
+| PATCH | `/api/phone` | user | Set the name your texts are signed with and your calls say they are for. |
+| GET | `/api/phone/calls` | user | Calls MIZAN placed for you, newest first: the words, the most admitted and the cost. |
+| GET | `/api/phone/calls/{call_id}` | user | One of your calls with the callee's spoken answers as text (another's: 404). |
+| GET | `/api/phone/contacts` | user | Your contacts: names you may say in a chat to text or call them. |
+| POST | `/api/phone/contacts` | user | Add a contact you typed (premium-rate and emergency numbers are refused). |
+| DELETE | `/api/phone/contacts/{contact_id}` | user | Remove one of your contacts. |
+| DELETE | `/api/phone/link` | user | Unlink your phone: texts from it are no longer read as yours. |
+| POST | `/api/phone/link` | user | Text a 6-digit code to your phone (charged as one text); it works for 10 minutes. |
+| POST | `/api/phone/link/confirm` | user | Link your phone with the code it received (five wrong codes end that code). |
+| GET | `/api/phone/texts` | user | Texts MIZAN sent for you (codes show no code), newest first, each with its cost. |
+
 ## plan
 
 | Method | Path | Who | What it does |
@@ -541,16 +577,16 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 
 | Method | Path | Who | What it does |
 |---|---|---|---|
-| GET | `/api/preferences` | user | Return all persisted user preferences. |
+| GET | `/api/preferences` | user (more for admin) | Saved preferences. An administrator reads them all; anyone else only the keys that are theirs (their default agent), decided from who is signed in. |
 | POST | `/api/preferences` | admin | Save one or more preferences. Body: {"key": "value", ...} |
 
 ## providers
 
 | Method | Path | Who | What it does |
 |---|---|---|---|
-| GET | `/api/providers` | user | List all LLM providers with their status, models, and configuration. Inspired by OpenClaw's multi-provider architecture. |
+| GET | `/api/providers` | user (more for admin) | List all LLM providers with their status, models, and configuration. Inspired by OpenClaw's multi-provider architecture. A local server's address (``base_url``) is the server's network and shown to administrators only. |
 | POST | `/api/providers/switch` | admin | Switch the default LLM provider and model: every agent that follows the default moves; an agent given its own provider and model keeps them. Persists choice to database so it survives restarts. |
-| GET | `/api/providers/{provider_name}/health` | user | Health check for a specific provider. Verifies API keys are valid and the provider is reachable. |
+| GET | `/api/providers/{provider_name}/health` | user (more for admin) | Health check for a specific provider. Verifies API keys are valid and the provider is reachable. Anyone who is not an administrator reads only whether it is healthy: the rest (the account's spend and limit, a failure's text, an endpoint) is the server's. |
 | GET | `/api/providers/{provider_name}/models` | user | List available models for a specific provider. For OpenRouter: fetches the live catalog with search/filter/pagination. For Ollama: fetches locally installed models. |
 
 ## public
@@ -562,6 +598,13 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | GET | `/api/public/reliability` | public | MIZAN's published AGI-test results (aggregates only) and its signed Sakk roots. |
 | GET | `/api/public/reliability/{run_id}` | public | Public reliability run |
 | GET | `/api/public/sakk` | public | MIZAN's receipt-signing public key and its recent signed daily roots. |
+| GET | `/api/public/share/{code}` | public | A shared snapshot, read with no account. Each answered request counts one view. |
+| GET | `/api/public/share/{code}/file` | public | A shared file as a download with its name. Text is sent as plain text, so a shared page or script never runs on MIZAN's own address. |
+| GET | `/api/public/share/{code}/images/{sha}` | public | An image a shared snapshot shows, only through its code; no other image. A live code's pictures have their own budget (``store.PictureBudget``), so a page of them loads whole; a wrong code counts against the address's public bucket. |
+| POST | `/api/public/twilio/sms` | public | Twilio's webhook for a text to MIZAN's number: read only when Twilio signed it for MIZAN's public address with the account's token (docs/phone.md). |
+| POST | `/api/public/twilio/voice/{ref}` | public | Twilio asks what a call MIZAN placed says: first that an AI assistant is calling for the person and nothing is recorded, then the script and the first question. |
+| POST | `/api/public/twilio/voice/{ref}/answer/{step}` | public | The callee's spoken answer to one question, as Twilio's words: kept, then the next question (or thanks and goodbye). |
+| POST | `/api/public/twilio/voice/{ref}/status` | public | Twilio's report of a call's state; when it ends, its cost is settled once. |
 | POST | `/api/public/webhooks/{webhook_id}` | public | A webhook call from outside (GitHub, a CI, a form): accepted only when the raw body is signed with the webhook's secret (`X-Mizan-Signature` or GitHub's `X-Hub-Signature-256`, `sha256=<hex HMAC-SHA256>`); runs as its owner, after the answer. |
 | GET | `/api/public/whatsapp` | public | Meta's webhook subscription check (hub.mode, hub.verify_token, hub.challenge). |
 | POST | `/api/public/whatsapp` | public | Meta's webhook: accepted only when signed with the app secret. |
@@ -590,11 +633,11 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | GET | `/api/ruh/architecture` | user | Get model architecture info and parameter counts. |
 | GET | `/api/ruh/checkpoints` | user | List available model checkpoints with metadata. |
 | GET | `/api/ruh/data-stats` | user | Get training data composition and statistics. |
-| POST | `/api/ruh/generate` | user | Generate text using the local Rūḥ Model. |
-| GET | `/api/ruh/status` | user | Get Rūḥ Model availability and configuration. |
+| POST | `/api/ruh/generate` | user | Generate text with the Rūḥ Model. |
+| GET | `/api/ruh/status` | user (more for admin) | Get Rūḥ Model availability and configuration. The chat models are those of the agents the caller may see; the checkpoint's path is shown to administrators only. |
 | POST | `/api/ruh/tasrif-demo` | user | Apply tasrif morphophonemic operators to articulatory feature vectors. |
 | POST | `/api/ruh/tokenize` | user | Tokenize text using the Bayān tokenizer and return analysis. |
-| GET | `/api/ruh/{agent_id}` | user | Get Ruh energy state for an agent. |
+| GET | `/api/ruh/{agent_id}` | user | Get Ruh energy state for an agent you may use. |
 
 ## runs
 
@@ -639,6 +682,16 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | GET | `/api/settings/runtime` | admin | Every operator setting with its current value (secrets are never returned). |
 | PUT | `/api/settings/runtime` | admin | Runtime settings update |
 
+## shares
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/shares` | user | Your links, newest first, with views and expiry; never their codes. |
+| POST | `/api/shares` | user | A new read-only link. ``code`` is returned this once and kept only as its SHA-256: a lost link is revoked and made again. |
+| POST | `/api/shares/preview` | user | What a link made now would show, exactly as a reader sees it. Nothing is kept. |
+| DELETE | `/api/shares/{share_id}` | user | Turn a link off for good: its snapshot and code are deleted. |
+| PATCH | `/api/shares/{share_id}` | user | A new snapshot of the same chat, answer or file for the same link, and/or a new expiry counted from now. Another person's link is 404. |
+
 ## shura
 
 | Method | Path | Who | What it does |
@@ -650,8 +703,15 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | Method | Path | Who | What it does |
 |---|---|---|---|
 | GET | `/api/skills` | user | List all available skills |
+| GET | `/api/skills/drafts` | user | List skill drafts |
+| POST | `/api/skills/drafts` | user | A draft skill from one of the caller's finished runs (its Katib record). |
+| DELETE | `/api/skills/drafts/{draft_id}` | user | Delete skill draft |
+| GET | `/api/skills/drafts/{draft_id}` | user | Get skill draft |
+| PATCH | `/api/skills/drafts/{draft_id}` | user | The caller's edits: name, description, when to use it, inputs (rename, label, remove) and steps (remove; a step that changes something always asks first). |
+| POST | `/api/skills/drafts/{draft_id}/save` | user | Write the draft as the caller's skill. One Amanah finds an instruction in waits for their Trust, as any such skill does. |
 | POST | `/api/skills/execute` | admin | Execute a skill action — routes to the appropriate built-in skill |
 | POST | `/api/skills/install` | admin | Install a skill |
+| POST | `/api/skills/recordings` | user | A draft skill from browser steps the caller's paired device recorded: a field names its parameter, never what was typed (a ``value`` is refused, 422). |
 | POST | `/api/skills/uninstall` | admin | Uninstall a skill |
 
 ## standup
@@ -744,7 +804,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | POST | `/api/v1/qwen3/disambiguate` | user | Same deterministic pipeline as /v1/disambiguate, then Qwen3 reranks. |
 | POST | `/api/v1/qwen3/grounded-analysis` | user | Qwen3 grounded analysis |
 | POST | `/api/v1/qwen3/grounded-qa` | user | Qwen3 grounded qa |
-| GET | `/api/v1/qwen3/health` | user | Qwen3 health |
+| GET | `/api/v1/qwen3/health` | user (more for admin) | Whether the Qwen3 endpoint is on, configured and (probed) up. |
 | POST | `/api/v1/reader/build` | user | Build |
 | GET | `/api/v1/reader/lookup` | user | Lookup |
 | POST | `/api/v1/root-analyze` | public | Root, pattern (wazn), part of speech and meaning of each Arabic word, from the Quranic Arabic Corpus (the analyzer the chat uses too). |
@@ -822,7 +882,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 |---|---|---|---|
 | GET | `/api/writing` | user | Your documents, last changed first: id, title and when each was changed. |
 | POST | `/api/writing` | user | Make a new document (Markdown, 1 MB at most; 500 documents a person). |
-| POST | `/api/writing/from-chat` | user | Save one of MIZAN's answers in your own chat as a new document: its words, the sources its research read and each claim's Isnad grade. |
+| POST | `/api/writing/from-chat` | user | Save one of MIZAN's answers in your own chat as a new document: its words, the sources its research read, the sources asked about its claims, Sidq's checks and each claim's Isnad grade. |
 | POST | `/api/writing/insert/quran` | user | An ayah to insert into a document, quoted exactly from MIZAN's Quran source with its reference and translation. No model is asked. |
 | DELETE | `/api/writing/{doc_id}` | user | Delete a document and its versions. |
 | GET | `/api/writing/{doc_id}` | user | One of your documents with its Markdown. |

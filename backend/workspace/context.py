@@ -13,6 +13,11 @@ from .store import WorkspaceStore
 
 _selected: ContextVar[str | None] = ContextVar("coding_workspace", default=None)
 _chat_session: ContextVar[str | None] = ContextVar("workspace_chat_session", default=None)
+# The checkpoint kept of a project before this run's message (a chat turn, a job): what
+# an approval card may promise Rewind goes back to. None when it was not made.
+_turn_checkpoint: ContextVar[tuple[str, str] | None] = ContextVar(
+    "workspace_turn_checkpoint", default=None
+)
 # Projects a chat run is working in right now, so a delete or restore waits for it.
 _running: Counter[tuple[str, str]] = Counter()
 _running_lock = threading.Lock()
@@ -142,6 +147,21 @@ def bind_workspace(workspace_id: str | None):
 
 def reset_workspace(token):
     _selected.reset(token)
+
+
+def bind_turn_checkpoint(workspace_id: str, checkpoint_id: str):
+    return _turn_checkpoint.set((workspace_id, checkpoint_id))
+
+
+def reset_turn_checkpoint(token):
+    _turn_checkpoint.reset(token)
+
+
+def turn_checkpoint(workspace_id: str | None) -> str | None:
+    """The checkpoint this run kept of ``workspace_id`` before its message, if it kept
+    one. An older checkpoint is no promise: this one may have failed to save."""
+    kept = _turn_checkpoint.get()
+    return kept[1] if kept and workspace_id and kept[0] == workspace_id else None
 
 
 def bound_workspace_id() -> str | None:

@@ -1,11 +1,13 @@
 /** Signed-in layout: the sidebar, and the page beside it. */
-import { Suspense } from "react";
+import { Suspense, useState } from "react";
 import { Navigate, Outlet, useLocation } from "react-router-dom";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ChatProvider } from "../features/chat/ChatProvider";
 import { useRealtimeSocket } from "../realtime/socket";
+import { welcomeTarget } from "../features/account/logic";
 import { AppSidebar } from "./AppSidebar";
+import { useMe } from "./auth";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { OfflineBanner } from "./OfflineBanner";
 import { PageFallback } from "./PageFallback";
@@ -21,13 +23,23 @@ function Realtime() {
 
 export function AppShell() {
   const { pathname } = useLocation();
+  const me = useMe();
+  // Once the shell is shown it stays: a fresh token (a password change) refetches /me,
+  // and that must not unmount the page the person is on.
+  const [shown, setShown] = useState(false);
   let setupDone = true;
   try {
     setupDone = Boolean(localStorage.getItem("mizan_setup_complete"));
   } catch {
     // Storage blocked: skip the first-run setup.
   }
-  if (!setupDone) return <Navigate to="/welcome" replace />;
+  // The setup wizard configures the server, so only an administrator is sent there.
+  const target = shown
+    ? "shell"
+    : welcomeTarget({ setupDone, loading: me.isPending, admin: Boolean(me.data?.roles?.includes("admin")) });
+  if (target === "shell" && !shown) setShown(true);
+  if (target === "wait") return <PageFallback />;
+  if (target === "welcome") return <Navigate to="/welcome" replace />;
   return (
     <ChatProvider>
       <Realtime />

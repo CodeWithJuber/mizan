@@ -17,6 +17,8 @@ export interface Watcher {
   last_fired: string | null;
   /** Niyyah: what its work is for ("": its task is its goal). */
   goal?: string;
+  /** The agent that runs its task (checked at save and at run); none: the owner's default. */
+  agent_id?: string | null;
 }
 
 export interface Place {

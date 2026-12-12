@@ -7,6 +7,9 @@ bits, stored only as its SHA-256, valid for 10 minutes and usable once.
 Threads (Slack): each person who writes in a thread has their own MIZAN chat for
 it, so a reply always runs as its writer; ``seen`` is the writer's last message
 there, from which the thread's later words are shown to them as data.
+
+App agents: the agent that answers each person in each app, their own choice, read
+and written only by their own id (never in the shared preferences list).
 """
 
 from __future__ import annotations
@@ -48,12 +51,17 @@ class BabStore:
                     thread TEXT NOT NULL, owner_id TEXT NOT NULL, session_id TEXT NOT NULL,
                     seen TEXT NOT NULL DEFAULT '', created TEXT NOT NULL,
                     PRIMARY KEY (thread, owner_id));
+                CREATE TABLE IF NOT EXISTS app_agents (
+                    owner_id TEXT NOT NULL, channel TEXT NOT NULL, agent_id TEXT NOT NULL,
+                    updated TEXT NOT NULL, PRIMARY KEY (owner_id, channel));
                 """
             )
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=10)
         conn.row_factory = sqlite3.Row
+        # A freed row is overwritten with zeros, so deleted words leave no copy in the file.
+        conn.execute("PRAGMA secure_delete = ON")
         return conn
 
     # ── linking ──────────────────────────────────────────────────────────
@@ -114,7 +122,12 @@ class BabStore:
         return dict(row) if row else None
 
     def unlink(self, channel: str, owner: str) -> bool:
+        """Remove ``owner``'s link to ``channel`` and, with it, the agent they chose for
+        that app (a link made again starts from the default agent)."""
         with self._lock, self._connect() as conn:
+            conn.execute(
+                "DELETE FROM app_agents WHERE owner_id = ? AND channel = ?", (owner, channel)
+            )
             return (
                 conn.execute(
                     "DELETE FROM links WHERE channel = ? AND owner_id = ?", (channel, owner)
@@ -163,6 +176,31 @@ class BabStore:
             return (
                 conn.execute("SELECT 1 FROM threads WHERE thread = ? LIMIT 1", (thread,)).fetchone()
                 is not None
+            )
+
+    # ── the agent each person chose for each app ─────────────────────────
+
+    def app_agent(self, owner: str, channel: str) -> str | None:
+        """The agent ``owner`` chose to answer them in ``channel`` (None: their default)."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT agent_id FROM app_agents WHERE owner_id = ? AND channel = ?",
+                (owner, channel),
+            ).fetchone()
+        return str(row[0]) if row else None
+
+    def set_app_agent(self, owner: str, channel: str, agent_id: str | None) -> None:
+        """Keep ``owner``'s choice for ``channel``; None forgets it."""
+        with self._lock, self._connect() as conn:
+            if not agent_id:
+                conn.execute(
+                    "DELETE FROM app_agents WHERE owner_id = ? AND channel = ?", (owner, channel)
+                )
+                return
+            conn.execute(
+                "INSERT INTO app_agents VALUES (?,?,?,?) ON CONFLICT(owner_id, channel) "
+                "DO UPDATE SET agent_id = excluded.agent_id, updated = excluded.updated",
+                (owner, channel, agent_id, datetime.now(UTC).isoformat()),
             )
 
     # ── poll position ────────────────────────────────────────────────────

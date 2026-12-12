@@ -21,9 +21,11 @@ import { SlackLink } from "../components/SlackLink";
 import { TelegramLink } from "../components/TelegramLink";
 import { WhatsAppLink } from "../components/WhatsAppLink";
 import { NotificationsCard } from "../components/NotificationsCard";
+import { PhoneCard } from "../features/phone/PhoneCard";
 import { confirmDialog } from "@/components/ui/confirm";
 import { useIsAdmin } from "../app/auth";
 import { PageTitle } from "../app/PageTitle";
+import { AdminOnly } from "../app/adminOnly";
 
 const CHANNEL_TYPES: Record<
   string,
@@ -99,6 +101,8 @@ const CHANNEL_TYPES: Record<
 
 export default function ChannelsPage({ api }: PageProps) {
   const { addToast } = useToast();
+  // The bot cards and the gateway's state are the administrators' (`/api/gateway`,
+  // `/api/integrations`, `/api/settings`); everyone's own links stay.
   const admin = useIsAdmin();
   const [channels, setChannels] = useState<Channel[]>([]);
   const [integrations, setIntegrations] = useState<Integration[]>([]);
@@ -292,7 +296,7 @@ export default function ChannelsPage({ api }: PageProps) {
         </div>
       )}
 
-      {loading && (
+      {admin && loading && (
         <div className="p-5" aria-live="polite">
           <div className="card-grid">
             <SkeletonCard count={5} />
@@ -307,9 +311,11 @@ export default function ChannelsPage({ api }: PageProps) {
           <SlackLink api={api} />
           <EmailLink api={api} />
           <WhatsAppLink api={api} />
+          <PhoneCard />
         </div>
-        {admin && <div className="card-grid">
-          {Object.entries(CHANNEL_TYPES).map(([type, info]) => {
+        {!admin && <AdminOnly what="Setting up the channel bots (their tokens and whether they run)" />}
+        <div className="card-grid">
+          {admin && Object.entries(CHANNEL_TYPES).map(([type, info]) => {
             const channel =
               channels.find((c) => c.type === type) || ({} as Partial<Channel>);
             const integration = integrations.find((i) => i.type === type);
@@ -450,7 +456,7 @@ export default function ChannelsPage({ api }: PageProps) {
               </div>
             );
           })}
-        </div>}
+        </div>
       </div>
     </div>
   );

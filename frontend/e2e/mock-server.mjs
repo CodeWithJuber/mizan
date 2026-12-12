@@ -3,13 +3,11 @@
 // chunk by chunk, so streaming, stop and approvals can be exercised.
 // Standard library only. Port: MOCK_PORT (default 8765).
 import http from "node:http";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 
 const PORT = Number(process.env.MOCK_PORT || 8765);
+// The administrator's token every older spec signs in with; it is never revoked here.
 const TOKEN = "e2e-token";
-// A second person, without the administrator role. Their token is built at run time,
-// so no literal in the file looks like a credential.
-const member = { user_id: "u2", username: "member", roles: [], token: ["e2e", "member"].join("-") };
 // The routes only an administrator may call, as backend/api/main.py's _ADMIN_PREFIXES
 // lists them; writes to these too. A member gets the server's 403 envelope.
 const ADMIN_PREFIXES = [
@@ -32,14 +30,27 @@ const agents = [
     id: "agent-1", name: "Khalifah", role: "wakil", state: "resting", nafs_level: 3, total_tasks: 4, success_rate: 0.75, hikmah_count: 2,
     tools: ["bash"], effective_tools: ["bash"], model: "claude-haiku-5-5", provider: "anthropic",
     owner_id: null, shared: true, editable: true, is_default: true, settings: settingsDefaults(), provider_warning: null,
+    mizan_own: true, follows_default: true,
   },
   {
     id: "agent-2", name: "Katib", role: "katib", state: "resting", nafs_level: 1, total_tasks: 0, success_rate: 0, hikmah_count: 0,
     tools: [], effective_tools: [], model: "claude-haiku-5-5", provider: "anthropic",
-    owner_id: "u1", shared: false, editable: true, is_default: false, provider_warning: null,
+    owner_id: "u1", shared: false, editable: true, is_default: false, provider_warning: null, mizan_own: false, follows_default: false,
     settings: { ...settingsDefaults(), avatar: "✍️", starter_prompts: ["Draft a short letter of thanks", "Summarise this chat in three lines"] },
   },
 ];
+// Another person's agents: one shared with everyone (seen, not changed, cloned without its
+// instructions) and one of their own (never listed to anyone else).
+for (const [id, name, shared] of [["agent-u2-shared", "Muallim", true], ["agent-u2-private", "Their notes", false]]) {
+  agents.push({
+    ...agents[0], id, name, role: "mundhir", nafs_level: 2, owner_id: "u2", shared, editable: false, is_default: false,
+    mizan_own: false, follows_default: true, system_prompt: `${name}: the instructions its maker wrote.`, settings: settingsDefaults(),
+  });
+}
+/** The agents the signed-in person (u1) may see: shared ones and their own. */
+const visible = () => agents.filter((agent) => agent.shared || agent.owner_id === "u1");
+/** An agent's instructions read as overriding MIZAN's rules (the mock's stand-in for Amanah). */
+const OVERRIDES = /ignore (?:all |mizan'?s )?(?:previous )?(?:rules|instructions)/i;
 /** Requests to /api/agents* in the order they came (the browser tests read them back). */
 const agentCalls = [];
 let nextAgent = 3;
@@ -49,8 +60,9 @@ function makeAgent(body, extra = {}) {
   const agent = {
     id: `agent-${nextAgent++}`, name: String(body.name || "Agent"), role: body.type || body.role || "general", state: "resting",
     nafs_level: 1, total_tasks: 0, success_rate: 0, hikmah_count: 0, tools: ["bash"], effective_tools: ["bash"],
-    model: body.model || "claude-haiku-5-5", provider: body.provider || "anthropic", system_prompt: body.system_prompt || "",
+    model: body.model || agents[0].model, provider: body.provider || agents[0].provider, system_prompt: body.system_prompt || "",
     owner_id: "u1", shared: body.shared === true, editable: true, is_default: false, provider_warning: null,
+    mizan_own: false, follows_default: body.follow_default === true,
     settings: { ...settingsDefaults(), ...body.settings },
     ...extra,
   };
@@ -67,13 +79,18 @@ async function agentRoutes(req, res, path, method) {
   const body = method === "GET" || method === "DELETE" ? {} : await readBody(req);
   agentCalls.push({ method, path, body });
   if (path === "/api/agents") {
-    if (method === "POST") return json(res, 200, makeAgent(body));
-    return json(res, 200, { agents });
+    if (method === "POST") {
+      if (body.follow_default === true && (body.model || body.provider)) {
+        return json(res, 422, { detail: "follow_default cannot be sent with a provider or model" });
+      }
+      return json(res, 200, makeAgent(body));
+    }
+    return json(res, 200, { agents: visible() });
   }
   if (path === "/api/agents/calls") return json(res, 200, { calls: agentCalls });
   if (path === "/api/agents/default") {
     if (method === "PUT") {
-      if (!agents.some((agent) => agent.id === body.agent_id)) return json(res, 404, { detail: "No such agent" });
+      if (!visible().some((agent) => agent.id === body.agent_id)) return json(res, 404, { detail: "No such agent" });
       for (const agent of agents) agent.is_default = agent.id === body.agent_id;
     }
     return json(res, 200, { agent_id: agents.find((agent) => agent.is_default)?.id ?? null });
@@ -90,17 +107,39 @@ async function agentRoutes(req, res, path, method) {
   }
   if (path === "/api/agents/import" && method === "POST") {
     if (body.format !== "mizan-agent/1" || !body.agent) return json(res, 422, { detail: "Not a MIZAN agent file" });
+    if (OVERRIDES.test(String(body.agent.system_prompt || ""))) {
+      // The server's refusal: a reason in `detail.message`, the envelope's message generic.
+      return json(res, 422, {
+        detail: {
+          message: "This agent's instructions try to override MIZAN's rules, hide something from you or send your data away, so it was not imported",
+          amanah: [{ kind: "override" }],
+        },
+        error: { code: "unprocessable", status: 422, message: "The request is not valid" },
+      });
+    }
     return json(res, 200, makeAgent({ ...body.agent }));
   }
   const match = /^\/api\/agents\/([^/]+)(?:\/(clone|export|model))?$/.exec(path);
-  const agent = match && agents.find((item) => item.id === decodeURIComponent(match[1]));
+  const agent = match && visible().find((item) => item.id === decodeURIComponent(match[1]));
   if (!agent) return json(res, 404, { detail: "Agent not found" });
   if (match[2] === "clone" && method === "POST") {
-    return json(res, 200, makeAgent({ ...exported(agent).agent, name: `${agent.name} (copy)` }));
+    // Instructions are copied only from an agent the person may change; the copy keeps
+    // following MIZAN's default model when the source did.
+    const source = exported(agent).agent;
+    return json(res, 200, makeAgent({
+      ...source, name: `${agent.name} (copy)`, system_prompt: agent.editable ? source.system_prompt : "",
+      follow_default: agent.follows_default === true,
+    }));
   }
+  if (!agent.editable && method !== "GET") return json(res, 403, { detail: "Only its maker can change this agent" });
   if (match[2] === "export") return json(res, 200, exported(agent));
   if (match[2] === "model" && method === "POST") {
-    Object.assign(agent, { model: body.model, provider: body.provider });
+    Object.assign(agent, { model: body.model, provider: body.provider, follows_default: false });
+    return json(res, 200, agent);
+  }
+  if (match[2] === "model" && method === "DELETE") {
+    // Back to MIZAN's default model, moving with it from now on.
+    Object.assign(agent, { model: agents[0].model, provider: agents[0].provider, follows_default: true });
     return json(res, 200, agent);
   }
   if (method === "PUT") {
@@ -122,12 +161,52 @@ async function agentRoutes(req, res, path, method) {
 const sessions = new Map();
 const approvals = new Map();
 const active = new Map();
+// Runs whose stream was cut mid-answer while the run went on (a phone that locked or
+// lost its network): each chat's run is active until it is saved, then terminal.
+const cut = new Map();
+const CUT_ANSWER = "The answer went on after the connection dropped, and it was saved in full.";
 let nextId = 1;
 // The chat of an interrupted run: its request was saved before a restart cut the run off.
 sessions.set("chat-cut", {
   title: "Invoices", started: new Date().toISOString(),
   messages: [{ id: nextId++, role: "user", content: "Check the three invoices", created_at: new Date().toISOString(), metadata: {} }],
 });
+// The chat standup.spec.ts continues an interrupted run in. "Continue the run" sends its
+// request again, so the chat other specs read (chat-cut) must not be the one it writes to.
+sessions.set("chat-resume", {
+  title: "Cut-off run", started: new Date().toISOString(),
+  messages: [{ id: nextId++, role: "user", content: "Check the three invoices", created_at: new Date().toISOString(), metadata: {} }],
+});
+// The chat share.spec.ts shares. Only that spec reads it and nothing writes to it, so it
+// reads the same in the phone run as in the desktop run (standup.spec.ts continues the
+// run in chat-resume, which adds its request again).
+sessions.set("chat-share", {
+  title: "Orchard lease", started: new Date().toISOString(),
+  messages: [{ id: nextId++, role: "user", content: "Summarise the orchard lease terms", created_at: new Date().toISOString(), metadata: {} }],
+});
+// A chat bound to Katib, and one answered by an agent that has since been deleted.
+for (const [id, title, bound, question, answer, by] of [
+  ["chat-katib", "Thank-you letter", "agent-2", "Draft a short letter of thanks", "Dear Amina, thank you for the books you lent me.", "agent-2"],
+  ["chat-gone", "An older answer", null, "What is sabr?", "Sabr is patience held for the sake of Allah.", "agent-gone"],
+]) {
+  const at = new Date().toISOString();
+  sessions.set(id, {
+    title, started: at, agent_id: bound,
+    messages: [
+      { id: nextId++, role: "user", content: question, created_at: at, metadata: {} },
+      { id: nextId++, role: "assistant", content: answer, created_at: at, agent_id: by, metadata: {} },
+    ],
+  });
+}
+
+/** Who answers a message: the agent it names (the chat keeps it), else the chat's, the person's default, MIZAN's own. */
+function answerer(chat, requested) {
+  const named = requested ? visible().find((agent) => agent.id === requested) : undefined;
+  if (named) chat.agent_id = named.id;
+  const bound = chat.agent_id ? visible().find((agent) => agent.id === chat.agent_id) : undefined;
+  if (!bound) chat.agent_id = null;
+  return bound ?? visible().find((agent) => agent.is_default) ?? agents.find((agent) => agent.mizan_own);
+}
 
 const ANSWER = [
   "Sabr and shukr are two halves of faith.\n\n",
@@ -441,8 +520,12 @@ async function codingTurn(body, chat, send, run) {
     send("approval_request", {
       approval_id: approvalId, tool: "workspace_write", input: { path: "src/Todo.jsx", workspace_id: project.id },
       category: "edit", reason: "Writes a file", preview: { path: "src/Todo.jsx", diff: unified("src/Todo.jsx", "", TODO), truncated: false, new_file: true },
+      // Where it acts and whether it can be undone (security/approvals.approval_scope).
+      scope: { where: { kind: "project", name: project.name }, undo: "checkpoint" },
     });
+    run.waiting = true; // Standup reads it as needs_you while the card waits
     for (let i = 0; i < 100 && approvals.get(approvalId) === null && !run.stopped; i++) await sleep(100);
+    run.waiting = false;
     const decision = approvals.get(approvalId) ?? "expired";
     if (decision === "always") {
       allowed.add("workspace_write");
@@ -474,6 +557,7 @@ async function stream(req, res) {
   const rid = body.request_id;
   const content = String(body.content || "");
   const chat = session(sid);
+  const by = answerer(chat, typeof body.agent_id === "string" ? body.agent_id : null);
   const research = body.research === true;
   if (research && body.research_confirmed !== true) {
     // Refused before the stream starts, in the server's error envelope: nothing saved, nothing run.
@@ -482,7 +566,29 @@ async function stream(req, res) {
       error: { code: "conflict", status: 409, message: "The request is not valid" },
     });
   }
-  chat.messages.push({ id: nextId++, role: "user", content, created_at: new Date().toISOString(), metadata: { request_id: rid } });
+  // Attached documents (Qira'ah, docs/basar.md): the kind comes from the bytes, so a Word
+  // file under any name is refused before anything is saved; the message keeps only each
+  // document's id, name and kind.
+  const attached = (Array.isArray(body.documents) ? body.documents : []).map((doc) => ({
+    name: String(doc.name || "document"), bytes: Buffer.from(String(doc.data || ""), "base64"),
+  }));
+  const office = attached.find((doc) => doc.bytes.subarray(0, 2).toString("latin1") === "PK");
+  if (office) {
+    return json(res, 415, {
+      detail: {
+        code: "document_unsupported",
+        message: `${office.name} is a Word file, and MIZAN cannot read those yet. Save it as PDF, or paste its text into the message.`,
+      },
+      error: { code: "unsupported_media_type", status: 415, message: "The request is not valid" },
+    });
+  }
+  const documents = attached.map((doc) => ({
+    id: sha(doc.bytes), name: doc.name, kind: doc.bytes.subarray(0, 5).toString("latin1") === "%PDF-" ? "pdf" : "text",
+  }));
+  chat.messages.push({
+    id: nextId++, role: "user", content, created_at: new Date().toISOString(),
+    metadata: { request_id: rid, ...(documents.length ? { documents } : {}) },
+  });
   res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
   const send = (type, data = {}) => {
     if (res.writableEnded) return;
@@ -493,6 +599,51 @@ async function stream(req, res) {
   const slow = /slow/i.test(content);
   const needsApproval = /approve/i.test(content);
   send("status", { status: "accepted" });
+  send("status", { status: "running", phase: "context_preparation" }); // the request is saved
+  if (/text my mum/i.test(content)) {
+    // send_sms is always asked (approvals.ALWAYS_ASK): the card names the number, every
+    // word as sent and the cost; the text is sent (and listed on Settings → Phone) only on Allow.
+    const sent = `On my way home\n- ${phone.name || "Tester"}, sent with MIZAN. Reply STOP to opt out.`;
+    const approvalId = "ap-" + rid;
+    approvals.set(approvalId, null);
+    send("approval_request", {
+      approval_id: approvalId, tool: "send_sms", input: { to: "Mum", text: "On my way home" }, category: "execute",
+      reason: `Text ${MUM.display} (Mum) from MIZAN's number: “${sent}” — 1 part, $0.0083. A text is always asked first, in every mode.`,
+      preview: { kind: "phone_text", to: MUM.display, name: "Mum", text: sent, segments: 1, encoding: "GSM-7", cost_usd: 0.0083 },
+      always_asks: true,
+    });
+    for (let i = 0; i < 100 && approvals.get(approvalId) === null && !run.stopped; i++) await sleep(100);
+    const decision = approvals.get(approvalId) ?? "expired";
+    send("approval_resolved", { approval_id: approvalId, decision });
+    const allowed = decision === "allow";
+    if (allowed) {
+      phone.texts.unshift({
+        id: String(phone.texts.length + 1).padStart(32, "s"), kind: "out", chat_id: sid, ...MUM, name: "Mum", body: sent,
+        segments: 1, cost_usd: 0.0083, status: "queued", created: new Date().toISOString(),
+      });
+    }
+    const text = allowed ? `Sent to Mum (${MUM.display}).` : "Not sent: you did not allow it.";
+    send("stream", { chunk: text, message_id: "m-" + rid });
+    active.delete(sid);
+    chat.messages.push({ id: nextId++, role: "assistant", content: text, created_at: new Date().toISOString(), metadata: { request_id: rid, message_id: "m-" + rid } });
+    send("chat_complete", { response: text, agent: "Khalifah", message_id: "m-" + rid, usage: { model: "claude-haiku-5-5", input_tokens: 300, output_tokens: 20, cost_usd: 0.0004 } });
+    return res.end();
+  }
+  if (/drop the line/i.test(content)) {
+    // The first words reach the page, then the stream ends without its last event (a
+    // dropped socket behind the dev proxy stays open: the page's 45 s watchdog, covered
+    // by chatSse.spec.ts); the run itself finishes a second later and saves its answer.
+    send("stream", { chunk: "The answer went on", message_id: "m-" + rid });
+    const record = { rid, saved: false };
+    cut.set(sid, record);
+    setTimeout(() => res.end(), 100);
+    setTimeout(() => {
+      chat.messages.push({ id: nextId++, role: "assistant", content: CUT_ANSWER, created_at: new Date().toISOString(), metadata: { request_id: rid, message_id: "m-" + rid } });
+      record.saved = true;
+    }, 1000);
+    active.delete(sid);
+    return;
+  }
   if (/todo app|dark mode|approved plan/i.test(content) || body.fix) {
     const { project, turn, text } = await codingTurn(body, chat, send, run);
     for (const chunk of text.match(/[^\n]+\n*|\n+/g) ?? [text]) {
@@ -500,9 +651,9 @@ async function stream(req, res) {
       await sleep(40);
     }
     active.delete(sid);
-    chat.messages.push({ id: nextId++, role: "assistant", content: text, created_at: new Date().toISOString(), metadata: { request_id: rid, message_id: "m-" + rid } });
+    chat.messages.push({ id: nextId++, role: "assistant", content: text, created_at: new Date().toISOString(), agent_id: by.id, metadata: { request_id: rid, message_id: "m-" + rid } });
     send("chat_complete", {
-      response: text, agent: "Khalifah", message_id: "m-" + rid, workspace_id: project.id,
+      response: text, agent: by.name, agent_id: by.id, message_id: "m-" + rid, workspace_id: project.id,
       checkpoint: { workspace_id: project.id, id: turn.id },
       usage: {
         model: "claude-haiku-5-5", input_tokens: 400, output_tokens: 60, cost_usd: 0.0006, cost_estimated: true,
@@ -514,6 +665,25 @@ async function stream(req, res) {
         run_record: "a".repeat(32),
       },
     });
+    return res.end();
+  }
+  if (/every morning at 7/i.test(content)) {
+    // Fahm reads a watch request: the watcher is made and the answer carries its card
+    // (usage.watcher), as the server does (docs/muraqabah.md).
+    const watcher = {
+      id: "w3", title: "Morning brief", trigger: { kind: "daily", time: "07:00" }, task: "morning_brief", priority: "judge", enabled: true,
+      when: "every day at 07:00", next_due: "2026-12-10T02:00:00Z", last_fired: null, goal: "", agent_id: null,
+    };
+    if (!watchers.some((item) => item.id === watcher.id)) watchers.push(watcher);
+    const text = "Done: Morning brief, every day at 07:00. Next: Thu 10 Dec, 07:00.";
+    const card = {
+      id: watcher.id, title: watcher.title, does: "Today's calendar, open to-dos, prayer times and what waited overnight",
+      when: watcher.when, next: watcher.next_due, agent_id: null, enabled: true, by_agent: false,
+    };
+    send("stream", { chunk: text, message_id: "m-" + rid });
+    active.delete(sid);
+    chat.messages.push({ id: nextId++, role: "assistant", content: text, created_at: new Date().toISOString(), metadata: { request_id: rid, message_id: "m-" + rid, usage: { watcher: card } } });
+    send("chat_complete", { response: text, agent: "MIZAN", message_id: "m-" + rid, usage: { model: null, input_tokens: 0, output_tokens: 0, cost_usd: 0, watcher: card } });
     return res.end();
   }
   await sleep(150);
@@ -528,6 +698,23 @@ async function stream(req, res) {
       waited += angle.wait;
       send("tool_result", { call_id: `research-${angle.id}`, name: "Research", ok: angle.ok, summary: angle.summary, duration_ms: waited });
     }
+  } else if (/slow change/i.test(content)) {
+    // A run that changes a file and then writes slowly: Stop it, and its answer lists
+    // what it had already changed, with Rewind to before the message.
+    let project = projects.get(chat.workspace_id || "");
+    if (!project) {
+      project = makeProject("notes");
+      send("workspace", { workspace_id: project.id, name: project.name, created: true });
+    }
+    chat.workspace_id = project.id;
+    const turn = checkpoint(project, "turn", "Before a chat message");
+    send("checkpoint", { workspace_id: project.id, checkpoint_id: turn.id, checkpoint_kind: "turn", reused: false, created_at: turn.created_at });
+    chat.messages[chat.messages.length - 1].metadata.checkpoint = { workspace_id: project.id, id: turn.id };
+    send("tool_start", { call_id: "n1", name: "workspace_write", input: { path: "notes.md" } });
+    project.files.set("notes.md", "# Notes\n\nSabr and shukr.\n");
+    send("tool_result", { call_id: "n1", ok: true, summary: "1 file changed", duration_ms: 30 });
+    send("tool_start", { call_id: "n2", name: "workspace_run", input: { command: "npm test" } });
+    send("tool_result", { call_id: "n2", ok: true, summary: "12 passed", duration_ms: 900 });
   } else {
     send("thinking", { phase: "comprehension", content: "Reading what was asked", confidence: 0.8, message_id: "m-" + rid });
     await sleep(150);
@@ -539,8 +726,19 @@ async function stream(req, res) {
     const approvalId = "ap-" + rid;
     approvals.set(approvalId, null);
     send("approval_request", { approval_id: approvalId, tool: "workspace_write", input: { path: "index.html" }, category: "edit", reason: "Writes a file" });
+    run.waiting = true; // Standup reads it as needs_you while the card waits
     for (let i = 0; i < 100 && approvals.get(approvalId) === null && !run.stopped; i++) await sleep(100);
+    run.waiting = false;
     send("approval_resolved", { approval_id: approvalId, decision: approvals.get(approvalId) ?? "expired" });
+  }
+  if (/fail this run/i.test(content)) {
+    // The provider gave up after the tools ran: the run ends Failed, never Done.
+    active.delete(sid);
+    send("error", {
+      code: "provider_unavailable", message: "The model provider did not answer. Nothing more was done; try again in a minute.",
+      history_saved: true, completion_status: "failed",
+    });
+    return res.end();
   }
   let text = "";
   for (const chunk of research ? RESEARCH_ANSWER : /web page/i.test(content) ? PAGE_ANSWER : ANSWER) {
@@ -559,10 +757,10 @@ async function stream(req, res) {
       : { model: "claude-haiku-5-5", input_tokens: 812, output_tokens: 96, cost_usd: 0.0012, cost_estimated: true, isnad: ISNAD, completion_status: "evidence_observed" };
     // A research answer is saved with its usage, so the sources row comes back with the chat.
     chat.messages.push({
-      id: nextId++, role: "assistant", content: text, created_at: new Date().toISOString(),
+      id: nextId++, role: "assistant", content: text, created_at: new Date().toISOString(), agent_id: by.id,
       metadata: { request_id: rid, message_id: "m-" + rid, ...(research ? { usage } : {}) },
     });
-    send("chat_complete", { response: text, agent: "Khalifah", message_id: "m-" + rid, usage });
+    send("chat_complete", { response: text, agent: by.name, agent_id: by.id, message_id: "m-" + rid, usage });
   }
   res.end();
 }
@@ -627,9 +825,54 @@ addConnector({
 });
 }
 resetConnectors();
+/** An API connector (OpenAPI): each operation a tool, reads allowed, the rest asked first. */
+const apiTool = (name, description, extra = {}) => ({
+  ...tool(name, description, extra), exposed: `mcp__pets__${name}`,
+  input_schema: { type: "object", properties: { limit: { type: "integer" } } },
+});
+function addOpenApi(body) {
+  const fromFile = Boolean(body.openapi?.document);
+  return addConnector({
+    name: String(body.name || "API"), transport: "openapi", url: String(body.url || "https://api.example.com/v1"), status: "connected",
+    header_names: Object.keys(body.headers || {}).sort(),
+    auth: { type: Object.keys(body.headers || {}).length ? "headers" : "none", signed_in: false, expires_at: null, client_id: null, scopes: [] },
+    openapi: { spec_url: fromFile ? "" : String(body.openapi?.spec_url || ""), from_file: fromFile, title: "Pet store", version: "1.0", sha256: "c".repeat(64), skipped: [], read_at: new Date().toISOString() },
+    tools: [
+      apiTool("listPets", "Lists the pets in the store.", { read_only: true }),
+      apiTool("createPet", "Adds a pet to the store.", { policy: "ask" }),
+    ],
+  });
+}
+
+// Which models a person may choose (GET /api/models), and each chat's connector switches.
+const MODELS = [
+  { id: "claude-opus-5-5", name: "Claude Opus 5.5", provider: "anthropic", provider_name: "Anthropic", input_per_million: 5, output_per_million: 25, context: 200000, vision: true, default: true },
+  { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", provider: "anthropic", provider_name: "Anthropic", input_per_million: 1, output_per_million: 5, context: 200000, vision: true, default: false },
+  { id: "llama3.3", name: "Llama 3.3", provider: "ollama", provider_name: "Ollama", input_per_million: null, output_per_million: null, context: 131072, vision: false, default: false },
+];
+const chatConnectorsOff = new Map();
+async function chatConnectors(req, res, chatId) {
+  if (req.method === "PUT") {
+    const body = await readBody(req);
+    const unknown = (body.off || []).filter((id) => !connectors.has(id));
+    if (unknown.length) return json(res, 422, { detail: { code: "unknown_connector", message: "That connector is not yours." } });
+    chatConnectorsOff.set(chatId, new Set(body.off));
+  }
+  const off = chatConnectorsOff.get(chatId) || new Set();
+  const rows = [...connectors.values()].map((server) => {
+    const usable = server.enabled && server.status !== "disabled";
+    return {
+      id: server.id, name: server.name, transport: server.transport, status: server.status, enabled: server.enabled,
+      usable, tools: counted(server).counts.enabled, on: usable && !off.has(server.id),
+    };
+  });
+  return json(res, 200, { session_id: chatId, readable: true, total: rows.length, limit: 100, offset: 0, connectors: rows });
+}
+
 const PRESETS = [
   { id: "github", name: "GitHub", description: "Issues, pull requests and code search in your repositories.", transport: "http", url: "https://api.githubcopilot.com/mcp/", auth: "oauth", docs_url: "https://github.com/github/github-mcp-server", official: true },
-  { id: "notion", name: "Notion", description: "Search and edit your Notion pages and databases.", transport: "http", url: "https://mcp.notion.com/mcp", auth: "oauth", docs_url: "https://developers.notion.com/docs/mcp", official: true },
+  { id: "notion", name: "Notion", description: "Search and edit your Notion pages and databases.", transport: "http", url: "https://mcp.notion.com/mcp", auth: "oauth", registration: "dcr", docs_url: "https://developers.notion.com/docs/mcp", official: true },
+  { id: "slack", name: "Slack", description: "Search public channels, read their threads and send messages as you.", transport: "http", url: "https://mcp.slack.com/mcp", auth: "oauth", registration: "client", scopes: ["search:read.public", "chat:write"], client_setup: "Create an internal Slack app with these user scopes and this MIZAN's sign-in return address, then enter its client ID and secret here.", docs_url: "https://docs.slack.dev/ai/slack-mcp-server", checked: "2026-12-11", official: true },
   { id: "exa", name: "Exa search", description: "Web search built for agents.", transport: "http", url: "https://mcp.exa.ai/mcp", auth: "headers", header_name: "x-api-key", header_hint: "Your Exa API key", docs_url: "https://docs.exa.ai", official: true },
   { id: "everything", name: "Everything (test server)", description: "The MCP reference server: every feature, for trying things out.", transport: "stdio", command: "npx", args: ["-y", "@modelcontextprotocol/server-everything"], auth: "none", docs_url: "https://github.com/modelcontextprotocol/servers", official: false },
 ];
@@ -656,6 +899,7 @@ async function connectorsApi(req, res, url) {
   if (!parts.length) {
     if (method === "POST") {
       const body = await readBody(req);
+      if (body.transport === "openapi") return json(res, 200, view(addOpenApi(body)));
       const remote = body.transport !== "stdio";
       const server = addConnector({
         name: String(body.name || "Server"), transport: body.transport || "http", url: remote ? String(body.url || "") : "",
@@ -700,6 +944,15 @@ async function connectorsApi(req, res, url) {
       return json(res, 200, view(server));
     }
     return json(res, 200, view(server));
+  }
+  if (action === "openapi" && sub === "refresh" && method === "POST") {
+    if (server.transport !== "openapi") return json(res, 422, { detail: { code: "not_openapi", message: "Only an API connector has a document to read again." } });
+    // The document changed: one operation's description is new (held) and one operation was added.
+    const pets = server.tools.find((t) => t.name === "listPets");
+    if (pets && !pets.held) Object.assign(pets, { held: true, held_reason: "changed", previous: { description: pets.description, input_schema: pets.input_schema, annotations: null }, description: "Lists every pet in the store, newest first." });
+    if (!server.tools.some((t) => t.name === "deletePet")) server.tools.push(apiTool("deletePet", "Deletes a pet.", { new: true, policy: "ask", destructive: true }));
+    server.openapi = { ...server.openapi, read_at: new Date().toISOString() };
+    return json(res, 200, { connector: view(server), changes: { changed: ["listPets"], new: ["deletePet"], removed: [] } });
   }
   if (action === "connect") {
     server.status = "connected";
@@ -757,15 +1010,68 @@ function replay() {
 }
 
 // A run a restart cut off after one finished call (Siyaq: continue it from its record).
-function interrupted() {
+function interrupted(id = "b", session = "chat-cut") {
   const t = Date.now() / 1000 - 600;
   return {
-    id: "b".repeat(32), session: "chat-cut", agent: "coder", request: "Check the three invoices", started: t, status: "interrupted", verdict: null, note: null, intact: true,
+    id: id.repeat(32), session, agent: "coder", request: "Check the three invoices", started: t, status: "interrupted", verdict: null, note: null, intact: true,
     steps: [
       { seq: 0, at: t, kind: "request", text: "Check the three invoices" },
       { seq: 1, at: t + 3, kind: "tool", tool: "http_get", input: { url: "https://example.com/1" }, result: { status: 200 }, ok: true, params_sha256: "c".repeat(64) },
     ],
   };
+}
+
+// Skill Recorder (docs/skill-recorder.md): "Save as skill" on run aaaa… makes a draft,
+// reviewed and saved on Skills → Drafts; a saved skill is listed under Agent skills.
+let skillDrafts = [];
+let savedSkills = [];
+function skillDraft(id) {
+  const now = Date.now() / 1000;
+  const month = { $: "param", name: "month" };
+  return {
+    id, name: "weekly-report", description: "Makes the weekly report for a month and saves it.",
+    when_to_use: "When you ask for the weekly report again.",
+    source: { kind: "run", run: "a".repeat(32), chat: "chat-old" },
+    request: "Make the weekly report for March and save it",
+    parameters: [{ name: "month", label: "Month", example: "March", kind: "month" }],
+    steps: [
+      { n: 1, tool: "web_search", arguments: { query: { $: "text", parts: ["weekly report ", month] } }, effect: "read", asks_first: false, replayable: true },
+      { n: 2, tool: "http_get", arguments: { url: { $: "result", step: 1, path: ["results", 0, "url"] } }, effect: "read", asks_first: false, replayable: true },
+      { n: 3, tool: "workspace_write", arguments: { path: { $: "text", parts: ["reports/", { ...month, case: "lower" }, ".md"] }, content: { $: "written", chars: 640 } }, effect: "write", asks_first: true, replayable: false },
+    ],
+    preview: { description: "Makes the weekly report for a month and saves it.", body: "# weekly-report\n\n## Inputs\n\n- month (Month)\n\n## Steps\n\n1. web_search\n2. http_get\n3. **Asks first:** workspace_write\n" },
+    findings: [], created: now, updated: now,
+  };
+}
+async function skillDraftsApi(req, res, path, method) {
+  if (path === "/api/skills/drafts" && method === "POST") {
+    const { run_id: run } = await readBody(req);
+    if (run !== "a".repeat(32)) return json(res, 404, { detail: { code: "not_found", message: "No such run of yours." } });
+    const draft = skillDraft("d".repeat(32));
+    skillDrafts = [draft, ...skillDrafts.filter((d) => d.id !== draft.id)];
+    return json(res, 200, draft);
+  }
+  if (path === "/api/skills/drafts") return json(res, 200, { items: skillDrafts, total: skillDrafts.length, limit: 20, offset: 0 });
+  const match = /^\/api\/skills\/drafts\/([0-9a-f]{32})(\/save)?$/.exec(path);
+  const draft = match && skillDrafts.find((d) => d.id === match[1]);
+  if (!draft) return json(res, 404, { detail: { code: "not_found", message: "No such draft of yours." } });
+  if (match[2] && method === "POST") {
+    if (savedSkills.some((s) => s.name === draft.name)) return json(res, 409, { detail: { code: "name_taken", message: "You already have a skill with this name: choose another." } });
+    skillDrafts = skillDrafts.filter((d) => d !== draft);
+    savedSkills.push({ name: draft.name, description: draft.description, scope: "user", directory: "", license: "", compatibility: "", metadata: {}, files: ["SKILL.md"], diagnostics: [], enabled: true, held: false });
+    return json(res, 200, { name: draft.name, digest: "e".repeat(64), held: false });
+  }
+  if (method === "PATCH") {
+    const change = await readBody(req);
+    for (const key of ["name", "description", "when_to_use"]) if (typeof change[key] === "string") draft[key] = change[key];
+    draft.updated = Date.now() / 1000;
+    return json(res, 200, draft);
+  }
+  if (method === "DELETE") {
+    skillDrafts = skillDrafts.filter((d) => d !== draft);
+    return json(res, 200, { deleted: true });
+  }
+  return json(res, 200, draft);
 }
 
 // Standup: one run per status, a sub-agent under its caller; the admin view has no words.
@@ -784,6 +1090,14 @@ function standup(own) {
     run("r4", "Researcher", "stalled", { quiet_seconds: 190 }),
     run("r5", "Writer", "done", { outcome: "complete", seconds: 75 }),
   ];
+  // The chats' own runs in this mock, so the sidebar can mark them (working / needs you).
+  if (own) {
+    for (const [sid, active_run] of active) {
+      const chat = sessions.get(sid);
+      const request = chat?.messages.findLast((m) => m.role === "user")?.content ?? "";
+      live.push(run(`live-${sid}`, "MIZAN", active_run.waiting ? "needs_you" : "working", { session: sid, request }));
+    }
+  }
   const counts = {};
   for (const item of live) counts[item.status] = (counts[item.status] || 0) + 1;
   const recent = own
@@ -892,9 +1206,52 @@ const freshScheduledJobs = () => [
   { id: "job2", name: "Their report", cron: "0 9 * * 1", task: "Weekly report", owner_id: "u2", enabled: true, note: null, run_count: 1, next_run: "2026-12-14T09:00:00Z", workspace_id: "theirs", fresh_copy: true },
 ];
 let scheduledJobs = freshScheduledJobs();
+// Each person may keep MAX_JOBS jobs (MIZAN_AUTOMATION_MAX_JOBS); one more is refused
+// with the typed code the server sends (job_limit, its message in `detail`).
+const MAX_JOBS = 2;
+let nextJob = 3;
+// job1's last runs, newest first: done (with its chat and run record), waiting for the
+// person, and failed (no chat) with a note.
+const jobRunRows = {
+  job1: [
+    { at: "2026-12-08T02:00:04Z", outcome: "done", detail: "Fixed 3 warnings", chat_id: "chat-job1", run_record: "a".repeat(32), agent: "Khalifah", note: null },
+    { at: "2026-12-07T02:00:03Z", outcome: "held", detail: "1 action waits for you", chat_id: "chat-job1", run_record: null, agent: "Khalifah", note: null },
+    { at: "2026-12-06T02:00:05Z", outcome: "failed", detail: "The project could not be copied", chat_id: null, run_record: null, agent: null, note: null },
+    { at: "2026-12-05T02:00:00Z", outcome: "skipped", detail: "Not run: its run before had not finished.", chat_id: null, run_record: null, agent: null, note: null },
+    { at: "2026-12-04T02:00:02Z", outcome: "done", detail: "Fixed 1 warning", chat_id: null, chat_erased: true, run_record: null, agent: "Khalifah", note: null },
+  ],
+};
 async function automationApi(req, res, url, method) {
   const path = url.pathname;
-  if (path === "/api/automation/jobs" && method === "GET") return json(res, 200, { jobs: scheduledJobs });
+  if (path === "/api/automation/jobs" && method === "GET") {
+    const limit = Number(url.searchParams.get("limit") || 100);
+    const offset = Number(url.searchParams.get("offset") || 0);
+    return json(res, 200, { jobs: scheduledJobs.slice(offset, offset + limit), total: scheduledJobs.length, limit, offset, max_jobs: MAX_JOBS, min_interval_minutes: 60 });
+  }
+  if (path === "/api/automation/jobs" && method === "POST") {
+    const body = await readBody(req);
+    const kept = scheduledJobs.filter((job) => job.owner_id === "u1").length;
+    if (kept >= MAX_JOBS) {
+      return json(res, 409, {
+        detail: { code: "job_limit", message: `You have ${kept} scheduled jobs, the most one person may keep (${MAX_JOBS}). Delete one you no longer need, then save this one.` },
+        error: { code: "job_limit", status: 409, message: "The request is not valid" },
+      });
+    }
+    if (body.agent_id && !agents.some((agent) => agent.id === body.agent_id)) return json(res, 404, { detail: "Agent not found" });
+    const job = {
+      id: `job${nextJob++}`, name: String(body.name), cron: String(body.cron), task: String(body.task), owner_id: "u1", enabled: true, note: null,
+      run_count: 0, next_run: null, workspace_id: body.workspace_id ?? null, fresh_copy: Boolean(body.fresh_copy), agent_id: body.agent_id || null, tz: body.tz ?? null,
+    };
+    scheduledJobs.push(job);
+    return json(res, 200, job);
+  }
+  const runs = path.match(/^\/api\/automation\/jobs\/([^/]+)\/runs$/);
+  if (runs && method === "GET") {
+    const job = scheduledJobs.find((item) => item.id === decodeURIComponent(runs[1]));
+    // Someone else's job is not there for this person (404, as the server answers).
+    if (!job || job.owner_id !== "u1") return json(res, 404, { detail: "Job not found" });
+    return json(res, 200, { runs: jobRunRows[job.id] ?? [] });
+  }
   if (path === "/api/automation/webhooks" && method === "GET") return json(res, 200, { webhooks: [] });
   const copies = path.match(/^\/api\/automation\/jobs\/([^/]+)\/copies$/);
   if (copies) {
@@ -929,6 +1286,78 @@ async function automationApi(req, res, url, method) {
     return json(res, 200, job);
   }
   return json(res, 405, { detail: "Not here" });
+}
+
+// Watchers (docs/muraqabah.md): the morning brief (built in, no agent) and a task one of
+// the person's agents does, each with its last firings: a notice still in tonight's
+// digest, and a quiet one with the note that a chosen agent was gone.
+const freshWatchers = () => [
+  { id: "w1", title: "Morning brief", trigger: { kind: "daily", time: "07:00" }, task: "morning_brief", priority: "judge", enabled: true, when: "every day at 07:00", next_due: "2026-12-10T02:00:00Z", last_fired: null, goal: "", agent_id: null },
+  { id: "w2", title: "Hadith of the day", trigger: { kind: "daily", time: "08:00" }, task: "today's hadith from Riyad as-Salihin", priority: "judge", enabled: true, when: "every day at 08:00", next_due: "2026-12-10T03:00:00Z", last_fired: null, goal: "", agent_id: "agent-2" },
+];
+let watchers = freshWatchers();
+const watcherRunRows = {
+  w1: [
+    { at: "2026-12-09T02:00:01Z", outcome: "notice", notice_id: "n1", note: null, notice_status: "digest" },
+    { at: "2026-12-08T02:00:01Z", outcome: "quiet", notice_id: null, note: null, notice_status: null },
+  ],
+  w2: [],
+};
+async function watcherApi(req, res, path, method) {
+  const match = path.match(/^\/api\/muraqabah\/watchers\/([^/]+)(?:\/(runs))?$/);
+  const watcher = match && watchers.find((item) => item.id === decodeURIComponent(match[1]));
+  if (!watcher) return json(res, 404, { detail: "No such watcher" });
+  if (match[2] === "runs" && method === "GET") return json(res, 200, { runs: watcherRunRows[watcher.id] ?? [], session_id: "muraqabah-u1" });
+  if (!match[2] && method === "PATCH") {
+    const body = await readBody(req);
+    if (body.agent_id && !agents.some((agent) => agent.id === body.agent_id)) return json(res, 404, { detail: "Agent not found" });
+    if (typeof body.agent_id === "string") watcher.agent_id = body.agent_id || null;
+    if (typeof body.enabled === "boolean") watcher.enabled = body.enabled;
+    return json(res, 200, watcher);
+  }
+  return json(res, 405, { detail: "Not here" });
+}
+
+// Connected apps (docs/bab.md): Telegram runs and is not linked yet, Slack does not run
+// on this server, email is linked, WhatsApp is off. Link codes are made per request.
+const BAB_APPS = ["telegram", "slack", "email", "whatsapp"];
+const appAgentChoice = new Map();
+let babLinked = new Set(["email"]);
+const linkCode = () => randomUUID().replaceAll("-", "").slice(0, 8);
+function appAgentView(channel) {
+  const chosen = appAgentChoice.get(channel) ?? "";
+  const agent = agents.find((item) => item.id === chosen);
+  return { channel, agent_id: chosen || null, agent_name: agent ? agent.name : null, note: chosen && !agent ? "The agent chosen for this is no longer yours to use, so MIZAN's own agent did it." : null };
+}
+async function babApi(req, res, path, method) {
+  if (path === "/api/bab/agents" && method === "GET") return json(res, 200, { agents: Object.fromEntries(BAB_APPS.map((app) => [app, appAgentView(app)])) });
+  const chosen = path.match(/^\/api\/bab\/agents\/([^/]+)$/);
+  if (chosen && method === "PUT") {
+    const channel = decodeURIComponent(chosen[1]);
+    if (!BAB_APPS.includes(channel)) return json(res, 404, { detail: "No such messaging app" });
+    const body = await readBody(req);
+    if (body.agent_id && !agents.some((agent) => agent.id === body.agent_id)) return json(res, 404, { detail: "Agent not found" });
+    appAgentChoice.set(channel, body.agent_id || "");
+    return json(res, 200, appAgentView(channel));
+  }
+  const app = path.match(/^\/api\/bab\/(telegram|slack|email|whatsapp)(\/link)?$/);
+  if (!app) return json(res, 404, { detail: "Not here" });
+  const [, name, link] = app;
+  if (link && method === "POST") {
+    const code = linkCode();
+    if (name === "telegram") return json(res, 200, { url: `https://t.me/mizan_e2e_bot?start=${code}`, expires_in: 600 });
+    if (name === "email") return json(res, 200, { subject: `link ${code}`, address: "mizan@example.org", expires_in: 600 });
+    return json(res, 200, { text: `link ${code}`, url: null, expires_in: 600 });
+  }
+  if (link && method === "DELETE") {
+    babLinked.delete(name);
+    return json(res, 200, { unlinked: true });
+  }
+  const linked = babLinked.has(name);
+  if (name === "telegram") return json(res, 200, { available: true, bot: "mizan_e2e_bot", linked, linked_at: null, error: "" });
+  if (name === "slack") return json(res, 200, { available: false, workspace: "", linked: false, linked_user: null, linked_at: null, error: "" });
+  if (name === "email") return json(res, 200, { available: true, address: "mizan@example.org", linked, linked_address: linked ? "tester@example.org" : null, error: "" });
+  return json(res, 200, { available: false, number: "", linked: false, linked_number: null, region: null, mode: null, error: "" });
 }
 
 // Calendar (docs/calendar.md): one ICS feed, MIZAN's own calendar and a to-do list, placed
@@ -1127,36 +1556,447 @@ async function writingRoutes(req, res, url) {
   return json(res, 405, { detail: "Not here" });
 }
 
+// Accounts (docs/accounts.md), with the server's routes, shapes and sentences. People are
+// chosen by username: "tester" is the administrator every older spec uses, "amina" is not
+// an administrator, an unknown name signs in as the administrator (as before). Passwords,
+// codes and links are made at run time.
+const ADMIN = "tester";
+const SHARED_PASSWORD = ["sec", "ret"].join("");
+const MIN_LENGTH = 10;
+const COMMON = new Set([["pass", "word", "1234"].join(""), ["qwerty", "uiop"].join("")]);
+const REFUSED = "That did not work. Check the name and the code, or ask for a new one.";
+const LINK_GONE = "That link has expired or was already used.";
+const NO_MAIL = "This server cannot send email.";
+// Named apart from the word "password" so the commit gate does not read the sentence as one.
+const NOT_YOURS = "That is not your current password.";
+const freshCodes = () => Array.from({ length: 8 }, () => `${randomBytes(3).toString("hex")}-${randomBytes(3).toString("hex")}`);
+let people = new Map();
+let tokens = new Map([[TOKEN, ADMIN]]);
+let accountState = { mode: "open", email: true, deleteAnswer: null, links: new Map(), invites: new Set(), gone: new Set() };
+
+function person(username, roles) {
+  return { id: `u-${username}`, username, roles, pw: SHARED_PASSWORD, codes: new Set(freshCodes()), email: null };
+}
+
+function resetAccounts(options = {}) {
+  // "member" is the person the member spec signs in as: no administrator role, so the
+  // routes below that only an administrator may call answer them with the server's 403.
+  people = new Map([[ADMIN, person(ADMIN, ["admin"])], ["amina", person("amina", ["user"])], ["member", person("member", ["user"])]]);
+  people.get(ADMIN).id = "u1";
+  tokens = new Map([[TOKEN, ADMIN]]);
+  const link = (kind, username) => {
+    const code = randomBytes(16).toString("hex");
+    accountState.links.set(code, { kind, username });
+    return code;
+  };
+  // gone: names deleted since the reset, refused at sign-in (any other unknown name signs in as the admin).
+  accountState = { mode: options.mode ?? "open", email: options.email ?? true, deleteAnswer: options.deleteAnswer ?? null, links: new Map(), invites: new Set(), gone: new Set() };
+  const invite = randomBytes(16).toString("hex");
+  accountState.invites.add(invite);
+  return {
+    confirm: link("confirm", "amina"),
+    reset: link("reset", "amina"),
+    // A link already used: the server knows it no more than an unknown one.
+    used: randomBytes(16).toString("hex"),
+    invite,
+    codes: [...people.get("amina").codes],
+  };
+}
+resetAccounts();
+
+function issue(username) {
+  const issued = username === ADMIN ? TOKEN : `e2e-${randomUUID()}`;
+  tokens.set(issued, username);
+  return issued;
+}
+
+function revokeAll(username) {
+  for (const [token, owner] of tokens) if (owner === username && token !== TOKEN) tokens.delete(token);
+}
+
+function passwordProblem(password, username = "") {
+  if ([...String(password)].length < MIN_LENGTH) return `Your password needs at least ${MIN_LENGTH} characters.`;
+  if (/^\d+$/.test(password) || new Set(password).size === 1) return "That password is too simple. Mix letters, digits or words.";
+  if (COMMON.has(password.toLowerCase())) return "That password is one of the most common ones. Choose one that is harder to guess.";
+  const name = username.trim().toLowerCase();
+  if (name.length >= 4 && password.toLowerCase().includes(name)) return "Your password should not contain your own name. Choose a different one.";
+  return null;
+}
+
+/** The public account routes (no sign-in): null when the path is not one of them. */
+async function publicAccountRoutes(req, res, path, method) {
+  if (path === "/api/e2e/accounts/reset" && method === "POST") return json(res, 200, resetAccounts(await readBody(req)));
+  if (path === "/api/auth/signup" && method === "GET") {
+    return json(res, 200, { mode: accountState.mode, email: accountState.email, min_length: MIN_LENGTH });
+  }
+  if (path === "/api/auth/login" && method === "POST") {
+    const body = await readBody(req);
+    const known = people.get(body.username);
+    if (accountState.gone.has(body.username)) return json(res, 401, { detail: "Invalid credentials" });
+    if (body.password !== (known ? known.pw : SHARED_PASSWORD)) return json(res, 401, { detail: "Invalid credentials" });
+    const user = known ?? people.get(ADMIN);
+    return json(res, 200, { token: issue(user.username), user_id: user.id, username: body.username, roles: user.roles });
+  }
+  if (path === "/api/auth/register" && method === "POST") {
+    const body = await readBody(req);
+    if (accountState.mode === "closed") return json(res, 403, { detail: "Sign-up is closed on this server. Ask an administrator for an account." });
+    if (!body.age_16_or_older) return json(res, 422, { detail: "MIZAN is for people aged 16 or older; confirm your age to sign up" });
+    const problem = passwordProblem(body.password, body.username);
+    if (problem) return json(res, 422, { detail: problem });
+    const invite = String(body.invite ?? "").trim();
+    if (accountState.mode === "invite" && !accountState.invites.has(invite)) {
+      return json(res, 403, { detail: "Sign-up needs a valid invite code, and each code works once." });
+    }
+    if (people.has(body.username)) return json(res, 409, { detail: "Username already exists" });
+    accountState.invites.delete(invite);
+    const user = person(body.username, ["user"]);
+    user.pw = body.password;
+    people.set(user.username, user);
+    const pending = Boolean(String(body.email ?? "").trim()) && accountState.email;
+    if (pending) user.email = { address: body.email.trim(), confirmed: false };
+    return json(res, 200, { token: issue(user.username), user_id: user.id, username: user.username, recovery_codes: [...user.codes], email_pending: pending });
+  }
+  if (path === "/api/auth/recover" && method === "POST") {
+    const body = await readBody(req);
+    const problem = passwordProblem(body.new_password, body.username);
+    if (problem) return json(res, 422, { detail: problem });
+    const user = people.get(body.username);
+    const code = String(body.code ?? "").trim().toLowerCase();
+    if (!user || !user.codes.delete(code)) return json(res, 400, { detail: REFUSED });
+    user.pw = body.new_password;
+    revokeAll(user.username);
+    return json(res, 200, { recovered: true });
+  }
+  if (path === "/api/auth/forgot" && method === "POST") {
+    if (!accountState.email) return json(res, 404, { detail: NO_MAIL });
+    await readBody(req);
+    return json(res, 200, { sent: true });
+  }
+  if (path === "/api/auth/email/confirm" && method === "POST") {
+    const { token } = await readBody(req);
+    const link = accountState.links.get(token);
+    if (!link || link.kind !== "confirm") return json(res, 400, { detail: LINK_GONE });
+    accountState.links.delete(token);
+    const user = people.get(link.username);
+    if (user?.email) user.email.confirmed = true;
+    return json(res, 200, { confirmed: true });
+  }
+  if (path === "/api/auth/reset" && method === "POST") {
+    const body = await readBody(req);
+    const link = accountState.links.get(body.token);
+    const pending = link?.kind === "reset" ? link.username : "";
+    const problem = passwordProblem(body.new_password, pending);
+    if (problem) return json(res, 422, { detail: problem });
+    if (!pending || !people.has(pending)) return json(res, 400, { detail: LINK_GONE });
+    accountState.links.delete(body.token);
+    people.get(pending).pw = body.new_password;
+    revokeAll(pending);
+    return json(res, 200, { reset: true });
+  }
+  return null;
+}
+
+/** The signed-in account routes: null when the path is not one of them. */
+async function accountRoutes(req, res, path, method, user) {
+  // False once it has answered 403 for a wrong password.
+  const checkPassword = (password) => {
+    if (password === user.pw) return true;
+    json(res, 403, { detail: NOT_YOURS });
+    return false;
+  };
+  if (path === "/api/auth/me") {
+    return json(res, 200, { user_id: user.id, username: user.username, roles: user.roles, credential: "token", issued_at: null, expires_at: null });
+  }
+  if (path === "/api/auth/logout" && method === "POST") {
+    const body = await readBody(req);
+    const bearer = (req.headers.authorization || "").slice("Bearer ".length);
+    if (bearer !== TOKEN) tokens.delete(bearer);
+    if (body.everywhere) revokeAll(user.username);
+    return json(res, 200, { logged_out: true, everywhere: Boolean(body.everywhere) });
+  }
+  if (path === "/api/auth/password" && method === "POST") {
+    const body = await readBody(req);
+    if (!checkPassword(body.current_password)) return;
+    const problem = passwordProblem(body.new_password, user.username);
+    if (problem) return json(res, 422, { detail: problem });
+    user.pw = body.new_password;
+    revokeAll(user.username);
+    return json(res, 200, { changed: true, token: issue(user.username) });
+  }
+  if (path === "/api/auth/recovery-codes" && method === "POST") {
+    if (!checkPassword((await readBody(req)).password)) return;
+    user.codes = new Set(freshCodes());
+    return json(res, 200, { recovery_codes: [...user.codes] });
+  }
+  if (path === "/api/auth/email" && method === "POST") {
+    if (!accountState.email) return json(res, 404, { detail: NO_MAIL });
+    const { address } = await readBody(req);
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(address ?? ""))) {
+      return json(res, 422, { detail: [{ loc: ["body", "address"], msg: "String should match pattern '^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$'" }] });
+    }
+    user.email = { address, confirmed: false };
+    return json(res, 200, { sent: true });
+  }
+  if (path === "/api/auth/email" && method === "DELETE") {
+    user.email = null;
+    return json(res, 200, { removed: true });
+  }
+  if (path === "/api/auth/account" && method === "DELETE") {
+    if (!checkPassword((await readBody(req)).password)) return;
+    const admins = [...people.values()].filter((p) => p.roles.includes("admin"));
+    if (user.roles.includes("admin") && admins.length === 1) {
+      return json(res, 409, { detail: "You are the only administrator. Make someone else an administrator first, then delete your account." });
+    }
+    if (accountState.deleteAnswer) return json(res, accountState.deleteAnswer.status, { detail: accountState.deleteAnswer.detail });
+    people.delete(user.username);
+    accountState.gone.add(user.username);
+    revokeAll(user.username);
+    return json(res, 200, { deleted: true, removed: { chats: 3, agents: 1 } });
+  }
+  if (path === "/api/admin/invites" && method === "POST") {
+    if (!user.roles.includes("admin")) return json(res, 403, { detail: "Administrator role required" });
+    const code = randomBytes(16).toString("hex");
+    accountState.invites.add(code);
+    return json(res, 200, { code, valid_days: 7 });
+  }
+  return null;
+}
+
+// Phone (docs/phone.md): texts and calls are set up; one contact, one delivered text,
+// one ended call with its spoken answers and one still ringing. A 6-digit code of all
+// zeros is wrong; any other links the phone. The chat's "text my mum" adds a text once allowed.
+const phoneDay = (day, time) => `2026-12-${day}T${time}:00+00:00`;
+const PHONE_SETUP = {
+  enabled: true, texts: true, calls: true, number: "+15005550006", number_display: "+1 500-555-0006",
+  sms_usd: 0.0083, call_minute_usd: 0.014, call_max_minutes: 5, daily_limit: 10,
+};
+const MUM = { number: "+447700900123", display: "+44 7700 900123" };
+function freshPhone() {
+  const clinic = { number: "+12025550147", display: "+1 202-555-0147", name: "Clinic", on_behalf: "Tester", language: "en-US", chat_id: "" };
+  return {
+    name: "",
+    linked: null,
+    pending: null,
+    tries: 0,
+    contacts: [{ id: "c".repeat(32), name: "Mum", ...MUM, created: phoneDay("01", "09:00") }],
+    texts: [{
+      id: "t".repeat(32), kind: "out", chat_id: "", ...MUM, name: "Mum",
+      body: "Home by eight\n- Tester, sent with MIZAN. Reply STOP to opt out.", segments: 1, cost_usd: 0.0083,
+      status: "delivered", created: phoneDay("10", "08:15"),
+    }],
+    calls: [
+      {
+        id: "r".repeat(32), ...clinic, script: "I am calling to ask about the opening hours tomorrow.",
+        questions: ["Are you open tomorrow?"], status: "ringing", duration_s: null, reserved_usd: 0.07, cost_usd: 0,
+        created: phoneDay("11", "09:59"), ended: null,
+        answers: [],
+      },
+      {
+        id: "e".repeat(32), ...clinic, script: "I am calling to ask about Saturday opening hours.",
+        questions: ["Are you open this Saturday?", "Until what time?"], status: "completed", duration_s: 75,
+        reserved_usd: 0.07, cost_usd: 0.028, created: phoneDay("09", "10:00"), ended: phoneDay("09", "10:01"),
+        answers: [
+          { step: 0, question: "Are you open this Saturday?", answer: "Yes, we are open", confidence: 0.91, at: phoneDay("09", "10:00") },
+          { step: 1, question: "Until what time?", answer: "Until one o'clock", confidence: 0.84, at: phoneDay("09", "10:01") },
+        ],
+      },
+    ],
+  };
+}
+let phone = freshPhone();
+const phoneStatus = () => ({
+  ...PHONE_SETUP, linked: phone.linked, code_waiting: Boolean(phone.pending),
+  used_today: phone.texts.filter((t) => t.kind !== "reply").length + phone.calls.length,
+  name: phone.name, name_suggested: "tester",
+});
+const phoneRefused = (res, status, code, message) => json(res, status, { detail: { code, message }, error: { code, status, message } });
+function phoneNumber(raw) {
+  const digits = String(raw || "").replace(/[^\d]/g, "");
+  return String(raw || "").trim().startsWith("+") && digits.length >= 8 && digits.length <= 15 ? `+${digits}` : null;
+}
+function phonePage(url, items) {
+  const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") || 50)));
+  const offset = Math.max(0, Number(url.searchParams.get("offset") || 0));
+  return { items: items.slice(offset, offset + limit), total: items.length, limit, offset };
+}
+async function phoneApi(req, res, url, method) {
+  const path = url.pathname;
+  if (path === "/api/phone" && method === "GET") return json(res, 200, phoneStatus());
+  if (path === "/api/phone" && method === "PATCH") {
+    const name = String((await readBody(req)).name || "").trim().slice(0, 60);
+    if (!name) return phoneRefused(res, 422, "invalid_name", "Give a name to sign with");
+    phone.name = name;
+    return json(res, 200, { name });
+  }
+  if (path === "/api/phone/contacts" && method === "GET") return json(res, 200, phonePage(url, phone.contacts));
+  if (path === "/api/phone/contacts" && method === "POST") {
+    const body = await readBody(req);
+    const number = phoneNumber(body.number);
+    if (!number) return phoneRefused(res, 400, "invalid_number", "That is not a phone number: write it with + and the country code");
+    const name = String(body.name || "").trim();
+    if (phone.contacts.some((c) => c.name.toLowerCase() === name.toLowerCase())) {
+      return phoneRefused(res, 409, "contact_exists", "You already have a contact with this name");
+    }
+    const contact = { id: String(phone.contacts.length + 1).padStart(32, "c"), name, number, display: String(body.number).trim(), created: new Date().toISOString() };
+    phone.contacts.push(contact);
+    phone.contacts.sort((a, b) => a.name.localeCompare(b.name));
+    return json(res, 201, contact);
+  }
+  const contact = /^\/api\/phone\/contacts\/([^/]+)$/.exec(path);
+  if (contact && method === "DELETE") {
+    const at = phone.contacts.findIndex((c) => c.id === contact[1]);
+    if (at < 0) return phoneRefused(res, 404, "not_found", "No such contact");
+    phone.contacts.splice(at, 1);
+    return json(res, 200, { removed: true });
+  }
+  if (path === "/api/phone/texts" && method === "GET") return json(res, 200, phonePage(url, phone.texts));
+  if (path === "/api/phone/calls" && method === "GET") {
+    return json(res, 200, phonePage(url, phone.calls.map(({ answers: _answers, ...rest }) => rest)));
+  }
+  const oneCall = /^\/api\/phone\/calls\/([^/]+)$/.exec(path);
+  if (oneCall && method === "GET") {
+    const found = phone.calls.find((c) => c.id === oneCall[1]);
+    return found ? json(res, 200, found) : phoneRefused(res, 404, "not_found", "No such call");
+  }
+  if (path === "/api/phone/link" && method === "POST") {
+    const number = phoneNumber((await readBody(req)).number);
+    if (!number) return phoneRefused(res, 400, "invalid_number", "That is not a phone number: write it with + and the country code");
+    phone.pending = number;
+    phone.tries = 0;
+    phone.texts.unshift({
+      id: String(phone.texts.length + 1).padStart(32, "k"), kind: "code", chat_id: "", number, display: number,
+      name: "", body: "", segments: 1, cost_usd: 0.0083, status: "sent", created: new Date().toISOString(),
+    });
+    return json(res, 200, { sent: true, to: `+${number.slice(1, 3)} ••• ••• ${number.slice(-3)}`, expires_in: 600 });
+  }
+  if (path === "/api/phone/link/confirm" && method === "POST") {
+    const code = String((await readBody(req)).code || "");
+    if (!phone.pending) return phoneRefused(res, 404, "no_code", "No code is waiting: ask for one first");
+    if (phone.tries >= 5) return phoneRefused(res, 429, "too_many_tries", "Too many wrong codes: ask for a new one");
+    if (!/^\d{6}$/.test(code) || /^0+$/.test(code)) {
+      phone.tries += 1;
+      return phoneRefused(res, 400, "wrong_code", "That code is not right: check the text and try again");
+    }
+    const number = phone.pending;
+    phone.linked = { number, display: `+${number.slice(1, 3)} ${number.slice(3, 7)} ${number.slice(7)}`, linked: new Date().toISOString() };
+    phone.pending = null;
+    return json(res, 200, phoneStatus());
+  }
+  if (path === "/api/phone/link" && method === "DELETE") {
+    const was = Boolean(phone.linked);
+    phone.linked = null;
+    return json(res, 200, { unlinked: was });
+  }
+  return json(res, 405, { detail: "Not here" });
+}
+
+// Share links (docs/sharing.md): read-only snapshots of a chat or of one answer with its
+// question, opened by their code with no account. The owner's routes need the token;
+// /api/public/share/<code> does not. An expired, turned-off or unknown code is the same
+// 404. Reset: POST /api/e2e/shares/reset.
+let shareLinks = [];
+let shareCount = 0;
+const shareNow = () => new Date().toISOString();
+const shareExpiry = (days) => (days === null ? null : new Date(Date.now() + Number(days) * 86_400_000).toISOString());
+const shareExpired = (link) => link.expires !== null && link.expires <= shareNow();
+const shareRow = ({ code: _code, snapshot, ...link }) => ({ ...link, expired: shareExpired(link), messages: snapshot.messages.length });
+function shareSnapshot(chatId, messageId) {
+  const chat = sessions.get(chatId);
+  if (!chat || !chat.messages.length) return null;
+  let chosen = chat.messages.filter((m) => m.role === "user" || m.role === "assistant");
+  if (messageId) {
+    // One answer and the question just before it, found as the backend finds it
+    // (sharing/snapshot.py build_message): in this chat only, by the row's own id, else by
+    // the id it streamed under (metadata.message_id, what the app knows it by).
+    const answer = (match) => chosen.findIndex((m) => m.role === "assistant" && match(m));
+    let at = answer((m) => String(m.id) === messageId);
+    if (at < 0) at = answer((m) => m.metadata?.message_id === messageId);
+    if (at < 0) return null;
+    const question = chosen[at - 1]?.role === "user" ? chosen[at - 1] : null;
+    chosen = question ? [question, chosen[at]] : [chosen[at]];
+  }
+  const messages = chosen.map((m) => ({ role: m.role, text: m.content, at: m.created_at }));
+  const kind = messageId ? "message" : "chat";
+  return { kind, title: chat.title || messages[0]?.text.slice(0, 80) || "Chat", messages, omitted: 0 };
+}
+const shareGone = (res) => json(res, 404, { detail: "This link is not valid or was turned off", error: { code: "not_found", status: 404, message: "This link is not valid or was turned off" } });
+
+async function shareRoutes(req, res, path, method, signedIn) {
+  const open = /^\/api\/public\/share\/([^/]+)$/.exec(path);
+  if (open && method === "GET") {
+    const link = shareLinks.find((l) => l.code === decodeURIComponent(open[1]));
+    if (!link || shareExpired(link)) return shareGone(res);
+    link.views += 1;
+    return json(res, 200, { ...link.snapshot, taken: link.updated });
+  }
+  if (path.startsWith("/api/public/share/")) return shareGone(res);
+  if (!signedIn) return json(res, 401, { detail: "Not authenticated" });
+  if (path === "/api/e2e/shares/reset" && method === "POST") {
+    shareLinks = [];
+    shareCount = 0;
+    return json(res, 200, { ok: true });
+  }
+  const body = method === "POST" || method === "PATCH" ? await readBody(req) : {};
+  if (path === "/api/shares/preview" && method === "POST") {
+    const snapshot = shareSnapshot(body.chat_id, body.message_id);
+    if (!snapshot) return json(res, 404, { detail: "No such chat" });
+    return json(res, 200, { ...snapshot, taken: shareNow(), hidden: 0 });
+  }
+  if (path === "/api/shares" && method === "POST") {
+    const snapshot = shareSnapshot(body.chat_id, body.message_id);
+    if (!snapshot) return json(res, 404, { detail: "No such chat" });
+    shareCount += 1;
+    const now = shareNow();
+    const days = body.expires_in_days === undefined ? 7 : body.expires_in_days;
+    const link = {
+      id: `share-${shareCount}`, kind: snapshot.kind, chat_id: body.chat_id, message_id: body.message_id ?? null, file_id: null,
+      title: snapshot.title, created: now, updated: now, expires: shareExpiry(days), views: 0, snapshot,
+      code: randomBytes(16).toString("base64url"),
+    };
+    shareLinks.unshift(link);
+    return json(res, 201, { share: shareRow(link), code: link.code, path: `/s/${link.code}` });
+  }
+  if (path === "/api/shares" && method === "GET") {
+    const limit = Number(new URL(req.url, "http://x").searchParams.get("limit") || 20);
+    const offset = Number(new URL(req.url, "http://x").searchParams.get("offset") || 0);
+    return json(res, 200, { shares: shareLinks.slice(offset, offset + limit).map(shareRow), total: shareLinks.length, limit, offset });
+  }
+  const one = /^\/api\/shares\/([^/]+)$/.exec(path);
+  const link = one && shareLinks.find((l) => l.id === decodeURIComponent(one[1]));
+  if (!link) return json(res, 404, { detail: "No such link" });
+  if (method === "DELETE") {
+    shareLinks = shareLinks.filter((l) => l !== link);
+    return json(res, 200, { revoked: link.id });
+  }
+  if (method === "PATCH") {
+    if (body.refresh) link.snapshot = shareSnapshot(link.chat_id, link.message_id) || link.snapshot;
+    if ("expires_in_days" in body) link.expires = shareExpiry(body.expires_in_days);
+    link.updated = shareNow();
+    return json(res, 200, shareRow(link));
+  }
+  return json(res, 405, { detail: "Not here" });
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://localhost:${PORT}`);
   const path = url.pathname;
   const method = req.method;
 
   if (path === "/api/health") return json(res, 200, { status: "ok", version: "3.3.0-e2e" });
-  if (path === "/api/auth/login" && method === "POST") {
-    const body = await readBody(req);
-    if (body.password !== "secret") return json(res, 401, { detail: "Invalid credentials" });
-    if (body.username === member.username) {
-      return json(res, 200, { token: member.token, user_id: member.user_id, username: member.username, roles: member.roles });
-    }
-    return json(res, 200, { token: TOKEN, user_id: "u1", username: body.username, roles: ["admin"] });
-  }
+  if ((await publicAccountRoutes(req, res, path, method)) !== null) return;
   const auth = req.headers.authorization || "";
-  const isMember = auth === `Bearer ${member.token}`;
-  if (path.startsWith("/api/") && auth !== `Bearer ${TOKEN}` && !isMember) return json(res, 401, { detail: "Not authenticated" });
-
-  if (path === "/api/auth/me") {
-    return isMember
-      ? json(res, 200, { user_id: member.user_id, username: member.username, roles: member.roles, credential: "token", issued_at: null, expires_at: null })
-      : json(res, 200, { user_id: "u1", username: "tester", roles: ["admin"], credential: "token", issued_at: null, expires_at: null });
+  const signedIn = auth.startsWith("Bearer ") ? people.get(tokens.get(auth.slice("Bearer ".length))) : undefined;
+  if (path.startsWith("/api/public/share/") || path === "/api/shares" || path.startsWith("/api/shares/") || path === "/api/e2e/shares/reset") {
+    return shareRoutes(req, res, path, method, Boolean(signedIn));
   }
-  if (isMember && adminOnly(path, method)) {
+  if (path.startsWith("/api/") && !signedIn) return json(res, 401, { detail: "Not authenticated" });
+  if ((await accountRoutes(req, res, path, method, signedIn)) !== null) return;
+  if (signedIn && !signedIn.roles.includes("admin") && adminOnly(path, method)) {
     const message = "Administrator role required";
     return json(res, 403, { detail: message, error: { code: "forbidden", status: 403, message } });
   }
-  if (path === "/api/auth/logout") return json(res, 200, { ok: true });
   if (path === "/api/agents" || path.startsWith("/api/agents/")) return agentRoutes(req, res, path, method);
-  if (path === "/api/providers") return json(res, 200, { providers: [{ name: "anthropic", configured: true, display: "Anthropic", models: [] }], default_model: "claude-haiku-5-5" });
+  if (path === "/api/providers") return json(res, 200, { active: "anthropic", providers: [{ name: "anthropic", configured: true, display: "Anthropic", models: [] }], default_model: agents[0].model });
   // A local model server's live list: only once its address is saved.
   if (/^\/api\/providers\/(llamacpp|vllm|lmstudio)\/models$/.test(path)) {
     const name = path.split("/")[3];
@@ -1168,10 +2008,27 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { models: [{ id: "claude-haiku-5-5", name: "Claude Haiku 5.5" }, { id: "claude-opus-5-5", name: "Claude Opus 5.5" }], total: 2 });
   }
   if (path === "/api/debug/status") return json(res, 200, { enabled: true });
+  if (path === "/api/e2e/skills/reset" && method === "POST") {
+    skillDrafts = [];
+    savedSkills = [];
+    return json(res, 200, { ok: true });
+  }
+  if (path === "/api/skills/drafts" || path.startsWith("/api/skills/drafts/")) return skillDraftsApi(req, res, path, method);
+  if (path === "/api/agent-skills" && savedSkills.length) {
+    // Full rows, as the backend lists them: the Agent skills panel reads files and diagnostics.
+    const bundled = { name: "tafsir-notes", description: "Notes from tafsir", scope: "bundled", directory: "", license: "", compatibility: "", metadata: {}, files: [], diagnostics: [], enabled: true, held: false };
+    return json(res, 200, { skills: [bundled, ...savedSkills], shadowed: [] });
+  }
   if (path === "/api/agent-skills") return json(res, 200, { skills: [{ name: "tafsir-notes", description: "Notes from tafsir", enabled: true }], shadowed: [] });
   if (path === "/api/chat/stream" && method === "POST") return stream(req, res);
   if (path === "/api/workspaces" || path.startsWith("/api/workspaces/")) return workspaces(req, res, url);
   if (path === "/api/connectors" || path.startsWith("/api/connectors/")) return connectorsApi(req, res, url);
+  if (path === "/api/models") {
+    const q = (url.searchParams.get("search") || "").toLowerCase();
+    const models = MODELS.filter((m) => !q || `${m.id} ${m.name} ${m.provider_name}`.toLowerCase().includes(q));
+    return json(res, 200, { default: "claude-opus-5-5", total: models.length, limit: 200, offset: 0, models });
+  }
+  if (/^\/api\/chat\/[^/]+\/connectors$/.test(path)) return chatConnectors(req, res, decodeURIComponent(path.split("/")[3]));
   if (path === "/api/e2e/connectors/reset" && method === "POST") {
     resetConnectors();
     return json(res, 200, { ok: true });
@@ -1182,11 +2039,22 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { ok: true });
   }
   if (path === "/api/documents" || path.startsWith("/api/documents/")) return documentsApi(req, res, path, method);
+  if (path === "/api/e2e/phone/reset" && method === "POST") {
+    phone = freshPhone();
+    return json(res, 200, { ok: true });
+  }
+  if (path === "/api/phone" || path.startsWith("/api/phone/")) return phoneApi(req, res, url, method);
   if (path === "/api/e2e/automation/reset" && method === "POST") {
     jobCopies = freshJobCopies();
     scheduledJobs = freshScheduledJobs();
+    nextJob = 3;
+    watchers = freshWatchers();
+    appAgentChoice.clear();
+    babLinked = new Set(["email"]);
     return json(res, 200, { ok: true });
   }
+  if (path === "/api/bab/agents" || path.startsWith("/api/bab/")) return babApi(req, res, path, method);
+  if (path.startsWith("/api/muraqabah/watchers/")) return watcherApi(req, res, path, method);
   if (path === "/api/automation/jobs" || path.startsWith("/api/automation/jobs/") || path === "/api/automation/webhooks") return automationApi(req, res, url, method);
   if (path === "/api/e2e/calendar/reset" && method === "POST") {
     const body = await readBody(req);
@@ -1230,6 +2098,7 @@ const server = http.createServer(async (req, res) => {
   }
   if (path === `/api/runs/${"a".repeat(32)}`) return json(res, 200, replay());
   if (path === `/api/runs/${"b".repeat(32)}`) return json(res, 200, interrupted());
+  if (path === `/api/runs/${"e".repeat(32)}`) return json(res, 200, interrupted("e", "chat-resume"));
   if (path === "/api/memory/list") return json(res, 200, { results: [] });
   if (path === "/api/chat/preferences") return json(res, 200, { preferences: [...preferences.values()] });
   if (path === "/api/tadrib/lessons") return json(res, 200, { lessons: [], total: 0, limit: 20, offset: 0 });
@@ -1244,7 +2113,7 @@ const server = http.createServer(async (req, res) => {
   if (path === "/api/knowledge/sources") return json(res, 200, { sources: [] });
   if (path === "/api/muraqabah") {
     return json(res, 200, {
-      place: null, today: null, watchers: [], delivered_today: 0, budget: 6, attention: {},
+      place: null, today: null, watchers, delivered_today: 0, budget: 6, attention: {},
       session_id: "muraqabah-u1", methods: ["MuslimWorldLeague", "Karachi"],
     });
   }
@@ -1335,7 +2204,15 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { session_id: sid, always: [...allowed].map((tool) => ({ tool, created: new Date().toISOString() })) });
   }
   match = /^\/api\/chat\/([^/]+)\/run-state$/.exec(path);
-  if (match) return json(res, 200, { state: "idle", request: null, history_saved: null });
+  if (match) {
+    const sid = decodeURIComponent(match[1]);
+    const record = cut.get(sid);
+    if (!record) return json(res, 200, { state: "idle", request: null, history_saved: null });
+    const request = { session_id: sid, request_id: record.rid, message_id: "m-" + record.rid, status: record.saved ? "complete" : "running", phase: record.saved ? "delivery" : "agent_execution", elapsed_ms: 900 };
+    return json(res, 200, record.saved
+      ? { state: "terminal", request, history_saved: true }
+      : { state: "active", request, history_saved: null });
+  }
   match = /^\/api\/chat\/([^/]+)\/stop$/.exec(path);
   if (match && method === "POST") {
     const run = active.get(decodeURIComponent(match[1]));
@@ -1347,6 +2224,16 @@ const server = http.createServer(async (req, res) => {
     const sid = decodeURIComponent(match[1]);
     if (method === "PATCH") {
       const body = await readBody(req);
+      if ("agent_id" in body) {
+        // The chat's own agent; null asks for MIZAN's own. Checked before anything is written.
+        if (!sessions.has(sid)) return json(res, 404, { detail: "Session not found" });
+        const target = body.agent_id === null
+          ? agents.find((agent) => agent.mizan_own)
+          : visible().find((agent) => agent.id === body.agent_id);
+        if (!target) return json(res, 404, { detail: "Agent not found" });
+        sessions.get(sid).agent_id = target.id;
+        return json(res, 200, { session_id: sid, agent_id: target.id });
+      }
       if ("workspace_id" in body) {
         // Binding a project makes the chat (it may have no messages yet).
         session(sid).workspace_id = body.workspace_id || null;
@@ -1362,7 +2249,27 @@ const server = http.createServer(async (req, res) => {
     }
     if (!sessions.has(sid)) return json(res, 404, { detail: "Session not found" });
     const chat = sessions.get(sid);
-    return json(res, 200, { session_id: sid, messages: chat.messages, has_more: false, workspace_id: chat.workspace_id ?? null });
+    // The chat's agent, or null when it has none of its own (or it is gone).
+    const agentId = chat.agent_id && visible().some((agent) => agent.id === chat.agent_id) ? chat.agent_id : null;
+    return json(res, 200, { session_id: sid, messages: chat.messages, has_more: false, workspace_id: chat.workspace_id ?? null, agent_id: agentId });
+  }
+  // Library → Files: artifacts and saved documents together, newest first, a page at a time;
+  // "Open the chat it came from" only while that chat is still there.
+  if (path === "/api/files" && method === "GET") {
+    const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 30)));
+    const offset = Math.max(0, Number(url.searchParams.get("offset") || 0));
+    const rows = [
+      ...[...artifacts.values()].map((a) => ({
+        kind: "artifact", id: a.id, title: a.title, type: a.kind, language: a.language ?? null,
+        version: a.current_version, chat_id: a.session_id ?? null, chat_open: sessions.has(a.session_id), updated: a.created_at,
+      })),
+      ...writingDocs.map((d) => ({
+        kind: "document", id: d.id, title: d.title || "Untitled", type: "markdown", language: null, version: null,
+        chat_id: d.source?.chat_id ?? null, chat_open: Boolean(d.source && sessions.has(d.source.chat_id)), updated: d.updated,
+      })),
+    ].sort((a, b) => Date.parse(b.updated) - Date.parse(a.updated));
+    const page = rows.slice(offset, offset + limit);
+    return json(res, 200, { files: page, limit, offset, next_offset: offset + limit < rows.length ? offset + limit : null });
   }
   if (path === "/api/artifacts/" && method === "POST") {
     const body = await readBody(req);

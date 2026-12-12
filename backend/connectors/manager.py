@@ -44,7 +44,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from connectors import agui_client, naming, net_guard, secrets, store
+from connectors import agui_client, naming, net_guard, openapi, secrets, store
 
 logger = logging.getLogger("mizan.connectors")
 
@@ -443,14 +443,20 @@ def annotations_of(tool: Any) -> dict:
     return {key: bool(value) for key, value in values.items() if value is not None}
 
 
-def fingerprint(description: str, schema: dict, annotations: dict | None = None) -> str:
-    """What a tool told the model about itself; a change after approval is held.
+def fingerprint(
+    description: str, schema: dict, annotations: dict | None = None, request: dict | None = None
+) -> str:
+    """What a tool told the model about itself, and for an API's operation where its
+    arguments go (``request``: method, path, each argument's place and name); a change
+    after approval is held.
 
     Without ``annotations`` this is the first version's fingerprint (description and
     schema only), kept to recognise pins made before annotations counted."""
     parts: list[Any] = [description or "", schema]
     if annotations is not None:
         parts.append(dict(sorted(annotations.items())))
+    if request is not None:
+        parts.append(request)
     payload = json.dumps(parts, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(payload.encode()).hexdigest()[:16]
 
@@ -470,7 +476,7 @@ def _previous(old: dict | None, pinned: str) -> dict | None:
     }
 
 
-def tool_snapshot(server: dict, tools: list[Any]) -> list[dict]:
+def tool_snapshot(server: dict, tools: list[Any], requests: dict | None = None) -> list[dict]:
     """The server's tools as the model will see them, with Amanah's checks.
 
     A tool is pinned to the description, schema and behaviour hints the user first
@@ -479,7 +485,8 @@ def tool_snapshot(server: dict, tools: list[Any]) -> list[dict]:
     from the model until the user trusts it; a changed tool keeps what was
     accepted before (``previous``) so the change can be shown. A tool that appears
     after the first listing is offered at once and marked ``new`` until the
-    person has seen it.
+    person has seen it. An API connector's tools pass ``requests`` (each operation's
+    request mapping, :meth:`openapi.Operation.request`), which their pins cover too.
     """
     from tadbir import amanah
 
@@ -496,7 +503,7 @@ def tool_snapshot(server: dict, tools: list[Any]) -> list[dict]:
         annotations = annotations_of(tool)
         schema = naming.input_schema(getattr(tool, "input_schema", None))
         raw = tool.description or ""
-        stamp = fingerprint(raw, schema, annotations)
+        stamp = fingerprint(raw, schema, annotations, (requests or {}).get(tool.name))
         entry: dict[str, Any] = {
             "name": tool.name,
             "exposed": exposed,
@@ -780,16 +787,42 @@ async def list_all_tools(client: Any) -> list[Any]:
     return tools
 
 
+def _without(text: str, known: tuple[str, ...]) -> str:
+    """The text with the connector's own sealed values taken out (an API that repeats
+    the key it was sent never hands it to the model)."""
+    for value in known:
+        if value and len(value) >= 6:
+            text = text.replace(value, "[redacted]")
+    return text
+
+
+def openapi_snapshot(server: dict, document: openapi.Document) -> tuple[list[dict], dict, dict]:
+    """(tools, pins, policies) for an API connector's operations, checked and pinned
+    like an MCP server's tools: a changed operation is held, a new one offered and
+    marked. Reads (GET, HEAD) are allowed; every other method asks first."""
+    # The model is never offered an argument named like a sealed header: MIZAN sends
+    # that header itself, whatever the document says the operation takes.
+    sealed = secrets.unseal(server.get("headers", ""), {}) or {}
+    document = document.without(sealed if isinstance(sealed, dict) else {})
+    requests = openapi.requests_of(document)
+    snapshot = tool_snapshot(server, openapi.listed(document), requests)
+    for entry in snapshot:
+        entry["openapi"] = requests[entry["name"]]
+    pins = pins_after(server, snapshot)
+    policies = dict(server.get("policies") or {})
+    for entry in snapshot:
+        if entry["read_only"]:
+            policies.setdefault(entry["name"], "allow")
+    return snapshot, pins, policies
+
+
 def redact(line: str, known: tuple[str, ...] = ()) -> str:
     """A log line with credentials replaced by [redacted]: the connector's own sealed
     header and env values (exactly) and anything shaped like a credential (Satr's
     patterns, ``security/satr.py``)."""
     from security import satr
 
-    for value in known:
-        if value and len(value) >= 6:
-            line = line.replace(value, "[redacted]")
-    return str(satr.cover_text(line, labelled=False))
+    return str(satr.cover_text(_without(line, known), labelled=False))
 
 
 class _StderrTap:
@@ -1190,9 +1223,14 @@ class ConnectorManager:
             return roles is not None and "admin" in roles
         return False
 
-    def _home(self, user_id: str, server_id: str) -> Path:
+    @staticmethod
+    def homes(user_id: str) -> Path:
+        """The folder that holds every home of one person's host-run connectors."""
         owner = hashlib.sha256(user_id.encode()).hexdigest()[:16]
-        home = Path(os.getenv("MIZAN_DATA_DIR", "data")) / "connectors" / "home" / owner / server_id
+        return Path(os.getenv("MIZAN_DATA_DIR", "data")) / "connectors" / "home" / owner
+
+    def _home(self, user_id: str, server_id: str) -> Path:
+        home = self.homes(user_id) / server_id
         home.mkdir(parents=True, exist_ok=True, mode=0o700)
         return home
 
@@ -1359,6 +1397,11 @@ class ConnectorManager:
                     "An AG-UI agent keeps no connection: each request is a run of its own",
                     code="not_applicable",
                 )
+            if server.get("transport") == "openapi":
+                raise ConnectorError(
+                    "An API connector keeps no connection: each call is a request of its own",
+                    code="not_applicable",
+                )
             limit = store.timeouts(server)["connect_s"] if wait is None else wait
             current = self.connections.get(key)
             if current is not None and current.alive:
@@ -1439,6 +1482,8 @@ class ConnectorManager:
         server, tool = resolved
         if tool.get("synthetic") == agui_client.SYNTHETIC:
             return await self._agui_call(user_id, server, arguments or {})
+        if server.get("transport") == "openapi":
+            return await self._openapi_call(user_id, server, tool, arguments or {})
         name = server["name"]
         limits = store.timeouts(server)
         caller = _Caller.capture()
@@ -1553,9 +1598,52 @@ class ConnectorManager:
             )
         return {**result, "connector": name}
 
+    async def _openapi_call(self, user_id: str, server: dict, tool: dict, arguments: dict) -> dict:
+        """One request to an API described by an OpenAPI document (connectors/openapi.py):
+        the sealed key added last, the API's answer with the key taken out of it."""
+        name, server_id = server["name"], server["id"]
+        try:
+            headers = store.secrets_of(server)[0]
+        except secrets.SecretsUnreadable as exc:
+            return {"error": str(exc), "connector": name, "code": exc.code}
+        known = tuple(str(value) for value in headers.values() if value)
+        limit = store.timeouts(server)["call_s"]
+        try:
+            result = await asyncio.wait_for(
+                openapi.call(
+                    server,
+                    dict(tool.get("openapi") or {}),
+                    dict(tool.get("input_schema") or {}),
+                    arguments,
+                    headers,
+                    limit,
+                ),
+                timeout=limit + 5,
+            )
+        except TimeoutError:
+            self.log(user_id, server_id, f"[mizan] {tool['name']} timed out after {limit:.0f}s")
+            return {
+                "error": f"{name} did not answer within {limit:.0f} seconds",
+                "connector": name,
+                "code": "connector_timeout",
+            }
+        except openapi.OpenApiError as exc:
+            message = _without(str(exc), known)[:300]
+            self.log(user_id, server_id, f"[mizan] {tool['name']} refused or failed: {message}")
+            return {"error": message, "connector": name, "code": exc.code}
+        except Exception as exc:  # noqa: BLE001 - a receipt, not a crash
+            message = _without(_describe(exc), known)[:300]
+            self.log(user_id, server_id, f"[mizan] {tool['name']} failed: {message}")
+            return {"error": message, "connector": name, "code": "tool_error"}
+        for key in ("content", "error"):
+            if isinstance(result.get(key), str):
+                result[key] = _without(result[key], known)
+        self.log(user_id, server_id, f"[mizan] {tool['name']} answered HTTP {result['status']}")
+        return {**result, "connector": name}
+
     async def _agui_reachable(self, server: dict) -> None:
-        """An AG-UI server has no ping and a run could act: any HTTP answer to a GET of its
-        address shows it is there (most answer 405). Raises ConnectorError."""
+        """An AG-UI server (or an API) has no ping and a call could act: any HTTP answer
+        to a GET of its address shows it is there (most answer 405). Raises ConnectorError."""
         import httpx2
 
         url = str(server.get("url") or "")
@@ -1708,7 +1796,7 @@ class ConnectorManager:
         """Open a fresh connection (unless calls are running), list the tools, ping."""
         started = time.monotonic()
         server = store.get_server(user_id, server_id) or {}
-        if server.get("transport") == "agui":
+        if server.get("transport") in {"agui", "openapi"}:
             try:
                 await self._agui_reachable(server)
             except ConnectorError as exc:
@@ -1768,7 +1856,7 @@ class ConnectorManager:
             return "disabled", None
         if not store.secrets_readable(server):
             return "error", str(secrets.SecretsUnreadable())
-        if server.get("transport") == "agui":
+        if server.get("transport") in {"agui", "openapi"}:
             return "connected", None  # nothing to keep open: each call is its own request
         connection = self.connections.get((user_id, server["id"]))
         if connection is not None:

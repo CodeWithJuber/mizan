@@ -1,7 +1,8 @@
 import { agentCatalogSource, agentCatalogSources, agentCreatePayload, agentExportFilename, agentFormData, agentModelChange,
   agentModelOptions, agentModelValue, agentSettingsChanges, agentSettingsFrom, agentSettingsProblem, agentSettingsScope,
   agentStarterPrompts, agentToolCatalog, agentTools, cycleTool, DEFAULT_AGENT_SETTINGS, isClaudeModel, loadAgentModels,
-  parseAgentImport, parseSettingNumber, saveAgentEdits, toolChoice } from "./agentSettings.ts";
+  parseAgentImport, parseSettingNumber, saveAgentEdits, setToolGroup, toolChoice, toolGroupOf, toolGroupState,
+  TOOL_GROUPS } from "./agentSettings.ts";
 import type { ApiClient } from "../types.ts";
 
 let checks = 0;
@@ -13,6 +14,9 @@ const initial = agentFormData(agent);
 check("editing keeps the live model and type absent from the old static select", initial.model === agent.model && initial.type === "khalifah");
 check("empty custom prompt remains empty rather than pretending built-in instructions are missing", initial.system_prompt === "");
 check("new agent never preselects a paid or hardcoded model", agentFormData().model === "" && agentFormData().provider === "");
+check("a new agent follows MIZAN's default model until a model is chosen", agentFormData().followDefault === true);
+check("an agent the server says follows the default opens that way; a pinned one (or an older server's) does not",
+  agentFormData({ ...agent, follows_default: true }).followDefault === true && initial.followDefault === false);
 check("a missing model remains unknown rather than becoming Claude", agentFormData({ ...agent, model: undefined }).model === "");
 
 const optionArgs = { currentModel: agent.model, currentProvider: agent.provider, selectedModel: agent.model, selectedProvider: agent.provider, catalogProvider: "openrouter", models: [] };
@@ -22,6 +26,12 @@ const selected = agentModelOptions({ ...optionArgs, selectedModel: "vendor/new",
 check("search or pagination cannot remove a model explicitly selected on another page", selected.some((model) => model.id === "vendor/new") && selected.some((model) => model.id === agent.model));
 const sameId = agentModelOptions({ ...optionArgs, catalogProvider: "mizan-hybrid", models: [{ id: agent.model, name: "Hybrid" }] });
 check("same model ID on different providers remains two distinct choices", sameId.length === 2 && sameId[0].value !== sameId[1].value);
+const named = agentModelOptions({ ...optionArgs, currentModel: "", selectedModel: "", catalogProvider: "anthropic",
+  models: [{ id: "vendor/fast-1", name: "Fast" }, { id: "vendor/plain", name: "" }] });
+check("catalog models are listed by their name, never as a raw id beside it", named[0].label === "Fast" && !named[0].label.includes("vendor/"));
+check("a model with no name is listed by the only word there is: its id", named[1].label === "vendor/plain");
+const currentNamed = agentModelOptions({ ...optionArgs, catalogProvider: agent.provider, models: [{ id: agent.model, name: "Large vision" }] });
+check("the current model takes its name from the catalog", currentNamed.length === 1 && currentNamed[0].label === "Large vision (current)");
 check("catalog models carry their provider rather than inferring it from slashes", sameId[1].provider === "mizan-hybrid");
 const emptyOptions = agentModelOptions({ ...optionArgs, currentModel: "", selectedModel: "", models: [] });
 check("empty catalog with no current model creates no fallback option", emptyOptions.length === 0);
@@ -47,9 +57,10 @@ try { await loadAgentModels(async () => ({ error: "offline" }), "openrouter"); }
 check("failed catalog has no static-model fallback", catalogRejected);
 
 const calls: { method: string; path: string; body: Record<string, unknown> | undefined }[] = [];
-const api: Pick<ApiClient, "post" | "put"> = {
+const api: Pick<ApiClient, "post" | "put" | "del"> = {
   post: async (path, body) => { calls.push({ method: "POST", path, body }); return {}; },
   put: async (path, body) => { calls.push({ method: "PUT", path, body }); return {}; },
+  del: async (path) => { calls.push({ method: "DELETE", path, body: undefined }); return {}; },
 };
 await saveAgentEdits(api, agent, initial, current);
 check("opening and saving untouched settings issues no model or profile mutation", calls.length === 0);
@@ -69,11 +80,26 @@ check("deliberately clearing a custom prompt sends the empty override", calls[0]
 let rejectedEmpty = false;
 try { await saveAgentEdits(api, agent, { ...initial, model: "" }, current); } catch { rejectedEmpty = true; }
 check("empty model edit cannot trigger a backend default", rejectedEmpty && calls.length === 1);
+const following = agentCreatePayload({ ...agentFormData(), name: "New" });
+check("a new agent left on MIZAN's default model says so, with no provider or model of its own",
+  following.follow_default === true && !has(following, "provider") && !has(following, "model"));
 let rejectedCreate = false;
-try { agentCreatePayload({ ...agentFormData(), name: "New" }); } catch { rejectedCreate = true; }
-check("new agent cannot be created until a model is explicitly chosen", rejectedCreate);
+try { agentCreatePayload({ ...agentFormData(), name: "New", followDefault: false }); } catch { rejectedCreate = true; }
+check("choosing a model of its own still needs a model to be chosen (no silent backend default)", rejectedCreate);
 
-const chosen = { ...agentFormData(), name: "Custom", provider: "ollama", model: "hf.co/custom/local" };
+const chosen = { ...agentFormData(), name: "Custom", provider: "ollama", model: "hf.co/custom/local", followDefault: false };
+check("a chosen model never also asks to follow the default", !has(agentCreatePayload(chosen), "follow_default"));
+calls.length = 0;
+await saveAgentEdits(api, agent, { ...initial, followDefault: true }, current);
+check("an agent sent back to MIZAN's default model unpins with one DELETE", calls.length === 1 && calls[0].method === "DELETE" && calls[0].path === "/agents/active-agent/model");
+check("following the default needs no model change", agentModelChange(agent, { ...initial, followDefault: true }) === null);
+calls.length = 0;
+const follower = { ...agent, follows_default: true };
+await saveAgentEdits(api, follower, agentFormData(follower), current);
+check("a follower saved untouched sends nothing", calls.length === 0);
+await saveAgentEdits(api, follower, { ...agentFormData(follower), followDefault: false }, current);
+check("pinning the model a follower already uses is still an explicit model change", calls.length === 1 && calls[0].path === "/agents/active-agent/model" && calls[0].body?.model === agent.model);
+calls.length = 0;
 const createPayload = agentCreatePayload(chosen);
 check("creation passes the chosen model rather than the stale initial form", createPayload.model === chosen.model && createPayload.name === "Custom");
 check("creation sends the explicit provider and model in a single atomic request", createPayload.provider === "ollama" && createPayload.model === "hf.co/custom/local");
@@ -82,46 +108,47 @@ let rejectedLong = false;
 try { agentCreatePayload({ ...chosen, model: "x".repeat(201) }); } catch { rejectedLong = true; }
 check("oversized model IDs fail explicitly instead of truncating or falling back", rejectedLong);
 let partialNotice = "";
-try { await saveAgentEdits({ post: api.post, put: async () => { throw new Error("Database unavailable"); } }, agent, { ...initial, model: "vendor/new", name: "Renamed" }, current); }
+try { await saveAgentEdits({ del: api.del, post: api.post, put: async () => { throw new Error("Database unavailable"); } }, agent, { ...initial, model: "vendor/new", name: "Renamed" }, current); }
 catch (error) { partialNotice = (error as Error).message; }
 check("partial settings save reports that model already changed", partialNotice.startsWith("The model changed, but the other agent changes were not saved."));
 
-let token: string | null = "account-A";
+let account: string | null = "account-A";
 let epoch = 0;
-const readToken = () => token;
+const readAccount = () => account;
 const readEpoch = () => epoch;
-const saveScope = agentSettingsScope(readToken, readEpoch);
+const saveScope = agentSettingsScope(readAccount, readEpoch);
 const scopedCalls: string[] = [];
 let successUi = 0;
 const scopedSaved = await saveAgentEdits({
-  post: async () => { scopedCalls.push(`model:${token}`); token = "account-B"; epoch++; return {}; },
-  put: async () => { scopedCalls.push(`profile:${token}`); return {}; },
+  del: api.del,
+  post: async () => { scopedCalls.push(`model:${account}`); account = "account-B"; epoch++; return {}; },
+  put: async () => { scopedCalls.push(`profile:${account}`); return {}; },
 }, agent, { ...initial, model: "vendor/new", name: "Renamed" }, saveScope);
 if (scopedSaved && saveScope()) successUi++;
 check("switching account while the model POST is pending prevents a name/prompt PUT under the new token", scopedCalls.join() === "model:account-A");
 check("stale save completion cannot report success or refresh the new account's editor", !scopedSaved && successUi === 0);
-token = "account-A";
+account = "account-A";
 check("switching away and back does not revive an old editor operation", !saveScope());
 const callsBeforeStaleSave = calls.length;
 const noMutation = await saveAgentEdits(api, agent, { ...initial, name: "Old form" }, saveScope);
 check("already-stale form sends no mutation", !noMutation && calls.length === callsBeforeStaleSave);
-token = "account-A";
-const profileScope = agentSettingsScope(readToken, readEpoch);
-const profileSaved = await saveAgentEdits({ post: api.post, put: async () => { token = "account-B"; epoch++; return {}; } }, agent, { ...initial, name: "Name only" }, profileScope);
+account = "account-A";
+const profileScope = agentSettingsScope(readAccount, readEpoch);
+const profileSaved = await saveAgentEdits({ del: api.del, post: api.post, put: async () => { account = "account-B"; epoch++; return {}; } }, agent, { ...initial, name: "Name only" }, profileScope);
 check("account switch during a profile-only save suppresses stale completion", !profileSaved);
-token = "account-A";
-const failedScope = agentSettingsScope(readToken, readEpoch);
+account = "account-A";
+const failedScope = agentSettingsScope(readAccount, readEpoch);
 let staleFailureUi = 0;
 try {
-  const failed = await saveAgentEdits({ post: async () => { token = "account-B"; epoch++; throw new Error("Old request failed"); }, put: api.put }, agent, { ...initial, model: "vendor/new", name: "Old form" }, failedScope);
+  const failed = await saveAgentEdits({ del: api.del, post: async () => { account = "account-B"; epoch++; throw new Error("Old request failed"); }, put: api.put }, agent, { ...initial, model: "vendor/new", name: "Old form" }, failedScope);
   if (failed) staleFailureUi++;
 } catch { staleFailureUi++; }
 check("failure from the old account cannot emit a new-account save notice", staleFailureUi === 0);
-token = null;
-check("logged-out forms cannot start a save scope", !agentSettingsScope(readToken, readEpoch)());
-token = "account-A";
-const catalogScope = agentSettingsScope(readToken, readEpoch);
-await loadAgentModels(async () => { token = "account-B"; epoch++; return { models: [{ id: "old-account-model", name: "Old" }] }; }, "openrouter");
+account = null;
+check("logged-out forms cannot start a save scope", !agentSettingsScope(readAccount, readEpoch)());
+account = "account-A";
+const catalogScope = agentSettingsScope(readAccount, readEpoch);
+await loadAgentModels(async () => { account = "account-B"; epoch++; return { models: [{ id: "old-account-model", name: "Old" }] }; }, "openrouter");
 check("catalog response after account change cannot be applied by its owning scope", !catalogScope());
 
 // ===== Agent builder settings =====
@@ -189,6 +216,32 @@ check("third click: back to available", toolChoice(tools, "bash") === "default" 
 check("the card shows the server's effective tools, else the old tool table", agentTools({ tools: ["a", "b"], effective_tools: ["a"] }).join() === "a"
   && agentTools({ tools: ["a", "b"] }).join() === "a,b" && agentTools({ tools: ["a"], effective_tools: [] }).length === 0);
 check("the tool catalog joins every agent's tools and the settings' names, sorted", agentToolCatalog([{ tools: ["web", "bash"] }, { effective_tools: ["bash", "code"] }], { tools_allow: [], tools_deny: ["gone"] }).join() === "bash,code,gone,web");
+
+// ===== Tool groups: switched on or off, saved as the same allow/deny lists =====
+const group = (id: string) => TOOL_GROUPS.find((entry) => entry.id === id)!;
+check("every tool group has a title and a plain sentence", TOOL_GROUPS.length >= 6 && TOOL_GROUPS.every((entry) => entry.title && entry.sentence.endsWith(".")));
+check("a tool belongs to its group by name or pattern", toolGroupOf("bash")?.id === "code" && toolGroupOf("mcp__github__issues")?.id === "apps"
+  && toolGroupOf("calendar_read")?.id === "calendar" && toolGroupOf("read_result") === undefined);
+// toolGroupOf gives the first group that matches: a name listed in two groups would read as the earlier one's.
+check("no tool name falls in two groups", TOOL_GROUPS.every((entry) => entry.tools.every((pattern) => toolGroupOf(pattern.replace(/\*/g, "x"))?.id === entry.id)));
+const catalogTools = ["bash", "python_exec", "web_search", "http_get", "mcp__github__issues", "read_result"];
+const none = { tools_allow: [] as string[], tools_deny: [] as string[] };
+check("with no lists every group is on", TOOL_GROUPS.every((entry) => toolGroupState(none, entry, catalogTools) === "on"));
+const codeOff = setToolGroup(none, group("code"), false);
+check("switching a group off denies its names, in the lists' own shape", group("code").tools.every((name) => codeOff.tools_deny.includes(name)) && codeOff.tools_allow.length === 0);
+check("an off group reads as off, the others stay on", toolGroupState(codeOff, group("code"), catalogTools) === "off" && toolGroupState(codeOff, group("web"), catalogTools) === "on");
+const codeOn = setToolGroup(codeOff, group("code"), true);
+check("switching it on again leaves no trace", codeOn.tools_deny.length === 0 && codeOn.tools_allow.length === 0);
+const oneDenied = { tools_allow: [], tools_deny: ["bash"] };
+check("one tool of a group turned off alone reads as some", toolGroupState(oneDenied, group("code"), catalogTools) === "some");
+check("switching that group on brings its single tools back too", setToolGroup(oneDenied, group("code"), true).tools_deny.length === 0);
+const onlyWeb = { tools_allow: ["web_search"], tools_deny: [] as string[] };
+check("with an only-these list, a group none of whose tools is listed is off", toolGroupState(onlyWeb, group("code"), catalogTools) === "off");
+const codeAdded = setToolGroup(onlyWeb, group("code"), true);
+check("switching it on adds the group to the only-these list", group("code").tools.every((name) => codeAdded.tools_allow.includes(name)) && codeAdded.tools_allow.includes("web_search"));
+const appsOff = setToolGroup({ tools_allow: [], tools_deny: ["mcp__github__issues"] }, group("apps"), false);
+check("a group's pattern replaces its single tools in the deny list", appsOff.tools_deny.join() === "mcp__*");
+check("other keys of the settings are kept", setToolGroup({ ...DEFAULT_AGENT_SETTINGS, effort: "low" }, group("web"), false).effort === "low");
 check("starter prompts come from the agent's settings", agentStarterPrompts({ settings: { starter_prompts: ["Hi"] } }).join() === "Hi" && agentStarterPrompts(null).length === 0 && agentStarterPrompts({}).length === 0);
 
 check("export file is named after the agent", agentExportFilename("Research Assistant") === "Research Assistant.mizan-agent.json");

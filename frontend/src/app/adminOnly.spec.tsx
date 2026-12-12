@@ -1,82 +1,81 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, matchRoutes } from "react-router-dom";
+import type { ReactElement } from "react";
 
-const who = vi.hoisted(() => ({ admin: false, loading: false }));
-
+let roles: string[] = ["user"];
+let loading = false;
 vi.mock("./auth", () => ({
-  useIsAdmin: () => who.admin,
-  useMe: () => ({ isLoading: who.loading }),
-  useAuth: () => null,
+  useMe: () => ({ isLoading: loading, data: loading ? undefined : { roles } }),
+  useIsAdmin: () => roles.includes("admin"),
+  useAuth: () => ({ token: "t" }),
 }));
-vi.mock("@/components/ui/sidebar", () => ({ SidebarTrigger: () => null }));
 
+import { ADMIN_ONLY_PAGES, RequireAdminPage } from "./adminOnly";
 import { RequireAdmin } from "./RequireAuth";
-import { SectionLayout } from "./SectionLayout";
+import { routes } from "./router";
 
-const TABS = [
-  { to: "/automations/watchers", label: "Watchers" },
-  { to: "/automations/queue", label: "Queue", admin: true },
-];
+afterEach(() => {
+  cleanup();
+  roles = ["user"];
+  loading = false;
+});
 
-function section(path: string) {
+function show(path: string, child: ReactElement) {
   return render(
     <MemoryRouter initialEntries={[path]}>
-      <Routes>
-        <Route path="/automations" element={<SectionLayout title="Automations" tabs={TABS} />}>
-          <Route path="watchers" element={<p>watchers page</p>} />
-          <Route
-            path="queue"
-            element={<RequireAdmin to="/automations/watchers"><p>queue page</p></RequireAdmin>}
-          />
-        </Route>
-        <Route path="/settings/account" element={<p>account page</p>} />
-      </Routes>
+      <RequireAdminPage>{child}</RequireAdminPage>
     </MemoryRouter>,
   );
 }
 
-afterEach(() => {
-  cleanup();
-  who.admin = false;
-  who.loading = false;
-});
-
-describe("pages only an administrator can use", () => {
-  it("are not offered as tabs to a person who is not an administrator", () => {
-    section("/automations/watchers");
-    const nav = screen.getByRole("navigation", { name: "Automations pages" });
-    expect(nav.textContent).toContain("Watchers");
-    expect(nav.textContent).not.toContain("Queue");
+describe("a page only an administrator can use, opened by its address", () => {
+  it("says so in plain words, with a way back, and never draws the page", () => {
+    show("/automations/queue", <p>the queue form</p>);
+    expect(screen.getByRole("heading", { name: "Only an administrator can open this" })).toBeTruthy();
+    expect(screen.getByText(/ask an administrator/i)).toBeTruthy();
+    const back = screen.getByRole("link", { name: "Back to chat" });
+    expect(back.getAttribute("href")).toBe("/chat");
+    expect(screen.queryByText("the queue form")).toBeNull();
   });
 
-  it("are offered to an administrator", () => {
-    who.admin = true;
-    section("/automations/watchers");
-    expect(screen.getByRole("link", { name: "Queue" })).toBeTruthy();
+  it("draws the page for an administrator, and nothing while it is still asking who you are", () => {
+    roles = ["admin"];
+    show("/automations/queue", <p>the queue form</p>);
+    expect(screen.getByText("the queue form")).toBeTruthy();
+    cleanup();
+    loading = true;
+    show("/automations/queue", <p>the queue form</p>);
+    expect(screen.queryByText("the queue form")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Only an administrator can open this" })).toBeNull();
   });
 
-  it("send a person who opens one by its address to the section's first page", () => {
-    section("/automations/queue");
-    expect(screen.getByText("watchers page")).toBeTruthy();
-    expect(screen.queryByText("queue page")).toBeNull();
+  it("is on every page the server keeps for administrators, keyed on the path", () => {
+    expect(ADMIN_ONLY_PAGES.length).toBeGreaterThanOrEqual(4);
+    for (const page of ADMIN_ONLY_PAGES) {
+      const matched = matchRoutes(routes, page.path);
+      expect(matched, `${page.path} matches no route`).toBeTruthy();
+      const chain = (matched ?? []).map((match) => match.route.element as ReactElement | undefined);
+      // A route's element is the guard itself, or the Developer branch's own (it sends a
+      // person to their own settings, as docs/accounts.md says).
+      const guarded = chain.some((element) => element?.type === RequireAdminPage || (page.how === "redirect" && element?.type === RequireAdmin));
+      expect(guarded || page.how === "inside", `${page.path} has no administrator guard`).toBe(true);
+    }
   });
 
-  it("open for an administrator", () => {
-    who.admin = true;
-    section("/automations/queue");
-    expect(screen.getByText("queue page")).toBeTruthy();
-  });
-
-  it("send others to their own settings when no page is named, as before", () => {
-    render(
-      <MemoryRouter initialEntries={["/settings/developer"]}>
-        <Routes>
-          <Route path="/settings/developer" element={<RequireAdmin><p>developer page</p></RequireAdmin>} />
-          <Route path="/settings/account" element={<p>account page</p>} />
-        </Routes>
-      </MemoryRouter>,
-    );
-    expect(screen.getByText("account page")).toBeTruthy();
+  it("guards no page that is not listed", () => {
+    const listed = new Set(ADMIN_ONLY_PAGES.map((page) => page.path));
+    const found: string[] = [];
+    const walk = (list: typeof routes, prefix: string) => {
+      for (const route of list) {
+        const path = route.path ? `${prefix}/${route.path}`.replace(/\/+/g, "/") : prefix;
+        if ((route.element as ReactElement | undefined)?.type === RequireAdminPage) found.push(path);
+        if (route.children) walk(route.children, path);
+      }
+    };
+    walk(routes, "");
+    const whole = ADMIN_ONLY_PAGES.filter((page) => page.how === "page").map((page) => page.path);
+    expect(listed.size).toBe(ADMIN_ONLY_PAGES.length);
+    expect(found.sort()).toEqual(whole.sort());
   });
 });

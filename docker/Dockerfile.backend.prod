@@ -20,7 +20,7 @@ RUN --mount=type=secret,id=proxy_ca \
       "pip==26.2.1" "setuptools==84.0.0" \
     && PYTHONPATH=/install/lib/python3.13/site-packages \
       python -m pip install --no-cache-dir --prefix=/install \
-      --index-url https://download.pytorch.org/whl/cpu "torch==2.14.1+cpu" \
+      --index-url https://download.pytorch.org/whl/cpu "torch==2.15.0+cpu" \
     && PYTHONPATH=/install/lib/python3.13/site-packages \
       python -m pip install --no-cache-dir --prefix=/install -r requirements.txt \
     && PYTHONPATH=/install/lib/python3.13/site-packages \
@@ -104,4 +104,4 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=15s --retries=3 \
 ENTRYPOINT ["/entrypoint.sh"]
 # Single worker: auth sessions, API keys, and scheduler state are process-local
 # (in-memory). Scale horizontally only after these move to shared stores.
-CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers", "--forwarded-allow-ips", "*"]
+CMD ["uvicorn", "api.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--no-proxy-headers"]
