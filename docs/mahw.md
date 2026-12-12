@@ -18,6 +18,7 @@ Deleting a chat, or forgetting a note, removes it from every place MIZAN keeps i
 | Debug mode | Saved comparison runs of the chat's requests |
 | AGI-test regression tasks (Ibrah) | Tasks an administrator made from the chat's answers (**Add to regression suite**), each of which names its chat and keeps the request it tests, in `$MIZAN_DATA_DIR/imtihan/ibrah.jsonl` and the hand-written `tasks/ibrah.jsonl` ([Ibrah from use](imtihan.md#ibrah-from-use)) |
 | Share links | Every link made from the chat is turned off and its snapshot deleted, so the link stops opening ([sharing.md](sharing.md)) |
+| Your files (My knowledge) | Stay: they are yours, not the chat's. The passages cited under the chat's answers go with its messages, and the receipt says the files stay and where to remove them (Library → My knowledge). Removing a file, an agent or a project erases its passages, and deleting your account erases all of them ([my-knowledge.md](my-knowledge.md#forgetting)) |
 | Pathways (Masalik) | Rebuilt from the notes and task records you keep. A Hebbian update cannot be subtracted, so the network is rebuilt rather than edited. 5,000 records take under a second |
 
 A preference you set in the chat stays in your Daftar. It is a setting, not part of the conversation, and you can forget it there. It stops pointing to the deleted chat.

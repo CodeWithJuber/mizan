@@ -249,6 +249,10 @@ theirs by then, MIZAN's own agent does the work and says so in the notice, the j
 answer or the reply ([automation.md](automation.md#schedules-for-everyone)). Naming none
 means the default agent.
 
+## Try it before saving, and history
+
+In the agent editor, **Try it** asks the agent as it stands, saved or not, one message (`POST /api/agents/preview`): stateless, in plan mode, under your spending limits, and only for an agent you may see. **History** lists every change to an agent you own with a field-by-field diff and a **Restore** that puts a version back as a new change (`GET /api/agents/{id}/versions`, `POST .../versions/{n}/restore`; 100 versions kept; a model change made by "use MIZAN's default model" is recorded too). An agent's own files (**Knowledge** in the editor, scope `agent:<id>`) are read only in chats with that agent. Details: [my-knowledge.md](my-knowledge.md).
+
 ## Starter agents
 
 Agents → **From a starter** offers eight plain starting points (`agents/starters.py`):

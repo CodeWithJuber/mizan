@@ -11,6 +11,8 @@ Personal agents remember things about their users. Few let the user see all of i
 | **Chat summary** | MIZAN's running summary of a long chat | That chat | Read (it follows the chat) |
 | **Learned** | Phrasings, verified programs and repair lessons from your verified work | Your verified requests | Manage in **Agents → Majlis → Learning** |
 | **Episodes** (a count) | How many things you said MIZAN keeps as episodes, and how many came up again; not yet used in answers ([episodic memory](episodic-memory.md)) | Your chats, while learning is on | Delete the chat to erase its episodes (Mahw) |
+| **Knowledge** | A file you gave MIZAN (My knowledge), with its scope and how many passages it holds | You uploaded it ([my-knowledge.md](my-knowledge.md)) | Forget (removes the file and its passages) |
+| **Instructions** and **Prompt** | Your custom instructions and each saved prompt | Settings → Personal, Settings → Saved prompts | Forget |
 | **Decision** | What you decided and why, in your words, append-only ([azm.md](azm.md)) | You added it, or you said it in a chat and your agent recorded it (MIZAN checks your words say it) | Forget (never edited: a changed decision is a new one) |
 | **Hand-off note** | Where a chat, project or agent left the work: goal, open items, last decisions, last request ([azm.md](azm.md)) | Rewritten after each answer | Read, forget |
 
