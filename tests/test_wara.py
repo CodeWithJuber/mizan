@@ -21,6 +21,20 @@ from agents.specialized import create_agent
 from security import approvals, wara
 from security.approvals import ApprovalContext, bind_approvals, collecting_held
 
+
+@pytest.fixture(autouse=True)
+def clean_run():
+    """These tests call the tools directly, without ``execute``: bind the run's record as
+    ``_build_messages`` proves it in a real run (the person's words alone), so the
+    composed-address rule (security/composed.py) sees a clean start and Wara' is what
+    decides. Without it that rule fails closed and answers first."""
+    from security import composed
+
+    with composed.bind("alice", "chat", "set up what this project needs"):
+        composed.prove()
+        yield
+
+
 # ── The parser: which registry packages a command line would fetch ────────
 
 
