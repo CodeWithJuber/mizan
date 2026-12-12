@@ -62,6 +62,13 @@ groups (`backend/runtime_settings.py`) are:
   project skills
 - Channels: Telegram, Discord and Slack tokens, MIZAN's mailbox, WhatsApp, and
   voice input (Sama')
+- Phone: texts and scripted calls through Twilio (`MIZAN_PHONE`, `off`), the
+  account (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` sealed), MIZAN's number
+  (`MIZAN_PHONE_NUMBER`) or a Messaging Service (`MIZAN_PHONE_MESSAGING_SERVICE_SID`),
+  the prices you pay (`MIZAN_PHONE_SMS_USD` per text part, `MIZAN_PHONE_CALL_MINUTE_USD`
+  per call minute; empty turns texts or calls off), the longest call
+  (`MIZAN_PHONE_CALL_MAX_MINUTES`, 5) and texts and calls per person a day
+  (`MIZAN_PHONE_DAILY_LIMIT`, 20) ([phone.md](phone.md))
 
 Each setting shows where its value comes from: **Set here**, **From server
 .env**, or **Default**.

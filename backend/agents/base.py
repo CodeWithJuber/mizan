@@ -124,7 +124,12 @@ from response_policy import (
     RESPONSE_POLICY,
     reply_defaults,
 )
-from security.approvals import current_approvals, request_decision, tool_category
+from security.approvals import (
+    EXFILTRATING_READS,
+    current_approvals,
+    request_decision,
+    tool_category,
+)
 from security.auth import current_user_id, request_has_role
 from security.izn import PermissionLevel
 from security.validation import (
@@ -241,6 +246,14 @@ def cite_knowledge(passages: list) -> list[dict]:
         for item in passages[:8]
         if isinstance(item, dict)
     ]
+
+
+def _unproven() -> bool:
+    """A request no one proved came from the owner (an inbound text): the approval
+    context its turn binds says so (``unproven``, D-0205). Its words are data, and
+    nothing MIZAN does about its answer reaches outside (D-0210)."""
+    bound = current_approvals()
+    return bool(bound is not None and bound.unproven)
 
 
 def _outcome(result: Any) -> str:
@@ -585,6 +598,11 @@ SUBTASK_PREFIX = (
     + subagents.REPORT_FORMAT
     + "\n\nTask: "
 )
+# A run a text message started (its sender can be forged): what the held card says.
+_UNPROVEN_REASON = (
+    "A text message asked for this, and who sent a text cannot be proven, so MIZAN does "
+    "nothing on a text's word alone: allow it only if you asked for it."
+)
 _AMANAH_REASON = (
     "Content read earlier in this run tried to instruct the AI. MIZAN asks before any "
     "action that changes something: confirm this is what you want."
@@ -599,8 +617,6 @@ _LANGUAGE_ONLY_NOTE = (
 )
 # Hermes-style learned skills: an agent saves a task that worked as a skill of its user's.
 SKILL_WRITE_MAX_BYTES = 32 * 1024
-# Reads that can still send data away (in the URL): held after an injection finding.
-EXFILTRATING_READS = frozenset({"http_get", "web_fetch", "fetch_url"})
 # 'Azm (3:159): a decision the person stated, kept so later chats start from it.
 RECORD_DECISION_SCHEMA = {
     "name": "record_decision",
@@ -1256,8 +1272,16 @@ class BaseAgent:
 
     @staticmethod
     def _approval_preview(tool_name: str, params: dict) -> dict | None:
-        """The diff a project edit or write would make, or the files a pull request
-        would propose, shown before the person decides."""
+        """The diff a project edit or write would make, the files a pull request
+        would propose, or a text's number, words and price, shown before the person
+        decides."""
+        from phone import gate as phone_gate
+
+        if tool_name in phone_gate.TOOLS:
+            card: dict | None = phone_gate.preview(
+                current_user_id() or "", tool_name, params, admin=request_has_role("admin")
+            )
+            return card
         if tool_name == "workspace_pull_request":
             try:
                 from workspace import github
@@ -1399,9 +1423,11 @@ class BaseAgent:
     ) -> bool:
         """The permission mode wants a person for this call. A project's allow rule
         stands in for the mode, except for a tool the admin made always ask, a change
-        while a recorded skill replays, and a command the shell computes or redirects
-        outside auto mode (a rule cannot vouch for text it never saw)."""
-        if rule != "allow":
+        while a recorded skill replays, a command the shell computes or redirects
+        outside auto mode (a rule cannot vouch for text it never saw), and a turn a
+        text started."""
+        if rule != "allow" or getattr(approvals, "unproven", False):
+            # A rule vouches for the project's owner, never for a sender no one proved.
             return bool(approvals.needs_approval(tool_name, read_only, params))
         from security.approvals import always_ask_tools, asks_first
 
@@ -1466,6 +1492,10 @@ class BaseAgent:
         from skills.builtin.taqwim_calendar import allows_user_calendar_tool
 
         if allows_user_calendar_tool(tool_name, self.skill_registry, native_tools=self.tools):
+            return True
+        from skills.builtin.phone import allows_user_phone_tool
+
+        if allows_user_phone_tool(tool_name, self.skill_registry, native_tools=self.tools):
             return True
         if tool_name.startswith("mcp__"):
             # Only the signed-in user's own connector tools, never another source.
@@ -2962,6 +2992,10 @@ class BaseAgent:
                     result["ahl"]["referral"] = phrase("ahl_ruling", language)
                 return
             ledger = (result.get("isnad") or {}).get("ledger") or []
+            # A turn started by a text asks only the person's own ilm, as a question
+            # about the deen does: its claims may hold what a forged text got recalled,
+            # and Wikipedia and a web search are outside (D-0210).
+            own_only = _unproven()
 
             async def web(query: str) -> Any:
                 if not self._chat_tool_allowed("web_search"):
@@ -2979,8 +3013,9 @@ class BaseAgent:
                 store=self.adaptive,
                 user_id=current_user_id() or "",
                 language=language,
-                web=web,
+                web=None if own_only else web,
                 answer=text,
+                own_only=own_only,
             )
         except Exception:  # noqa: BLE001 - asking never loses the answer
             logger.debug("Ahl al-Dhikr skipped", exc_info=True)
@@ -3873,6 +3908,10 @@ class BaseAgent:
                 "approval_required": True,
             }
         doubt, wara_note = "", None
+        from phone import gate as phone_gate
+
+        if tool_name in phone_gate.TOOLS:
+            params = dict(params)  # the gate seals the card into this call, not the caller's
         if approvals is None or not approvals.blocks(tool_name, read_only, params):
             refusal, doubt, wara_note = await self._doubt(tool_name, params)
             if refusal is not None:
@@ -3909,11 +3948,17 @@ class BaseAgent:
                     if asks
                     else "This project's rules ask before this action"
                     if rule == "ask"
+                    else _UNPROVEN_REASON
+                    if approvals.unproven
                     else "The shell computes or redirects part of this command, so the "
                     "project's allow rule cannot vouch for it"
                     if rule == "allow"
                     else ""
                 )
+                if doubt and doubt not in reason:
+                    # What gives doubt (a text's number and words, a protected path) is
+                    # shown on the card whichever gate asked.
+                    reason = f"{reason} {doubt}".strip()
                 if approvals.deferred:
                     # No one is watching this run: keep the exact action for
                     # its owner to allow or deny later; never run it now.
@@ -3963,6 +4008,41 @@ class BaseAgent:
         if refusal is not None:
             return refusal, "", None
         reasons = [self._protected_reason(tool_name, params)]
+        from phone import gate as phone_gate
+
+        if tool_name in phone_gate.TOOLS:
+            # A text or a call: refused before anyone is asked when it may not go (who,
+            # STOP, the daily limit, money), else the card names the number, the words
+            # and the price. A held one the owner allowed was checked when it was held.
+            # The card's seal goes into the call, so the approval (its params digest) and
+            # the send cover exactly the number, words and price shown (D-0208).
+            from phone.service import SHOWN
+
+            approvals = current_approvals()
+            granted = approvals is not None and approvals.was_granted(tool_name, params)
+            refusal, card, sealed = phone_gate.check(
+                current_user_id() or "",
+                tool_name,
+                params,
+                granted=granted,
+                admin=request_has_role("admin"),
+            )
+            if (
+                refusal is not None
+                and approvals is not None
+                and refusal.get("code") == "changed_since_shown"
+            ):
+                # Allowed, but it would now send something else: ask again, never send.
+                from security.approvals import hold_action
+
+                again = replace(approvals, deferred=True, granted=None, interactive=False)
+                held_id = hold_action(again, tool_name, {**params, SHOWN: sealed}, card)
+                return {**refusal, "held_for_approval": held_id}, "", None
+            if refusal is not None:
+                return refusal, "", None
+            if not granted:
+                params[SHOWN] = sealed
+            reasons.append(card)
         note = None
         from security import wara
 
@@ -5615,9 +5695,18 @@ Match the requested depth and self-correct errors."""
         researched = bool((context or {}).get("research_reports"))
         if researched:
             _language_only.set(True)  # execute() restores the flag when this run ends
+        # A request no one proved came from the owner (an inbound text): its words are
+        # data, so no recipe or replay acts on them; the model answers, and every change
+        # it chooses waits for the owner (approvals: ``unproven``, D-0205).
+        unproven = _unproven()
         # Athar: a repeated request whose verified steps all have a known source
         # and enough evidence is answered by running them again, with no model call.
-        if not researched and not _evaluation_only.get() and len(_execution_stack.get()) <= 1:
+        if (
+            not researched
+            and not unproven
+            and not _evaluation_only.get()
+            and len(_execution_stack.get()) <= 1
+        ):
             from tadbir import athar
 
             try:
@@ -5632,7 +5721,7 @@ Match the requested depth and self-correct errors."""
 
         # Tadbir: MIZAN's own architecture handles what it understands (plan,
         # tools, verification); the language model is only its language faculty.
-        if not researched and not _evaluation_only.get():
+        if not researched and not unproven and not _evaluation_only.get():
             from tadbir import Tadbir
 
             try:

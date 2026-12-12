@@ -479,6 +479,24 @@ def _owner_places(
             "SELECT COUNT(*) FROM handoffs WHERE instr(text, ?) > 0 OR instr(about, ?) > 0",
             (),
         ),
+        (
+            "phone texts",
+            str(Path(learner).parent / "phone.sqlite3") if learner else "",
+            "SELECT COUNT(*) FROM texts WHERE instr(body, ?) > 0",
+            (),
+        ),
+        (
+            "phone calls",
+            str(Path(learner).parent / "phone.sqlite3") if learner else "",
+            "SELECT COUNT(*) FROM calls WHERE instr(script, ?) > 0 OR instr(questions, ?) > 0",
+            (),
+        ),
+        (
+            "call answers",
+            str(Path(learner).parent / "phone.sqlite3") if learner else "",
+            "SELECT COUNT(*) FROM answers WHERE instr(answer, ?) > 0",
+            (),
+        ),
     ]
 
 
@@ -776,6 +794,15 @@ def _erase_chat_rows(
     planned = azm.forget_chat(owner, session_id)
     removed["decisions"] = planned["decisions"]
     removed["hand-off notes"] = planned["handoffs"]
+    # Texts and calls the chat asked for, with each call's spoken answers (docs/phone.md).
+    from phone import store as phone_store
+
+    try:
+        dialled = phone_store.forget_chat(owner, session_id)
+    except phone_store.Unavailable:  # the chat is still erased; reported as 0
+        dialled = {"texts": 0, "calls": 0}
+    removed["phone texts"] = dialled["texts"]
+    removed["phone calls"] = dialled["calls"]
     removed["debug runs"] = _delete_in(folder / "debug_runs.db", "debug_runs", "prompt", asked)
     removed["connector switches"] = _forget_connector_switches(owner, session_id)
     kept = [
