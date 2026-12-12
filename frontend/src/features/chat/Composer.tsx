@@ -32,6 +32,7 @@ import { CHAT_INPUT_LIMIT } from "../../utils/chatRecovery.ts";
 import { allowedLabel, PERMISSION_MODES, type PermissionMode } from "../../utils/agentActivity";
 import { agentStarterPrompts } from "../../utils/agentSettings.ts";
 import { useSelectedAgent } from "../agents/agents";
+import { promptItems, useSavedPrompts } from "../context/useSavedPrompts";
 import { ConnectorMenu } from "../connectors/ConnectorMenuButton";
 import { LazyModelPicker } from "../models/LazyModelPicker";
 import { type SteerPriority, useChatActions, useChatState } from "./ChatProvider";
@@ -126,6 +127,7 @@ export function Composer() {
     queryFn: async () => ((await api.get("/agent-skills")).skills as Skill[] | undefined) ?? [],
   });
 
+  const { prompts } = useSavedPrompts();
   const slashWord = input.startsWith("/") && !input.includes(" ") && !input.includes("\n") ? input.toLowerCase() : null;
   const slashItems = useMemo(() => {
     if (slashWord === null) return [];
@@ -133,8 +135,9 @@ export function Composer() {
     const skillItems = skills
       .filter((skill) => skill.enabled !== false && `/${skill.name}`.toLowerCase().startsWith(slashWord))
       .map((skill) => ({ name: `/${skill.name}`, description: skill.description ?? "Skill", skill: true }));
-    return [...commands.map((command) => ({ ...command, skill: false })), ...skillItems].slice(0, 12);
-  }, [slashWord, skills]);
+    const saved = promptItems(prompts, slashWord);
+    return [...commands.map((command) => ({ ...command, skill: false })), ...skillItems, ...saved].slice(0, 12);
+  }, [slashWord, skills, prompts]);
   const slashOpen = slashItems.length > 0 && !slashDismissed;
   useEffect(() => {
     setSlashIndex(0);
@@ -168,7 +171,9 @@ export function Composer() {
   };
 
   const pickSlash = (name: string) => {
-    actions.setInput(`${name} `);
+    // A saved prompt puts its words in the composer, {{values}} left to fill in; nothing is sent.
+    const saved = prompts.find((item) => `/${item.name}` === name);
+    actions.setInput(saved ? saved.text : `${name} `);
     setSlashDismissed(true);
     textareaRef.current?.focus();
   };

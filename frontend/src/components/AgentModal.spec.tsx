@@ -7,6 +7,10 @@ import { agentFormData, type AgentFormData } from "../utils/agentSettings.ts";
 import { AgentModal } from "./AgentModal";
 
 vi.mock("./Toast", () => ({ addToast: vi.fn() }));
+// Your own context (docs/my-knowledge.md) has its own specs: here only that the dialog places it.
+vi.mock("../features/agents/TryAgent", () => ({ TryAgent: () => <p>try box</p> }));
+vi.mock("../features/agents/AgentHistory", () => ({ AgentHistory: ({ agentId }: { agentId: string }) => <p>history of {agentId}</p> }));
+vi.mock("../features/context/KnowledgeManager", () => ({ KnowledgeManager: ({ scope }: { scope: string }) => <p>files in {scope}</p> }));
 
 // Neutral model ids: the dialog lists models by name and never needs an id typed.
 // Every model of the Anthropic provider is a Claude model to the dialog (isClaudeModel).
@@ -79,6 +83,17 @@ describe("AgentModal (the agent builder)", () => {
     const saved = onSave.mock.calls[0][0];
     expect(saved).toMatchObject({ name: "Planner", system_prompt: "Plan my week around salah.", shared: true, followDefault: true });
     expect(saved.settings).toMatchObject({ avatar: "🗓️", starter_prompts: ["Plan my week"] });
+  });
+
+  it("offers Try it for a new agent, and adds its files and history once it is saved", () => {
+    open({ onSave: vi.fn(async () => undefined) });
+    expect(screen.getByText("try box")).toBeTruthy();
+    expect(screen.queryByText(/files in agent:/)).toBeNull();
+    cleanup();
+    open({ editingAgent: katib, onSave: vi.fn(async () => undefined) });
+    expect(screen.getByText("try box")).toBeTruthy();
+    expect(screen.getByText("files in agent:agent-2")).toBeTruthy();
+    expect(screen.getByText("history of agent-2")).toBeTruthy();
   });
 
   it("offers MIZAN's default model first and lists models by name under Advanced", async () => {

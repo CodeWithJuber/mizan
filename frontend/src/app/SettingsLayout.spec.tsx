@@ -22,4 +22,14 @@ describe("the settings menu", () => {
     expect(names.indexOf("Phone")).toBe(names.indexOf("Channels") + 1);
     expect(screen.getByRole("link", { name: "Phone" }).getAttribute("href")).toBe("/settings/phone");
   });
+
+  it("lists Personal and Saved prompts for every person", () => {
+    render(
+      <MemoryRouter initialEntries={["/settings/account"]}>
+        <SettingsLayout />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole("link", { name: "Personal" }).getAttribute("href")).toBe("/settings/personal");
+    expect(screen.getByRole("link", { name: "Saved prompts" }).getAttribute("href")).toBe("/settings/prompts");
+  });
 });

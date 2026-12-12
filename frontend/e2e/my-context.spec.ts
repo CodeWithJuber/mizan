@@ -54,6 +54,15 @@ test("a file is added, cited under the answer that used it, and removed", async 
   await expect(page.getByText(name, { exact: true })).toHaveCount(0);
 });
 
+test("Personal and Saved prompts are in the settings menu", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/settings/account");
+  await page.getByRole("navigation", { name: "Settings" }).getByRole("link", { name: "Saved prompts" }).click();
+  await expect(page).toHaveURL(/\/settings\/prompts$/);
+  await page.getByRole("navigation", { name: "Settings" }).getByRole("link", { name: "Personal" }).click();
+  await expect(page).toHaveURL(/\/settings\/personal$/);
+});
+
 test("custom instructions are saved, and ones that override MIZAN's rules are refused", async ({ page }) => {
   await signIn(page);
   await page.goto("/settings/personal");
@@ -87,6 +96,13 @@ test("a saved prompt with variables is filled and sent to a new chat's composer"
   await page.getByRole("button", { name: "Use in a new chat", exact: true }).click();
   await expect(page).toHaveURL(/\/chat/);
   await expect(page.getByLabel("Message MIZAN")).toHaveValue("Summarise week 12 for sales.");
+
+  // The same prompt is in the composer's "/" list, and picking it fills the box.
+  await page.goto("/chat");
+  const box = page.getByLabel("Message MIZAN");
+  await box.fill(`/${name.slice(0, 6)}`);
+  await page.getByRole("option", { name: new RegExp(`/${name}`) }).click();
+  await expect(box).toHaveValue("Summarise {{week}} for {{team}}.");
 
   await page.goto("/settings/prompts");
   await page.getByRole("button", { name: `Delete /${name}` }).click();

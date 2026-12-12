@@ -741,6 +741,39 @@ def count_phone(client, who):
 STORES.update({"phone": (seed_phone, count_phone)})
 
 
+# ---- your own context (docs/my-knowledge.md): files, instructions, prompts, agent history ----
+
+
+def seed_my_context(client, who):
+    from agents import agent_versions
+    from personal import instructions, knowledge, prompts
+
+    knowledge.add(who.id, "me", "bread.txt", b"Rye bread needs a long cold proof in the fridge.")
+    instructions.save(who.id, about="I bake bread in Lahore", style="Short answers", enabled=True)
+    prompts.add(who.id, "weekly", "Summarise {{week}}")
+    agent_versions.record(who.id, "a1", None, {"name": "Baker"}, by=who.id, action="created")
+
+
+def count_my_context(client, who):
+    from agents import agent_versions
+    from personal import store
+
+    versions = agent_versions._path(who.id)
+    return int(store.exists(who.id)) + int(versions.exists())
+
+
+STORES.update({"my context": (seed_my_context, count_my_context)})
+
+
+def test_my_context_has_its_own_steps_before_the_private_folder():
+    from security import erasure
+
+    names = [name for name, _ in erasure.STEPS]
+    for step in ("my knowledge", "agent history"):
+        assert step in names, step
+        assert names.index(step) < names.index("private folder"), step
+
+
 @pytest.mark.parametrize("store_name", sorted(STORES))
 def test_a_store_is_emptied_for_the_person_and_untouched_for_the_other(api, store_name):
     seed, count = STORES[store_name]

@@ -20,6 +20,8 @@ const USER: Item[] = [
   { to: "/settings/appearance", label: "Appearance" },
   { to: "/settings/channels", label: "Channels" },
   { to: "/settings/phone", label: "Phone" },
+  { to: "/settings/personal", label: "Personal" },
+  { to: "/settings/prompts", label: "Saved prompts" },
   { to: "/settings/apps", label: "Connected apps" },
   { to: "/settings/connectors", label: "Connectors" },
   { to: "/settings/skills", label: "Skills" },

@@ -20,7 +20,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import type { Agent, AgentEffort, AgentOrchestration, AgentSettings, ApiClient, ProviderModel } from "../types";
-import { useAuth } from "../app/auth";
+import { useAuth, useMe } from "../app/auth";
 import { PERMISSION_MODES, type PermissionMode } from "../utils/agentActivity";
 import {
   AGENT_AVATAR_MAX, AGENT_CREATION_TYPES, AGENT_EFFORTS, AGENT_NAME_MAX, AGENT_ORCHESTRATIONS, AGENT_PROMPT_MAX,
@@ -35,6 +35,9 @@ import { PERMISSION_LABELS } from "./PermissionModeSwitch";
 import { AgentAvatar } from "./AgentCard";
 import { addToast } from "./Toast";
 import { AccessChecklist } from "./StarterAgents";
+import { KnowledgeManager } from "../features/context/KnowledgeManager";
+import { AgentHistory } from "../features/agents/AgentHistory";
+import { TryAgent } from "../features/agents/TryAgent";
 
 interface AgentModalProps {
   editingAgent: Agent | null;
@@ -161,6 +164,7 @@ export function AgentModal({
   const [total, setTotal] = useState(0);
   const ownerToken = useRef(localStorage.getItem("mizan_token"));
   const revision = useAuth((state) => state.revision);
+  const me = useMe();
   const settings = formData.settings;
   const setSettings = (change: Partial<AgentSettings>) =>
     setFormData((previous) => ({ ...previous, settings: { ...previous.settings, ...change } }));
@@ -738,6 +742,34 @@ export function AgentModal({
               </div>
             </CollapsibleContent>
           </Collapsible>
+
+          <section aria-labelledby="agent-try-heading" className="mt-4">
+            <h4 id="agent-try-heading" className={fieldLabel}>Try it before saving</h4>
+            <TryAgent
+              definition={{
+                agent_id: editingAgent?.id,
+                name: formData.name || undefined,
+                type: formData.type,
+                ...(formData.followDefault ? {} : { provider: formData.provider || undefined, model: formData.model || undefined }),
+                system_prompt: formData.system_prompt,
+                settings: settings as unknown as Record<string, unknown>,
+              }}
+            />
+          </section>
+
+          {editingAgent && editingAgent.editable !== false && (
+            <>
+              <section aria-labelledby="agent-files-heading" className="mt-4">
+                <h4 id="agent-files-heading" className={fieldLabel}>Files for this agent</h4>
+                <p className={hint}>Read only in chats with this agent.</p>
+                <KnowledgeManager scope={`agent:${editingAgent.id}`} bare />
+              </section>
+              <section aria-labelledby="agent-history-heading" className="mt-4">
+                <h4 id="agent-history-heading" className={fieldLabel}>History</h4>
+                <AgentHistory agentId={editingAgent.id} userId={me.data?.user_id} onRestored={onClose} />
+              </section>
+            </>
+          )}
         </div>
 
         <DialogFooter className="mx-0 mb-0 items-center">

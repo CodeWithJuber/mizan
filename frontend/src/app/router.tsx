@@ -10,7 +10,7 @@ import { addTerminalLine } from "../realtime/terminal";
 import { AppShell } from "./AppShell";
 import { RequireAdminPage } from "./adminOnly";
 import { RequireAdmin, RequireAuth } from "./RequireAuth";
-import { useIsAdmin, useMe } from "./auth";
+import { useIsAdmin } from "./auth";
 import { RouteError } from "./ErrorBoundary";
 import { SectionLayout } from "./SectionLayout";
 import { TasksSection } from "./TasksSection";
@@ -193,7 +193,7 @@ export const routes: RouteObject[] = [
           { path: "memory", element: <MemoryPage /> },
           { path: "my-knowledge", element: <MyKnowledgePage /> },
           // The server-wide pages and PDFs are the administrator's; everyone else has My knowledge.
-          { path: "knowledge", element: <ServerKnowledge /> },
+          { path: "knowledge", element: <RequireAdminPage><KnowledgePage /></RequireAdminPage> },
           { path: "documents", element: <DocumentsPage /> },
           { path: "writing", element: <WritingPage /> },
           { path: "writing/:docId", element: <WritingEditorPage /> },
@@ -280,12 +280,6 @@ export const routes: RouteObject[] = [
 export const router = createBrowserRouter(routes);
 
 
-/** The administrator's Knowledge page; anyone else is sent to their own (My knowledge). */
-function ServerKnowledge() {
-  const me = useMe();
-  if (me.isPending) return <PageFallback />;
-  return me.data?.roles?.includes("admin") ? <KnowledgePage /> : <Navigate to="/library/my-knowledge" replace />;
-}
 
 function SettingsOutlet() {
   return <Outlet />;

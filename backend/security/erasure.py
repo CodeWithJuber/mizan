@@ -371,6 +371,22 @@ async def _phone(t: Targets) -> int:
     return int(await asyncio.to_thread(store.erase_owner, t.user_id))
 
 
+async def _my_knowledge(t: Targets) -> int:
+    """Your own context: files and their passages, custom instructions and saved prompts
+    (``personal.sqlite3``), overwritten with ``secure_delete`` before the private folder goes."""
+    from personal import store
+
+    counted = await asyncio.to_thread(store.erase_all, t.user_id)
+    return sum(int(n) for n in counted.values())
+
+
+async def _agent_history(t: Targets) -> int:
+    """The history of the person's agents (``agent_versions.sqlite3``)."""
+    from agents import agent_versions
+
+    return int(await asyncio.to_thread(agent_versions.erase_all, t.user_id))
+
+
 async def _skills(t: Targets) -> int:
     """The person's saved skills (written by hand, installed or saved from a recorded
     draft). Their drafts and recipes are in the private folder."""
@@ -493,6 +509,8 @@ STEPS: list[Step] = [
     # (the sweep fails on any file still holding the person) and a line in
     # docs/accounts.md ("What deleting your account erases").
     ("phone", _phone),
+    ("my knowledge", _my_knowledge),
+    ("agent history", _agent_history),
     # ── end of later stores ──────────────────────────────────────────────────────
     ("private folder", _private_folder),
     ("recovery codes and email", _sign_in_helpers),
