@@ -565,12 +565,14 @@ FETCH = {
         values="-H -m -A -X --header --max-time --user-agent --request",
         allowed={"-X": "GET HEAD", "--request": "GET HEAD"},
         no_at="-H --header",
+        positionals=1,
     ),
     "wget": _o(
         short="qSn",
         long="--quiet --server-response --spider --no-verbose",
         values="-T -U --header --timeout --user-agent",
         no_at="--header",
+        positionals=1,
     ),
 }  # fmt: skip
 _SYSTEM_DIRS = ("/bin/", "/usr/bin/", "/usr/local/bin/")
@@ -595,7 +597,7 @@ def _program_name(head: str) -> str | None:
 
 def _read_options(
     name: str, spec: Options, words: list[str]
-) -> tuple[list[tuple[str, str | None]], str | None]:
+) -> tuple[list[tuple[str, str | None]], str | None, list[str]]:
     """Parse the words after a program name the way getopt does, against what the table
     lists for it: ``(flags, why)``. ``flags`` are ``(flag, value)`` pairs (a short flag as
     ``-x``, a long one by its name, a bare count as ``-#``); ``why`` is the first thing
@@ -610,16 +612,17 @@ def _read_options(
             return (
                 flags,
                 f"{name} {words[0] if words else ''} is not a read-only subcommand".strip(),
+                [],
             )
         sub = words.pop(0)
-    positional = 0
+    found: list[str] = []
     index = 0
     count = len(words)
     while index < count:
         word = words[index]
         index += 1
         if word == "--":
-            positional += count - index  # after it every word is a word, never an option
+            found.extend(words[index:])  # after it every word is a word, never an option
             break
         if word.startswith("--"):
             flag, equals, attached = word.partition("=")
@@ -630,16 +633,16 @@ def _read_options(
                     value = words[index]
                     index += 1
                 else:
-                    return flags, f"{name} {flag} is given no value"
+                    return flags, f"{name} {flag} is given no value", found
                 flags.append((flag, value))
             elif flag in spec.inline:
                 flags.append((flag, attached if equals else None))
             elif flag in spec.long:
                 if equals:
-                    return flags, f"{name} {flag} takes no value"
+                    return flags, f"{name} {flag} takes no value", found
                 flags.append((flag, None))
             else:
-                return flags, f"{name} {flag} is not an option the table lists"
+                return flags, f"{name} {flag} is not an option the table lists", found
         elif word.startswith("-") and len(word) > 1:
             if spec.digits and re.fullmatch(r"-[0-9]+", word):
                 flags.append(("-#", word[1:]))
@@ -650,26 +653,26 @@ def _read_options(
                     value = word[at + 1 :]  # the rest of the cluster is its value
                     if not value:
                         if index >= count:
-                            return flags, f"{name} {option} is given no value"
+                            return flags, f"{name} {option} is given no value", found
                         value = words[index]
                         index += 1
                     flags.append((option, value))
                     break
                 if letter not in spec.short:
-                    return flags, f"{name} {option} is not an option the table lists"
+                    return flags, f"{name} {option} is not an option the table lists", found
                 flags.append((option, None))
         else:
-            positional += 1
+            found.append(word)
     for flag, given in flags:
         limit = spec.allowed.get(flag)
         if limit is not None and given not in limit:
-            return flags, f"{name} {flag} {given} is not a value the table lists"
+            return flags, f"{name} {flag} {given} is not a value the table lists", found
         if flag in spec.no_at and (given or "").startswith("@"):
-            return flags, f"{name} reads {flag} from a file"
+            return flags, f"{name} reads {flag} from a file", found
     cap = spec.sub_positionals.get(sub, spec.positionals)
-    if cap is not None and positional > cap:
-        return flags, f"{name} is given more than it may be"
-    return flags, None
+    if cap is not None and len(found) > cap:
+        return flags, f"{name} is given more than it may be", found
+    return flags, None, found
 
 
 def _options_bad(name: str, spec: Options, rest: list[str]) -> str | None:
@@ -679,9 +682,13 @@ def _options_bad(name: str, spec: Options, rest: list[str]) -> str | None:
 
 def _fetch_bad(name: str, rest: list[str]) -> str | None:
     """Why a curl or wget is more than a plain fetch of an address (None: it is one)."""
-    flags, bad = _read_options(name, FETCH[name], rest)
+    flags, bad, found = _read_options(name, FETCH[name], rest)
     if bad:
         return bad
+    # Exactly one word that is not an option, and it is an http(s) address as written: a
+    # second word (``gopher://…``, ``localhost``, one after ``--``) is another request.
+    if len(found) != 1 or not re.fullmatch(r"https?://[^\s\[\]{}]+", found[0]):
+        return f"{name} is not given exactly one http(s) address"
     if name == "wget" and ("--spider", None) not in flags:
         return "wget writes what it fetches to a file"
     return None
@@ -711,6 +718,10 @@ def _shell_unreadable(command: str) -> str | None:
         return "it has more than one line or a comment, which the reader does not follow"
     if any(mark in command for mark in ("$", "`", "<(", ">(", "<<")):
         return "an argument is computed by the shell, or text is fed to a program"
+    if "{" in command or "}" in command:
+        # Brace expansion makes words the reader does not see (``-{s,X}`` is ``-s -X``),
+        # and a brace cannot be told from a quoted one reliably, so any brace asks.
+        return "it has a brace, which the shell may expand into words the reader does not see"
     if "/dev/tcp/" in command or "/dev/udp/" in command:
         return "it opens a network socket through the shell"
     if re.search(r"[<>]", _SAFE_REDIRECTS.sub(" ", command)):
