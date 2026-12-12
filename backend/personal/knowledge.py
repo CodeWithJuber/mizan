@@ -4,7 +4,9 @@ A file belongs to one scope: ``me`` (every chat of the person), ``agent:<id>`` (
 chats with that agent) or ``project:<id>`` (only chats on that project). Its text is
 read from the file and nothing in it is ever run: plain text, Markdown and CSV are
 decoded; a Word file is unzipped to ``word/document.xml`` alone, refused if it declares
-a DOCTYPE or an entity; a PDF's text layer is read page by page (pymupdf). The text is
+a DOCTYPE or an entity; a PDF's text layer is read page by page in Qira'ah's reader process
+(``perception/qiraah.read_pdf_pages``: CPU and time limits, one at a time per person), never
+in the API's own process. The text is
 cut into overlapping passages (``knowledge.ingest.chunk_content``) kept with their page
 and offset, and found again as recall is (``memory.dhikr.about``): a passage is about
 the question only when it holds more than half of the information of the question's
@@ -491,15 +493,17 @@ def _checked(
     flat = " ".join(kept_text.split())  # as ``mahw.pieces`` reads the erased text
     explained = [piece for piece in probes if piece in flat]
     traces = sum(1 for piece in probes if piece not in flat and piece.encode() in raw)
-    return mahw.record(
-        owner,
-        kind,
-        scope,
-        {"files": files, "chunks": passages},
-        len(probes),
-        traces,
-        {"my knowledge": traces} if traces else {},
-        [f"{len(explained)} piece(s) also in files you kept"] if explained else [],
+    return dict(
+        mahw.record(
+            owner,
+            kind,
+            scope,
+            {"files": files, "chunks": passages},
+            len(probes),
+            traces,
+            {"my knowledge": traces} if traces else {},
+            [f"{len(explained)} piece(s) also in files you kept"] if explained else [],
+        )
     )
 
 

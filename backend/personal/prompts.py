@@ -134,7 +134,7 @@ def remove(owner: str, prompt_id: str) -> bool:
     if not store.exists(owner):
         return False
     with store.lock, store.connect(owner) as conn:
-        return conn.execute("DELETE FROM prompts WHERE id = ?", (prompt_id,)).rowcount > 0
+        return bool(conn.execute("DELETE FROM prompts WHERE id = ?", (prompt_id,)).rowcount > 0)
 
 
 def listing(owner: str, limit: int = 50, offset: int = 0) -> tuple[list[dict], int]:

@@ -519,7 +519,9 @@ async def test_a_chats_citations_of_your_files_go_with_it_and_the_files_stay(sto
         "chat-cites",
         "assistant",
         "It closes on the 25th.",
-        metadata={"usage": {"knowledge": [{"id": "x-0", "file": "handbook.md", "passage": snippet}]}},
+        metadata={
+            "usage": {"knowledge": [{"id": "x-0", "file": "handbook.md", "passage": snippet}]}
+        },
     )
     receipt = await mahw.erase_chat(
         chat_db=chat.db_path,
@@ -530,9 +532,12 @@ async def test_a_chats_citations_of_your_files_go_with_it_and_the_files_stay(sto
     )
     assert await chat.get_messages("chat-cites") == []
     with sqlite3.connect(chat.db_path) as conn:
-        assert conn.execute(
-            "SELECT COUNT(*) FROM agent_messages WHERE instr(metadata, ?) > 0", (snippet,)
-        ).fetchone()[0] == 0
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM agent_messages WHERE instr(metadata, ?) > 0", (snippet,)
+            ).fetchone()[0]
+            == 0
+        )
     # The file is the person's own and stays; the receipt says so and where to remove it.
     assert knowledge.listing(OWNER)[1] == 1
     assert any("My knowledge" in line for line in receipt["kept"])

@@ -88,7 +88,7 @@ def clear(owner: str) -> bool:
     if not store.exists(owner):
         return False
     with store.connect(owner) as conn:
-        return conn.execute("DELETE FROM instructions").rowcount > 0
+        return bool(conn.execute("DELETE FROM instructions").rowcount > 0)
 
 
 def block(owner: str | None) -> str:
