@@ -63,6 +63,93 @@ const exported = (agent) => ({
   agent: { name: agent.name, type: agent.role, provider: agent.provider, model: agent.model, system_prompt: agent.system_prompt || "", settings: agent.settings },
 });
 
+// Your own context (docs/my-knowledge.md): files, custom instructions and saved prompts, all
+// the signed-in person's own. A file is read from its bytes (text only here); a prompt's
+// {{variables}} are found as the server finds them.
+const myFiles = [];
+const myPrompts = [];
+let myInstructions = { about: "", style: "", enabled: true, updated: null, max_chars: 2000 };
+const myUsage = () => ({ files: myFiles.length, bytes: myFiles.reduce((n, f) => n + f.size, 0), chars: 0, limits: { files: 50, mb: 200, chars: 5_000_000 } });
+const promptVars = (text) => [...new Set([...text.matchAll(/\{\{\s*([a-z0-9_]+)\s*\}\}/gi)].map((m) => m[1]))];
+const refuse = (res, status, code, message) => json(res, status, { detail: { code, message }, error: { code, status, message } });
+function readRaw(req) {
+  return new Promise((resolve) => {
+    const parts = [];
+    req.on("data", (chunk) => parts.push(chunk));
+    req.on("end", () => resolve(Buffer.concat(parts)));
+  });
+}
+
+async function myContextRoutes(req, res, path, method) {
+  if (path === "/api/my/knowledge" && method === "GET") {
+    const url = new URL(req.url, "http://x");
+    const scope = url.searchParams.get("scope");
+    const rows = myFiles.filter((file) => !scope || file.scope === scope);
+    return json(res, 200, { files: rows, total: rows.length, limit: 20, offset: 0, usage: myUsage() });
+  }
+  if (path === "/api/my/knowledge" && method === "POST") {
+    // multipart/form-data: the file's name and text, and its scope, read from the raw body.
+    const raw = (await readRaw(req)).toString("latin1");
+    const name = /filename="([^"]+)"/.exec(raw)?.[1] || "file.txt";
+    const scope = /name="scope"\r\n\r\n([^\r]+)/.exec(raw)?.[1] || "me";
+    const text = raw.split("\r\n\r\n")[1]?.split("\r\n--")[0] || "";
+    if (/\.docx?$/i.test(name) && text.startsWith("PK")) return refuse(res, 415, "file_unsupported", `${name} is a Word file; save it as PDF or text.`);
+    const file = { id: `kf-${myFiles.length + 1}`, scope, name, kind: "text", size: text.length, chars: text.length, chunks: 1, truncated: false, status: "ready", error: null, created: Date.now() / 1000, updated: Date.now() / 1000, text };
+    myFiles.push(file);
+    const { text: _text, ...shown } = file;
+    return json(res, 200, { file: shown, duplicate: false });
+  }
+  const file = /^\/api\/my\/knowledge\/([^/]+)$/.exec(path);
+  if (file && method === "DELETE") {
+    const at = myFiles.findIndex((item) => item.id === file[1]);
+    if (at < 0) return refuse(res, 404, "not_found", "No such file");
+    myFiles.splice(at, 1);
+    return json(res, 200, { deleted: file[1] });
+  }
+  if (path === "/api/my/instructions" && method === "GET") return json(res, 200, myInstructions);
+  if (path === "/api/my/instructions" && method === "PUT") {
+    const body = await readBody(req);
+    if (OVERRIDES.test(`${body.about} ${body.style}`)) return refuse(res, 422, "instructions_refused", "These instructions try to override MIZAN's rules, so they were not saved.");
+    myInstructions = { ...myInstructions, about: String(body.about || ""), style: String(body.style || ""), enabled: body.enabled !== false, updated: Date.now() / 1000 };
+    return json(res, 200, myInstructions);
+  }
+  if (path === "/api/my/prompts" && method === "GET") return json(res, 200, { prompts: myPrompts, total: myPrompts.length, limit: 50, offset: 0 });
+  if (path === "/api/my/prompts" && method === "POST") {
+    const body = await readBody(req);
+    if (myPrompts.some((item) => item.name === body.name)) return refuse(res, 409, "prompt_exists", `/${body.name} is already one of your prompts.`);
+    const row = { id: `sp-${myPrompts.length + 1}-${Date.now()}`, name: String(body.name), text: String(body.text), variables: promptVars(String(body.text)), created: Date.now() / 1000, updated: Date.now() / 1000 };
+    myPrompts.push(row);
+    return json(res, 200, row);
+  }
+  const prompt = /^\/api\/my\/prompts\/([^/]+)(\/fill)?$/.exec(path);
+  if (prompt) {
+    const at = myPrompts.findIndex((item) => item.id === prompt[1]);
+    if (at < 0) return refuse(res, 404, "not_found", "No such prompt");
+    if (prompt[2] && method === "POST") {
+      const { values = {} } = await readBody(req);
+      return json(res, 200, { text: myPrompts[at].text.replace(/\{\{\s*([a-z0-9_]+)\s*\}\}/gi, (_m, key) => values[key] ?? "") });
+    }
+    if (method === "DELETE") {
+      myPrompts.splice(at, 1);
+      return json(res, 200, { deleted: prompt[1] });
+    }
+    if (method === "PUT") {
+      const body = await readBody(req);
+      const row = { ...myPrompts[at], ...body, updated: Date.now() / 1000 };
+      row.variables = promptVars(row.text);
+      myPrompts[at] = row;
+      return json(res, 200, row);
+    }
+  }
+  if (path === "/api/e2e/my/reset" && method === "POST") {
+    myFiles.length = 0;
+    myPrompts.length = 0;
+    myInstructions = { about: "", style: "", enabled: true, updated: null, max_chars: 2000 };
+    return json(res, 200, { ok: true });
+  }
+  return json(res, 404, { detail: "Not found" });
+}
+
 async function agentRoutes(req, res, path, method) {
   const body = method === "GET" || method === "DELETE" ? {} : await readBody(req);
   agentCalls.push({ method, path, body });
@@ -714,10 +801,14 @@ async function stream(req, res) {
     const usage = research
       ? { model: "claude-haiku-5-5", input_tokens: 9600, output_tokens: 420, cost_usd: 0.042, research: RESEARCH, completion_status: "unverified_answer" }
       : { model: "claude-haiku-5-5", input_tokens: 812, output_tokens: 96, cost_usd: 0.0012, cost_estimated: true, isnad: ISNAD, completion_status: "evidence_observed" };
+    // An answer that used the person's own files cites the passages it was shown.
+    if (!research && myFiles.length && /my files|my notes/i.test(content)) {
+      usage.knowledge = myFiles.map((file) => ({ id: `${file.id}:0`, file: file.name, file_id: file.id, scope: file.scope, page: null, passage: file.text.slice(0, 200) }));
+    }
     // A research answer is saved with its usage, so the sources row comes back with the chat.
     chat.messages.push({
       id: nextId++, role: "assistant", content: text, created_at: new Date().toISOString(), agent_id: by.id,
-      metadata: { request_id: rid, message_id: "m-" + rid, ...(research ? { usage } : {}) },
+      metadata: { request_id: rid, message_id: "m-" + rid, ...(research || usage.knowledge ? { usage } : {}) },
     });
     send("chat_complete", { response: text, agent: by.name, agent_id: by.id, message_id: "m-" + rid, usage });
   }
@@ -1621,6 +1712,7 @@ const server = http.createServer(async (req, res) => {
 
   if (path === "/api/auth/me") return json(res, 200, { user_id: "u1", username: "tester", roles: ["admin"], credential: "token", issued_at: null, expires_at: null });
   if (path === "/api/auth/logout") return json(res, 200, { ok: true });
+  if (path.startsWith("/api/my/") || path === "/api/e2e/my/reset") return myContextRoutes(req, res, path, method);
   if (path === "/api/agents" || path.startsWith("/api/agents/")) return agentRoutes(req, res, path, method);
   if (path === "/api/providers") return json(res, 200, { active: "anthropic", providers: [{ name: "anthropic", configured: true, display: "Anthropic", models: [] }], default_model: agents[0].model });
   // A local model server's live list: only once its address is saved.
