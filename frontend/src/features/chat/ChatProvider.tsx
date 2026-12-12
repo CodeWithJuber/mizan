@@ -24,7 +24,8 @@ import { authFetch } from "../../utils/authFetch";
 import { runChatRequest } from "../../utils/chatRequest.ts";
 import { CHAT_INPUT_LIMIT, chatFailureNeedsRecovery, parseChatRun } from "../../utils/chatRecovery.ts";
 import { useChatRecovery } from "../../hooks/useChatRecovery.ts";
-import { keptArtifacts, keptImages, chatFailureFields, messageUsage, restoredMessageFields } from "../../utils/chatFailure.ts";
+import { DOCUMENT_REFUSALS, keptArtifacts, keptImages, chatFailureFields, messageUsage, restoredMessageFields } from "../../utils/chatFailure.ts";
+import { attachmentKind } from "../../utils/chatDocuments.ts";
 import { checkLine, isReceipt, removedLine } from "../../utils/mahw.ts";
 import type { ApprovalDecision } from "../../components/AgentActivity";
 import type { ElicitationAction } from "../../utils/elicitation";
@@ -213,7 +214,9 @@ export interface ChatActions {
   answerElicitation: (id: string, action: ElicitationAction, content?: Record<string, unknown>) => Promise<void>;
   /** A new chat; `agentId` makes that agent answer it ("Chat with this agent"). */
   startNewSession: (agentId?: string) => void;
-  switchSession: (sessionId: string) => Promise<void>;
+  /** Resolves false when the server does not know the chat (gone, or another person's: both 404)
+   * and no message was sent into it while its history loaded. */
+  switchSession: (sessionId: string) => Promise<boolean>;
   deleteSession: (sessionId: string) => Promise<boolean>;
   reloadHistory: () => void;
   loadOlderHistory: () => Promise<void>;
@@ -420,6 +423,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const sendControllerRef = useRef<AbortController | null>(null);
   const activeMessageIdRef = useRef<string>("");
   const activeRequestIdRef = useRef<string>("");
+  // The chat a message was sent into since the last switch: a 404 for its history then
+  // no longer makes it a chat to leave, since the person's message and its run are there.
+  const sentIntoRef = useRef<string>("");
   const chatEventHandlerRef = useRef<(data: Record<string, unknown>) => void>(() => {});
   const stopFallbackRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const startNewSessionRef = useRef<(() => void) | null>(null);
@@ -970,7 +976,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
               description: "Deep research costs more. Confirm the cost in the Deep research option before sending.",
             });
           }
-          if (["chat_stream_active", "chat_capacity", "chat_capacity_reached", "research_unconfirmed", "project_claimed"].includes(String(failed.code))) {
+          if (["chat_stream_active", "chat_capacity", "chat_capacity_reached", "research_unconfirmed", "project_claimed", ...DOCUMENT_REFUSALS].includes(String(failed.code))) {
             // This submitted request was rejected before model work; any active
             // run has its own identity and draft lifecycle.
             if (draft?.message.requestId) {
@@ -1209,8 +1215,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   }, [resyncSession]);
 
   const switchSession = useCallback(
-    async (sid: string) => {
-      if (sid === sessionIdRef.current) return;
+    async (sid: string): Promise<boolean> => {
+      if (sid === sessionIdRef.current) return true;
       const requestToken = localStorage.getItem("mizan_token");
       historyLoads.reset();
       persistActiveDraft(true);
@@ -1222,6 +1228,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       sendControllerRef.current?.abort();
       activeRequestIdRef.current = "";
       activeMessageIdRef.current = "";
+      sentIntoRef.current = "";
       streamBufferRef.current?.discard();
       streamBufferRef.current = null;
       streamingRef.current = false;
@@ -1250,17 +1257,22 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         ));
         if (draft && sid === sessionIdRef.current && requestToken === localStorage.getItem("mizan_token")) {
           recovery.begin(draft.message.requestId, draft.message.requestId, sid);
-          return;
+          return true;
         }
       } catch {
         /* cache is best-effort */
       }
-      if (sid !== sessionIdRef.current || requestToken !== localStorage.getItem("mizan_token")) return;
+      if (sid !== sessionIdRef.current || requestToken !== localStorage.getItem("mizan_token")) return true;
+      let missing = false;
       await loadChatHistory(sid, {
         onLoaded: (count) => {
           if (count && !streamingRef.current) recovery.begin(undefined, undefined, sid);
         },
+        onMissing: () => { missing = true; },
       });
+      // A message sent while the history loaded stays: its answer, or the server's refusal
+      // in its own words, comes into this chat.
+      return !missing || sentIntoRef.current === sid;
     },
     [loadChatHistory, persistActiveDraft, recovery.begin, recovery.reset, historyLoads, resetActivity],
   );
@@ -1465,12 +1477,16 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       setMessages((prev) => [...prev, providerMsg]);
       return;
     }
-    const content = text;
     // The spans the composer saw pasted (the server's composed-address rule), or none when it cannot vouch.
     const pasted = contentOverride === undefined ? pasteTracker.marksFor(text) : undefined;
     const files = [...attachedFiles];
-    // Images go with the chat message itself (Basar); audio still uses the older media connection.
-    const images = files.filter((f) => f.type.startsWith("image/")).slice(0, 4);
+    // Images (Basar) and documents (Qira'ah) go with the chat message itself; audio still
+    // uses the older media connection.
+    const images = files.filter((f) => attachmentKind(f) === "image").slice(0, 4);
+    const documents = files.filter((f) => attachmentKind(f) === "document").slice(0, 4);
+    // A message needs words: documents sent alone are asked to be read.
+    const content = text.trim() || !documents.length ? text
+      : documents.length === 1 ? "Read the attached document." : "Read the attached documents.";
     const hasMedia = files.some((f) => f.type.startsWith("audio/"));
     const hasImages = images.length > 0;
 
@@ -1492,12 +1508,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     }
 
     const requestId = crypto.randomUUID();
-    const others = files.filter((f) => !f.type.startsWith("image/"));
+    const others = files.filter((f) => !["image", "document"].includes(attachmentKind(f)));
     let imagePayload: { media_type: string; data: string }[] = [];
+    let documentPayload: { name: string; data: string }[] = [];
     try {
       imagePayload = await Promise.all(images.map(async (file) => ({ media_type: file.type, data: await fileToBase64(file) })));
+      documentPayload = await Promise.all(documents.map(async (file) => ({ name: file.name, data: await fileToBase64(file) })));
     } catch {
-      addToast({ type: "warning", title: "Could not read the image", description: "Try attaching it again." });
+      addToast({ type: "warning", title: "Could not read the attachment", description: "Try attaching it again." });
       return;
     }
     const userMsg: ChatMessage = {
@@ -1508,8 +1526,10 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       ts: new Date().toLocaleTimeString(),
       mode: options.permissionMode ?? permissionMode,
       ...(hasImages ? { images: images.map((file) => ({ url: URL.createObjectURL(file) })) } : {}),
+      ...(documents.length ? { documents: documents.map((file) => ({ name: file.name })) } : {}),
     };
     setMessages((prev) => [...prev, userMsg]);
+    sentIntoRef.current = sessionIdRef.current;
     streamingRef.current = true;
     setStreaming(true);
     setLiveText("");
@@ -1589,6 +1609,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             ...(effort ? { effort } : {}),
             ...(pasted ? { pasted } : {}),
             ...(imagePayload.length ? { images: imagePayload } : {}),
+            ...(documentPayload.length ? { documents: documentPayload } : {}),
             // The server refuses research whose cost was not confirmed, before any model call.
             ...(research ? { research: true, research_confirmed: deepResearchConfirmed } : {}),
           }),

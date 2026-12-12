@@ -439,6 +439,13 @@ async def lifespan(app: FastAPI):
                 await _remind_held()
             except Exception as exc:  # noqa: BLE001 - the held actions stay listed in MIZAN
                 logger.warning("Held-action reminders not sent: %s", exc)
+            try:
+                from phone import calls as phone_calls
+
+                # Calls past their longest length with no report: asked of Twilio, settled.
+                await phone_calls.sweep()
+            except Exception as exc:  # noqa: BLE001 - asked again in a minute
+                logger.warning("Phone calls not settled: %s", type(exc).__name__)
             await asyncio.sleep(60)
 
     watch_task = asyncio.create_task(watch_for_users())
@@ -1062,6 +1069,15 @@ class ImageIn(BaseModel):
     data: str = Field(..., min_length=8, max_length=14_000_000)
 
 
+class DocumentIn(BaseModel):
+    """A document attached to a chat message (Qira'ah): its name as shown and its bytes.
+    What kind of file it is comes from the bytes, never from the name."""
+
+    name: str = Field(..., min_length=1, max_length=255)
+    # base64 of the file, with or without a data: prefix (10 MB of file at most)
+    data: str = Field(..., min_length=4, max_length=14_000_000)
+
+
 class CodingFix(BaseModel):
     """An error the person asked MIZAN to fix ("Fix with MIZAN" on the preview)."""
 
@@ -1081,6 +1097,9 @@ class StreamChatMessage(ChatMessage):
     permission_mode: str | None = Field(None, pattern=r"^(auto|auto_edits|ask|plan)$")
     # Images the user attached (Basar): shown to the model with this message.
     images: list[ImageIn] = Field(default_factory=list, max_length=4)
+    # Documents the user attached (Qira'ah): PDF, text, Markdown or CSV, read on the
+    # server and given to the model as outside data with this message and the next.
+    documents: list[DocumentIn] = Field(default_factory=list, max_length=4)
     # The agents' internal telemetry ("thinking" events, cognitive scores) is
     # sent only when asked for (the web app's thinking panel); by default the
     # stream carries the answer, its status and its receipts.
@@ -2913,6 +2932,100 @@ def _prepare_images(owner: str, images: list[ImageIn]) -> list[Any]:
     return prepared
 
 
+_DOCUMENT_STATUS = {"document_unsupported": 415, "document_too_large": 413, "document_busy": 503}
+# What the composer sends with one message at most, images and documents together
+# (frontend/src/utils/chatDocuments.ts MAX_TOTAL_BYTES); a client that sends more is refused.
+MAX_ATTACHMENT_BYTES = 36 * 1024 * 1024
+
+
+def _attachment_bytes(items: list[ImageIn] | list[DocumentIn]) -> int:
+    """How many bytes base64 attachments decode to, counted without decoding them."""
+    total = 0
+    for item in items:
+        body = item.data.split(",", 1)[1] if item.data.startswith("data:") else item.data
+        total += len(body) * 3 // 4 - body[-2:].count("=")
+    return total
+
+
+def _check_attachments(images: list[ImageIn], documents: list[DocumentIn]) -> None:
+    if _attachment_bytes(images) + _attachment_bytes(documents) > MAX_ATTACHMENT_BYTES:
+        raise HTTPException(
+            413,
+            {
+                "code": "attachments_too_large",
+                "message": "The files attached to this message are more than 36 MB together. "
+                "Send fewer or smaller files, or send them over more than one message.",
+            },
+        )
+
+
+async def _read_documents(owner: str, documents: list[DocumentIn]) -> list[Any]:
+    """Each attached document read (Qira'ah), all of them before any is kept: a file
+    MIZAN cannot read is refused before anything runs, with a plain sentence saying why,
+    and leaves nothing on disk (:func:`_keep_documents` keeps them once the message that
+    names them is saved)."""
+    from perception import qiraah
+
+    prepared = []
+    for item in documents:
+        name = qiraah.clean_name(item.name)
+        try:
+            raw = await asyncio.to_thread(basar.decode, item.data)
+        except basar.ImageError:
+            raise HTTPException(
+                422,
+                {
+                    "code": "document_unreadable",
+                    "message": f"{name} did not arrive whole. Attach it again.",
+                },
+            ) from None
+        try:
+            document = await qiraah.read(name, raw, owner=owner)
+        except qiraah.DocumentError as exc:
+            raise HTTPException(
+                _DOCUMENT_STATUS.get(exc.code, 422), {"code": exc.code, "message": str(exc)}
+            ) from None
+        prepared.append(document)
+    return prepared
+
+
+def _keep_documents(owner: str, documents: list[Any]) -> None:
+    """The texts of a saved message's documents, kept so the next turn can read them."""
+    from perception import qiraah
+
+    for document in documents:
+        try:
+            qiraah.store(owner, document)
+        except OSError as exc:  # the turn still reads it; the next one will not
+            logger.warning("A document's text could not be kept: %s", type(exc).__name__)
+
+
+def _user_metadata(message: dict) -> dict:
+    metadata = message.get("metadata") or {}
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            metadata = {}
+    return metadata if isinstance(metadata, dict) else {}
+
+
+async def _earlier_documents(owner: str, session_id: str) -> list[Any]:
+    """The documents of the user's previous message in this chat, if it had any."""
+    from perception import qiraah
+
+    try:
+        recent = await memory.get_messages(session_id, limit=6)
+    except Exception:  # noqa: BLE001 - no history: nothing to read
+        return []
+    for message in reversed(recent):
+        if message.get("role") != "user":
+            continue
+        ids = [str(item.get("id", "")) for item in _user_metadata(message).get("documents") or []]
+        return [doc for sha in ids if (doc := qiraah.load(owner, sha)) is not None]
+    return []
+
+
 async def _earlier_images(owner: str, session_id: str) -> list[Any]:
     """The images of the user's previous message in this chat, if it had any."""
     try:
@@ -3024,6 +3137,15 @@ async def _chat_turn(
             "Too many messages; wait a moment",
             headers=_rate_headers(_chat_messages, f"user:{user.user_id}"),
         )
+    if req.model_override:
+        # A model no provider here serves is refused before the chat is created
+        # (model_invalid | model_unknown | model_not_configured; api/model_choice.py).
+        from api import model_choice
+
+        try:
+            model_choice.check(req.model_override)
+        except model_choice.ModelRefused as refused:
+            raise HTTPException(422, {"code": refused.code, "message": refused.message}) from None
     await authorize_session(req.session_id, user, create=True)
     # The project this message works on: the one sent, else the one the chat is bound to.
     stored_workspace = await memory.session_workspace(user.user_id, req.session_id)
@@ -3059,6 +3181,22 @@ async def _chat_turn(
             pass
     project_defaults = project_settings["defaults"]
     chosen_model = req.model_override or project_defaults.get("model")
+    if chosen_model and not req.model_override:
+        # A project's saved default is checked like a message's own choice (it may
+        # name a model no provider here serves any more), before anything is claimed.
+        from api import model_choice
+
+        try:
+            model_choice.check(chosen_model)
+        except model_choice.ModelRefused as refused:
+            raise HTTPException(
+                422,
+                {
+                    "code": refused.code,
+                    "message": f"The project's default model: {refused.message} "
+                    "Change it in the project's settings.",
+                },
+            ) from None
     chosen_effort = req.effort or project_defaults.get("effort")
     # The chat's agent answers a message that names none (docs/personal-agents.md).
     template, chat_agent_binding = await _chat_agent(user, req.session_id, req.agent_id)
@@ -3074,6 +3212,10 @@ async def _chat_turn(
         resume = await asyncio.to_thread(katib.resumable, user.user_id, req.continue_run)
         if resume is None or resume["session"] != req.session_id:
             raise HTTPException(404, "No interrupted run of yours to continue in this chat")
+    _check_attachments(req.images, req.documents)
+    # A PDF is read in a bounded process of its own; a document MIZAN cannot read stops
+    # here, before any document or image of the message is kept (no message would name them).
+    documents = await _read_documents(user.user_id, req.documents)
     # Decoding and re-encoding is CPU work; keep it off the event loop.
     attached = await asyncio.to_thread(_prepare_images, user.user_id, req.images)
     request_id, message_id = str(req.request_id), str(uuid.uuid4())
@@ -3083,10 +3225,11 @@ async def _chat_turn(
         request_id,
         req.session_id,
         message_id,
-        # The receipt keeps which images were sent, never the images themselves.
+        # The receipt keeps which images and documents were sent, never the files.
         {
-            **req.model_dump(mode="json", exclude={"images"}),
+            **req.model_dump(mode="json", exclude={"images", "documents"}),
             "images": [image.sha for image in attached],
+            "documents": [document.sha for document in documents],
         },
     )
     if previous:
@@ -3383,6 +3526,9 @@ async def _chat_turn(
             # Images shown with this turn: the ones attached now, or with no new
             # ones, those of the message just before it ("is image ka HTML banao").
             seen = attached or await _earlier_images(user.user_id, req.session_id)
+            # Documents read with this turn: the ones attached now, or those of the
+            # message just before it ("ab iska khulasa likho").
+            read_now = documents or await _earlier_documents(user.user_id, req.session_id)
             if workspace_id:
                 turn_checkpoint = await _turn_checkpoint(
                     channel, user.user_id, workspace_id, req.session_id, request_id
@@ -3404,10 +3550,15 @@ async def _chat_turn(
                     # "Rewind code to before this message" restores this checkpoint.
                     **({"checkpoint": turn_checkpoint} if turn_checkpoint else {}),
                     **({"images": [image.meta() for image in attached]} if attached else {}),
+                    # Only each document's id, name and kind: its text is kept apart.
+                    **({"documents": [doc.meta() for doc in documents]} if documents else {}),
                     # Never recalled in the user's other chats (Dhikr.recall_conversations).
                     **({"stateless": True} if req.stateless else {}),
                 },
             )
+            # Kept only now that a message names them, so Mahw finds every one it keeps.
+            if documents:
+                await asyncio.to_thread(_keep_documents, user.user_id, documents)
             session["history"].append({"role": "user", "content": req.content})
             ledger.update(user.user_id, request_id, "running")
             lease.update(status="running", phase="context_preparation")
@@ -3525,6 +3676,7 @@ async def _chat_turn(
                             context["resume"] = resume
                         await phase_cb("queued")
                         from agents import research, steering
+                        from perception import qiraah
 
                         with (
                             stateless.bind(req.stateless),
@@ -3532,6 +3684,11 @@ async def _chat_turn(
                             bind_approvals(approval_context),
                             bind_timezone(req.timezone),
                             basar.bind(seen),
+                            # The documents go to the model beside the task, never in it:
+                            # Fahm, Tadbir's recipes, Qasd's learning, the learner and
+                            # "remember" read the person's words alone, so a document
+                            # never maps to an action (Qira'ah).
+                            qiraah.bind(read_now),
                             # Messages sent while this run works join it (Steer, "next").
                             steering.bind(user.user_id, req.session_id),
                             # AG-UI: what this run holds becomes its interrupts.
@@ -5268,6 +5425,72 @@ async def revoke_chat_always(session_id: str, key: str, user: TokenPayload = Dep
     return {"session_id": session_id, "revoked": key}
 
 
+# --- Per-chat connector switches (connectors/switches.py) ---
+
+
+class ChatConnectorRow(BaseModel):
+    id: str
+    name: str
+    transport: str
+    status: str
+    enabled: bool
+    usable: bool
+    tools: int
+    on: bool
+
+
+class ChatConnectorsView(BaseModel):
+    session_id: str
+    readable: bool
+    total: int
+    limit: int
+    offset: int
+    connectors: list[ChatConnectorRow]
+
+
+class ChatConnectorsBody(BaseModel):
+    off: list[str] = Field(default_factory=list, max_length=50)
+
+    @field_validator("off")
+    @classmethod
+    def _ids(cls, value: list[str]) -> list[str]:
+        if any(not item or len(item) > 64 for item in value):
+            raise ValueError("Each connector id is 1 to 64 characters")
+        return value
+
+
+@app.get("/api/chat/{session_id}/connectors", response_model=ChatConnectorsView)
+async def list_chat_connectors(
+    session_id: str,
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+    user: TokenPayload = Depends(require_auth),
+):
+    """The person's connectors and whether each is on in this chat (all on until
+    switched off; ``readable`` false = the saved choices could not be read, so every
+    connector is off here until they choose again)."""
+    from connectors import switches
+
+    await authorize_session(session_id, user)
+    return switches.listing(user.user_id, session_id, limit=limit, offset=offset)
+
+
+@app.put("/api/chat/{session_id}/connectors", response_model=ChatConnectorsView)
+async def set_chat_connectors(
+    session_id: str, body: ChatConnectorsBody, user: TokenPayload = Depends(require_auth)
+):
+    """Save the complete set of connectors switched off in this chat (idempotent).
+    Every id must be one of the person's own connectors, else 422 ``unknown_connector``."""
+    from connectors import switches
+
+    await authorize_session(session_id, user)
+    try:
+        switches.replace(user.user_id, session_id, body.off)
+    except switches.UnknownConnector as exc:
+        raise HTTPException(422, {"code": exc.code, "message": str(exc)}) from exc
+    return switches.listing(user.user_id, session_id)
+
+
 @app.get("/api/chat/{session_id}")
 async def get_chat_history(
     session_id: str,
@@ -6278,8 +6501,13 @@ async def _bab_turn(
             if live is not None
             else nullcontext(),
             collecting_held() as found,
-            # Meta's terms s.4.7: WhatsApp data never trains or improves a model.
-            stateless.no_training(channel) if channel == "whatsapp" else nullcontext(),
+            # Meta's terms s.4.7: WhatsApp data never trains or improves a model; a
+            # text's words are outside text (its sender is unproven), never training data.
+            stateless.no_training(channel) if channel in {"whatsapp", "sms"} else nullcontext(),
+            # A text's sender can be forged: nothing is learned or kept from its turn.
+            stateless.no_learning(channel)
+            if channel in approvals.UNPROVEN_CHANNELS
+            else nullcontext(),
             consent_bindings(context.get("user_preferences") or []),
         ):
             result = await agent.execute(text, context)
@@ -6939,6 +7167,188 @@ async def whatsapp_unlink(user: TokenPayload = Depends(require_auth)):
     from gateway import store as bab_store
 
     return {"unlinked": bab_store.store().unlink("whatsapp", user.user_id)}
+
+
+# ── Phone: texts and scripted calls through Twilio (docs/phone.md) ──────────
+
+
+class PhoneLinkIn(BaseModel):
+    number: str = Field(min_length=3, max_length=40)
+    region: str = Field(default="", max_length=2, pattern=r"^[A-Za-z]{0,2}$")
+
+
+class PhoneCodeIn(BaseModel):
+    code: str = Field(min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+
+async def _phone(call: Callable[[], Any]) -> Any:
+    """One phone call into the service: a typed refusal as its status, storage
+    trouble as a 503 (never a number or a code in the log)."""
+    from phone import store as phone_store
+    from phone.service import PhoneError
+
+    try:
+        found = call()
+        return await found if asyncio.iscoroutine(found) else found
+    except PhoneError as exc:
+        raise HTTPException(exc.status, {"code": exc.code, "message": str(exc)}) from None
+    except phone_store.Unavailable:
+        logger.warning("[PHONE] storage unavailable")
+        raise HTTPException(
+            503, {"code": "unavailable", "message": "Phone storage is unavailable; try later"}
+        ) from None
+
+
+class PhoneNameIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+
+
+class PhoneContactIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    number: str = Field(min_length=3, max_length=40)
+    region: str = Field(default="", max_length=2, pattern=r"^[A-Za-z]{0,2}$")
+
+
+def _phone_page(items: list[dict], total: int, limit: int, offset: int) -> dict[str, Any]:
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+@app.get("/api/phone")
+async def phone_status(user: TokenPayload = Depends(require_auth)):
+    """Whether texts and calls are set up, your linked phone, the name your texts
+    carry, today's count and prices."""
+    from phone import service as phone
+    from phone import store as phone_store
+
+    def shown() -> dict[str, Any]:
+        found = phone.status(user.user_id)
+        return {
+            **found,
+            "name": phone_store.name_get(user.user_id),
+            "name_suggested": user.username,
+        }
+
+    return await _phone(lambda: asyncio.to_thread(shown))
+
+
+@app.patch("/api/phone")
+async def phone_name(body: PhoneNameIn, user: TokenPayload = Depends(require_auth)):
+    """Set the name your texts are signed with and your calls say they are for."""
+    from phone import store as phone_store
+
+    name = await _phone(lambda: asyncio.to_thread(phone_store.name_set, user.user_id, body.name))
+    if not name:
+        raise HTTPException(422, {"code": "invalid_name", "message": "Give a name to sign with"})
+    return {"name": name}
+
+
+@app.get("/api/phone/contacts")
+async def phone_contacts(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Your contacts: names you may say in a chat to text or call them."""
+    from phone import store as phone_store
+
+    items, total = await _phone(
+        lambda: asyncio.to_thread(phone_store.contacts, user.user_id, limit, offset)
+    )
+    return _phone_page(items, total, limit, offset)
+
+
+@app.post("/api/phone/contacts", status_code=201)
+async def phone_contact_add(body: PhoneContactIn, user: TokenPayload = Depends(require_auth)):
+    """Add a contact you typed (premium-rate and emergency numbers are refused)."""
+    from phone import service as phone
+
+    return await _phone(
+        lambda: asyncio.to_thread(
+            phone.add_contact, user.user_id, body.name, body.number, body.region or None
+        )
+    )
+
+
+@app.delete("/api/phone/contacts/{contact_id}")
+async def phone_contact_remove(contact_id: str, user: TokenPayload = Depends(require_auth)):
+    """Remove one of your contacts."""
+    from phone import store as phone_store
+
+    removed = await _phone(
+        lambda: asyncio.to_thread(phone_store.contact_remove, user.user_id, contact_id[:64])
+    )
+    if not removed:
+        raise HTTPException(404, {"code": "not_found", "message": "No such contact"})
+    return {"removed": True}
+
+
+@app.get("/api/phone/texts")
+async def phone_texts(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Texts MIZAN sent for you (codes show no code), newest first, each with its cost."""
+    from phone import store as phone_store
+
+    items, total = await _phone(
+        lambda: asyncio.to_thread(phone_store.texts, user.user_id, limit, offset)
+    )
+    return _phone_page(items, total, limit, offset)
+
+
+@app.get("/api/phone/calls")
+async def phone_calls(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Calls MIZAN placed for you, newest first: the words, the most admitted and the cost."""
+    from phone import store as phone_store
+
+    items, total = await _phone(
+        lambda: asyncio.to_thread(phone_store.calls, user.user_id, limit, offset)
+    )
+    return _phone_page(items, total, limit, offset)
+
+
+@app.get("/api/phone/calls/{call_id}")
+async def phone_call(call_id: str, user: TokenPayload = Depends(require_auth)):
+    """One of your calls with the callee's spoken answers as text (another's: 404)."""
+    from phone import store as phone_store
+
+    found = await _phone(lambda: asyncio.to_thread(phone_store.call, user.user_id, call_id[:64]))
+    if found is None:
+        raise HTTPException(404, {"code": "not_found", "message": "No such call"})
+    return found
+
+
+@app.post("/api/phone/link")
+async def phone_link(body: PhoneLinkIn, user: TokenPayload = Depends(require_auth)):
+    """Text a 6-digit code to your phone (charged as one text); it works for 10 minutes."""
+    from phone import service as phone
+
+    return await _phone(
+        lambda: phone.start_link(
+            user.user_id, body.number, body.region or None, admin="admin" in user.roles
+        )
+    )
+
+
+@app.post("/api/phone/link/confirm")
+async def phone_link_confirm(body: PhoneCodeIn, user: TokenPayload = Depends(require_auth)):
+    """Link your phone with the code it received (five wrong codes end that code)."""
+    from phone import service as phone
+
+    return await _phone(lambda: asyncio.to_thread(phone.confirm_link, user.user_id, body.code))
+
+
+@app.delete("/api/phone/link")
+async def phone_unlink(user: TokenPayload = Depends(require_auth)):
+    """Unlink your phone: texts from it are no longer read as yours."""
+    from phone import service as phone
+
+    return {"unlinked": await _phone(lambda: asyncio.to_thread(phone.unlink, user.user_id))}
 
 
 class PlaceRequest(BaseModel):
@@ -7815,6 +8225,54 @@ async def _own_writing(owner: str, doc_id: str) -> dict:
     return found
 
 
+@app.get("/api/files")
+async def list_files(
+    limit: int = Query(30, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=5000),
+    user: TokenPayload = Depends(require_auth),
+):
+    """Your files, newest first: what your agents made in your chats (artifacts, with
+    their versions) and the documents you saved (Writing). Each names the chat it came
+    from and whether that chat can still be opened; read one through
+    ``GET /api/artifacts/{id}`` or ``GET /api/writing/{id}``."""
+    from api import artifacts as artifact_store
+    from api import files
+    from writing import store as writing
+
+    owner, wanted = user.user_id, offset + limit + 1
+    made = await asyncio.to_thread(artifact_store.list_artifacts, user_id=owner, limit=wanted)
+
+    def saved() -> list[dict]:
+        rows: list[dict] = []
+        while len(rows) < wanted:
+            page = writing.listing(owner, limit=200, offset=len(rows), sources=True)
+            rows += page["documents"]
+            if len(rows) >= page["total"] or not page["documents"]:
+                break
+        return rows
+
+    documents_unavailable = False
+    try:
+        documents = await asyncio.to_thread(saved)
+    except writing.Unavailable as exc:
+        # The artifacts are still worth listing; the page says the rest is missing.
+        logger.warning("[FILES] documents unavailable: %s", exc)
+        documents, documents_unavailable = [], True
+    page, next_offset = files.merge(made, documents, limit=limit, offset=offset)
+    owners = {
+        chat: await memory.session_owner(chat) for chat in {i["chat_id"] for i in page} if chat
+    }
+    for item in page:
+        item["chat_open"] = bool(item["chat_id"]) and owners.get(item["chat_id"]) == owner
+    return {
+        "files": page,
+        "limit": limit,
+        "offset": offset,
+        "next_offset": next_offset,
+        **({"documents_unavailable": True} if documents_unavailable else {}),
+    }
+
+
 @app.get("/api/writing")
 async def list_writing(
     limit: int = Query(50, ge=1, le=200),
@@ -7838,7 +8296,8 @@ async def create_writing(req: WritingCreate, user: TokenPayload = Depends(requir
 @app.post("/api/writing/from-chat")
 async def writing_from_chat(req: WritingFromChat, user: TokenPayload = Depends(require_auth)):
     """Save one of MIZAN's answers in your own chat as a new document: its words, the
-    sources its research read and each claim's Isnad grade."""
+    sources its research read, the sources asked about its claims, Sidq's checks and
+    each claim's Isnad grade."""
     from writing import chat as writing_chat
     from writing import store as writing
 
@@ -8323,6 +8782,46 @@ async def upload_file(
 
 
 # === PROVIDERS (Ruh al-Ilm - روح العلم) ===
+
+
+class ModelChoice(BaseModel):
+    id: str
+    name: str
+    provider: str
+    provider_name: str
+    input_per_million: float | None
+    output_per_million: float | None
+    context: int
+    vision: bool
+    default: bool
+
+
+class ModelChoices(BaseModel):
+    default: str
+    total: int
+    limit: int
+    offset: int
+    models: list[ModelChoice]
+
+
+@app.get("/api/models", response_model=ModelChoices)
+async def list_model_choices(
+    search: str = Query("", max_length=100),
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+):
+    """The models a person may pick for a chat: those of providers configured here,
+    from their live lists, with price per million tokens (null when unknown)."""
+    from api import model_choice
+
+    rows = model_choice.search(await model_choice.available(), search)
+    return {
+        "default": str(get_provider_status().get("default_model") or ""),
+        "total": len(rows),
+        "limit": limit,
+        "offset": offset,
+        "models": rows[offset : offset + limit],
+    }
 
 
 @app.get("/api/providers")
@@ -10547,6 +11046,140 @@ async def whatsapp_webhook(request: Request):
     except ValueError:
         raise HTTPException(400, "Not JSON") from None
     return {"accepted": bot.accept(payload) if isinstance(payload, dict) else 0}
+
+
+_phone_locks: dict[str, asyncio.Lock] = {}
+
+
+async def _phone_text_turn(found: Any) -> None:
+    """One text from a linked phone: a turn of the owner's chat (its words as data),
+    answered by a text the owner pays for. Never logs the number or the words."""
+    from phone import inbound
+
+    try:
+        if not _chat_messages.check(f"user:{found.owner}"):
+            return  # a flood of texts (or forged ones) costs the owner nothing more
+        user = _owner_token(found.owner)
+        admin = bool(user is not None and "admin" in user.roles)
+        lock = _phone_locks.setdefault(found.owner, asyncio.Lock())
+        async with lock:
+            # Counted toward the daily limit before any turn: past it, no turn, no reply.
+            refused = await asyncio.to_thread(inbound.admit, found.owner, admin=admin)
+            if refused:
+                note = await asyncio.to_thread(inbound.notice, found.owner, refused)
+                if note:
+                    await memory.authorize_session(found.session_id, found.owner, create=True)
+                    await memory.save_message(
+                        found.session_id,
+                        "assistant",
+                        note,
+                        metadata={"channel": "sms", "status": "notice", "code": refused},
+                    )
+                return
+            answer, held = await _bab_turn(found.owner, found.session_id, found.text, "sms")
+        await inbound.reply(
+            found.owner, found.sender, answer, held, chat_id=found.session_id, admin=admin
+        )
+    except Exception:  # noqa: BLE001 - one text must not stop the channel
+        logger.exception("[PHONE] text not answered")
+
+
+@app.post("/api/public/twilio/sms")
+async def twilio_sms(request: Request, background_tasks: BackgroundTasks):
+    """Twilio's webhook for a text to MIZAN's number: read only when Twilio signed it
+    for MIZAN's public address with the account's token (docs/phone.md)."""
+    from phone import inbound
+    from phone import service as phone
+
+    cfg = phone.config()
+    if not cfg.texts():
+        raise HTTPException(404, "Texts are not set up on this MIZAN")
+    body = await _webhook_body(request)  # streamed, capped at 1 MB, before the signature
+    fields = inbound.form(body)
+    if not inbound.signed(fields, request.headers.get("x-twilio-signature"), cfg) or not (
+        inbound.ours(fields, cfg)
+    ):
+        _open_rate_limit(request)  # unsigned callers are limited; Twilio is not
+        raise HTTPException(403, "Not signed by Twilio for this MIZAN")
+    try:
+        found = await asyncio.to_thread(inbound.read, fields)
+    except Exception:  # noqa: BLE001 - the phone store; Twilio retries a 5xx
+        logger.warning("[PHONE] inbound text not read")
+        raise HTTPException(503, "Try again later") from None
+    if found.kind == "turn":
+        # Twilio waits 15 s for this answer; the turn and its reply run after it.
+        background_tasks.add_task(_phone_text_turn, found)
+    return Response(content=inbound.EMPTY_TWIML, media_type="text/xml")
+
+
+def _call_ref(ref: str) -> bool:
+    """A call's webhook reference as MIZAN makes them (``secrets.token_urlsafe``)."""
+    return 16 <= len(ref) <= 64 and ref.isascii() and all(c.isalnum() or c in "-_" for c in ref)
+
+
+async def _twilio_voice(request: Request, path: str, ref: str) -> tuple[Any, dict[str, list[str]]]:
+    """A voice webhook's fields, only when Twilio signed them for MIZAN's address of
+    this call with the account's token; 404 while calls are off."""
+    from phone import inbound
+    from phone import service as phone
+
+    cfg = phone.config()
+    if not cfg.calls() or not _call_ref(ref):
+        raise HTTPException(404, "Calls are not set up on this MIZAN")
+    fields = inbound.form(await _webhook_body(request))
+    if not inbound.signed(
+        fields, request.headers.get("x-twilio-signature"), cfg, path=path
+    ) or not inbound.ours(fields, cfg):
+        _open_rate_limit(request)
+        raise HTTPException(403, "Not signed by Twilio for this MIZAN")
+    return cfg, fields
+
+
+async def _twiml(make: Callable[[], str]) -> Response:
+    try:
+        document = await asyncio.to_thread(make)
+    except Exception:  # noqa: BLE001 - the phone store; never a number or words in the log
+        logger.warning("[PHONE] call words not read")
+        from phone import calls
+
+        document = calls.HANGUP
+    return Response(content=document, media_type="text/xml")
+
+
+@app.post("/api/public/twilio/voice/{ref}")
+async def twilio_voice(request: Request, ref: str):
+    """Twilio asks what a call MIZAN placed says: first that an AI assistant is calling
+    for the person and nothing is recorded, then the script and the first question."""
+    from phone import calls
+
+    cfg, _ = await _twilio_voice(request, f"{calls.VOICE_PATH}/{ref}", ref)
+    return await _twiml(lambda: calls.start(cfg, ref))
+
+
+@app.post("/api/public/twilio/voice/{ref}/answer/{step}")
+async def twilio_voice_answer(request: Request, ref: str, step: int):
+    """The callee's spoken answer to one question, as Twilio's words: kept, then the
+    next question (or thanks and goodbye)."""
+    from phone import calls
+
+    if not 0 <= step < calls.MAX_QUESTIONS:
+        raise HTTPException(404, "No such question")
+    cfg, fields = await _twilio_voice(request, f"{calls.VOICE_PATH}/{ref}/answer/{step}", ref)
+    return await _twiml(lambda: calls.answered(cfg, ref, step, fields))
+
+
+@app.post("/api/public/twilio/voice/{ref}/status", status_code=204)
+async def twilio_voice_status(request: Request, ref: str):
+    """Twilio's report of a call's state; when it ends, its cost is settled once."""
+    from phone import calls
+
+    cfg, fields = await _twilio_voice(request, f"{calls.VOICE_PATH}/{ref}/status", ref)
+    try:
+        await asyncio.to_thread(calls.ended, cfg, ref, fields)
+    except Exception:  # noqa: BLE001 - Twilio retries a 5xx; the charge is claimed once
+        logger.warning("[PHONE] call status not kept")
+        raise HTTPException(503, "Try again later") from None
+    return Response(status_code=204)
 
 
 @app.post("/api/public/webhooks/{webhook_id}", status_code=202)

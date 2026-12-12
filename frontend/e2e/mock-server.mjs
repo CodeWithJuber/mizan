@@ -159,9 +159,15 @@ sessions.set("chat-cut", {
   title: "Invoices", started: new Date().toISOString(),
   messages: [{ id: nextId++, role: "user", content: "Check the three invoices", created_at: new Date().toISOString(), metadata: {} }],
 });
+// The chat standup.spec.ts continues an interrupted run in. "Continue the run" sends its
+// request again, so the chat other specs read (chat-cut) must not be the one it writes to.
+sessions.set("chat-resume", {
+  title: "Cut-off run", started: new Date().toISOString(),
+  messages: [{ id: nextId++, role: "user", content: "Check the three invoices", created_at: new Date().toISOString(), metadata: {} }],
+});
 // The chat share.spec.ts shares. Only that spec reads it and nothing writes to it, so it
 // reads the same in the phone run as in the desktop run (standup.spec.ts continues the
-// run in chat-cut, which adds its request again).
+// run in chat-resume, which adds its request again).
 sessions.set("chat-share", {
   title: "Orchard lease", started: new Date().toISOString(),
   messages: [{ id: nextId++, role: "user", content: "Summarise the orchard lease terms", created_at: new Date().toISOString(), metadata: {} }],
@@ -548,7 +554,29 @@ async function stream(req, res) {
       error: { code: "conflict", status: 409, message: "The request is not valid" },
     });
   }
-  chat.messages.push({ id: nextId++, role: "user", content, created_at: new Date().toISOString(), metadata: { request_id: rid } });
+  // Attached documents (Qira'ah, docs/basar.md): the kind comes from the bytes, so a Word
+  // file under any name is refused before anything is saved; the message keeps only each
+  // document's id, name and kind.
+  const attached = (Array.isArray(body.documents) ? body.documents : []).map((doc) => ({
+    name: String(doc.name || "document"), bytes: Buffer.from(String(doc.data || ""), "base64"),
+  }));
+  const office = attached.find((doc) => doc.bytes.subarray(0, 2).toString("latin1") === "PK");
+  if (office) {
+    return json(res, 415, {
+      detail: {
+        code: "document_unsupported",
+        message: `${office.name} is a Word file, and MIZAN cannot read those yet. Save it as PDF, or paste its text into the message.`,
+      },
+      error: { code: "unsupported_media_type", status: 415, message: "The request is not valid" },
+    });
+  }
+  const documents = attached.map((doc) => ({
+    id: sha(doc.bytes), name: doc.name, kind: doc.bytes.subarray(0, 5).toString("latin1") === "%PDF-" ? "pdf" : "text",
+  }));
+  chat.messages.push({
+    id: nextId++, role: "user", content, created_at: new Date().toISOString(),
+    metadata: { request_id: rid, ...(documents.length ? { documents } : {}) },
+  });
   res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
   const send = (type, data = {}) => {
     if (res.writableEnded) return;
@@ -560,6 +588,35 @@ async function stream(req, res) {
   const needsApproval = /approve/i.test(content);
   send("status", { status: "accepted" });
   send("status", { status: "running", phase: "context_preparation" }); // the request is saved
+  if (/text my mum/i.test(content)) {
+    // send_sms is always asked (approvals.ALWAYS_ASK): the card names the number, every
+    // word as sent and the cost; the text is sent (and listed on Settings → Phone) only on Allow.
+    const sent = `On my way home\n- ${phone.name || "Tester"}, sent with MIZAN. Reply STOP to opt out.`;
+    const approvalId = "ap-" + rid;
+    approvals.set(approvalId, null);
+    send("approval_request", {
+      approval_id: approvalId, tool: "send_sms", input: { to: "Mum", text: "On my way home" }, category: "execute",
+      reason: `Text ${MUM.display} (Mum) from MIZAN's number: “${sent}” — 1 part, $0.0083. A text is always asked first, in every mode.`,
+      preview: { kind: "phone_text", to: MUM.display, name: "Mum", text: sent, segments: 1, encoding: "GSM-7", cost_usd: 0.0083 },
+      always_asks: true,
+    });
+    for (let i = 0; i < 100 && approvals.get(approvalId) === null && !run.stopped; i++) await sleep(100);
+    const decision = approvals.get(approvalId) ?? "expired";
+    send("approval_resolved", { approval_id: approvalId, decision });
+    const allowed = decision === "allow";
+    if (allowed) {
+      phone.texts.unshift({
+        id: String(phone.texts.length + 1).padStart(32, "s"), kind: "out", chat_id: sid, ...MUM, name: "Mum", body: sent,
+        segments: 1, cost_usd: 0.0083, status: "queued", created: new Date().toISOString(),
+      });
+    }
+    const text = allowed ? `Sent to Mum (${MUM.display}).` : "Not sent: you did not allow it.";
+    send("stream", { chunk: text, message_id: "m-" + rid });
+    active.delete(sid);
+    chat.messages.push({ id: nextId++, role: "assistant", content: text, created_at: new Date().toISOString(), metadata: { request_id: rid, message_id: "m-" + rid } });
+    send("chat_complete", { response: text, agent: "Khalifah", message_id: "m-" + rid, usage: { model: "claude-haiku-5-5", input_tokens: 300, output_tokens: 20, cost_usd: 0.0004 } });
+    return res.end();
+  }
   if (/drop the line/i.test(content)) {
     // The first words reach the page, then the stream ends without its last event (a
     // dropped socket behind the dev proxy stays open: the page's 45 s watchdog, covered
@@ -802,9 +859,54 @@ addConnector({
 });
 }
 resetConnectors();
+/** An API connector (OpenAPI): each operation a tool, reads allowed, the rest asked first. */
+const apiTool = (name, description, extra = {}) => ({
+  ...tool(name, description, extra), exposed: `mcp__pets__${name}`,
+  input_schema: { type: "object", properties: { limit: { type: "integer" } } },
+});
+function addOpenApi(body) {
+  const fromFile = Boolean(body.openapi?.document);
+  return addConnector({
+    name: String(body.name || "API"), transport: "openapi", url: String(body.url || "https://api.example.com/v1"), status: "connected",
+    header_names: Object.keys(body.headers || {}).sort(),
+    auth: { type: Object.keys(body.headers || {}).length ? "headers" : "none", signed_in: false, expires_at: null, client_id: null, scopes: [] },
+    openapi: { spec_url: fromFile ? "" : String(body.openapi?.spec_url || ""), from_file: fromFile, title: "Pet store", version: "1.0", sha256: "c".repeat(64), skipped: [], read_at: new Date().toISOString() },
+    tools: [
+      apiTool("listPets", "Lists the pets in the store.", { read_only: true }),
+      apiTool("createPet", "Adds a pet to the store.", { policy: "ask" }),
+    ],
+  });
+}
+
+// Which models a person may choose (GET /api/models), and each chat's connector switches.
+const MODELS = [
+  { id: "claude-opus-5-5", name: "Claude Opus 5.5", provider: "anthropic", provider_name: "Anthropic", input_per_million: 5, output_per_million: 25, context: 200000, vision: true, default: true },
+  { id: "claude-haiku-5-5", name: "Claude Haiku 5.5", provider: "anthropic", provider_name: "Anthropic", input_per_million: 1, output_per_million: 5, context: 200000, vision: true, default: false },
+  { id: "llama3.3", name: "Llama 3.3", provider: "ollama", provider_name: "Ollama", input_per_million: null, output_per_million: null, context: 131072, vision: false, default: false },
+];
+const chatConnectorsOff = new Map();
+async function chatConnectors(req, res, chatId) {
+  if (req.method === "PUT") {
+    const body = await readBody(req);
+    const unknown = (body.off || []).filter((id) => !connectors.has(id));
+    if (unknown.length) return json(res, 422, { detail: { code: "unknown_connector", message: "That connector is not yours." } });
+    chatConnectorsOff.set(chatId, new Set(body.off));
+  }
+  const off = chatConnectorsOff.get(chatId) || new Set();
+  const rows = [...connectors.values()].map((server) => {
+    const usable = server.enabled && server.status !== "disabled";
+    return {
+      id: server.id, name: server.name, transport: server.transport, status: server.status, enabled: server.enabled,
+      usable, tools: counted(server).counts.enabled, on: usable && !off.has(server.id),
+    };
+  });
+  return json(res, 200, { session_id: chatId, readable: true, total: rows.length, limit: 100, offset: 0, connectors: rows });
+}
+
 const PRESETS = [
   { id: "github", name: "GitHub", description: "Issues, pull requests and code search in your repositories.", transport: "http", url: "https://api.githubcopilot.com/mcp/", auth: "oauth", docs_url: "https://github.com/github/github-mcp-server", official: true },
-  { id: "notion", name: "Notion", description: "Search and edit your Notion pages and databases.", transport: "http", url: "https://mcp.notion.com/mcp", auth: "oauth", docs_url: "https://developers.notion.com/docs/mcp", official: true },
+  { id: "notion", name: "Notion", description: "Search and edit your Notion pages and databases.", transport: "http", url: "https://mcp.notion.com/mcp", auth: "oauth", registration: "dcr", docs_url: "https://developers.notion.com/docs/mcp", official: true },
+  { id: "slack", name: "Slack", description: "Search public channels, read their threads and send messages as you.", transport: "http", url: "https://mcp.slack.com/mcp", auth: "oauth", registration: "client", scopes: ["search:read.public", "chat:write"], client_setup: "Create an internal Slack app with these user scopes and this MIZAN's sign-in return address, then enter its client ID and secret here.", docs_url: "https://docs.slack.dev/ai/slack-mcp-server", checked: "2026-12-11", official: true },
   { id: "exa", name: "Exa search", description: "Web search built for agents.", transport: "http", url: "https://mcp.exa.ai/mcp", auth: "headers", header_name: "x-api-key", header_hint: "Your Exa API key", docs_url: "https://docs.exa.ai", official: true },
   { id: "everything", name: "Everything (test server)", description: "The MCP reference server: every feature, for trying things out.", transport: "stdio", command: "npx", args: ["-y", "@modelcontextprotocol/server-everything"], auth: "none", docs_url: "https://github.com/modelcontextprotocol/servers", official: false },
 ];
@@ -831,6 +933,7 @@ async function connectorsApi(req, res, url) {
   if (!parts.length) {
     if (method === "POST") {
       const body = await readBody(req);
+      if (body.transport === "openapi") return json(res, 200, view(addOpenApi(body)));
       const remote = body.transport !== "stdio";
       const server = addConnector({
         name: String(body.name || "Server"), transport: body.transport || "http", url: remote ? String(body.url || "") : "",
@@ -875,6 +978,15 @@ async function connectorsApi(req, res, url) {
       return json(res, 200, view(server));
     }
     return json(res, 200, view(server));
+  }
+  if (action === "openapi" && sub === "refresh" && method === "POST") {
+    if (server.transport !== "openapi") return json(res, 422, { detail: { code: "not_openapi", message: "Only an API connector has a document to read again." } });
+    // The document changed: one operation's description is new (held) and one operation was added.
+    const pets = server.tools.find((t) => t.name === "listPets");
+    if (pets && !pets.held) Object.assign(pets, { held: true, held_reason: "changed", previous: { description: pets.description, input_schema: pets.input_schema, annotations: null }, description: "Lists every pet in the store, newest first." });
+    if (!server.tools.some((t) => t.name === "deletePet")) server.tools.push(apiTool("deletePet", "Deletes a pet.", { new: true, policy: "ask", destructive: true }));
+    server.openapi = { ...server.openapi, read_at: new Date().toISOString() };
+    return json(res, 200, { connector: view(server), changes: { changed: ["listPets"], new: ["deletePet"], removed: [] } });
   }
   if (action === "connect") {
     server.status = "connected";
@@ -932,10 +1044,10 @@ function replay() {
 }
 
 // A run a restart cut off after one finished call (Siyaq: continue it from its record).
-function interrupted() {
+function interrupted(id = "b", session = "chat-cut") {
   const t = Date.now() / 1000 - 600;
   return {
-    id: "b".repeat(32), session: "chat-cut", agent: "coder", request: "Check the three invoices", started: t, status: "interrupted", verdict: null, note: null, intact: true,
+    id: id.repeat(32), session, agent: "coder", request: "Check the three invoices", started: t, status: "interrupted", verdict: null, note: null, intact: true,
     steps: [
       { seq: 0, at: t, kind: "request", text: "Check the three invoices" },
       { seq: 1, at: t + 3, kind: "tool", tool: "http_get", input: { url: "https://example.com/1" }, result: { status: 200 }, ok: true, params_sha256: "c".repeat(64) },
@@ -1478,6 +1590,134 @@ async function writingRoutes(req, res, url) {
   return json(res, 405, { detail: "Not here" });
 }
 
+// Phone (docs/phone.md): texts and calls are set up; one contact, one delivered text,
+// one ended call with its spoken answers and one still ringing. A 6-digit code of all
+// zeros is wrong; any other links the phone. The chat's "text my mum" adds a text once allowed.
+const phoneDay = (day, time) => `2026-12-${day}T${time}:00+00:00`;
+const PHONE_SETUP = {
+  enabled: true, texts: true, calls: true, number: "+15005550006", number_display: "+1 500-555-0006",
+  sms_usd: 0.0083, call_minute_usd: 0.014, call_max_minutes: 5, daily_limit: 10,
+};
+const MUM = { number: "+447700900123", display: "+44 7700 900123" };
+function freshPhone() {
+  const clinic = { number: "+12025550147", display: "+1 202-555-0147", name: "Clinic", on_behalf: "Tester", language: "en-US", chat_id: "" };
+  return {
+    name: "",
+    linked: null,
+    pending: null,
+    tries: 0,
+    contacts: [{ id: "c".repeat(32), name: "Mum", ...MUM, created: phoneDay("01", "09:00") }],
+    texts: [{
+      id: "t".repeat(32), kind: "out", chat_id: "", ...MUM, name: "Mum",
+      body: "Home by eight\n- Tester, sent with MIZAN. Reply STOP to opt out.", segments: 1, cost_usd: 0.0083,
+      status: "delivered", created: phoneDay("10", "08:15"),
+    }],
+    calls: [
+      {
+        id: "r".repeat(32), ...clinic, script: "I am calling to ask about the opening hours tomorrow.",
+        questions: ["Are you open tomorrow?"], status: "ringing", duration_s: null, reserved_usd: 0.07, cost_usd: 0,
+        created: phoneDay("11", "09:59"), ended: null,
+        answers: [],
+      },
+      {
+        id: "e".repeat(32), ...clinic, script: "I am calling to ask about Saturday opening hours.",
+        questions: ["Are you open this Saturday?", "Until what time?"], status: "completed", duration_s: 75,
+        reserved_usd: 0.07, cost_usd: 0.028, created: phoneDay("09", "10:00"), ended: phoneDay("09", "10:01"),
+        answers: [
+          { step: 0, question: "Are you open this Saturday?", answer: "Yes, we are open", confidence: 0.91, at: phoneDay("09", "10:00") },
+          { step: 1, question: "Until what time?", answer: "Until one o'clock", confidence: 0.84, at: phoneDay("09", "10:01") },
+        ],
+      },
+    ],
+  };
+}
+let phone = freshPhone();
+const phoneStatus = () => ({
+  ...PHONE_SETUP, linked: phone.linked, code_waiting: Boolean(phone.pending),
+  used_today: phone.texts.filter((t) => t.kind !== "reply").length + phone.calls.length,
+  name: phone.name, name_suggested: "tester",
+});
+const phoneRefused = (res, status, code, message) => json(res, status, { detail: { code, message }, error: { code, status, message } });
+function phoneNumber(raw) {
+  const digits = String(raw || "").replace(/[^\d]/g, "");
+  return String(raw || "").trim().startsWith("+") && digits.length >= 8 && digits.length <= 15 ? `+${digits}` : null;
+}
+function phonePage(url, items) {
+  const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") || 50)));
+  const offset = Math.max(0, Number(url.searchParams.get("offset") || 0));
+  return { items: items.slice(offset, offset + limit), total: items.length, limit, offset };
+}
+async function phoneApi(req, res, url, method) {
+  const path = url.pathname;
+  if (path === "/api/phone" && method === "GET") return json(res, 200, phoneStatus());
+  if (path === "/api/phone" && method === "PATCH") {
+    const name = String((await readBody(req)).name || "").trim().slice(0, 60);
+    if (!name) return phoneRefused(res, 422, "invalid_name", "Give a name to sign with");
+    phone.name = name;
+    return json(res, 200, { name });
+  }
+  if (path === "/api/phone/contacts" && method === "GET") return json(res, 200, phonePage(url, phone.contacts));
+  if (path === "/api/phone/contacts" && method === "POST") {
+    const body = await readBody(req);
+    const number = phoneNumber(body.number);
+    if (!number) return phoneRefused(res, 400, "invalid_number", "That is not a phone number: write it with + and the country code");
+    const name = String(body.name || "").trim();
+    if (phone.contacts.some((c) => c.name.toLowerCase() === name.toLowerCase())) {
+      return phoneRefused(res, 409, "contact_exists", "You already have a contact with this name");
+    }
+    const contact = { id: String(phone.contacts.length + 1).padStart(32, "c"), name, number, display: String(body.number).trim(), created: new Date().toISOString() };
+    phone.contacts.push(contact);
+    phone.contacts.sort((a, b) => a.name.localeCompare(b.name));
+    return json(res, 201, contact);
+  }
+  const contact = /^\/api\/phone\/contacts\/([^/]+)$/.exec(path);
+  if (contact && method === "DELETE") {
+    const at = phone.contacts.findIndex((c) => c.id === contact[1]);
+    if (at < 0) return phoneRefused(res, 404, "not_found", "No such contact");
+    phone.contacts.splice(at, 1);
+    return json(res, 200, { removed: true });
+  }
+  if (path === "/api/phone/texts" && method === "GET") return json(res, 200, phonePage(url, phone.texts));
+  if (path === "/api/phone/calls" && method === "GET") {
+    return json(res, 200, phonePage(url, phone.calls.map(({ answers: _answers, ...rest }) => rest)));
+  }
+  const oneCall = /^\/api\/phone\/calls\/([^/]+)$/.exec(path);
+  if (oneCall && method === "GET") {
+    const found = phone.calls.find((c) => c.id === oneCall[1]);
+    return found ? json(res, 200, found) : phoneRefused(res, 404, "not_found", "No such call");
+  }
+  if (path === "/api/phone/link" && method === "POST") {
+    const number = phoneNumber((await readBody(req)).number);
+    if (!number) return phoneRefused(res, 400, "invalid_number", "That is not a phone number: write it with + and the country code");
+    phone.pending = number;
+    phone.tries = 0;
+    phone.texts.unshift({
+      id: String(phone.texts.length + 1).padStart(32, "k"), kind: "code", chat_id: "", number, display: number,
+      name: "", body: "", segments: 1, cost_usd: 0.0083, status: "sent", created: new Date().toISOString(),
+    });
+    return json(res, 200, { sent: true, to: `+${number.slice(1, 3)} ••• ••• ${number.slice(-3)}`, expires_in: 600 });
+  }
+  if (path === "/api/phone/link/confirm" && method === "POST") {
+    const code = String((await readBody(req)).code || "");
+    if (!phone.pending) return phoneRefused(res, 404, "no_code", "No code is waiting: ask for one first");
+    if (phone.tries >= 5) return phoneRefused(res, 429, "too_many_tries", "Too many wrong codes: ask for a new one");
+    if (!/^\d{6}$/.test(code) || /^0+$/.test(code)) {
+      phone.tries += 1;
+      return phoneRefused(res, 400, "wrong_code", "That code is not right: check the text and try again");
+    }
+    const number = phone.pending;
+    phone.linked = { number, display: `+${number.slice(1, 3)} ${number.slice(3, 7)} ${number.slice(7)}`, linked: new Date().toISOString() };
+    phone.pending = null;
+    return json(res, 200, phoneStatus());
+  }
+  if (path === "/api/phone/link" && method === "DELETE") {
+    const was = Boolean(phone.linked);
+    phone.linked = null;
+    return json(res, 200, { unlinked: was });
+  }
+  return json(res, 405, { detail: "Not here" });
+}
+
 // Share links (docs/sharing.md): read-only snapshots of a chat or of one answer with its
 // question, opened by their code with no account. The owner's routes need the token;
 // /api/public/share/<code> does not. An expired, turned-off or unknown code is the same
@@ -1612,6 +1852,12 @@ const server = http.createServer(async (req, res) => {
   if (path === "/api/chat/stream" && method === "POST") return stream(req, res);
   if (path === "/api/workspaces" || path.startsWith("/api/workspaces/")) return workspaces(req, res, url);
   if (path === "/api/connectors" || path.startsWith("/api/connectors/")) return connectorsApi(req, res, url);
+  if (path === "/api/models") {
+    const q = (url.searchParams.get("search") || "").toLowerCase();
+    const models = MODELS.filter((m) => !q || `${m.id} ${m.name} ${m.provider_name}`.toLowerCase().includes(q));
+    return json(res, 200, { default: "claude-opus-5-5", total: models.length, limit: 200, offset: 0, models });
+  }
+  if (/^\/api\/chat\/[^/]+\/connectors$/.test(path)) return chatConnectors(req, res, decodeURIComponent(path.split("/")[3]));
   if (path === "/api/e2e/connectors/reset" && method === "POST") {
     resetConnectors();
     return json(res, 200, { ok: true });
@@ -1622,6 +1868,11 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { ok: true });
   }
   if (path === "/api/documents" || path.startsWith("/api/documents/")) return documentsApi(req, res, path, method);
+  if (path === "/api/e2e/phone/reset" && method === "POST") {
+    phone = freshPhone();
+    return json(res, 200, { ok: true });
+  }
+  if (path === "/api/phone" || path.startsWith("/api/phone/")) return phoneApi(req, res, url, method);
   if (path === "/api/e2e/automation/reset" && method === "POST") {
     jobCopies = freshJobCopies();
     scheduledJobs = freshScheduledJobs();
@@ -1676,6 +1927,7 @@ const server = http.createServer(async (req, res) => {
   }
   if (path === `/api/runs/${"a".repeat(32)}`) return json(res, 200, replay());
   if (path === `/api/runs/${"b".repeat(32)}`) return json(res, 200, interrupted());
+  if (path === `/api/runs/${"e".repeat(32)}`) return json(res, 200, interrupted("e", "chat-resume"));
   if (path === "/api/memory/list") return json(res, 200, { results: [] });
   if (path === "/api/chat/preferences") return json(res, 200, { preferences: [...preferences.values()] });
   if (path === "/api/tadrib/lessons") return json(res, 200, { lessons: [], total: 0, limit: 20, offset: 0 });
@@ -1829,6 +2081,24 @@ const server = http.createServer(async (req, res) => {
     // The chat's agent, or null when it has none of its own (or it is gone).
     const agentId = chat.agent_id && visible().some((agent) => agent.id === chat.agent_id) ? chat.agent_id : null;
     return json(res, 200, { session_id: sid, messages: chat.messages, has_more: false, workspace_id: chat.workspace_id ?? null, agent_id: agentId });
+  }
+  // Library → Files: artifacts and saved documents together, newest first, a page at a time;
+  // "Open the chat it came from" only while that chat is still there.
+  if (path === "/api/files" && method === "GET") {
+    const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") || 30)));
+    const offset = Math.max(0, Number(url.searchParams.get("offset") || 0));
+    const rows = [
+      ...[...artifacts.values()].map((a) => ({
+        kind: "artifact", id: a.id, title: a.title, type: a.kind, language: a.language ?? null,
+        version: a.current_version, chat_id: a.session_id ?? null, chat_open: sessions.has(a.session_id), updated: a.created_at,
+      })),
+      ...writingDocs.map((d) => ({
+        kind: "document", id: d.id, title: d.title || "Untitled", type: "markdown", language: null, version: null,
+        chat_id: d.source?.chat_id ?? null, chat_open: Boolean(d.source && sessions.has(d.source.chat_id)), updated: d.updated,
+      })),
+    ].sort((a, b) => Date.parse(b.updated) - Date.parse(a.updated));
+    const page = rows.slice(offset, offset + limit);
+    return json(res, 200, { files: page, limit, offset, next_offset: offset + limit < rows.length ? offset + limit : null });
   }
   if (path === "/api/artifacts/" && method === "POST") {
     const body = await readBody(req);

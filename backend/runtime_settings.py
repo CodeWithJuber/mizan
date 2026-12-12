@@ -240,7 +240,7 @@ SETTINGS: tuple[Setting, ...] = (
             "out as each permission mode allows.",
             "ask", ("ask", "off")),
     Setting("MIZAN_AUTOMATION_MAX_JOBS", "Model", "Scheduled jobs per person", "int",
-            "How many scheduled jobs (Automations → Schedules) each person may keep. Each "
+            "How many scheduled jobs (Tasks → Schedules) each person may keep. Each "
             "runs as its owner, under their spending limit.",
             "20", minimum=1, maximum=500),
     Setting("MIZAN_AUTOMATION_MIN_INTERVAL_MINUTES", "Model", "Least time between runs", "int",
@@ -572,6 +572,36 @@ SETTINGS: tuple[Setting, ...] = (
             "float", "What Meta charges you per template; each is admitted by the owner's "
             "spending limits before it is sent. Empty: no templates are sent.", "",
             minimum=0, apply="restart"),
+    # ── Phone: texts and scripted calls through Twilio (docs/phone.md) ──
+    Setting("MIZAN_PHONE", "Phone", "Texts and calls", "choice",
+            "on lets people link their phone, text people and have MIZAN make scripted calls "
+            "for them through your Twilio account. Every text and call is asked first, every "
+            "time, and charged to the person's spending limits.", "off", ("on", "off")),
+    Setting("TWILIO_ACCOUNT_SID", "Phone", "Twilio: account SID", "text",
+            "AC… from the Twilio Console's account info.", ""),
+    Setting("TWILIO_AUTH_TOKEN", "Phone", "Twilio: auth token", "secret",
+            "From the Twilio Console. MIZAN signs requests with it and checks that texts and "
+            "call events really come from Twilio; it is never shown again.", ""),
+    Setting("MIZAN_PHONE_NUMBER", "Phone", "MIZAN's phone number", "text",
+            "Your Twilio number, with country code (+1 …). Calls come from it; people text it "
+            "to talk to MIZAN. Point its messaging webhook at <public URL>/api/public/twilio/sms.",
+            ""),
+    Setting("MIZAN_PHONE_MESSAGING_SERVICE_SID", "Phone", "Twilio: Messaging Service SID",
+            "text", "MG… Optional: texts go out through this service (its sender pool, opt-out "
+            "handling and A2P 10DLC registration) instead of the number above.", ""),
+    Setting("MIZAN_PHONE_SMS_USD", "Phone", "Price per text segment (USD)", "float",
+            "What one SMS segment costs you; each text is admitted by the person's spending "
+            "limits before it is sent. Empty: no texts are sent.", "", minimum=0),
+    Setting("MIZAN_PHONE_CALL_MINUTE_USD", "Phone", "Price per call minute (USD)", "float",
+            "What one minute of an outgoing call costs you. Empty: no calls are placed.", "",
+            minimum=0),
+    Setting("MIZAN_PHONE_CALL_MAX_MINUTES", "Phone", "Longest call (minutes)", "int",
+            "A call is admitted for this many minutes before it is placed and Twilio ends it "
+            "there; the person is charged for the minutes Twilio reports.", "5", minimum=1,
+            maximum=30),
+    Setting("MIZAN_PHONE_DAILY_LIMIT", "Phone", "Texts and calls per person per day", "int",
+            "Across the last 24 hours, counting link codes. 0: none.", "20", minimum=0,
+            maximum=500),
     Setting("MIZAN_STT", "Channels", "Voice input (Sama')", "choice",
             "on lets people speak to MIZAN (the composer microphone and Telegram voice notes). "
             "Speech is turned into text on this server; the audio is kept nowhere.", "on",

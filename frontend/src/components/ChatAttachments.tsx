@@ -1,4 +1,7 @@
 import { useEffect, useState } from "react";
+import { FileText, Music, X } from "lucide-react";
+import { attachmentKind } from "../utils/chatDocuments";
+
 function Attachment({ file, onRemove }: { file: File; onRemove: () => void }) {
   const [url, setUrl] = useState("");
   useEffect(() => {
@@ -21,23 +24,24 @@ function Attachment({ file, onRemove }: { file: File; onRemove: () => void }) {
             className="h-16 w-16 object-cover rounded-lg"
           />
         </a>
+      ) : attachmentKind(file) === "audio" ? (
+        <Music className="size-6 text-muted-foreground" aria-hidden="true" />
       ) : (
-        <span className="text-2xl" aria-hidden="true">
-          ♫
-        </span>
+        <FileText className="size-6 text-muted-foreground" aria-hidden="true" />
       )}
       <div className="min-w-0">
         <p className="text-xs font-medium truncate max-w-40">{file.name}</p>
-        <p className="text-xs text-gray-500">
+        <p className="text-xs text-muted-foreground">
           {(file.size / 1024 ** 2).toFixed(1)} MB
         </p>
       </div>
       <button
+        type="button"
         onClick={onRemove}
         aria-label={`Remove ${file.name}`}
-        className="p-2 ml-auto rounded-lg hover:bg-gray-200 dark:hover:bg-zinc-800 text-gray-500"
+        className="p-2 ml-auto rounded-lg text-muted-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        ×
+        <X className="size-4" aria-hidden="true" />
       </button>
     </div>
   );

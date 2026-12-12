@@ -58,10 +58,11 @@ export function usePresets() {
   });
 }
 
-export function useRegistry(search: string) {
+export function useRegistry(search: string, enabled = true) {
   const api = useApi();
   return useInfiniteQuery({
     queryKey: [...CONNECTORS_KEY, "registry", search],
+    enabled,
     staleTime: 10 * 60_000,
     initialPageParam: "",
     queryFn: async ({ pageParam }) => {
@@ -202,6 +203,15 @@ export function useConnectorActions() {
       const data = await api.post(`/connectors/${connector.id}/tools/ack`, { tools });
       const seen = new Set(tools);
       return settle(data, connector, (c) => withTools(c, c.tools.map((t) => (seen.has(t.name) ? { ...t, new: false } : t))));
+    },
+    /** An API connector: read its document again (changed operations are held). */
+    refreshOpenApi: async (connector: Connector, document?: string) => {
+      const data = await api.post(`/connectors/${connector.id}/openapi/refresh`, document ? { document } : undefined);
+      const next = normalizeConnector(data.connector);
+      put(next);
+      const changes = data.changes && typeof data.changes === "object" ? data.changes as Record<string, unknown> : {};
+      const names = (key: string) => rows(changes[key]).filter((name): name is string => typeof name === "string");
+      return { connector: next, changed: names("changed"), added: names("new"), removed: names("removed") };
     },
   }), [api, put, drop, refresh, settle]);
 }

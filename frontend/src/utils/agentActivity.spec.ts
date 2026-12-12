@@ -52,6 +52,49 @@ describe("approval preview", () => {
   });
 });
 
+describe("a text's or a call's card", () => {
+  const words = "On my way home\n- Alice Khan, sent with MIZAN. Reply STOP to opt out.";
+
+  it("keeps the number, every word as sent and the price of a text, and that it is always asked", () => {
+    const state = reduceActivity(emptyActivity(), {
+      type: "approval_request", approval_id: "p1", tool: "send_sms", input: { to: "Mum", text: "On my way home" },
+      always_asks: true,
+      preview: { kind: "phone_text", to: "+44 7700 900123", name: "Mum", text: words, segments: 1, encoding: "GSM-7", cost_usd: 0.0083 },
+    });
+    const [asked] = state.approvals;
+    expect(asked.phone).toEqual({
+      kind: "phone_text", to: "+44 7700 900123", name: "Mum", text: words, segments: 1, encoding: "GSM-7", costUsd: 0.0083,
+    });
+    expect(asked.preview).toBeUndefined();
+    expect(asked.alwaysAsks).toBe(true);
+  });
+
+  it("keeps what a call says first, its script, its questions, its length and its most cost", () => {
+    const state = reduceActivity(emptyActivity(), {
+      type: "approval_request", approval_id: "p2", tool: "place_call", always_asks: true,
+      preview: {
+        kind: "phone_call", to: "+44 7700 900456", name: "", disclosure: "This is an AI assistant calling for Alice.",
+        script: "Are you open on Sunday?", questions: ["What time do you open?", 7, "Can I book?"], language: "en-GB",
+        max_minutes: 5, minute_usd: 0.014, max_cost_usd: 0.07,
+      },
+    });
+    expect(state.approvals[0].phone).toEqual({
+      kind: "phone_call", to: "+44 7700 900456", name: "", disclosure: "This is an AI assistant calling for Alice.",
+      script: "Are you open on Sunday?", questions: ["What time do you open?", "Can I book?"], language: "en-GB",
+      maxMinutes: 5, minuteUsd: 0.014, maxCostUsd: 0.07,
+    });
+  });
+
+  it("drops a phone card with no number, and an always flag that is not true", () => {
+    const state = reduceActivity(emptyActivity(), {
+      type: "approval_request", approval_id: "p3", tool: "send_sms", always_asks: "yes",
+      preview: { kind: "phone_text", to: "", text: "hi", segments: 1, cost_usd: 0.0083 },
+    });
+    expect(state.approvals[0].phone).toBeUndefined();
+    expect(state.approvals[0].alwaysAsks).toBeUndefined();
+  });
+});
+
 describe("MIZAN's question before acting", () => {
   it("keeps the kind, the waiting action and what it needs", () => {
     const state = reduceActivity(emptyActivity(), {

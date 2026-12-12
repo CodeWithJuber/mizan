@@ -46,7 +46,7 @@ A part that cannot be read says so in its place ("Your calendar could not be rea
 
 ## On the Watchers page
 
-Automations → Watchers (`pages/WatchersPage.tsx`):
+Tasks → Watchers (`pages/WatchersPage.tsx`):
 
 - **The agent by name.** "Ask MIZAN each time" offers "Agent that does it" (the person's agents by name; none is "Your default agent"). A watcher an agent runs says "Done by" it and has **Change agent** (`PATCH … {agent_id}`, `""` back to the default agent); the brief, the ayah, a reminder and a page check name none.
 - **Runs.** A recurring watcher's **Runs** opens its last firings: when, what came of it in words (Sent a notice, Nothing to say, Waiting for you, Failed), what became of its notice ("Its notice: in tonight's digest") and **Open chat** (the Muraqabah chat) when it left one.

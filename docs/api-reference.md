@@ -4,9 +4,9 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-459 routes in 77 areas.
+479 routes in 80 areas.
 
-Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [calendar](#calendar) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [inbox](#inbox) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shares](#shares) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [todos](#todos) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [writing](#writing) · [yaqin](#yaqin)
+Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [calendar](#calendar) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [files](#files) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [inbox](#inbox) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [models](#models) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [phone](#phone) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shares](#shares) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [todos](#todos) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [writing](#writing) · [yaqin](#yaqin)
 
 ## admin
 
@@ -175,6 +175,8 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | PATCH | `/api/chat/{session_id}` | user | Name one of the user's chats (the chat list shows the title and searches it), bind it to one of their projects so its messages work on that project, or choose the agent that answers its messages that name none. |
 | GET | `/api/chat/{session_id}/always` | user | What the user allowed "always" in this chat; each can be revoked. |
 | DELETE | `/api/chat/{session_id}/always/{key:path}` | user | Ask again before this tool (or tool action, or kind of command) in this chat, from now on. A command's key may hold a slash. |
+| GET | `/api/chat/{session_id}/connectors` | user | The person's connectors and whether each is on in this chat (all on until switched off; ``readable`` false = the saved choices could not be read, so every connector is off here until they choose again). |
+| PUT | `/api/chat/{session_id}/connectors` | user | Save the complete set of connectors switched off in this chat (idempotent). Every id must be one of the person's own connectors, else 422 ``unknown_connector``. |
 | GET | `/api/chat/{session_id}/run-state` | user | Chat run state |
 | POST | `/api/chat/{session_id}/steer` | user | Add words to your run that is working in this chat: it reads them before its next step (priority "next"). 409 when no run of yours works there: send it as a message. |
 | POST | `/api/chat/{session_id}/stop` | user | Stop the user's active run in this chat (the Stop button). A dropped connection never does this: the run goes on and saves its answer. |
@@ -213,6 +215,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | POST | `/api/connectors/{server_id}/disconnect` | user | Disconnect connector |
 | GET | `/api/connectors/{server_id}/logs` | user | The last 200 lines: connections, errors, the server's own log messages and, for a process on the host, what it wrote to stderr. |
 | GET | `/api/connectors/{server_id}/oauth/status` | user | For the sign-in window: pending · connected · error (with why). |
+| POST | `/api/connectors/{server_id}/openapi/refresh` | user | Read an API connector's document again (from its address, or a new file). Operations whose description, schema or method changed are held until trusted; new ones are offered and ask first; the address the calls go to never moves. |
 | GET | `/api/connectors/{server_id}/prompts` | user | Connector prompts |
 | POST | `/api/connectors/{server_id}/prompts/get` | user | One prompt filled in with its arguments: ``{description, messages: [{role, text}]}``. |
 | GET | `/api/connectors/{server_id}/resources` | user | Connector resources |
@@ -306,6 +309,12 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | POST | `/api/federation/discover` | admin | Discover agents by capability. |
 | POST | `/api/federation/route` | admin | Route a task to the best agent via Federation intelligence. |
 | GET | `/api/federation/status` | admin | Get federation network status. |
+
+## files
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/files` | user | Your files, newest first: what your agents made in your chats (artifacts, with their versions) and the documents you saved (Writing). Each names the chat it came from and whether that chat can still be opened; read one through ``GET /api/artifacts/{id}`` or ``GET /api/writing/{id}``. |
 
 ## gateway
 
@@ -455,6 +464,12 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 |---|---|---|---|
 | GET | `/api/middleware` | admin | List all registered middleware pipelines. |
 
+## models
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/models` | user | The models a person may pick for a chat: those of providers configured here, from their live lists, with price per million tokens (null when unknown). |
+
 ## modes
 
 | Method | Path | Who | What it does |
@@ -512,6 +527,22 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 |---|---|---|---|
 | POST | `/api/perception/analyze` | admin | Analyze multimodal input through the QCA perception pipeline. |
 
+## phone
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/phone` | user | Whether texts and calls are set up, your linked phone, the name your texts carry, today's count and prices. |
+| PATCH | `/api/phone` | user | Set the name your texts are signed with and your calls say they are for. |
+| GET | `/api/phone/calls` | user | Calls MIZAN placed for you, newest first: the words, the most admitted and the cost. |
+| GET | `/api/phone/calls/{call_id}` | user | One of your calls with the callee's spoken answers as text (another's: 404). |
+| GET | `/api/phone/contacts` | user | Your contacts: names you may say in a chat to text or call them. |
+| POST | `/api/phone/contacts` | user | Add a contact you typed (premium-rate and emergency numbers are refused). |
+| DELETE | `/api/phone/contacts/{contact_id}` | user | Remove one of your contacts. |
+| DELETE | `/api/phone/link` | user | Unlink your phone: texts from it are no longer read as yours. |
+| POST | `/api/phone/link` | user | Text a 6-digit code to your phone (charged as one text); it works for 10 minutes. |
+| POST | `/api/phone/link/confirm` | user | Link your phone with the code it received (five wrong codes end that code). |
+| GET | `/api/phone/texts` | user | Texts MIZAN sent for you (codes show no code), newest first, each with its cost. |
+
 ## plan
 
 | Method | Path | Who | What it does |
@@ -558,6 +589,10 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | GET | `/api/public/share/{code}` | public | A shared snapshot, read with no account. Each answered request counts one view. |
 | GET | `/api/public/share/{code}/file` | public | A shared file as a download with its name. Text is sent as plain text, so a shared page or script never runs on MIZAN's own address. |
 | GET | `/api/public/share/{code}/images/{sha}` | public | An image a shared snapshot shows, only through its code; no other image. A live code's pictures have their own budget (``store.PictureBudget``), so a page of them loads whole; a wrong code counts against the address's public bucket. |
+| POST | `/api/public/twilio/sms` | public | Twilio's webhook for a text to MIZAN's number: read only when Twilio signed it for MIZAN's public address with the account's token (docs/phone.md). |
+| POST | `/api/public/twilio/voice/{ref}` | public | Twilio asks what a call MIZAN placed says: first that an AI assistant is calling for the person and nothing is recorded, then the script and the first question. |
+| POST | `/api/public/twilio/voice/{ref}/answer/{step}` | public | The callee's spoken answer to one question, as Twilio's words: kept, then the next question (or thanks and goodbye). |
+| POST | `/api/public/twilio/voice/{ref}/status` | public | Twilio's report of a call's state; when it ends, its cost is settled once. |
 | POST | `/api/public/webhooks/{webhook_id}` | public | A webhook call from outside (GitHub, a CI, a form): accepted only when the raw body is signed with the webhook's secret (`X-Mizan-Signature` or GitHub's `X-Hub-Signature-256`, `sha256=<hex HMAC-SHA256>`); runs as its owner, after the answer. |
 | GET | `/api/public/whatsapp` | public | Meta's webhook subscription check (hub.mode, hub.verify_token, hub.challenge). |
 | POST | `/api/public/whatsapp` | public | Meta's webhook: accepted only when signed with the app secret. |
@@ -835,7 +870,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 |---|---|---|---|
 | GET | `/api/writing` | user | Your documents, last changed first: id, title and when each was changed. |
 | POST | `/api/writing` | user | Make a new document (Markdown, 1 MB at most; 500 documents a person). |
-| POST | `/api/writing/from-chat` | user | Save one of MIZAN's answers in your own chat as a new document: its words, the sources its research read and each claim's Isnad grade. |
+| POST | `/api/writing/from-chat` | user | Save one of MIZAN's answers in your own chat as a new document: its words, the sources its research read, the sources asked about its claims, Sidq's checks and each claim's Isnad grade. |
 | POST | `/api/writing/insert/quran` | user | An ayah to insert into a document, quoted exactly from MIZAN's Quran source with its reference and translation. No model is asked. |
 | DELETE | `/api/writing/{doc_id}` | user | Delete a document and its versions. |
 | GET | `/api/writing/{doc_id}` | user | One of your documents with its Markdown. |

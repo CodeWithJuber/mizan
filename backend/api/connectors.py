@@ -9,10 +9,12 @@ the person's own credential, so only the user who started it can finish it.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import html
 import os
 import re
 import time
+from datetime import UTC, datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -20,7 +22,16 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
 from api.artifacts import require_auth
-from connectors import agui_client, net_guard, presets, registry, store
+from connectors import (
+    agui_client,
+    net_guard,
+    openapi,
+    openapi_reader,
+    presets,
+    registry,
+    secrets,
+    store,
+)
 from connectors.manager import (
     CALLBACK_PATH,
     METADATA_PATH,
@@ -29,6 +40,7 @@ from connectors.manager import (
     acknowledge_tools,
     host_stdio_allowed,
     manager,
+    openapi_snapshot,
     set_policy,
     trust_tool,
 )
@@ -40,8 +52,9 @@ _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,100}$")
 _SCOPE = re.compile(r"^[\x21\x23-\x5B\x5D-\x7E]{1,200}$")  # RFC 6749 scope-token
 _RUNNER_CHECK: dict[str, float | bool] = {"at": 0.0, "ok": False}
 
-# agui: an outside agent speaking AG-UI 1.0, one tool `run` (connectors/agui_client.py)
-Transport = Literal["http", "sse", "stdio", "agui"]
+# agui: an outside agent speaking AG-UI 1.0, one tool `run` (connectors/agui_client.py);
+# openapi: an API's OpenAPI document, one tool per operation (connectors/openapi.py)
+Transport = Literal["http", "sse", "stdio", "agui", "openapi"]
 
 
 def require_editor(user: TokenPayload = Depends(require_auth)) -> TokenPayload:
@@ -57,6 +70,14 @@ class OAuthClient(BaseModel):
     client_id: str = Field(min_length=1, max_length=300)
     client_secret: str | None = Field(default=None, max_length=2000)
     scopes: list[str] = Field(default_factory=list, max_length=40)
+
+
+class OpenApiSource(BaseModel):
+    """Where an API connector's OpenAPI document comes from: its address, or the
+    document itself (a file the person chose)."""
+
+    spec_url: str | None = Field(default=None, min_length=1, max_length=500)
+    document: str | None = Field(default=None, min_length=1, max_length=openapi.MAX_SPEC_BYTES)
 
 
 class Timeouts(BaseModel):
@@ -75,6 +96,7 @@ class ConnectorCreate(BaseModel):
     source: str = Field(default="", max_length=200)
     oauth: OAuthClient | None = None
     timeouts: Timeouts | None = None
+    openapi: OpenApiSource | None = None
 
 
 class ConnectorUpdate(BaseModel):
@@ -191,11 +213,68 @@ async def _stop_sandbox(user_id: str, server: dict) -> None:
             await session_client.call("DELETE", f"/sessions/{key}")
 
 
-async def _check_remote(url: str) -> None:
+async def _check_remote(url: str, *, code: bool = False) -> None:
     try:
         await net_guard.check_url(url, require_https=True)
     except net_guard.BlockedDestination as exc:
-        raise HTTPException(422, str(exc)) from None
+        raise HTTPException(
+            422, _code("blocked_destination", str(exc)) if code else str(exc)
+        ) from None
+
+
+def _code(code: str, message: str) -> dict:
+    return {"code": code, "message": message}
+
+
+async def _read_openapi(
+    given: OpenApiSource | None, owner: str
+) -> tuple[openapi.Document, dict, str]:
+    """The API's document read from its address or as given: (operations, where it
+    came from, its SHA-256), read in a bounded process of its own, never on the event
+    loop. Raises HTTPException 422 with a typed code (429 while every reader is busy)."""
+    if given is None or bool(given.spec_url) == bool(given.document):
+        raise HTTPException(
+            422, _code("spec_needed", "Give the API's OpenAPI document: its address or the file")
+        )
+    try:
+        raw = (
+            await openapi.fetch(given.spec_url) if given.spec_url else str(given.document).encode()
+        )
+        document = await openapi_reader.read(raw, owner=owner)
+    except openapi.OpenApiError as exc:
+        status = 429 if exc.code == "reader_busy" else 422
+        raise HTTPException(status, _code(exc.code, str(exc))) from None
+    return document, {"spec_url": given.spec_url or ""}, hashlib.sha256(raw).hexdigest()
+
+
+def _store_operations(
+    user_id: str, server: dict, document: openapi.Document, source: dict
+) -> tuple[dict, dict]:
+    """Keep the document's operations as the connector's tools; (server, changes)."""
+    before = {tool.get("name") for tool in server.get("tools") or []}
+    tools, pins, policies = openapi_snapshot(server, document)
+    after = {tool["name"] for tool in tools}
+    changes = {
+        "changed": sorted(tool["name"] for tool in tools if tool.get("held") == "changed"),
+        "new": sorted(after - before) if before else [],
+        "removed": sorted(name for name in before - after if name),
+    }
+    spec_url = str(source.get("spec_url") or "")
+    record = {
+        # The address may carry a key in its query: kept sealed, shown without it.
+        "spec": secrets.seal(spec_url) if spec_url else "",
+        "spec_shown": store.shown_address(spec_url),
+        "sha256": source.get("sha256", ""),
+        "title": document.title,
+        "version": document.version,
+        "skipped": document.skipped,
+        "read_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+    updated = store.update_server(
+        user_id, server["id"], tools=tools, pins=pins, pin_version=2, policies=policies,
+        openapi=record,
+    )  # fmt: skip
+    return updated or server, changes
 
 
 def _stdio_runtime(is_admin: bool) -> str:
@@ -255,7 +334,27 @@ async def add_connector(body: ConnectorCreate, user: TokenPayload = Depends(requ
     _validate_secrets(body.headers, body.env)
     _validate_oauth(body.oauth)
     config = body.model_dump()
-    if body.transport == "agui":
+    config.pop("openapi", None)
+    document: openapi.Document | None = None
+    source: dict = {}
+    if body.transport == "openapi":
+        if body.oauth is not None:
+            raise HTTPException(
+                422,
+                _code(
+                    "oauth_not_supported",
+                    "An API connector signs in with a header (its key), not OAuth",
+                ),
+            )
+        document, source, digest = await _read_openapi(body.openapi, user.user_id)
+        try:
+            base = openapi.base_url(document, body.url, source.get("spec_url", ""))
+        except openapi.OpenApiError as exc:
+            raise HTTPException(422, _code(exc.code, str(exc))) from None
+        await _check_remote(base, code=True)
+        source |= {"sha256": digest}
+        config.update(url=base, command="", args=[], env={}, oauth=None)
+    elif body.transport == "agui":
         if body.oauth is not None:
             raise HTTPException(422, "An AG-UI agent signs in with headers, not OAuth")
         await _check_remote(body.url)
@@ -277,6 +376,11 @@ async def add_connector(body: ConnectorCreate, user: TokenPayload = Depends(requ
         server = (
             store.update_server(user.user_id, server["id"], tools=[agui_client.tool(server)])
             or server
+        )
+    if document is not None:
+        server = _store_operations(user.user_id, server, document, source)[0]
+        manager.log(
+            user.user_id, server["id"], f"[mizan] read {len(document.operations)} operations"
         )
     manager.log(user.user_id, server["id"], f"[mizan] added ({server['transport']})")
     return _view(user.user_id, server)
@@ -435,7 +539,27 @@ async def update_connector(
                 merged.pop(key, None)
         changes["timeouts"] = merged
     drop_tokens = False
-    if transport == "agui":
+    if "openapi" in (transport, server.get("transport")):
+        if transport != server.get("transport"):
+            raise HTTPException(
+                422, _code("transport_fixed", "An API connector stays one; add the other kind anew")
+            )
+        if body.url is not None and body.url.rstrip("/") != server.get("url"):
+            raise HTTPException(
+                422,
+                _code(
+                    "server_fixed",
+                    "An API connector's address is fixed when it is created; add it again "
+                    "to use another address",
+                ),
+            )
+        if "oauth" in given and body.oauth is not None:
+            raise HTTPException(
+                422, _code("oauth_not_supported", "An API connector signs in with a header")
+            )
+        if body.headers is not None:
+            changes["headers"] = _merge(headers, body.headers)
+    elif transport == "agui":
         if "oauth" in given and body.oauth is not None:
             raise HTTPException(422, "An AG-UI agent signs in with headers, not OAuth")
         url = body.url if body.url is not None else server.get("url", "")
@@ -520,8 +644,8 @@ async def connect_connector(
     server_id: str, request: Request, user: TokenPayload = Depends(require_editor)
 ):
     """Connect now; OAuth servers return an authorization URL to open in a new window."""
-    if _owned(user, server_id).get("transport") == "agui":
-        # Nothing to open: each call to an AG-UI agent is a request of its own.
+    if _owned(user, server_id).get("transport") in {"agui", "openapi"}:
+        # Nothing to open: each call to an AG-UI agent or an API is a request of its own.
         return {"status": "connected", "connector": _view(user.user_id, _owned(user, server_id))}
     store.update_server(user.user_id, server_id, callback_url=_public_base(request) + CALLBACK_PATH)
     await manager.disconnect(user.user_id, server_id)
@@ -545,6 +669,38 @@ async def connect_connector(
             "connector": server,
         }
     return {"status": "connecting", "connector": server}
+
+
+@router.post("/{server_id}/openapi/refresh")
+async def refresh_openapi(
+    server_id: str,
+    body: OpenApiSource | None = None,
+    user: TokenPayload = Depends(require_editor),
+):
+    """Read an API connector's document again (from its address, or a new file).
+    Operations whose description, schema or method changed are held until trusted;
+    new ones are offered and ask first; the address the calls go to never moves."""
+    server = _owned(user, server_id)
+    if server.get("transport") != "openapi":
+        raise HTTPException(422, _code("not_openapi", "This connector is not an API connector"))
+    record = server.get("openapi")
+    record = record if isinstance(record, dict) else {}
+    if body is None or not (body.spec_url or body.document):
+        spec_url = secrets.unseal(record.get("spec", ""), "") or ""
+        if not spec_url:
+            raise HTTPException(
+                422, _code("spec_needed", "This API was added from a file: give the new file")
+            )
+        body = OpenApiSource(spec_url=spec_url)
+    document, source, digest = await _read_openapi(body, user.user_id)
+    server, changes = _store_operations(user.user_id, server, document, source | {"sha256": digest})
+    manager.log(
+        user.user_id,
+        server_id,
+        f"[mizan] read again: {len(changes['changed'])} changed, {len(changes['new'])} new, "
+        f"{len(changes['removed'])} removed",
+    )
+    return {"connector": _view(user.user_id, server), "changes": changes}
 
 
 @router.get("/{server_id}/oauth/status")

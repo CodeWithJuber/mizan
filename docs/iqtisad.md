@@ -37,6 +37,15 @@ A paid action that is not a model call, such as a WhatsApp template message
 daily and monthly limits (with what is in flight) leave room for its price,
 and it is recorded in the same ledger (`source: fee`).
 
+Texts and calls ([phone.md](phone.md)) are fees too. `fee_fits` answers whether
+`charge_fee` would admit a price now, recording nothing, so the person is told
+before they are asked to allow a text or call they could not pay for. `settle_fee`
+lowers a fee row to what the action really cost, never above what was admitted:
+0 when Twilio surely did not send a text, and for a call, admitted at its longest
+length (`MIZAN_PHONE_CALL_MAX_MINUTES` × the minute price) before dialing, the
+minutes Twilio reports once the call ends (`phone:text`, `phone:code`,
+`phone:reply`, `phone:call`).
+
 ## Prices
 
 `backend/api/prices.py` holds the list prices, in this order:

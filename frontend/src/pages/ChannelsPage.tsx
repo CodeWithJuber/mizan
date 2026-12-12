@@ -19,6 +19,7 @@ import { SlackLink } from "../components/SlackLink";
 import { TelegramLink } from "../components/TelegramLink";
 import { WhatsAppLink } from "../components/WhatsAppLink";
 import { NotificationsCard } from "../components/NotificationsCard";
+import { PhoneCard } from "../features/phone/PhoneCard";
 import { confirmDialog } from "@/components/ui/confirm";
 
 const CHANNEL_TYPES: Record<
@@ -294,6 +295,7 @@ export default function ChannelsPage({ api }: PageProps) {
           <SlackLink api={api} />
           <EmailLink api={api} />
           <WhatsAppLink api={api} />
+          <PhoneCard />
         </div>
         <div className="card-grid">
           {Object.entries(CHANNEL_TYPES).map(([type, info]) => {

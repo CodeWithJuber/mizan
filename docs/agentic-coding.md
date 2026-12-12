@@ -83,6 +83,9 @@ are held for the owner when no one is watching the run:
   (`approvals.ALWAYS_ASK`, [coding workspaces](coding-workspaces.md#github));
 - `calendar_add_event` and `todo_add`, which add to your calendar or to-do list
   (`approvals.ALWAYS_ASK`, [calendar](calendar.md#writes-are-asked-first));
+- `send_sms` and `place_call`, which text or call someone for you through Twilio,
+  the card showing the number, every word and the cost (`approvals.ALWAYS_ASK`,
+  [phone](phone.md));
 - a tool an administrator named in `MIZAN_ALWAYS_ASK_TOOLS` (empty by default;
   `shahid_submit`, which sends something to a site on your behalf, is the
   usual one to name: [Shahid](shahid.md));
@@ -111,7 +114,14 @@ are held for the owner when no one is watching the run:
   (`MIZAN_COMPOSED_ADDRESS`, [Amanah](amanah.md#addresses-the-model-put-together)).
 
 With no approval context (an internal caller that binds none), each is refused
-instead of asked. The prompt's `reason` says which of them asked.
+instead of asked. The prompt's `reason` says which of them asked. For the tools of
+the first four (`approvals.always_ask_tools()`: `ALWAYS_ASK` and
+`MIZAN_ALWAYS_ASK_TOOLS`), `approval_request` carries `always_asks: true` and the
+card offers no **Always in this chat**, since it would never be used; it says that
+MIZAN asks every time instead. An "always" sent for one anyway is an Allow of that
+one call and keeps nothing, and a grant kept for such a tool (from before an
+administrator named it) is never used and is removed when a chat meets it, so the
+tool does not run on it once it is taken off the list.
 
 Two more guards act on every tool call, whatever the mode:
 
@@ -598,7 +608,11 @@ Opening a project (`/code/<id>`) shows it beside its chat:
   and what the session has cost:
   - the agent; the model, the effort and the permission mode, each changed for the
     next message from its menu (a chosen model or effort applies to one message,
-    then the agent's own comes back);
+    then the agent's own comes back). The model is picked from the models this
+    server's providers serve (`GET /api/models`: searchable, grouped by provider,
+    with the price per million tokens), and a model the server cannot run is
+    refused before the message is saved (`model_unknown`, `model_not_configured`;
+    see [connectors.md](connectors.md#api));
   - **Context**: how full the model's window got in the last answer's run (its fullest call)
     (`usage.context = {used, window}`: input tokens plus cache reads and writes,
     against `providers.model_limits`);

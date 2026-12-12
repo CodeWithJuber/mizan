@@ -12,6 +12,7 @@ import { RequireAdmin, RequireAuth } from "./RequireAuth";
 import { useIsAdmin } from "./auth";
 import { RouteError } from "./ErrorBoundary";
 import { SectionLayout } from "./SectionLayout";
+import { TasksSection } from "./TasksSection";
 import { SettingsLayout } from "./SettingsLayout";
 import { PageFallback } from "./PageFallback";
 import { takeLegacyTab } from "./legacyTabs";
@@ -31,6 +32,7 @@ const StandupPage = lazy(() => import("../pages/StandupPage"));
 const MemoryPage = lazy(() => import("../pages/MemoryPage"));
 const KnowledgePage = lazy(() => import("../pages/KnowledgePage"));
 const DocumentsPage = lazy(() => import("../pages/DocumentsPage"));
+const FilesPage = lazy(() => import("../pages/FilesPage"));
 const WritingPage = lazy(() => import("../pages/WritingPage"));
 // The editor (TipTap) loads with its route only.
 const WritingEditorPage = lazy(() => import("../pages/WritingEditorPage"));
@@ -41,6 +43,7 @@ const WatchersPage = lazy(() => import("../pages/WatchersPage"));
 const CalendarPage = lazy(() => import("../pages/CalendarPage"));
 const AutomationPage = lazy(() => import("../pages/AutomationPage"));
 const TasksPage = lazy(() => import("../pages/TasksPage"));
+const TasksHome = lazy(() => import("../pages/TasksHome"));
 const QueuePage = lazy(() => import("../pages/QueuePage"));
 const SecurityPage = lazy(() => import("../pages/SecurityPage"));
 const AppearancePage = lazy(() => import("../pages/AppearancePage"));
@@ -50,6 +53,7 @@ const ConnectorsPage = lazy(() => import("../pages/ConnectorsPage"));
 const SkillsPage = lazy(() => import("../pages/SkillsPage"));
 const SpendingPanel = lazy(() => import("../components/SpendingPanel"));
 const SakkPanel = lazy(() => import("../components/SakkPanel"));
+const PhonePage = lazy(() => import("../pages/PhonePage"));
 const SettingsPage = lazy(() => import("../pages/SettingsPage"));
 const ProvidersPage = lazy(() => import("../pages/ProvidersPage"));
 const DeveloperPage = lazy(() => import("../pages/DeveloperPage"));
@@ -170,6 +174,7 @@ export const router = createBrowserRouter([
               { to: "/library/knowledge", label: "Knowledge" },
               { to: "/library/documents", label: "Documents" },
               { to: "/library/writing", label: "Writing" },
+              { to: "/library/files", label: "Files" },
               { to: "/library/inbox", label: "Inbox" },
               { to: "/library/notebooks", label: "Notebooks" },
               { to: "/library/shared", label: "Shared links" },
@@ -183,32 +188,29 @@ export const router = createBrowserRouter([
           { path: "documents", element: <DocumentsPage /> },
           { path: "writing", element: <WritingPage /> },
           { path: "writing/:docId", element: <WritingEditorPage /> },
+          { path: "files", element: <FilesPage /> },
           { path: "inbox", element: <InboxPage /> },
           { path: "notebooks", ...page(<WithApi page={NotebookPage} />) },
           { path: "shared", element: <SharedLinksPage /> },
         ],
       },
       {
-        path: "automations",
-        element: (
-          <SectionLayout
-            title="Automations"
-            tabs={[
-              { to: "/automations/watchers", label: "Watchers" },
-              { to: "/automations/calendar", label: "Calendar" },
-              { to: "/automations/schedules", label: "Schedules & webhooks" },
-              { to: "/automations/tasks", label: "Tasks" },
-              { to: "/automations/queue", label: "Queue" },
-            ]}
-          />
-        ),
+        // The Tasks section: the Tasks home and the automations pages share one title and
+        // tab row; the automations pages keep their addresses.
+        element: <TasksSection />,
         children: [
-          { index: true, element: <Navigate to="watchers" replace /> },
-          { path: "watchers", ...page(<WithApi page={WatchersPage} />) },
-          { path: "calendar", element: <CalendarPage /> },
-          { path: "schedules", ...page(<WithApi page={AutomationPage} />) },
-          { path: "tasks", element: <TasksPage /> },
-          { path: "queue", element: <QueuePage /> },
+          { path: "tasks", element: <TasksHome /> },
+          {
+            path: "automations",
+            children: [
+              { index: true, element: <Navigate to="watchers" replace /> },
+              { path: "watchers", ...page(<WithApi page={WatchersPage} />) },
+              { path: "calendar", element: <CalendarPage /> },
+              { path: "schedules", ...page(<WithApi page={AutomationPage} />) },
+              { path: "tasks", element: <TasksPage /> },
+              { path: "queue", element: <QueuePage /> },
+            ],
+          },
         ],
       },
       {
@@ -225,6 +227,7 @@ export const router = createBrowserRouter([
           { path: "spending", element: <SpendingRoute /> },
           { path: "receipts", element: <ReceiptsRoute /> },
           { path: "oversight", element: <OversightPage /> },
+          { path: "phone", element: <PhonePage /> },
           // Debug compare: administrators, and everyone when MIZAN_DEBUG_MODE=users.
           { path: "developer/debug", element: <Panel><DebugPage /></Panel> },
           {

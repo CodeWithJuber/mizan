@@ -145,3 +145,85 @@ def test_a_chat_is_still_asked_when_the_always_store_cannot_be_opened(monkeypatc
     assert context.always == set()
     assert context.needs_approval("workspace_run")
     assert "always" in caplog.text.lower()
+
+
+async def test_the_prompt_says_when_always_would_not_cover_the_tool(data, monkeypatch):
+    # A tool asked every time (a text, a call, a pull request, or one the administrator
+    # named) gets no "Always in this chat": the card is told so, the button is not shown.
+    monkeypatch.setenv("MIZAN_ALWAYS_ASK_TOOLS", "deploy_site")
+    context = chat_context("alice", "chat-1", "ask")
+    seen: dict[str, bool] = {}
+
+    async def sink(kind, payload):
+        if kind == "approval_request":
+            seen[payload["tool"]] = payload.get("always_asks", False)
+            approvals.broker.resolve(context.user_id, payload["approval_id"], "deny")
+
+    with events.bind_event_sink(sink), bind_approvals(context):
+        for tool in ("send_sms", "place_call", "deploy_site", "workspace_run"):
+            await request_approval(context, tool, {"command": "npm test"})
+    assert seen == {
+        "send_sms": True,
+        "place_call": True,
+        "deploy_site": True,
+        "workspace_run": False,
+    }
+
+
+async def test_always_for_an_always_asked_tool_is_this_one_call_and_nothing_is_kept(
+    data, monkeypatch
+):
+    # A client that ignores `always_asks` and answers "always" to a text gets this one
+    # send: no grant in the chat or in the store, so a tool an administrator later takes
+    # off MIZAN_ALWAYS_ASK_TOOLS never runs on a grant given while it was always asked.
+    monkeypatch.setenv("MIZAN_ALWAYS_ASK_TOOLS", "deploy_site")
+    context = chat_context("alice", "chat-1", "ask")
+    resolved: list[str] = []
+
+    async def sink(kind, payload):
+        if kind == "approval_request":
+            approvals.broker.resolve(context.user_id, payload["approval_id"], "always")
+        if kind == "approval_resolved":
+            resolved.append(payload["decision"])
+
+    with events.bind_event_sink(sink), bind_approvals(context):
+        assert await request_approval(context, "send_sms", {"to": "Mum", "text": "hi"}) == "allow"
+        assert await request_approval(context, "deploy_site", {"site": "blog"}) == "allow"
+    assert resolved == ["allow", "allow"]
+    assert context.always == set()
+    assert chat_always_store().keys("alice", "chat-1") == set()
+    assert chat_always_store().list("alice", "chat-1") == []
+
+    monkeypatch.delenv("MIZAN_ALWAYS_ASK_TOOLS")  # taken off the list: it asks as any tool
+    assert chat_context("alice", "chat-1", "ask").needs_approval("deploy_site")
+    assert context.needs_approval("deploy_site")
+
+
+async def test_a_grant_kept_for_an_always_asked_tool_is_removed_when_met(data, monkeypatch):
+    # A grant stored before the tool was named always-asked (or by an older server) is
+    # never used while it is, and is removed when a chat meets it, both when the chat's
+    # grants are read and in a run that holds it already; other grants stay.
+    store = chat_always_store()
+    store.add("alice", "chat-1", "deploy_site")
+    store.add("alice", "chat-1", "workspace_run:^npm test")
+    running = chat_context("alice", "chat-1", "ask")  # read before the tool was named
+    assert "deploy_site" in running.always
+
+    monkeypatch.setenv("MIZAN_ALWAYS_ASK_TOOLS", "deploy_site")
+    assert running.needs_approval("deploy_site")
+    assert "deploy_site" not in running.always
+    assert store.keys("alice", "chat-1") == {"workspace_run:^npm test"}
+
+    store.add("alice", "chat-1", "deploy_site")  # one more kept by an older server
+    later = chat_context("alice", "chat-1", "ask")
+    assert "deploy_site" not in later.always
+    assert store.keys("alice", "chat-1") == {"workspace_run:^npm test"}
+    store.add("alice", "chat-1", "deploy_site")
+    client = approvals.client_context("alice", "chat-1", "ask", origin="agui")
+    assert "deploy_site" not in client.always
+    assert store.keys("alice", "chat-1") == {"workspace_run:^npm test"}
+
+    monkeypatch.delenv("MIZAN_ALWAYS_ASK_TOOLS")
+    for context in (running, later, chat_context("alice", "chat-1", "ask")):
+        assert context.needs_approval("deploy_site")
+        assert not context.needs_approval("workspace_run", params={"command": "npm test"})

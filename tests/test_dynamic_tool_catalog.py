@@ -684,3 +684,46 @@ async def test_every_harness_nudge_on_still_sends_an_ordinary_chat_only_discover
     result = await agent.execute(task)
     assert result["success"] and len(provider.requests) == 1
     assert names(provider.requests[0]["tools"]) == {DISCOVER_TOOL}
+
+
+async def test_a_connector_switched_off_in_the_chat_is_neither_discovered_nor_loaded(runtime):
+    """Per-chat connector switches reach discovery: the chat's run never sees the tool."""
+    from connectors import store, switches
+
+    agent, _, _ = runtime
+    principal = bind_principal(TokenPayload("owner", "owner", ["user"], 10**12, 0, "fixture"))
+    mail = store.add_server(
+        "owner", {"name": "Mail", "transport": "http", "url": "https://mail.example/mcp"}
+    )
+    exposed = "mcp__mail__search_mail"
+    store.update_server(
+        "owner",
+        mail["id"],
+        tools=[
+            {
+                "name": "search_mail",
+                "exposed": exposed,
+                "description": "Search the mailbox",
+                "raw_description": "Search the mailbox",
+                "input_schema": {"type": "object", "properties": {"query": {"type": "string"}}},
+                "read_only": True,
+                "fingerprint": "f" * 16,
+            }
+        ],
+        policies={"search_mail": "allow"},
+    )
+    switches.set_off("owner", "chat-1", {mail["id"]})
+    try:
+        assert exposed in ToolCatalog(agent.get_tool_schemas(), "")._schemas  # no chat bound
+        with switches.bound("owner", "chat-1"):
+            catalog = ToolCatalog(agent.get_tool_schemas(), "")
+            assert exposed not in catalog._schemas
+            assert catalog.discover({"names": [exposed]})["loaded_for_next_turn"] == []
+        provider = ScriptedProvider([call(DISCOVER_TOOL, {"names": [exposed]}), answer("none")])
+        agent.ai_client = provider
+        result = await agent.execute("Search my mail for the invoice", {"session_id": "chat-1"})
+        assert result["success"]
+        assert all(exposed not in names(request["tools"]) for request in provider.requests)
+    finally:
+        reset_principal(principal)
+        switches.invalidate()

@@ -986,11 +986,13 @@ async def consult(
     language: str,
     web: Callable[[str], Awaitable[Any]] | None = None,
     answer: str = "",
+    own_only: bool = False,
 ) -> tuple[list[Finding], list[str]]:
     """Every da'if claim's verdict, asking MIZAN's own ilm first and then its
     outside sources in their learned order, until each claim is settled; and
-    which sources answered at all. A religious question or answer is asked of
-    MIZAN's own ilm only."""
+    which sources answered at all. A religious question or answer, and with
+    ``own_only`` any question (a turn started by a text), is asked of MIZAN's
+    own ilm only."""
     # A claim is held to the same unit as a source sentence (``sentences``):
     # two words relate nothing a source could support or contradict.
     # An equation is settled by computing it (Sidq), never by a source.
@@ -1057,7 +1059,7 @@ async def consult(
 
     deadline = time.monotonic() + BUDGET_SECONDS
     await ask(known(store, user_id))
-    outside = [] if religious(question, answer) else order(store)
+    outside = [] if own_only or religious(question, answer) else order(store)
     for source in outside:
         unknown = sum(1 for found in verdicts.values() if found.verdict == "unknown")
         remaining = unknown + len(seeking)

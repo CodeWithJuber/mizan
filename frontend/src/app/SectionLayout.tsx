@@ -1,4 +1,4 @@
-/** A section with a few pages (Library, Automations, Agents): title and tabs, then the page. */
+/** A section with a few pages (Library, Tasks, Agents): title and tabs, then the page. */
 import { Suspense } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import { cn } from "@/lib/utils";
@@ -11,7 +11,8 @@ export interface SectionTab {
   end?: boolean;
 }
 
-export function SectionLayout({ title, tabs }: { title: string; tabs: SectionTab[] }) {
+/** `wrap` puts tabs that do not fit on a second line instead of scrolling the row sideways. */
+export function SectionLayout({ title, tabs, wrap = false }: { title: string; tabs: SectionTab[]; wrap?: boolean }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="shrink-0 border-b px-4 pt-3 sm:px-6">
@@ -19,7 +20,7 @@ export function SectionLayout({ title, tabs }: { title: string; tabs: SectionTab
           <SidebarTrigger className="-ml-1 md:hidden" />
           <h1 className="text-lg font-semibold tracking-tight sm:text-xl">{title}</h1>
         </div>
-        <nav className="-mb-px mt-2 flex gap-1 overflow-x-auto" aria-label={`${title} pages`}>
+        <nav className={cn("-mb-px mt-2 flex gap-1", wrap ? "flex-wrap" : "overflow-x-auto")} aria-label={`${title} pages`}>
           {tabs.map((tab) => (
             <NavLink
               key={tab.to}
@@ -27,7 +28,8 @@ export function SectionLayout({ title, tabs }: { title: string; tabs: SectionTab
               end={tab.end}
               className={({ isActive }) =>
                 cn(
-                  "whitespace-nowrap border-b-2 px-3 py-2 text-sm transition-colors",
+                  // The ring is drawn inside the tab, so a row that scrolls never clips it.
+                  "focus-ring whitespace-nowrap rounded-t-md border-b-2 px-3 py-2 text-sm transition-colors focus-visible:ring-inset",
                   isActive
                     ? "border-primary font-medium text-foreground"
                     : "border-transparent text-muted-foreground hover:text-foreground",

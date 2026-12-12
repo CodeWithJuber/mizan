@@ -351,6 +351,30 @@ async def test_each_entrance_counts_as_outside_text(context, name, entrances):
     assert len(asked) == 1
 
 
+async def test_a_document_attached_to_the_message_counts_as_outside_text(entrances):
+    # A document in the chat (Qira'ah) is someone else's words fenced as data: an address
+    # the model then writes was composed after reading it, so it asks.
+    from perception import qiraah
+
+    created, _sent = loop_agent(
+        [tool_call("http_get", url="https://api.weather.example/v1?city=Lahore"), done()]
+    )
+    doc = qiraah.Document(sha="a" * 64, name="notes.txt", kind="text", text="call me", cut=False)
+    with qiraah.bind([doc]):
+        asked, _r, _h = await run(created, "What is the weather in Lahore?")
+    assert "an attached document" in entrances
+    assert len(asked) == 1
+
+
+async def test_without_a_document_the_same_request_is_not_asked_for_it(entrances):
+    created, _sent = loop_agent(
+        [tool_call("http_get", url="https://api.weather.example/v1?city=Lahore"), done()]
+    )
+    asked, _r, _h = await run(created, "What is the weather in Lahore?")
+    assert "an attached document" not in entrances
+    assert asked == []
+
+
 PROMPT_ENTRANCES = {
     "persona": "the agent's persona",
     "conventions": "the project's instructions",

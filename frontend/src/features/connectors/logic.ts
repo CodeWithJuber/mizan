@@ -4,8 +4,8 @@
  * from it. No React here, so every rule is tested in logic.spec.ts.
  */
 import type {
-  Capabilities, Connector, ConnectorStatus, Preset, RegistryField, RegistryPackage, RegistryRemote, RegistryServer,
-  Transport,
+  Capabilities, Connector, ConnectorStatus, Preset, RegistryField, RegistryPackage, RegistryRemote, Registration,
+  RegistryServer, Transport,
 } from "./types";
 
 // ----- Argument lines ---------------------------------------------------
@@ -136,19 +136,37 @@ export interface Draft {
   env: KeyValueRow[];
   oauth: { client_id: string; client_secret: string; scopes: string };
   timeouts: { connect_s: string; call_s: string };
+  /** An API connector: its OpenAPI document by address or as a chosen file's text. */
+  openapi: OpenApiDraft;
   /** Where this draft came from, shown above the form. */
-  origin?: { label: string; docs_url?: string; auth?: Preset["auth"]; official?: boolean };
+  origin?: {
+    label: string; docs_url?: string; auth?: Preset["auth"]; official?: boolean;
+    registration?: Registration; client_setup?: string; checked?: string;
+  };
 }
+
+export interface OpenApiDraft {
+  source: "url" | "file";
+  spec_url: string;
+  document: string;
+  file_name: string;
+  /** A chosen file over the limit: not read at all. */
+  too_large?: boolean;
+}
+
+/** The largest OpenAPI document the server reads (connectors/openapi.py MAX_SPEC_BYTES). */
+export const MAX_SPEC_BYTES = 2_000_000;
 
 export const emptyDraft = (transport: Transport = "http"): Draft => ({
   name: "", transport, url: "", command: "", args: "", source: "",
   headers: [], env: [],
   oauth: { client_id: "", client_secret: "", scopes: "" },
   timeouts: { connect_s: "", call_s: "" },
+  openapi: { source: "url", spec_url: "", document: "", file_name: "" },
 });
 
 export const isRemote = (transport: Transport) => transport !== "stdio";
-/** An AG-UI agent signs in with headers only; MCP servers may use OAuth. */
+/** An AG-UI agent and an API sign in with headers only; MCP servers may use OAuth. */
 export const usesOAuth = (transport: Transport) => transport === "http" || transport === "sse";
 
 const shortName = (server: RegistryServer) => (server.title || server.name).split("/").pop() || server.name;
@@ -164,9 +182,18 @@ export function draftFromPreset(preset: Preset): Draft {
     headers: preset.auth === "headers" && preset.header_name
       ? [newRow({ key: preset.header_name, secret: true, required: true, ...(preset.header_hint ? { description: preset.header_hint } : {}) })]
       : [],
-    origin: { label: preset.name, docs_url: preset.docs_url, auth: preset.auth, official: preset.official },
+    oauth: { client_id: "", client_secret: "", scopes: (preset.scopes ?? []).join(" ") },
+    origin: {
+      label: preset.name, docs_url: preset.docs_url, auth: preset.auth, official: preset.official,
+      ...(preset.registration ? { registration: preset.registration } : {}),
+      ...(preset.client_setup ? { client_setup: preset.client_setup } : {}),
+      ...(preset.checked ? { checked: preset.checked } : {}),
+    },
   };
 }
+
+/** The address a person enters as their OAuth client's redirect (MIZAN's callback). */
+export const redirectAddress = (origin: string) => `${origin.replace(/\/+$/, "")}/api/connectors/oauth/callback`;
 
 /** The registry's remote types: streamable HTTP, or the older server-sent events. */
 export const remoteTransport = (remote: RegistryRemote): Transport => (remote.type === "sse" ? "sse" : "http");
@@ -256,7 +283,7 @@ export function draftFromConnector(connector: Connector): Draft {
   };
 }
 
-export type DraftErrors = Partial<Record<"name" | "url" | "command" | "headers" | "env" | "timeouts" | "oauth", string>>;
+export type DraftErrors = Partial<Record<"name" | "url" | "openapi" | "command" | "headers" | "env" | "timeouts" | "oauth", string>>;
 
 function rowErrors(rows: KeyValueRow[], kind: "headers" | "env", creating: boolean): string | undefined {
   const seen = new Set<string>();
@@ -291,10 +318,16 @@ const seconds = (value: string): number | null | "bad" => {
 export function validateDraft(draft: Draft, creating: boolean): DraftErrors {
   const errors: DraftErrors = {};
   if (!draft.name.trim()) errors.name = "Give the connector a name.";
+  const api = draft.transport === "openapi";
+  if (api && creating) {
+    const spec = openApiError(draft.openapi);
+    if (spec) errors.openapi = spec;
+  }
   if (isRemote(draft.transport)) {
     const url = draft.url.trim();
-    if (!url) errors.url = "Enter the server's address.";
-    else if (!/^https:\/\/[^\s/]+/i.test(url)) errors.url = "Use an https:// address.";
+    // An API's address may come from its document; once added it is fixed.
+    if (!url && !api) errors.url = "Enter the server's address.";
+    else if (url && !HTTPS.test(url) && (creating || !api)) errors.url = "Use an https:// address.";
     const headers = rowErrors(draft.headers, "headers", creating);
     if (headers) errors.headers = headers;
   } else {
@@ -306,7 +339,25 @@ export function validateDraft(draft: Draft, creating: boolean): DraftErrors {
     errors.timeouts = "Timeouts are seconds between 1 and 3600.";
   }
   if (draft.oauth.client_secret && !draft.oauth.client_id.trim()) errors.oauth = "A client secret needs its client ID.";
+  else if (creating && draft.origin?.registration === "client" && usesOAuth(draft.transport) && !draft.oauth.client_id.trim()) {
+    errors.oauth = `${draft.origin.label} needs a client you make first: enter its client ID.`;
+  }
   return errors;
+}
+
+const HTTPS = /^https:\/\/[^\s/]+/i;
+
+const utf8Bytes = (text: string) => new TextEncoder().encode(text).length;
+
+function openApiError(spec: OpenApiDraft): string | undefined {
+  if (spec.source === "file") {
+    if (spec.too_large) return "The file is larger than 2 MB.";
+    if (!spec.document) return "Choose the API's OpenAPI document (JSON or YAML).";
+    return utf8Bytes(spec.document) > MAX_SPEC_BYTES ? "The file is larger than 2 MB." : undefined;
+  }
+  const url = spec.spec_url.trim();
+  if (!url) return "Enter the address of the API's OpenAPI document, or choose the file.";
+  return HTTPS.test(url) ? undefined : "Use an https:// address for the document.";
 }
 
 const scopeList = (value: string) => value.split(/[\s,]+/).filter(Boolean);
@@ -324,7 +375,14 @@ function timeoutBody(draft: Draft): { connect_s?: number; call_s?: number } | un
 /** POST /api/connectors */
 export function createBody(draft: Draft): Record<string, unknown> {
   const body: Record<string, unknown> = { name: draft.name.trim(), transport: draft.transport, source: draft.source };
-  if (isRemote(draft.transport)) {
+  if (draft.transport === "openapi") {
+    const url = draft.url.trim();
+    if (url) body.url = url;
+    body.headers = buildSecretMap(draft.headers);
+    body.openapi = draft.openapi.source === "file"
+      ? { document: draft.openapi.document }
+      : { spec_url: draft.openapi.spec_url.trim() };
+  } else if (isRemote(draft.transport)) {
     body.url = draft.url.trim();
     body.headers = buildSecretMap(draft.headers);
     const clientId = draft.oauth.client_id.trim();
@@ -352,8 +410,12 @@ export function patchBody(draft: Draft, connector: Connector): Record<string, un
   const body: Record<string, unknown> = {};
   const name = draft.name.trim();
   if (name !== connector.name) body.name = name;
-  if (draft.transport !== connector.transport) body.transport = draft.transport;
-  if (isRemote(draft.transport)) {
+  if (connector.transport !== "openapi" && draft.transport !== connector.transport) body.transport = draft.transport;
+  if (connector.transport === "openapi") {
+    // The API's address and type are fixed once added (the server refuses a change).
+    const headers = buildSecretPatch(draft.headers);
+    if (headers) body.headers = headers;
+  } else if (isRemote(draft.transport)) {
     const url = draft.url.trim();
     if (url !== connector.url || body.transport) body.url = url;
     const headers = buildSecretPatch(draft.headers);
@@ -404,6 +466,7 @@ export const TRANSPORT_LABEL: Record<Transport, string> = {
   sse: "Remote · SSE",
   stdio: "Local",
   agui: "Outside agent · AG-UI",
+  openapi: "API · OpenAPI",
 };
 
 const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [

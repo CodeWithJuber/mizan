@@ -65,7 +65,7 @@ test("a project opens beside its chat, and a reply's changes can be undone or re
   await expect(editor.getByRole("insertion").filter({ hasText: "import Todo" })).toBeVisible();
   await editor.getByRole("button", { name: "Accept" }).first().click();
   await editor.getByRole("button", { name: "Reject" }).first().click();
-  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("src/App.jsx saved")).toBeVisible();
   // Compared with before the message, only the imports are new now.
   await expect(editor.getByRole("insertion").filter({ hasText: "import Todo" })).toBeVisible();
@@ -74,7 +74,7 @@ test("a project opens beside its chat, and a reply's changes can be undone or re
 
   // Reject all, save: nothing is left changed.
   await page.getByRole("button", { name: "Reject all" }).click();
-  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByText("No changes since this checkpoint.")).toBeVisible();
 });
 
