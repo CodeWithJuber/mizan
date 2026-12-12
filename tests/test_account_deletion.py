@@ -704,6 +704,43 @@ STORES.update(
 )
 
 
+# ---- the phone (docs/phone.md): its shared index and the person's own file ----------
+
+
+def _phone_number(who):
+    """A distinct number per person: links are unique by number."""
+    return "+4477009" + str(int(hashlib.sha256(who.id.encode()).hexdigest(), 16) % 100000).zfill(5)
+
+
+def seed_phone(client, who):
+    from datetime import UTC, datetime, timedelta
+
+    from phone import store
+
+    store.reset()
+    number = _phone_number(who)
+    store.pending_put(who.id, number, "246810")
+    assert store.pending_check(who.id, "246810")[0] == "linked"
+    store.pending_put(who.id, number, "135790")  # a code still waiting
+    store.call_index(f"ref-{who.id}", who.id, f"call-{who.id}")
+    store.owe(f"ref-{who.id}", who.id, "fee", 0.07, datetime.now(UTC) + timedelta(minutes=5))
+    store.contact_add(who.id, "Mum", number)
+
+
+def count_phone(client, who):
+    from phone import store
+
+    shared = data(os.environ["MIZAN_DATA_DIR"]) / "phone.db"
+    held = sum(
+        rows(shared, f"SELECT COUNT(*) FROM {table} WHERE owner_id=?", (who.id,))  # noqa: S608
+        for table in ("links", "pending", "calls", "owed")
+    )
+    return held + int((store._folder(who.id) / "phone.sqlite3").exists())
+
+
+STORES.update({"phone": (seed_phone, count_phone)})
+
+
 @pytest.mark.parametrize("store_name", sorted(STORES))
 def test_a_store_is_emptied_for_the_person_and_untouched_for_the_other(api, store_name):
     seed, count = STORES[store_name]

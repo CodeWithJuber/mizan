@@ -263,15 +263,18 @@ checks the other's is untouched.
     (Talaqqi), repair lessons (Tajriba), intent (Qasd) and settled facts (Ilm). Everyone's but an
     administrator's is in their private folder (the next step); an administrator's is here, and
     their rows are deleted with `secure_delete`.
-26. **private folder**: `private/<sha256(owner)>/`, which holds their own memory database (notes,
+26. **phone**: in the shared `phone.db`, their linked number, a link code still waiting, the
+    index of their calls and what a call still owes (`phone.store.erase_owner`). Opt-outs stay:
+    they are the other side's choice. Their contacts, texts and calls are in the private folder.
+27. **private folder**: `private/<sha256(owner)>/`, which holds their own memory database (notes,
     task records, wisdom, knowledge graph, learned state), Daftar, Azm, Katib run records,
     the Tadrib and learning stores, episodes, Writing, Inbox (mail accounts), Calendar and
     to-dos, documents, skill drafts and recorded recipes (`skill_drafts.sqlite3`), share
-    snapshots, the learner and debug runs.
-27. **recovery codes and email**: recovery codes, the sealed address, confirmation and reset links.
-28. **erase receipts**: their Mahw receipts (the step before only wrote them for chats).
-29. **receipt chain**: closed, not removed (below).
-30. **write-ahead logs** (D-0410): a database in write-ahead-log mode (`sakk.db`, and any
+    snapshots, the phone (contacts, texts, calls), the learner and debug runs.
+28. **recovery codes and email**: recovery codes, the sealed address, confirmation and reset links.
+29. **erase receipts**: their Mahw receipts (the step before only wrote them for chats).
+30. **receipt chain**: closed, not removed (below).
+31. **write-ahead logs** (D-0410): a database in write-ahead-log mode (`sakk.db`, and any
     shared one found with a log) can still hold a deleted row's old page in its log, so each
     one with a log is checkpointed (`PRAGMA wal_checkpoint(TRUNCATE)`) in a worker thread,
     waiting at most 2 seconds for another writer; when one stays busy this step fails like

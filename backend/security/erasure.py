@@ -363,6 +363,14 @@ async def _shares(t: Targets) -> int:
     return int(await asyncio.to_thread(store.erase_owner, t.user_id))
 
 
+async def _phone(t: Targets) -> int:
+    """The phone's shared index: the linked number, a waiting code, calls and what a
+    call still owes (the person's own phone file goes with the private folder)."""
+    from phone import store
+
+    return int(await asyncio.to_thread(store.erase_owner, t.user_id))
+
+
 async def _skills(t: Targets) -> int:
     """The person's saved skills (written by hand, installed or saved from a recorded
     draft). Their drafts and recipes are in the private folder."""
@@ -484,6 +492,7 @@ STEPS: list[Step] = [
     # with it, a case in STORES and in seed_words in tests/test_account_deletion.py
     # (the sweep fails on any file still holding the person) and a line in
     # docs/accounts.md ("What deleting your account erases").
+    ("phone", _phone),
     # ── end of later stores ──────────────────────────────────────────────────────
     ("private folder", _private_folder),
     ("recovery codes and email", _sign_in_helpers),
