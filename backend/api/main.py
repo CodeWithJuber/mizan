@@ -7509,7 +7509,7 @@ async def restore_writing(doc_id: str, version_id: str, user: TokenPayload = Dep
     return restored
 
 
-async def _quote_check(markdown: str) -> tuple[list[dict], list[str]]:
+async def _quote_check(markdown: str, owner: str) -> tuple[list[dict], list[str]]:
     """(altered, unchecked): passages of a document given under a Quran or hadith reference
     (in any of the usual written forms), or as a run of Quranic words with none, that
     differ from MIZAN's source, each with the reference, the source's text, what the
@@ -7523,8 +7523,17 @@ async def _quote_check(markdown: str) -> tuple[list[dict], list[str]]:
     try:
         with muhasaba.sources():
             findings = await muhasaba.scripture(
-                markdown, strict=True, index=held.quran if held else None
+                markdown, strict=True, index=held.quran if held else None, owner=owner
             )
+    except muhasaba.Busy as busy:
+        raise HTTPException(
+            429,
+            {
+                "code": busy.code,
+                "message": f"{busy}. Try again in a few seconds; nothing was changed.",
+            },
+            headers={"Retry-After": "10"},
+        ) from None
     except muhasaba.SourceDown as down:
         return [], [f"The source of {down.label} could not be read."]
     except muhasaba.TooManyQuotations as many:
@@ -7550,7 +7559,7 @@ async def writing_quotes(doc_id: str, user: TokenPayload = Depends(require_auth)
     MIZAN's source does, each with the source's text so you can choose to replace it.
     Nothing is replaced for you."""
     doc = await _own_writing(user.user_id, doc_id)
-    altered, unchecked = await _quote_check(doc["markdown"])
+    altered, unchecked = await _quote_check(doc["markdown"], user.user_id)
     return {"altered": altered, "unchecked": unchecked}
 
 
@@ -7574,7 +7583,7 @@ async def export_writing(
     if format in printer.MEDIA_TYPES:  # made in a bounded process of its own
         # The person's own words are exported as they are; a quotation that differs from the
         # source is named in a header (and listed by GET .../quotes), never changed.
-        altered, unchecked = await _quote_check(doc["markdown"])
+        altered, unchecked = await _quote_check(doc["markdown"], user.user_id)
         if altered:
             labels = "; ".join(dict.fromkeys(found["reference"] for found in altered))
             headers["X-Altered-Quotes"] = labels.encode("ascii", "ignore").decode()
@@ -8109,6 +8118,7 @@ async def _check_site_scripture(owner: str, workspace_id: str, site_id: str) -> 
     publish; without the indexes nothing is published."""
     from sinaah import scripture, service, sites
     from sinaah.spec import SpecError
+    from tadbir import muhasaba
 
     try:
         await service.check_site_scripture(owner, workspace_id, site_id)
@@ -8119,6 +8129,15 @@ async def _check_site_scripture(owner: str, workspace_id: str, site_id: str) -> 
             503,
             exc.code,
             f"{exc.message} Nothing was published.",
+        ) from None
+    except muhasaba.Busy as busy:
+        raise HTTPException(
+            429,
+            {
+                "code": busy.code,
+                "message": f"{busy}. Try again in a few seconds; nothing was published.",
+            },
+            headers={"Retry-After": "10"},
         ) from None
     except sites.SiteError as exc:
         raise _file_error(exc.status, exc.code, exc.message) from None

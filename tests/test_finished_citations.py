@@ -141,3 +141,26 @@ def test_a_strict_check_runs_off_the_event_loop(monkeypatch):
     asyncio.run(main())
     gaps = [b - a for a, b in zip(ticks, ticks[1:], strict=False)]
     assert len(ticks) > 10 and max(gaps) < 0.2
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "Quran 9:30.",
+        "Surah At-Tawbah 9:30.",
+        "(Quran 9:30).",
+        "Qur’an 9:30",
+        "Qurʾan 9:30",
+        "Qur'ān 9:30",
+        "Qur’ān 9:30.",
+        "QUR’AN 9:30",
+    ],
+)
+def test_a_reference_ended_with_a_stop_or_spelled_with_an_apostrophe_is_read(form):
+    """Round 6: "Quran 9:30." ended a sentence and read as nothing (then, as 9:9 for a surah
+    name); "Qur’an" with a curly apostrophe, a modifier letter or a long vowel read as nothing."""
+    assert quran.parse_citation(form) == quran.Reference(9, 30, 30)
+
+
+def test_a_dotted_number_is_still_not_a_verse():
+    assert quran.parse_citation("Quran 9:30.5 is a version") is None

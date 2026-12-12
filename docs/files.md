@@ -136,7 +136,12 @@ escapes read as the letters they write. Two kinds of quotation are checked:
   beside it to read as that ayah's (`muhasaba._quranic`): Iqtibas finds a span of four
   Quranic words in it, or at least two and a third of its words are the cited ayah's own, so
   an ayah with half its words changed is still refused and a time before ordinary Arabic or
-  Urdu prose is not a citation (D-0305).
+  Urdu prose is not a citation (D-0305). A reference may end a sentence (`Quran 9:30.`) and
+  the word may be written `Qur’an`, `Qurʾan`, `Qur'ān` (D-0307). **Known limit** (a follow-up,
+  not built): a bare `(9:30)` before an ayah with every third word changed, followed by two
+  filler sentences of ordinary Arabic, publishes, because the share of the ayah's words over
+  all the Arabic beside the number falls under a third and no four words run on; the same
+  text under `Quran 9:30` is refused whatever surrounds it.
 - A run of four or more Quranic words given with no reference, against its nearest ayah
   (Iqtibas), as Sidq does.
 
@@ -158,7 +163,19 @@ linearly with the text. Measured (11 Dec 2026, this CPU, one hostile line, three
 the loop's longest pause 73 ms (21.7 s of stall before), 320 KB in 4.0 s (206 ms), 1 MB in
 15 s (471 ms); `Quran 2:255 <Arabic>` 1.4 s, 3.7 s, 12.3 s (74, 187, 532 ms); a megabyte of
 `12:30 ` is read in 0.01 s. About 12 to 15 s of one worker thread per megabyte of dense
-Arabic is the stated cost of the largest file a person can send; a passage that is a quote is
+Arabic is the stated cost of the largest file a person can send, so the reading is also
+**bounded** (D-0306): at most **2** strict readings run at once on the server and **1** per
+person, a third (or a second by the same person) is refused at once, not queued, with 429
+`scripture_busy` ("MIZAN is already checking the quotations of other files. Try again in a
+few seconds; nothing was published." and `Retry-After`) on a publish, a Writing export and
+`GET /api/writing/{id}/quotes`; a text under 2,000 characters is not counted. Eight
+concurrent 400,000-character checks took 64 s each and stalled the loop 5.3 s before. A
+finished reading is kept (32 of them) by the SHA-256 of the text and the Quran text it was
+read against, so a retry of the same file is free and is never refused. The reading stays in
+threads, not a child process: it needs the loaded Quran text and the source fetches in this
+process, a child would have to load them again for every file, and the interpreter-lock
+pauses (up to 0.5 s for the largest Writing document, 0.9 s at 1,000,000 characters, which
+is above the Writing size limit) are bounded by the two-reading cap; a passage that is a quote is
 read on its own text, never on the whole line it shares with others, and only the first 400
 characters after a passage are read as its continuation.
 

@@ -183,7 +183,9 @@ async def check_site_scripture(owner: str, workspace_id: str, site_id: str) -> N
     with muhasaba.sources():
         for path, text in files.items():
             try:
-                findings = await muhasaba.scripture(text, strict=True, index=found.quran)
+                findings = await muhasaba.scripture(
+                    text, strict=True, index=found.quran, owner=owner
+                )
             except muhasaba.SourceDown as down:
                 raise scripture.SourceUnavailable(
                     "scripture_check_unavailable",

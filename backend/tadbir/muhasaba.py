@@ -16,9 +16,12 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import copy
+import hashlib
 import json
 import logging
 import re
+from collections import OrderedDict
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -128,6 +131,59 @@ MAX_PASSAGES = 4  # unreferenced passages read against the source per answer
 # unreferenced passage of a text up to this many, and refuses a text with more rather than
 # skipping the rest.
 STRICT_LIMIT = 100
+
+
+# A strict reading of a long text is CPU work in a worker thread, and the threads share the
+# interpreter's lock: more of them do not finish sooner, they only hold up everyone else (eight
+# 400,000-character checks took 64 s each and stalled the loop 5 s). So at most
+# ``MAX_READINGS`` run at once on the server and ``MAX_PER_OWNER`` per person; another is
+# refused at once with ``Busy`` (the routes answer 429 ``scripture_busy``), never queued. A text
+# under ``SMALL`` characters is not counted. A finished reading is kept by the SHA-256 of the
+# text (and the Quran text it was read against), so a retry of the same file costs nothing.
+MAX_READINGS = 2
+MAX_PER_OWNER = 1
+SMALL = 2_000
+KEPT_READINGS = 32
+_active = 0
+_owners: dict[str, int] = {}
+_kept: OrderedDict[tuple[str, int], tuple[Any, list[dict]]] = OrderedDict()
+
+
+class Busy(RuntimeError):
+    """Too many strict readings are running (server-wide or for this person): try again soon."""
+
+    code = "scripture_busy"
+
+    def __init__(self, whole_server: bool):
+        super().__init__(
+            "MIZAN is already checking the quotations of other files"
+            if whole_server
+            else "MIZAN is already checking the quotations of another of your files"
+        )
+        self.whole_server = whole_server
+
+
+@contextmanager
+def admitted(owner: str, size: int = SMALL) -> Iterator[None]:
+    """One strict reading, counted while it runs (the loop is single-threaded, so the counts
+    need no lock); ``Busy`` when the server or this person is at the bound."""
+    global _active
+    if size < SMALL:
+        yield
+        return
+    if _owners.get(owner, 0) >= MAX_PER_OWNER:
+        raise Busy(False)
+    if _active >= MAX_READINGS:
+        raise Busy(True)
+    _active += 1
+    _owners[owner] = _owners.get(owner, 0) + 1
+    try:
+        yield
+    finally:
+        _active -= 1
+        _owners[owner] -= 1
+        if _owners[owner] <= 0:
+            del _owners[owner]
 
 
 class SourceDown(RuntimeError):
@@ -248,7 +304,7 @@ async def _read(body: str, reference: Any, strict: bool = False) -> tuple[str, s
 
 
 async def scripture(
-    text: str, *, strict: bool = False, index: iqtibas.Quotes | None = None
+    text: str, *, strict: bool = False, index: iqtibas.Quotes | None = None, owner: str = ""
 ) -> list[dict]:
     """Quoted Quran or hadith text that differs from MIZAN's source.
 
@@ -262,7 +318,29 @@ async def scripture(
     ``strict`` is for a text about to be published: every reference and every unreferenced
     passage is read (more than ``STRICT_LIMIT`` raises ``TooManyQuotations``), a source
     that cannot be read raises ``SourceDown``, and ``index`` (the Quran text the caller
-    holds) is read against when given."""
+    holds) is read against when given. A strict reading is bounded (``admitted``: ``Busy``
+    past ``MAX_READINGS`` at once, ``MAX_PER_OWNER`` for ``owner``) and kept for a retry."""
+    if not strict:
+        return await _scripture(text, False, index)
+    quotes = index or _index()
+    key = None
+    if quotes is not None:
+        digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+        key = (digest, id(quotes))
+        kept = _kept.get(key)
+        if kept is not None and kept[0] is quotes:
+            _kept.move_to_end(key)
+            return copy.deepcopy(kept[1])
+    with admitted(owner, len(text)):
+        found = await _scripture(text, True, index)
+    if key is not None and quotes is not None:
+        _kept[key] = (quotes, copy.deepcopy(found))
+        while len(_kept) > KEPT_READINGS:
+            _kept.popitem(last=False)
+    return found
+
+
+async def _scripture(text: str, strict: bool, index: iqtibas.Quotes | None) -> list[dict]:
     if len(await _off(strict, muqabala.fold_arabic, text)) < 4:
         return []
     findings: list[dict] = []

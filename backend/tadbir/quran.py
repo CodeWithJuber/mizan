@@ -207,7 +207,9 @@ class Reference:
         return f"Surah {name} {self.surah}:{span}"
 
 
-_NUMERIC = re.compile(r"(?<![\d.])(\d{1,3})\s*[:：]\s*(\d{1,3})(?:\s*[-–]\s*(\d{1,3}))?(?![\d.])")
+# a full stop after the last number ends a sentence ("Quran 9:30."); a dot and a digit after it
+# is part of a longer number
+_NUMERIC = re.compile(r"(?<![\d.])(\d{1,3})\s*[:：]\s*(\d{1,3})(?:\s*[-–]\s*(\d{1,3}))?(?!\d|\.\d)")
 _SURAH_WORD = r"(?:surah|surat|sura|soorah|سورة|سورہ|सूरह|सूरा|सूरत)"
 _AYAH_WORD = r"(?:ayah|ayat|aayat|ayaat|verse|verses|آية|آیت|آيت|आयत)"
 
@@ -350,6 +352,11 @@ def parse_citation(text: str) -> Reference | None:
     return None if found is None else found[0]
 
 
+# the word Quran as it is written with an apostrophe or a long vowel (Qur'an, Qur’an, Qurʾan,
+# Qur’ān): read as the plain word, only here (the chat's parse_reference is unchanged)
+_QURAN_SPELLED = re.compile(r"\bqur[’'ʼʾʿʻ‘´`]?[aā]\u0304?n\b", re.IGNORECASE)
+
+
 def citation(text: str) -> tuple[Reference, bool] | None:
     """The Quran reference a citation line gives: everything ``parse_reference`` reads, and
     the short forms written under a quoted ayah (``Q 112:1``, ``Q. 112:1``, ``(112:1)``,
@@ -359,6 +366,7 @@ def citation(text: str) -> tuple[Reference, bool] | None:
     surah name that agrees with the number say it is. The second value is True for a *bare*
     number, one only brackets say is a citation (``(112:1)``, ``[112:1]``, ``﴿112:1﴾``): any
     other form names the Quran or a surah and is an explicit citation."""
+    text = _QURAN_SPELLED.sub("Quran", text)
     found = parse_reference(text)
     if found is not None and found.start is None:
         # "Surah Al-Ikhlas, 1": the number after a comma is the verse
