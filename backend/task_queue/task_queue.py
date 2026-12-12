@@ -152,6 +152,7 @@ class MizanTaskQueue:
         """Create tables and restore pending tasks from DB."""
         now = time.time()
         async with aiosqlite.connect(self._db_path) as db:
+            await db.execute("PRAGMA secure_delete = ON")
             await db.execute(_CREATE_TABLE_SQL)
             async with db.execute("PRAGMA table_info(tasks)") as cursor:
                 have = {row[1] async for row in cursor}
@@ -400,6 +401,22 @@ class MizanTaskQueue:
             return True
         return False
 
+    def owned_by(self, owner_id: str) -> list[QueuedTask]:
+        """Tasks queued for a person (document tasks name theirs as ``owner``)."""
+        return [
+            t
+            for t in self._tasks.values()
+            if owner_id and owner_id in (t.payload.get("owner_id"), t.payload.get("owner"))
+        ]
+
+    async def erase_owner(self, owner_id: str) -> int:
+        """Forget every task of a person, with its payload and result; how many."""
+        ids = [t.task_id for t in self.owned_by(owner_id)]
+        for task_id in ids:
+            await self._write("DELETE FROM tasks WHERE task_id = ?", (task_id,))
+            self._tasks.pop(task_id, None)
+        return len(ids)
+
     @property
     def pending_count(self) -> int:
         """Number of tasks still pending."""
@@ -468,6 +485,8 @@ class MizanTaskQueue:
         for attempt in range(WRITE_TRIES):
             try:
                 async with self._writes, aiosqlite.connect(self._db_path) as db:
+                    # A freed row is overwritten with zeros: a deleted task's words leave no copy.
+                    await db.execute("PRAGMA secure_delete = ON")
                     await db.execute(sql, params)
                     await db.commit()
                 return

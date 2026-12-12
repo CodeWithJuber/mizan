@@ -163,15 +163,22 @@ class BudgetExhausted(RuntimeError):
         *,
         reason: str = "limit",
         model: str = "",
+        scope: str = "person",
     ):
         self.period, self.limit, self.spent = period, limit, spent
         self.resets_at, self.reason, self.model = resets_at, reason, model
+        self.scope = scope
         if reason == "unavailable":
             text = "MIZAN cannot read its spending ledger, so no paid call may run"
         elif reason == "unpriced":
             text = (
                 f"MIZAN has no price for the model {model!r}, so it cannot keep "
                 "this call inside your spending limit"
+            )
+        elif scope == "server":
+            text = (
+                "Today's model spending for everyone on this server is used up; it renews at "
+                f"{resets_at}, or an administrator can raise it"
             )
         else:
             word = "daily" if period == "day" else "monthly"
@@ -182,12 +189,14 @@ class BudgetExhausted(RuntimeError):
         super().__init__(text)
 
     def public(self) -> dict[str, Any]:
+        # scope: "person" (this person's own limit) or "server" (everyone's day)
         return {
             "period": self.period,
             "limit_usd": self.limit,
             "spent_usd": round(self.spent, 6),
             "resets_at": self.resets_at,
             "reason": self.reason,
+            "scope": self.scope,
         }
 
 
@@ -220,11 +229,15 @@ class Ledger:
                     owner_id TEXT PRIMARY KEY, zone TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS calibration (
                     key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                -- What everyone but administrators spent on each UTC day. Kept apart
+                -- from spend rows: erasing a person's rows never lowers it.
+                CREATE TABLE IF NOT EXISTS totals (
+                    day TEXT PRIMARY KEY, usd REAL NOT NULL);
                 """
             )
             # Ledgers written before spend named its request and Lisan task.
             have = {row[1] for row in conn.execute("PRAGMA table_info(spend)")}
-            for column in ("request_id", "task"):
+            for column in ("request_id", "task", "counted_day"):
                 if column not in have:
                     conn.execute(
                         f"ALTER TABLE spend ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"  # noqa: S608
@@ -233,6 +246,8 @@ class Ledger:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=10)
         conn.row_factory = sqlite3.Row
+        # A freed row is overwritten with zeros, so deleted words leave no copy in the file.
+        conn.execute("PRAGMA secure_delete = ON")
         return conn
 
     _SPENT = {
@@ -254,13 +269,24 @@ class Ledger:
         tokens: tuple[int, int],
         cost: float,
         source: str,
+        *,
+        everyone: bool = False,
     ) -> str:
+        """One spend row; with ``everyone`` the server's day total moves with it.
+        Returns the row's id (for :meth:`settle_fee`)."""
         row_id = uuid.uuid4().hex
+        counted = _utc_day() if everyone else ""
         with self._lock, self._connect() as conn:
+            if everyone:
+                conn.execute(
+                    "INSERT INTO totals VALUES (?, ?) ON CONFLICT(day) DO UPDATE "
+                    "SET usd = usd + excluded.usd",
+                    (counted, float(cost)),
+                )
             conn.execute(
                 "INSERT INTO spend (id, owner_id, day, month, model, input_tokens, "
-                "output_tokens, cost_usd, source, created, request_id, task) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                "output_tokens, cost_usd, source, created, request_id, task, counted_day) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     row_id,
                     owner,
@@ -274,6 +300,7 @@ class Ledger:
                     datetime.now(UTC).isoformat(),
                     _REQUEST.get(),
                     _TASK.get(),
+                    counted,
                 ),
             )
         return row_id
@@ -281,16 +308,30 @@ class Ledger:
     def settle_fee(self, owner: str, row_id: str, cost: float) -> bool:
         """Set a fee row's amount (never above what was admitted): a refund when a
         paid action surely did not happen, or what a call admitted for its longest
-        length really cost."""
+        length really cost. What it gives back leaves the server's day total too, on
+        the day the fee was counted there (an erased row never lowers it)."""
         with self._lock, self._connect() as conn:
-            return (
+            row = conn.execute(
+                "SELECT cost_usd, counted_day FROM spend "
+                "WHERE id = ? AND owner_id = ? AND source = 'fee'",
+                (row_id, owner),
+            ).fetchone()
+            if row is None:
+                return False
+            admitted = float(row["cost_usd"])
+            settled = min(admitted, max(0.0, float(cost)))
+            conn.execute("UPDATE spend SET cost_usd = ? WHERE id = ?", (settled, row_id))
+            if row["counted_day"] and admitted > settled:
                 conn.execute(
-                    "UPDATE spend SET cost_usd = MIN(cost_usd, ?) "
-                    "WHERE id = ? AND owner_id = ? AND source = 'fee'",
-                    (max(0.0, float(cost)), row_id, owner),
-                ).rowcount
-                > 0
-            )
+                    "UPDATE totals SET usd = MAX(0, usd - ?) WHERE day = ?",
+                    (admitted - settled, row["counted_day"]),
+                )
+            return True
+
+    def total(self, day: str) -> float:
+        with self._connect() as conn:
+            row = conn.execute("SELECT usd FROM totals WHERE day=?", (day,)).fetchone()
+        return float(row[0]) if row else 0.0
 
     def limits(self, owner: str) -> dict[str, dict[str, float | None]]:
         with self._connect() as conn:
@@ -429,9 +470,59 @@ def _money(name: str) -> float | None:
     return value if math.isfinite(value) and value >= 0 else None
 
 
+BUILT_IN_DAILY_USD = 1.0  # a person with no limit set may spend this much a day (D-0002 of PR C)
+
+
+def _built_in_day() -> float | None:
+    """The default daily limit of a non-admin when no amount is set; an
+    administrator switches it off on purpose with MIZAN_BUDGET_BUILTIN=off."""
+    if os.getenv("MIZAN_BUDGET_BUILTIN", "on").strip().lower() == "off":
+        return None
+    return BUILT_IN_DAILY_USD
+
+
+EVERYONE_DAILY_USD = 20.0  # what everyone but administrators may spend in one UTC day
+
+
+def everyone_daily_limit() -> float | None:
+    """The server-wide daily ceiling on what non-admins spend together
+    (``MIZAN_BUDGET_ALL_DAILY_USD``): unset or empty = $20, ``0`` = nothing for
+    anyone but administrators, and only the written word ``off`` = no ceiling
+    (an empty value is what a blank line in an env file gives, never a choice)."""
+    raw = os.getenv("MIZAN_BUDGET_ALL_DAILY_USD")
+    text = (raw or "").strip()
+    if not text:
+        return EVERYONE_DAILY_USD
+    if text.lower() == "off":
+        return None
+    try:
+        value = float(text)
+    except ValueError:
+        logger.warning("[IQTISAD] ignoring non-numeric MIZAN_BUDGET_ALL_DAILY_USD")
+        return EVERYONE_DAILY_USD
+    return value if math.isfinite(value) and value >= 0 else EVERYONE_DAILY_USD
+
+
+def _utc_day() -> str:
+    return datetime.now(UTC).date().isoformat()
+
+
+def _utc_tomorrow() -> str:
+    now = datetime.now(UTC)
+    return (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+
+
+def everyone_spent_today() -> float:
+    """What everyone but administrators spent today (UTC), as counted toward the ceiling."""
+    store = ledger()
+    return store.total(_utc_day()) if store is not None else 0.0
+
+
 def effective_limits(owner: str, *, admin: bool) -> dict[str, float | None]:
     """The tightest of: the server default (non-admins) or the admin's limit
-    for this user, and the user's own lower limit."""
+    for this user, and the user's own lower limit. A period the admin's row
+    leaves empty falls back to the server default, and for a day to the
+    built-in one: setting only a monthly limit never lifts the daily one."""
     store = ledger()
     saved = store.limits(owner) if owner and store else {}
     result: dict[str, float | None] = {}
@@ -439,10 +530,11 @@ def effective_limits(owner: str, *, admin: bool) -> dict[str, float | None]:
         ("day", "MIZAN_BUDGET_DAILY_USD"),
         ("month", "MIZAN_BUDGET_MONTHLY_USD"),
     ):
-        if "admin" in saved:
-            base = saved["admin"][period]
-        else:
+        base = saved["admin"][period] if "admin" in saved else None
+        if base is None:
             base = None if admin or not owner else _money(setting)
+            if base is None and period == "day" and not admin and owner:
+                base = _built_in_day()
         own = saved.get("self", {}).get(period)
         present = [value for value in (base, own) if value is not None]
         result[period] = min(present) if present else None
@@ -548,7 +640,13 @@ def tokens_per_byte(model: str) -> float | None:
 # ── admission and settlement ─────────────────────────────────────────────
 
 _INFLIGHT: dict[str, float] = {}
+# Reservations of calls counted toward the server-wide day, by UTC day.
+_INFLIGHT_ALL: dict[str, float] = {}
 _INFLIGHT_LOCK = threading.Lock()
+# Held from reading what is spent and in flight until the reservation is made, so two
+# calls admitted at the same moment cannot both fit into the same money. Separate from
+# _INFLIGHT_LOCK, which a settling call takes to give its reservation back.
+_ADMIT_LOCK = threading.Lock()
 
 
 @dataclass
@@ -564,15 +662,22 @@ class Ticket:
     reserved: float = 0.0
     cache_write: float = 1.0
     settled: bool = field(default=False)
+    # Counted toward the server-wide day (a non-admin's call); its reservation's UTC day.
+    everyone: bool = False
+    everyone_day: str = ""
 
     def _release(self) -> None:
         if self.reserved:
             with _INFLIGHT_LOCK:
-                left = _INFLIGHT.get(self.owner, 0.0) - self.reserved
-                if left > 1e-12:
-                    _INFLIGHT[self.owner] = left
-                else:
-                    _INFLIGHT.pop(self.owner, None)
+                for book, key in (
+                    (_INFLIGHT, self.owner),
+                    *(((_INFLIGHT_ALL, self.everyone_day),) if self.everyone_day else ()),
+                ):
+                    left = book.get(key, 0.0) - self.reserved
+                    if left > 1e-12:
+                        book[key] = left
+                    else:
+                        book.pop(key, None)
             self.reserved = 0.0
 
     def release(self) -> None:
@@ -640,7 +745,16 @@ class Ticket:
                     + out * rate_out
                 ) / 1_000_000
         day, month, _ = periods(self.owner)
-        store.record(self.owner, day, month, model, (inp or 0, out or 0), cost, source)
+        store.record(
+            self.owner,
+            day,
+            month,
+            model,
+            (inp or 0, out or 0),
+            cost,
+            source,
+            everyone=self.everyone,
+        )
         return cost
 
 
@@ -663,38 +777,74 @@ def admit(
     *,
     fallbacks: Iterable[str] = (),
     cache_write: float = 1.0,
+    priced_only: bool = False,
 ) -> Ticket:
     """Admit one paid call for the current user, or raise ``BudgetExhausted``.
 
     Returns a ticket whose ``max_tokens`` is what the call may produce.
+    ``priced_only`` is for a call that is never free (a RunPod job): with no
+    price, a signed-in person who is not an administrator is refused whatever
+    ``MIZAN_BUDGET_UNPRICED`` or the limits say.
     """
     owner = _owner()
     size, images = _size(request)
     rates = _rates([model, *fallbacks])
+    admin = _is_admin()
     ticket = Ticket(
         owner, model, max(1, int(max_tokens)), size, images, rates, cache_write=cache_write
     )
-    limits = effective_limits(owner, admin=_is_admin())
-    if all(value is None for value in limits.values()):
+    # A non-admin's call counts toward the server's day whether or not a ceiling is
+    # set, so a ceiling set at noon sees the morning's spending.
+    ticket.everyone = bool(owner) and not admin
+    if rates == (0.0, 0.0):
+        return ticket  # a free model (a local one) costs nothing, so no limit refuses it
+    limits = effective_limits(owner, admin=admin)
+    ceiling = everyone_daily_limit() if ticket.everyone else None
+    if rates is None and priced_only and ticket.everyone:
+        renews = periods(owner)[2]
+        raise BudgetExhausted(
+            "day", limits["day"], 0.0, renews["day"], reason="unpriced", model=model
+        )
+    if all(value is None for value in limits.values()) and ceiling is None:
         return ticket
     day, month, renews = periods(owner)
     store = ledger()
     if store is None:
         # A limit applies but nothing can be counted against it: fail closed.
-        period = "day" if limits["day"] is not None else "month"
+        period = "day" if limits["day"] is not None or ceiling is not None else "month"
         raise BudgetExhausted(
             period, limits[period], 0.0, renews[period], reason="unavailable", model=model
         )
     if rates is None:
         if os.getenv("MIZAN_BUDGET_UNPRICED", "refuse").strip().lower() == "allow":
             return ticket
-        period = "day" if limits["day"] is not None else "month"
+        period = "day" if limits["day"] is not None or ceiling is not None else "month"
         raise BudgetExhausted(
             period, limits[period], 0.0, renews[period], reason="unpriced", model=model
         )
+    with _ADMIT_LOCK:
+        _reserve(ticket, store, limits, ceiling, (day, month, renews), rates, size, images)
+    return ticket
+
+
+def _reserve(
+    ticket: Ticket,
+    store: Ledger,
+    limits: dict[str, float | None],
+    ceiling: float | None,
+    when: tuple[str, str, dict[str, str]],
+    rates: tuple[float, float],
+    size: int,
+    images: int,
+) -> None:
+    """Check what is left and reserve this call's bound; run under ``_ADMIT_LOCK``."""
+    owner, model, cache_write = ticket.owner, ticket.model, ticket.cache_write
+    day, month, renews = when
+    today = _utc_day()
     with _INFLIGHT_LOCK:
         inflight = _INFLIGHT.get(owner, 0.0)
-    remaining, tight_period, spent_in = math.inf, "day", 0.0
+        inflight_all = _INFLIGHT_ALL.get(today, 0.0)
+    remaining, tight_period, spent_in, scope = math.inf, "day", 0.0, "person"
     for period, column in (("day", day), ("month", month)):
         limit = limits[period]
         if limit is None:
@@ -703,6 +853,11 @@ def admit(
         left = limit - spent - inflight
         if left < remaining:
             remaining, tight_period, spent_in = left, period, spent
+    if ceiling is not None:
+        total = store.total(today)
+        left = ceiling - total - inflight_all
+        if left < remaining:
+            remaining, tight_period, spent_in, scope = left, "day", total, "server"
     rate_in, rate_out = rates
     family = _family(model)
     ratio = store.stats(f"ratio:{family}")
@@ -719,6 +874,10 @@ def admit(
     cost_in = tokens_in * input_rate / 1_000_000
 
     def refuse() -> BudgetExhausted:
+        if scope == "server":
+            return BudgetExhausted(
+                "day", ceiling, spent_in, _utc_tomorrow(), model=model, scope="server"
+            )
         return BudgetExhausted(
             tight_period, limits[tight_period], spent_in, renews[tight_period], model=model
         )
@@ -738,7 +897,9 @@ def admit(
     ticket.reserved = cost_in + cap * rate_out / 1_000_000
     with _INFLIGHT_LOCK:
         _INFLIGHT[owner] = _INFLIGHT.get(owner, 0.0) + ticket.reserved
-    return ticket
+        if ticket.everyone:
+            ticket.everyone_day = today
+            _INFLIGHT_ALL[today] = _INFLIGHT_ALL.get(today, 0.0) + ticket.reserved
 
 
 def charge_fee(owner: str, usd: float, what: str, *, admin: bool = False) -> str:
@@ -747,11 +908,14 @@ def charge_fee(owner: str, usd: float, what: str, *, admin: bool = False) -> str
     model call, it is paid for only when the owner's limits leave room for it.
     Returns the fee's row id ("" with no ledger), for :func:`settle_fee`."""
     cost = max(0.0, float(usd))
-    store = _fee_room(owner, cost, what, admin=admin)
-    if store is None:
-        return ""
-    day, month, _ = periods(owner)
-    return store.record(owner, day, month, what, (0, 0), cost, "fee")
+    # Checked and recorded in one step, like a model call's reservation.
+    with _ADMIT_LOCK:
+        store = _fee_room(owner, cost, what, admin=admin)
+        if store is None:
+            return ""
+        day, month, _ = periods(owner)
+        everyone = bool(owner) and not admin
+        return store.record(owner, day, month, what, (0, 0), cost, "fee", everyone=everyone)
 
 
 def fee_fits(owner: str, usd: float, what: str, *, admin: bool = False) -> BudgetExhausted | None:
@@ -768,17 +932,21 @@ def _fee_room(owner: str, cost: float, what: str, *, admin: bool) -> Ledger | No
     """The ledger when the owner's limits leave room for ``cost``, None with no ledger
     and no limits; raises ``BudgetExhausted`` otherwise."""
     limits = effective_limits(owner, admin=admin)
+    everyone = bool(owner) and not admin
+    ceiling = everyone_daily_limit() if everyone else None
     day, month, renews = periods(owner)
     store = ledger()
     if store is None:
-        if any(value is not None for value in limits.values()):
-            period = "day" if limits["day"] is not None else "month"
+        if any(value is not None for value in limits.values()) or ceiling is not None:
+            period = "day" if limits["day"] is not None or ceiling is not None else "month"
             raise BudgetExhausted(
                 period, limits[period], 0.0, renews[period], reason="unavailable", model=what
             )
         return None
+    today = _utc_day()
     with _INFLIGHT_LOCK:
         inflight = _INFLIGHT.get(owner, 0.0)
+        inflight_all = _INFLIGHT_ALL.get(today, 0.0)
     for period, column in (("day", day), ("month", month)):
         limit = limits[period]
         if limit is None:
@@ -786,6 +954,12 @@ def _fee_room(owner: str, cost: float, what: str, *, admin: bool) -> Ledger | No
         spent = store.spent(owner, period, column)
         if spent + inflight + cost > limit:
             raise BudgetExhausted(period, limit, spent, renews[period], model=what)
+    if ceiling is not None:
+        total = store.total(today)
+        if total + inflight_all + cost > ceiling:
+            raise BudgetExhausted(
+                "day", ceiling, total, _utc_tomorrow(), model=what, scope="server"
+            )
     return store
 
 

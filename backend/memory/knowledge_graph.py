@@ -28,9 +28,15 @@ class KnowledgeGraph:
         self.db_path = db_path
         self._init_tables()
 
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path)
+        # A freed row is overwritten with zeros, so deleted words leave no copy in the file.
+        conn.execute("PRAGMA secure_delete = ON")
+        return conn
+
     def _init_tables(self):
         """Create knowledge graph tables"""
-        conn = sqlite3.connect(self.db_path)
+        conn = self._connect()
         c = conn.cursor()
 
         c.execute("""
@@ -69,7 +75,7 @@ class KnowledgeGraph:
         self, name: str, entity_type: str = "concept", properties: dict | None = None
     ) -> str:
         """Add or update an entity"""
-        conn = sqlite3.connect(self.db_path)
+        conn = self._connect()
         c = conn.cursor()
 
         # Check if entity exists
@@ -106,7 +112,7 @@ class KnowledgeGraph:
         source_id = await self.add_entity(source_name)
         target_id = await self.add_entity(target_name)
 
-        conn = sqlite3.connect(self.db_path)
+        conn = self._connect()
         c = conn.cursor()
 
         rel_id = str(uuid.uuid4())
@@ -131,7 +137,7 @@ class KnowledgeGraph:
 
     async def query_entity(self, name: str) -> dict:
         """Get everything known about an entity"""
-        conn = sqlite3.connect(self.db_path)
+        conn = self._connect()
         c = conn.cursor()
 
         # Find entity
@@ -186,7 +192,7 @@ class KnowledgeGraph:
 
         Used by MemoryPyramid layer 4 for graph-based recall.
         """
-        conn = sqlite3.connect(self.db_path)
+        conn = self._connect()
         c = conn.cursor()
 
         results = []
@@ -224,7 +230,7 @@ class KnowledgeGraph:
 
     async def get_stats(self) -> dict:
         """Get knowledge graph statistics"""
-        conn = sqlite3.connect(self.db_path)
+        conn = self._connect()
         c = conn.cursor()
 
         c.execute("SELECT COUNT(*) FROM kg_entities")

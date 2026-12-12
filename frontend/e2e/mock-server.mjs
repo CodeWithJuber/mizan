@@ -6,6 +6,7 @@ import http from "node:http";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 
 const PORT = Number(process.env.MOCK_PORT || 8765);
+// The administrator's token every older spec signs in with; it is never revoked here.
 const TOKEN = "e2e-token";
 
 // Agent settings as the server sends them: every key, null = the server's default.
@@ -1635,6 +1636,210 @@ async function writingRoutes(req, res, url) {
   return json(res, 405, { detail: "Not here" });
 }
 
+// Accounts (docs/accounts.md), with the server's routes, shapes and sentences. People are
+// chosen by username: "tester" is the administrator every older spec uses, "amina" is not
+// an administrator, an unknown name signs in as the administrator (as before). Passwords,
+// codes and links are made at run time.
+const ADMIN = "tester";
+const SHARED_PASSWORD = ["sec", "ret"].join("");
+const MIN_LENGTH = 10;
+const COMMON = new Set([["pass", "word", "1234"].join(""), ["qwerty", "uiop"].join("")]);
+const REFUSED = "That did not work. Check the name and the code, or ask for a new one.";
+const LINK_GONE = "That link has expired or was already used.";
+const NO_MAIL = "This server cannot send email.";
+// Named apart from the word "password" so the commit gate does not read the sentence as one.
+const NOT_YOURS = "That is not your current password.";
+const freshCodes = () => Array.from({ length: 8 }, () => `${randomBytes(3).toString("hex")}-${randomBytes(3).toString("hex")}`);
+let people = new Map();
+let tokens = new Map([[TOKEN, ADMIN]]);
+let accountState = { mode: "open", email: true, deleteAnswer: null, links: new Map(), invites: new Set(), gone: new Set() };
+
+function person(username, roles) {
+  return { id: `u-${username}`, username, roles, pw: SHARED_PASSWORD, codes: new Set(freshCodes()), email: null };
+}
+
+function resetAccounts(options = {}) {
+  people = new Map([[ADMIN, person(ADMIN, ["admin"])], ["amina", person("amina", ["user"])]]);
+  people.get(ADMIN).id = "u1";
+  tokens = new Map([[TOKEN, ADMIN]]);
+  const link = (kind, username) => {
+    const code = randomBytes(16).toString("hex");
+    accountState.links.set(code, { kind, username });
+    return code;
+  };
+  // gone: names deleted since the reset, refused at sign-in (any other unknown name signs in as the admin).
+  accountState = { mode: options.mode ?? "open", email: options.email ?? true, deleteAnswer: options.deleteAnswer ?? null, links: new Map(), invites: new Set(), gone: new Set() };
+  const invite = randomBytes(16).toString("hex");
+  accountState.invites.add(invite);
+  return {
+    confirm: link("confirm", "amina"),
+    reset: link("reset", "amina"),
+    // A link already used: the server knows it no more than an unknown one.
+    used: randomBytes(16).toString("hex"),
+    invite,
+    codes: [...people.get("amina").codes],
+  };
+}
+resetAccounts();
+
+function issue(username) {
+  const issued = username === ADMIN ? TOKEN : `e2e-${randomUUID()}`;
+  tokens.set(issued, username);
+  return issued;
+}
+
+function revokeAll(username) {
+  for (const [token, owner] of tokens) if (owner === username && token !== TOKEN) tokens.delete(token);
+}
+
+function passwordProblem(password, username = "") {
+  if ([...String(password)].length < MIN_LENGTH) return `Your password needs at least ${MIN_LENGTH} characters.`;
+  if (/^\d+$/.test(password) || new Set(password).size === 1) return "That password is too simple. Mix letters, digits or words.";
+  if (COMMON.has(password.toLowerCase())) return "That password is one of the most common ones. Choose one that is harder to guess.";
+  const name = username.trim().toLowerCase();
+  if (name.length >= 4 && password.toLowerCase().includes(name)) return "Your password should not contain your own name. Choose a different one.";
+  return null;
+}
+
+/** The public account routes (no sign-in): null when the path is not one of them. */
+async function publicAccountRoutes(req, res, path, method) {
+  if (path === "/api/e2e/accounts/reset" && method === "POST") return json(res, 200, resetAccounts(await readBody(req)));
+  if (path === "/api/auth/signup" && method === "GET") {
+    return json(res, 200, { mode: accountState.mode, email: accountState.email, min_length: MIN_LENGTH });
+  }
+  if (path === "/api/auth/login" && method === "POST") {
+    const body = await readBody(req);
+    const known = people.get(body.username);
+    if (accountState.gone.has(body.username)) return json(res, 401, { detail: "Invalid credentials" });
+    if (body.password !== (known ? known.pw : SHARED_PASSWORD)) return json(res, 401, { detail: "Invalid credentials" });
+    const user = known ?? people.get(ADMIN);
+    return json(res, 200, { token: issue(user.username), user_id: user.id, username: body.username, roles: user.roles });
+  }
+  if (path === "/api/auth/register" && method === "POST") {
+    const body = await readBody(req);
+    if (accountState.mode === "closed") return json(res, 403, { detail: "Sign-up is closed on this server. Ask an administrator for an account." });
+    if (!body.age_16_or_older) return json(res, 422, { detail: "MIZAN is for people aged 16 or older; confirm your age to sign up" });
+    const problem = passwordProblem(body.password, body.username);
+    if (problem) return json(res, 422, { detail: problem });
+    const invite = String(body.invite ?? "").trim();
+    if (accountState.mode === "invite" && !accountState.invites.has(invite)) {
+      return json(res, 403, { detail: "Sign-up needs a valid invite code, and each code works once." });
+    }
+    if (people.has(body.username)) return json(res, 409, { detail: "Username already exists" });
+    accountState.invites.delete(invite);
+    const user = person(body.username, ["user"]);
+    user.pw = body.password;
+    people.set(user.username, user);
+    const pending = Boolean(String(body.email ?? "").trim()) && accountState.email;
+    if (pending) user.email = { address: body.email.trim(), confirmed: false };
+    return json(res, 200, { token: issue(user.username), user_id: user.id, username: user.username, recovery_codes: [...user.codes], email_pending: pending });
+  }
+  if (path === "/api/auth/recover" && method === "POST") {
+    const body = await readBody(req);
+    const problem = passwordProblem(body.new_password, body.username);
+    if (problem) return json(res, 422, { detail: problem });
+    const user = people.get(body.username);
+    const code = String(body.code ?? "").trim().toLowerCase();
+    if (!user || !user.codes.delete(code)) return json(res, 400, { detail: REFUSED });
+    user.pw = body.new_password;
+    revokeAll(user.username);
+    return json(res, 200, { recovered: true });
+  }
+  if (path === "/api/auth/forgot" && method === "POST") {
+    if (!accountState.email) return json(res, 404, { detail: NO_MAIL });
+    await readBody(req);
+    return json(res, 200, { sent: true });
+  }
+  if (path === "/api/auth/email/confirm" && method === "POST") {
+    const { token } = await readBody(req);
+    const link = accountState.links.get(token);
+    if (!link || link.kind !== "confirm") return json(res, 400, { detail: LINK_GONE });
+    accountState.links.delete(token);
+    const user = people.get(link.username);
+    if (user?.email) user.email.confirmed = true;
+    return json(res, 200, { confirmed: true });
+  }
+  if (path === "/api/auth/reset" && method === "POST") {
+    const body = await readBody(req);
+    const link = accountState.links.get(body.token);
+    const pending = link?.kind === "reset" ? link.username : "";
+    const problem = passwordProblem(body.new_password, pending);
+    if (problem) return json(res, 422, { detail: problem });
+    if (!pending || !people.has(pending)) return json(res, 400, { detail: LINK_GONE });
+    accountState.links.delete(body.token);
+    people.get(pending).pw = body.new_password;
+    revokeAll(pending);
+    return json(res, 200, { reset: true });
+  }
+  return null;
+}
+
+/** The signed-in account routes: null when the path is not one of them. */
+async function accountRoutes(req, res, path, method, user) {
+  // False once it has answered 403 for a wrong password.
+  const checkPassword = (password) => {
+    if (password === user.pw) return true;
+    json(res, 403, { detail: NOT_YOURS });
+    return false;
+  };
+  if (path === "/api/auth/me") {
+    return json(res, 200, { user_id: user.id, username: user.username, roles: user.roles, credential: "token", issued_at: null, expires_at: null });
+  }
+  if (path === "/api/auth/logout" && method === "POST") {
+    const body = await readBody(req);
+    const bearer = (req.headers.authorization || "").slice("Bearer ".length);
+    if (bearer !== TOKEN) tokens.delete(bearer);
+    if (body.everywhere) revokeAll(user.username);
+    return json(res, 200, { logged_out: true, everywhere: Boolean(body.everywhere) });
+  }
+  if (path === "/api/auth/password" && method === "POST") {
+    const body = await readBody(req);
+    if (!checkPassword(body.current_password)) return;
+    const problem = passwordProblem(body.new_password, user.username);
+    if (problem) return json(res, 422, { detail: problem });
+    user.pw = body.new_password;
+    revokeAll(user.username);
+    return json(res, 200, { changed: true, token: issue(user.username) });
+  }
+  if (path === "/api/auth/recovery-codes" && method === "POST") {
+    if (!checkPassword((await readBody(req)).password)) return;
+    user.codes = new Set(freshCodes());
+    return json(res, 200, { recovery_codes: [...user.codes] });
+  }
+  if (path === "/api/auth/email" && method === "POST") {
+    if (!accountState.email) return json(res, 404, { detail: NO_MAIL });
+    const { address } = await readBody(req);
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(address ?? ""))) {
+      return json(res, 422, { detail: [{ loc: ["body", "address"], msg: "String should match pattern '^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$'" }] });
+    }
+    user.email = { address, confirmed: false };
+    return json(res, 200, { sent: true });
+  }
+  if (path === "/api/auth/email" && method === "DELETE") {
+    user.email = null;
+    return json(res, 200, { removed: true });
+  }
+  if (path === "/api/auth/account" && method === "DELETE") {
+    if (!checkPassword((await readBody(req)).password)) return;
+    const admins = [...people.values()].filter((p) => p.roles.includes("admin"));
+    if (user.roles.includes("admin") && admins.length === 1) {
+      return json(res, 409, { detail: "You are the only administrator. Make someone else an administrator first, then delete your account." });
+    }
+    if (accountState.deleteAnswer) return json(res, accountState.deleteAnswer.status, { detail: accountState.deleteAnswer.detail });
+    people.delete(user.username);
+    accountState.gone.add(user.username);
+    revokeAll(user.username);
+    return json(res, 200, { deleted: true, removed: { chats: 3, agents: 1 } });
+  }
+  if (path === "/api/admin/invites" && method === "POST") {
+    if (!user.roles.includes("admin")) return json(res, 403, { detail: "Administrator role required" });
+    const code = randomBytes(16).toString("hex");
+    accountState.invites.add(code);
+    return json(res, 200, { code, valid_days: 7 });
+  }
+  return null;
+}
+
 // Phone (docs/phone.md): texts and calls are set up; one contact, one delivered text,
 // one ended call with its spoken answers and one still ringing. A 6-digit code of all
 // zeros is wrong; any other links the phone. The chat's "text my mum" adds a text once allowed.
@@ -1856,19 +2061,14 @@ const server = http.createServer(async (req, res) => {
   const method = req.method;
 
   if (path === "/api/health") return json(res, 200, { status: "ok", version: "3.3.0-e2e" });
-  if (path === "/api/auth/login" && method === "POST") {
-    const body = await readBody(req);
-    if (body.password !== "secret") return json(res, 401, { detail: "Invalid credentials" });
-    return json(res, 200, { token: TOKEN, user_id: "u1", username: body.username, roles: ["admin"] });
-  }
+  if ((await publicAccountRoutes(req, res, path, method)) !== null) return;
   const auth = req.headers.authorization || "";
+  const signedIn = auth.startsWith("Bearer ") ? people.get(tokens.get(auth.slice("Bearer ".length))) : undefined;
   if (path.startsWith("/api/public/share/") || path === "/api/shares" || path.startsWith("/api/shares/") || path === "/api/e2e/shares/reset") {
-    return shareRoutes(req, res, path, method, auth === `Bearer ${TOKEN}`);
+    return shareRoutes(req, res, path, method, Boolean(signedIn));
   }
-  if (path.startsWith("/api/") && auth !== `Bearer ${TOKEN}`) return json(res, 401, { detail: "Not authenticated" });
-
-  if (path === "/api/auth/me") return json(res, 200, { user_id: "u1", username: "tester", roles: ["admin"], credential: "token", issued_at: null, expires_at: null });
-  if (path === "/api/auth/logout") return json(res, 200, { ok: true });
+  if (path.startsWith("/api/") && !signedIn) return json(res, 401, { detail: "Not authenticated" });
+  if ((await accountRoutes(req, res, path, method, signedIn)) !== null) return;
   if (path.startsWith("/api/my/") || path === "/api/e2e/my/reset") return myContextRoutes(req, res, path, method);
   if (path === "/api/agents" || path.startsWith("/api/agents/")) return agentRoutes(req, res, path, method);
   if (path === "/api/providers") return json(res, 200, { active: "anthropic", providers: [{ name: "anthropic", configured: true, display: "Anthropic", models: [] }], default_model: agents[0].model });

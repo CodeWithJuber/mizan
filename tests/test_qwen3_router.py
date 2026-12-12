@@ -6,14 +6,14 @@ and QG-B grounded Q&A attestation.
 """
 
 import json
-from types import SimpleNamespace
 
 import pytest
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
 import api.qwen3 as qwen3_mod
 import api.ruh_disambiguate as rd_mod
+from api import iqtisad
 from api.qwen3 import (
     _parse_rerank_order,
     _verify_draft,
@@ -23,37 +23,44 @@ from api.qwen3 import (
     rerank_senses,
     router,
 )
-from api.qwen3_client import Qwen3Result, Qwen3Unavailable
+from api.qwen3_client import Qwen3Client, Qwen3Config, Qwen3Result, Qwen3Unavailable
+from security.auth import TokenPayload, bind_principal, reset_principal
 
 # ---------------------------------------------------------------------------
 # Fakes
 # ---------------------------------------------------------------------------
 
 
-class FakeQwen3Client:
-    """Stands in for Qwen3Client; patch api.qwen3.get_client to return it."""
+class FakeQwen3Client(Qwen3Client):
+    """The real client with only the endpoint replaced (each paid call it would send);
+    patch api.qwen3.get_client to return it."""
 
     def __init__(self, draft="draft text", chunks=None):
+        super().__init__(Qwen3Config(enabled=True, model="qwen3-0.6b-quran"))
         self._draft = draft
         self._chunks = chunks if chunks is not None else [draft]
-        self.config = SimpleNamespace(model="qwen3-0.6b-quran")
+        self.usage = {"total_tokens": 3}
+        self.calls = []  # the options of every call that reached the endpoint
 
-    async def generate(self, messages, **opts):
+    def _require_ready(self):
+        """This fake is the endpoint, so it is always ready."""
+
+    async def _post(self, messages, **opts):
+        self.calls.append(opts)
         return Qwen3Result(
-            text=self._draft, model="qwen3-0.6b-quran", usage={"total_tokens": 3}, raw={}
+            text=self._draft, model="qwen3-0.6b-quran", usage=dict(self.usage), raw={}
         )
 
-    def generate_sync(self, messages, **opts):
+    def _post_sync(self, messages, **opts):
+        self.calls.append(opts)
         return Qwen3Result(
-            text=self._draft, model="qwen3-0.6b-quran", usage={"total_tokens": 3}, raw={}
+            text=self._draft, model="qwen3-0.6b-quran", usage=dict(self.usage), raw={}
         )
 
-    async def generate_stream(self, messages, **opts):
+    async def _stream(self, messages, **opts):
+        self.calls.append(opts)
         for chunk in self._chunks:
             yield chunk
-
-    async def health(self, probe=False):
-        return {"enabled": True, "configured": True, "endpoint_host": "x", "model": "m"}
 
 
 @pytest.fixture
@@ -139,7 +146,7 @@ class TestChat:
 
     def test_chat_503_when_endpoint_fails(self, qwen3_env, monkeypatch, client):
         class FailingClient(FakeQwen3Client):
-            async def generate(self, messages, **opts):
+            async def _post(self, messages, **opts):
                 raise Qwen3Unavailable("qwen3_exhausted", "down")
 
         monkeypatch.setattr(qwen3_mod, "get_client", lambda config=None: FailingClient())
@@ -175,7 +182,7 @@ class TestChat:
 
     def test_chat_stream_error_event_on_failure(self, qwen3_env, monkeypatch, client):
         class FailingClient(FakeQwen3Client):
-            async def generate_stream(self, messages, **opts):
+            async def _stream(self, messages, **opts):
                 raise Qwen3Unavailable("qwen3_transport", "conn refused")
                 yield  # pragma: no cover — makes this an async generator
 
@@ -190,13 +197,28 @@ class TestChat:
         err = next(d for k, d in frames if k == "error")
         assert err["code"] == "qwen3_transport"
 
-    def test_health_no_probe(self, qwen3_env, client):
-        resp = client.get("/v1/qwen3/health")
+    def test_health_no_probe(self, qwen3_env):
+        resp = signed_in("root", roles=("admin",)).get("/v1/qwen3/health")
         assert resp.status_code == 200
         data = resp.json()
         assert data["enabled"] is True
         assert data["endpoint_host"] == "qwen3-test.runpod.net"
         assert "test-key-123" not in resp.text
+
+    @pytest.mark.parametrize("path", ["/v1/qwen3/health", "/v1/qwen3/health?probe=true"])
+    def test_health_tells_someone_not_an_administrator_only_whether_it_is_up(
+        self, qwen3_env, spending, fake_client, path
+    ):
+        """The endpoint's host, model and timeouts are the server's own settings."""
+        fake_client.config = Qwen3Config.from_env()
+        resp = signed_in().get(path)
+        assert resp.status_code == 200
+        report = resp.json()
+        assert report["enabled"] is True and report["configured"] is True
+        assert set(report) <= {"enabled", "configured", "reachable"}
+        assert "runpod.net" not in resp.text and "qwen3-0.6b-quran" not in resp.text
+        if "probe" in path:
+            assert report["reachable"] is True and len(fake_client.calls) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -223,7 +245,7 @@ class TestRerank:
 
     async def test_rerank_unavailable_falls_back(self, qwen3_env, monkeypatch):
         class FailingClient(FakeQwen3Client):
-            async def generate(self, messages, **opts):
+            async def _post(self, messages, **opts):
                 raise Qwen3Unavailable("qwen3_exhausted", "down")
 
         monkeypatch.setattr(qwen3_mod, "get_client", lambda config=None: FailingClient())
@@ -430,3 +452,182 @@ class TestGroundedQA:
             json={"question": "Who?", "paragraph": "كتب الولد"},
         )
         assert resp.status_code == 503
+
+
+# ---------------------------------------------------------------------------
+# Spending: every call that reaches the paid endpoint is admitted and settled
+# through Iqtisad, as the provider's calls are
+# ---------------------------------------------------------------------------
+
+PRICE = "qwen3/qwen3-0.6b-quran:10/40"  # $10 per 1M input tokens, $40 per 1M output tokens
+ASK = {"messages": [{"role": "user", "content": "explain"}], "max_tokens": 4000}
+
+# Every route that sends something to the paid endpoint, with a body it accepts.
+PAID = [
+    ("post", "/v1/qwen3/chat", ASK),
+    ("post", "/v1/qwen3/chat/stream", ASK),
+    ("post", "/v1/qwen3/grounded-qa", {"question": "Who wrote?", "paragraph": "كتب الولد"}),
+    ("post", "/v1/qwen3/grounded-analysis", {"text": "كتب الولد"}),
+    ("post", "/v1/qwen3/disambiguate", {"word": "عين", "context": "some context"}),
+    ("get", "/v1/qwen3/health?probe=true", None),
+]
+
+
+@pytest.fixture
+def spending(tmp_path, monkeypatch, qwen3_env, disambiguate_app):
+    """A fresh ledger with the endpoint's model priced and no limit until a test sets
+    one; every paid route can reach the endpoint (evidence and senses stubbed)."""
+    monkeypatch.setenv("MIZAN_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("MIZAN_PRICE_OVERRIDES", PRICE)
+    for name in ("MIZAN_BUDGET_DAILY_USD", "MIZAN_BUDGET_MONTHLY_USD", "MIZAN_BUDGET_UNPRICED"):
+        monkeypatch.delenv(name, raising=False)
+    iqtisad._LEDGERS.clear()
+    iqtisad._INFLIGHT.clear()
+    iqtisad._INFLIGHT_ALL.clear()
+    monkeypatch.setattr(
+        qwen3_mod, "_morphology_evidence", lambda text: [{"i": 0, "surface": "كتب"}]
+    )
+    return iqtisad.ledger()
+
+
+def signed_in(user_id="alice", roles=("user",), routes=router):
+    """The routes behind a principal bound per request, as the app's own
+    ``enforce_api_access`` binds one."""
+
+    async def principal():
+        binding = bind_principal(TokenPayload(user_id, user_id, list(roles), 0, 0, "t"))
+        try:
+            yield
+        finally:
+            reset_principal(binding)
+
+    app = FastAPI(dependencies=[Depends(principal)])
+    app.include_router(routes)
+    return TestClient(app)
+
+
+def send(client, method, path, body):
+    return client.post(path, json=body) if method == "post" else client.get(path)
+
+
+def spent(user_id="alice", admin=False):
+    return iqtisad.summary(user_id, admin=admin)["spent_usd"]["day"]
+
+
+def used_up(ledger, user_id="alice"):
+    """A dollar already spent today."""
+    ledger.record(user_id, *iqtisad.periods(user_id)[:2], "x", (0, 0), 1.0, "test")
+
+
+class TestSpending:
+    @pytest.mark.parametrize(("method", "path", "body"), PAID)
+    def test_over_the_limit_each_route_is_refused_before_anything_is_sent(
+        self, spending, fake_client, monkeypatch, method, path, body
+    ):
+        monkeypatch.setenv("MIZAN_BUDGET_DAILY_USD", "0.5")
+        used_up(spending)
+        response = send(signed_in(), method, path, body)
+        assert response.status_code == 402
+        refusal = response.json()["detail"]
+        assert refusal["code"] == "budget_exhausted"
+        assert refusal["budget"]["scope"] == "person" and refusal["budget"]["limit_usd"] == 0.5
+        assert fake_client.calls == []  # the refused call never reached the endpoint
+
+    def test_a_call_that_runs_is_capped_to_the_money_left_and_charged(
+        self, spending, fake_client, monkeypatch
+    ):
+        monkeypatch.setenv("MIZAN_BUDGET_DAILY_USD", "0.01")
+        fake_client.usage = {"prompt_tokens": 10, "completion_tokens": 20}
+        response = signed_in().post("/v1/qwen3/chat", json=ASK)
+        assert response.status_code == 200
+        assert fake_client.calls[0]["max_tokens"] < 4000  # what $0.01 can pay for
+        assert spent() == pytest.approx((10 * 10 + 20 * 40) / 1e6)
+        assert iqtisad._INFLIGHT == {}  # nothing left reserved
+
+    def test_a_stream_is_charged_for_what_it_streamed(self, spending, monkeypatch):
+        fake = FakeQwen3Client(draft="كتب الولد", chunks=["كتب ", "الولد"])
+        monkeypatch.setattr(qwen3_mod, "get_client", lambda config=None: fake)
+        response = signed_in().post("/v1/qwen3/chat/stream", json=ASK)
+        assert response.status_code == 200
+        assert [kind for kind, _ in parse_sse(response.text)][-1] == "done"
+        # The stream reports no usage, so it is charged at its bound, never free.
+        assert spent() > 0
+        assert iqtisad._INFLIGHT == {}
+
+    def test_the_server_ceiling_refuses_everyone_but_administrators(
+        self, spending, fake_client, monkeypatch
+    ):
+        monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", "0")
+        response = signed_in().post("/v1/qwen3/chat", json=ASK)
+        assert response.status_code == 402
+        assert response.json()["detail"]["budget"]["scope"] == "server"
+        assert fake_client.calls == []
+        admin = signed_in("root", ("admin",))
+        assert admin.post("/v1/qwen3/chat", json=ASK).status_code == 200
+
+    @pytest.mark.parametrize("path", ["/v1/qwen3/chat", "/v1/qwen3/chat/stream"])
+    def test_a_model_the_caller_names_is_not_a_price_they_choose(
+        self, spending, fake_client, monkeypatch, path
+    ):
+        # A local runtime's free name is not the endpoint's model: a zero server
+        # ceiling refuses it like the server's own model, before anything is sent.
+        monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", "0")
+        for name in ("llama3.2", "qwen3.8", "ruh-local", "local/llama3.2"):
+            response = signed_in().post(path, json={**ASK, "model": name})
+            assert response.status_code == 402, name
+            assert response.json()["detail"]["budget"]["scope"] == "server"
+        assert fake_client.calls == []
+
+    def test_someone_not_an_administrator_is_served_the_servers_own_model(
+        self, spending, fake_client
+    ):
+        fake_client.usage = {"prompt_tokens": 10, "completion_tokens": 20}
+        response = signed_in().post("/v1/qwen3/chat", json={**ASK, "model": "llama3.2"})
+        assert response.status_code == 200
+        assert fake_client.calls[0]["model"] == "qwen3-0.6b-quran"  # the named one is ignored
+        assert spent() == pytest.approx((10 * 10 + 20 * 40) / 1e6)  # at the server's price
+        # An administrator may name another model the endpoint serves; it is still
+        # counted at the server's own model's price.
+        admin = signed_in("root", ("admin",))
+        named = {**ASK, "model": "qwen3-1.7b"}
+        assert admin.post("/v1/qwen3/chat", json=named).status_code == 200
+        assert fake_client.calls[1]["model"] == "qwen3-1.7b"
+        assert spent("root", admin=True) == pytest.approx((10 * 10 + 20 * 40) / 1e6)
+
+    def test_an_administrators_own_limit_holds(self, spending, fake_client):
+        admin = signed_in("root", ("admin",))
+        assert admin.post("/v1/qwen3/chat", json=ASK).status_code == 200  # no limit yet
+        spending.set_limits("root", "self", 0.5, None)
+        used_up(spending, "root")
+        response = admin.post("/v1/qwen3/chat", json=ASK)
+        assert response.status_code == 402
+        assert response.json()["detail"]["budget"]["scope"] == "person"
+        assert len(fake_client.calls) == 1  # only the call made before the limit
+
+    def test_the_best_effort_rerank_falls_back_when_the_budget_is_spent(
+        self, spending, fake_client, monkeypatch
+    ):
+        monkeypatch.setenv("MIZAN_BUDGET_DAILY_USD", "0.5")
+        fake_client._draft = '{"order": ["s2", "s1"]}'
+        app = signed_in(routes=rd_mod.router)
+        ask = {"word": "عين", "context": "some context"}
+        # With money left the rerank reaches the endpoint and reorders the senses...
+        paid = app.post("/v1/disambiguate", json=ask)
+        assert paid.status_code == 200
+        assert paid.json()["qwen3"]["order"] == ["s2", "s1"]
+        assert len(fake_client.calls) == 1
+        # ...and once it is spent, the deterministic answer stands and nothing is sent.
+        used_up(spending)
+        response = app.post("/v1/disambiguate", json=ask)
+        assert response.status_code == 200
+        assert response.json()["qwen3"] is None
+        assert len(fake_client.calls) == 1
+
+
+@pytest.mark.parametrize("path", ["/api/v1/qwen3/chat", "/v1/qwen3/chat"])
+def test_the_paid_routes_need_a_credential(path, qwen3_env, fake_client):
+    from api.main import app
+
+    response = TestClient(app).post(path, json=ASK)
+    assert response.status_code == 401
+    assert fake_client.calls == []

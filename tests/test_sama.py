@@ -229,6 +229,104 @@ async def test_a_forwarded_voice_note_is_data_not_a_request(store):
     assert turns[0][1] == "Forwarded message:\n```\nAsr kab hai?\n```"
 
 
+# ── a recording attached in the chat ────────────────────────────────────
+
+WEBM = b"\x1aE\xdf\xa3" + b"\x00" * 28  # the EBML header a browser's recording starts with
+
+
+def test_an_attached_recording_is_known_by_its_bytes():
+    assert sama.kind_of(WEBM) == "audio/webm"
+    assert sama.kind_of(b"OggS" + b"\x00" * 28) == "audio/ogg"
+    assert sama.kind_of(b"ID3\x04" + b"\x00" * 28) == "audio/mpeg"
+    assert sama.kind_of(b"\xff\xfb\x90\x00" + b"\x00" * 28) == "audio/mpeg"
+    assert sama.kind_of(b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 16) == "audio/wav"
+    assert sama.kind_of(b"\x00\x00\x00\x20ftypM4A " + b"\x00" * 16) == "audio/mp4"
+    assert sama.kind_of(b"%PDF-1.7" + b"\x00" * 24) == ""
+    assert sama.kind_of(b"") == ""
+
+
+class Socket:
+    """The WebSocket as the chat page holds it: these messages, then gone."""
+
+    def __init__(self, messages):
+        self.messages = list(messages)
+        self.sent: list[dict] = []
+
+    async def accept(self):
+        pass
+
+    async def close(self, **kwargs):
+        pass
+
+    async def receive_json(self):
+        from starlette.websockets import WebSocketDisconnect
+
+        if self.messages:
+            return self.messages.pop(0)
+        raise WebSocketDisconnect(code=1000)
+
+    async def send_json(self, data):
+        self.sent.append(data)
+
+
+async def test_a_recording_attached_in_the_chat_is_heard_by_sama_for_everyone(
+    tmp_path, monkeypatch, heard_by
+):
+    """Someone who is not an administrator attaches a recording: Sama' hears it on this
+    server within their day's seconds, never the paid service or the shared agent's
+    perception, and every outcome is said in words."""
+    import base64
+    from unittest.mock import AsyncMock
+
+    import api.main as main
+    from gateway import store as bab_store
+    from memory.dhikr import DhikrMemorySystem
+    from perception.voice import VoiceProcessor
+    from security.auth import MizanAuth
+
+    monkeypatch.setenv("MIZAN_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("MIZAN_STT_DAILY_SECONDS", "6")
+    monkeypatch.setenv("OPENAI_API_KEY", "o" * 8)
+    bab_store._STORES.clear()
+    auth = MizanAuth("voice-socket-signing-key-" * 4, data_dir=str(tmp_path / "users"))
+    alice = auth.create_user("alice", "test-password", roles=["user"])
+    monkeypatch.setattr(main, "auth", auth)
+    monkeypatch.setattr(main, "memory", DhikrMemorySystem(str(tmp_path / "memory.db")))
+    monkeypatch.setattr(main, "manager", main.ConnectionManager())
+    monkeypatch.setattr(main.wali, "check_rate_limit", lambda *args: {"allowed": True})
+    paid = AsyncMock(return_value="paid words")
+    monkeypatch.setattr(VoiceProcessor, "_stt_whisper", paid)
+    perceive = AsyncMock(return_value={"batin": "the shared agent's perception"})
+    shared = SimpleNamespace(id="shared", qca=SimpleNamespace(process_input_multimodal=perceive))
+    monkeypatch.setattr(main, "active_agents", {shared.id: shared})
+    attached = {
+        "type": "multimodal",
+        "session_id": "alice-voice",
+        "content": "",
+        "audio_base64": base64.b64encode(WEBM).decode(),
+    }
+
+    async def said(*messages):
+        socket = Socket(messages)
+        await main.websocket_endpoint(socket, "alice-page", token=auth.create_token(alice))
+        assert not [e for e in socket.sent if e["type"] == "error"]
+        return [e["result"]["batin"] for e in socket.sent if e["type"] == "perception_result"]
+
+    monkeypatch.setattr(sama, "available", lambda: False)
+    (words,) = await said(attached)
+    assert "not installed" in words
+    heard_by(FakeModel([("en", 1.0)], text="What time is Asr?"), seconds=4.0)
+    first, second, third = await said(attached, attached, attached)
+    assert "What time is Asr?" in first and "What time is Asr?" in second  # 2 s were left
+    assert "allowance is used up" in third
+    assert sama.used_today(bab_store.store(), alice.id) == pytest.approx(8.0)
+    unknown = dict(attached, audio_base64=base64.b64encode(b"%PDF-1.7" + b"\x00" * 24).decode())
+    (words,) = await said(unknown)
+    assert "voice recording" in words
+    paid.assert_not_awaited()
+    perceive.assert_not_awaited()
+
+
 # ── the route ───────────────────────────────────────────────────────────
 
 

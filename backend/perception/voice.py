@@ -14,6 +14,15 @@ from typing import cast
 logger = logging.getLogger("mizan.voice")
 
 
+def _may_pay() -> bool:
+    """Only an administrator's request spends the server's speech keys: these calls
+    are billed per use outside Iqtisad. Anyone else's recording is heard by Sama'
+    (``perception/sama.py``) on MIZAN's own server, within their day's seconds."""
+    from security.auth import request_has_role
+
+    return bool(request_has_role("admin"))
+
+
 class VoiceProcessor:
     """
     Voice I/O processor.
@@ -26,14 +35,17 @@ class VoiceProcessor:
         self._openai_key = os.getenv("OPENAI_API_KEY", "")
 
     async def text_to_speech(self, text: str, voice: str = "default") -> bytes | None:
-        """Convert text to speech audio bytes"""
-        if self._elevenlabs_key:
+        """Convert text to speech audio bytes (administrators only: a paid service)."""
+        if self._elevenlabs_key and _may_pay():
             return await self._tts_elevenlabs(text, voice)
         return None
 
     async def speech_to_text(self, audio_bytes: bytes) -> str | None:
-        """Convert speech audio to text"""
-        if self._openai_key:
+        """Convert speech audio to text (administrators only: a paid service).
+
+        Everyone else has Sama' (``perception/sama.py``), on MIZAN's own server.
+        """
+        if self._openai_key and _may_pay():
             return await self._stt_whisper(audio_bytes)
         return None
 

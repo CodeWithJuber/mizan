@@ -2,6 +2,8 @@
 
 Deleting a chat, or forgetting a note, removes it from every place MIZAN keeps it. It also removes what MIZAN derived from it. MIZAN then checks that nothing is left and gives you a receipt. The code is in `backend/memory/mahw.py`.
 
+Mahw's deletes, like every connection MIZAN opens to a shared database, overwrite what they free (`PRAGMA secure_delete = ON`, D-0410), so an erased sentence is not left readable in a freed page of the file ([accounts.md](accounts.md), No copy left in a freed page).
+
 ## What deleting a chat removes
 
 | Store | What goes |

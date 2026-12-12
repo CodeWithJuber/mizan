@@ -41,6 +41,8 @@ class ReviewStore:
     def connection(self):
         db = sqlite3.connect(self.path, timeout=15)
         db.row_factory = sqlite3.Row
+        # A freed row is overwritten with zeros, so deleted words leave no copy in the file.
+        db.execute("PRAGMA secure_delete = ON")
         try:
             with db:
                 yield db

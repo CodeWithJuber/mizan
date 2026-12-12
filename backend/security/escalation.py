@@ -37,6 +37,8 @@ def _path() -> Path:
 def _connect() -> sqlite3.Connection:
     conn = sqlite3.connect(_path(), timeout=10)
     conn.row_factory = sqlite3.Row
+    # A freed row is overwritten with zeros, so deleted words leave no copy in the file.
+    conn.execute("PRAGMA secure_delete = ON")
     conn.execute(
         "CREATE TABLE IF NOT EXISTS escalations (id TEXT PRIMARY KEY, owner TEXT NOT NULL, "
         "kind TEXT NOT NULL, ref TEXT NOT NULL, note TEXT NOT NULL, created REAL NOT NULL, "

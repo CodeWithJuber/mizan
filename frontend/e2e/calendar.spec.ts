@@ -84,11 +84,15 @@ test("a to-do is added with a reminder, ticked done and gone from the open list"
   await expect(todos.getByText("Renew passport")).toBeVisible();
   await expect(todos.getByText("Due Fri 15 Jan")).toBeVisible();
 
-  const done = page.waitForRequest((request) => request.url().endsWith("/api/todos/t2") && request.method() === "PATCH");
+  // A done to-do leaves the open list as soon as the server answers, so wait for that
+  // answer, not for the box to show a tick on a row that is already gone.
+  const done = page.waitForResponse((response) => response.url().endsWith("/api/todos/t2") && response.request().method() === "PATCH");
   const box = todos.getByRole("checkbox", { name: "Renew passport" });
   await expect(box).not.toBeChecked();
-  await box.check();
-  expect((await done).postDataJSON()).toEqual({ done: true });
+  await box.click();
+  const answer = await done;
+  expect(answer.ok()).toBe(true);
+  expect(answer.request().postDataJSON()).toEqual({ done: true });
   await expect(todos.getByText("Renew passport")).toHaveCount(0);
 });
 

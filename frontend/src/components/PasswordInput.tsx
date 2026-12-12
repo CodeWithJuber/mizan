@@ -11,6 +11,8 @@ interface PasswordInputProps {
   placeholder?: string;
   className?: string;
   autoComplete?: string;
+  /** The id of the text that explains the field (the password rule). */
+  describedBy?: string;
 }
 
 export function PasswordInput({
@@ -21,6 +23,7 @@ export function PasswordInput({
   placeholder,
   className = "form-input",
   autoComplete = "current-password",
+  describedBy,
 }: PasswordInputProps) {
   const [show, setShow] = useState(false);
   return (
@@ -28,6 +31,7 @@ export function PasswordInput({
       <input
         id={id}
         aria-label={ariaLabel}
+        aria-describedby={describedBy}
         className={`${className} pr-12`}
         type={show ? "text" : "password"}
         placeholder={placeholder}

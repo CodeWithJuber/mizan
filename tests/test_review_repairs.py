@@ -72,6 +72,117 @@ def test_sensitive_endpoints_deny_anonymous_and_user_admin_alias(api_fixture):
     )
 
 
+def test_saved_preferences_show_a_person_only_their_own(api_fixture):
+    """A person's keys (their default agent) are read by that person and administrators
+    only; server-wide keys (the active provider and model) by administrators only."""
+    main, client, tokens, memory = api_fixture
+    ids = {name: main.auth.find_by_username(name).id for name in tokens}
+    for name, user_id in ids.items():
+        asyncio.run(memory.set_preference(main._default_agent_key(user_id), f"agent-of-{name}"))
+    asyncio.run(memory.set_preference("active_provider", "openai"))
+    asyncio.run(memory.set_preference("active_model", "a-model"))
+
+    def seen(name):
+        response = client.get("/api/preferences", headers=header(tokens[name]))
+        assert response.status_code == 200
+        return response.json()["preferences"]
+
+    assert seen("bob") == {main._default_agent_key(ids["bob"]): "agent-of-bob"}
+    assert seen("alice") == {main._default_agent_key(ids["alice"]): "agent-of-alice"}
+    everything = seen("admin")
+    assert everything["active_provider"] == "openai"
+    assert everything["active_model"] == "a-model"
+    assert {main._default_agent_key(user_id) for user_id in ids.values()} <= set(everything)
+    assert client.get("/api/preferences").status_code == 401
+
+
+def test_ruh_routes_show_no_one_another_persons_private_agent(api_fixture, monkeypatch):
+    """Another person's private agent is not found by its Ruh energy, and its model is
+    not among the chat models; the checkpoint's path is the server's (administrators)."""
+    main, client, tokens, _ = api_fixture
+    alice = main.auth.find_by_username("alice").id
+    energy = SimpleNamespace(
+        get_state=lambda _id: SimpleNamespace(energy=7.0, max_energy=10.0),
+        get_fatigue_label=lambda _id: "rested",
+    )
+
+    def agent(model, **owner):
+        return SimpleNamespace(
+            ruh=energy, ai_client=SimpleNamespace(provider_name="openai"), ai_model=model, **owner
+        )
+
+    main.active_agents.update(
+        {
+            "alices-own": agent("alices-model", shared=False, owner_id=alice),
+            "everyones": agent("shared-model", shared=True, owner_id=None),
+        }
+    )
+    monkeypatch.setattr(main, "_user_agents", {})
+    monkeypatch.setenv("RUH_MODEL_PATH", "/srv/models/ruh/v1")
+
+    def energy_of(name, agent_id):
+        return client.get(f"/api/ruh/{agent_id}", headers=header(tokens[name])).status_code
+
+    assert energy_of("bob", "alices-own") == 404
+    assert energy_of("bob", "everyones") == 200
+    assert energy_of("alice", "alices-own") == 200
+    assert energy_of("admin", "alices-own") == 200
+
+    def status_of(name):
+        response = client.get("/api/ruh/status", headers=header(tokens[name]))
+        assert response.status_code == 200
+        return response.json()
+
+    bob = status_of("bob")
+    assert bob["active_chat_models"] == ["openai: shared-model"]
+    assert bob["model_path"] == ""
+    assert "openai: alices-model" in status_of("alice")["active_chat_models"]
+    admin = status_of("admin")
+    assert admin["active_chat_models"] == ["openai: alices-model", "openai: shared-model"]
+    assert admin["model_path"] == "/srv/models/ruh/v1"
+
+
+def test_provider_routes_keep_the_servers_addresses_and_account_for_administrators(
+    api_fixture, monkeypatch
+):
+    """Everyone sees which providers answer and their models; a local server's address,
+    the provider account's spend and limit and a failure's raw text are administrators'."""
+    main, client, tokens, _ = api_fixture
+    monkeypatch.setattr(
+        main,
+        "get_provider_status",
+        lambda: {
+            "active": "anthropic",
+            "default_model": "a-model",
+            "providers": [
+                {"name": "anthropic", "configured": True, "models": []},
+                {"name": "vllm", "configured": True, "base_url": "http://10.0.0.5:8000/v1"},
+            ],
+        },
+    )
+
+    async def health(name):
+        return {"provider": name, "healthy": False, "usage": 12.5, "limit": 100, "error": "x"}
+
+    monkeypatch.setattr(main, "check_provider_health", health)
+
+    def get(name, path):
+        response = client.get(path, headers=header(tokens[name]))
+        assert response.status_code == 200
+        return response.json()
+
+    bob = get("bob", "/api/providers")
+    assert (bob["active"], bob["default_model"]) == ("anthropic", "a-model")
+    assert [p["name"] for p in bob["providers"]] == ["anthropic", "vllm"]
+    assert all("base_url" not in p for p in bob["providers"])
+    assert get("bob", "/api/providers/openrouter/health") == {
+        "provider": "openrouter",
+        "healthy": False,
+    }
+    assert get("admin", "/api/providers")["providers"][1]["base_url"] == "http://10.0.0.5:8000/v1"
+    assert get("admin", "/api/providers/openrouter/health")["usage"] == 12.5
+
+
 async def test_request_local_provider_and_delegation_cycle(monkeypatch):
     from agents import base
 

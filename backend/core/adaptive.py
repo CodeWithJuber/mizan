@@ -506,7 +506,10 @@ class AdaptiveStateStore:
                 )
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(str(self.db_path), timeout=5)
+        conn = sqlite3.connect(str(self.db_path), timeout=5)
+        # A freed row is overwritten with zeros, so deleted words leave no copy in the file.
+        conn.execute("PRAGMA secure_delete = ON")
+        return conn
 
     def get(self, key: str) -> dict | None:
         # A copy, as a row read from the file is: a caller that changes what it read

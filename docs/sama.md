@@ -77,3 +77,10 @@ Errors:
 - **413:** the body is over 2 MB.
 - **429:** too fast, or the daily allowance is used up.
 - **503:** voice input is not installed or is off.
+
+## A recording attached in the chat
+
+An audio file attached to a chat message goes as the WebSocket's `multimodal` message with `audio_base64` (`/ws/{client_id}`).
+
+- **Someone who is not an administrator:** Sama' hears it like a microphone recording: on this server, within the same limits and daily seconds, its type read from the file's first bytes (`sama.kind_of`), never from the sender. The reply is one line in the chat: "Heard in your recording: …", or why it was not heard (voice input not installed, today's allowance used up, not a voice recording, over 2 MB). The words are shown, never sent or acted on; copy them into a message to ask it. An image sent along with it is not read there: the reply says to send it as its own message.
+- **An administrator:** the message goes through the agent's perception pipeline and `backend/perception/voice.py`, which sends audio to OpenAI's transcription service and text to ElevenLabs with the server's own keys (`OPENAI_API_KEY`, `ELEVENLABS_API_KEY`). Those services are paid per use outside [Iqtisad](iqtisad.md), so they answer an administrator's request only.

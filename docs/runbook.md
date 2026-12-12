@@ -104,6 +104,26 @@ A client must not resend the same message with a fresh `request_id` after a drop
 | "Plan mode is read-only" | The chat is in `plan` mode | Switch the chat's permission mode |
 | `error_code: budget_exhausted` | Iqtisad's daily or monthly limit is reached | Settings → Spending, or `MIZAN_BUDGET_DAILY_USD` / `MIZAN_BUDGET_MONTHLY_USD` ([iqtisad.md](iqtisad.md)) |
 
+## Every visitor counts as one address
+
+Signs: sign-ups refused after three a day for the whole site, or everyone locked out of signing in after one person's failed tries. The backend log has one warning, `Peer <address> sent X-Real-IP or X-Forwarded-For but is not in MIZAN_TRUSTED_PROXIES`, and `GET /api/doctor` (the doctor run inside the server) shows *Trusted proxies* as a warning naming that peer (`mizan doctor` in its own shell lists only the trusted networks). Nginx sits on a network outside `MIZAN_TRUSTED_PROXIES`, so MIZAN counts every visitor as nginx.
+
+1. Find the network's subnet: `docker network inspect <project>_mizan-net --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}'`.
+2. Pin it in a compose override so it stays the same when the network is made again:
+
+   ```yaml
+   networks:
+     mizan-net:
+       ipam:
+         config:
+           - subnet: 172.30.0.0/24   # a free range on this host
+   ```
+
+3. Set `MIZAN_TRUSTED_PROXIES=172.30.0.0/24` (the same range) in `.env`.
+4. Recreate the network: `docker compose down` then `docker compose up -d` (this restarts the stack; do it in a quiet hour). The warning is logged once per process, so after the restart it should not come back, and *Trusted proxies* shows the range.
+
+The repository does not pin the subnet itself: the range must be free on the host, and recreating a live network is the owner's decision ([accounts.md](accounts.md)).
+
 ## Code does not run
 
 Code runs only on the runner host; the backend has no local shell fallback.
@@ -130,6 +150,7 @@ A break in a chain is evidence of tampering or data loss. Keep the export and th
 - Keep `connectors.key` with it (or the `MIZAN_CONNECTORS_KEY` value): without the key, saved connector secrets cannot be decrypted. A connector that shows "Saved secrets cannot be decrypted" means the key changed: restore the old key (it may stay as a later entry in `MIZAN_CONNECTORS_KEY`), or enter the secrets again.
 - Do not run `docker compose down -v` on production, because it deletes the volume.
 - To erase one user's chat everywhere, use Mahw (`DELETE /api/chat/{id}`), never a manual database edit: Mahw also removes what was learned from the chat and writes a receipt ([mahw.md](mahw.md)).
+- Once after upgrading to a version whose stores overwrite what they free (`secure_delete`, [accounts.md](accounts.md), No copy left in a freed page): rows deleted or changed before it may still be readable in a database's free space. With the server stopped (no request runs, so nothing waits on the lock), rewrite each shared database once: `for f in "$MIZAN_DATA_DIR"/*.db "$MIZAN_DATA_DIR"/*.sqlite3 /data/mizan_memory.db /data/mizan_queue.db; do [ -f "$f" ] && sqlite3 "$f" 'PRAGMA wal_checkpoint(TRUNCATE); VACUUM;'; done`. It needs free disk space the size of the largest file. MIZAN never does this in a request.
 
 ## Escalation
 
