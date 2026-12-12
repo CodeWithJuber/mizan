@@ -23,6 +23,7 @@ import { phaseLabel } from "../../utils/chatRecovery.ts";
 import type { ThinkingTrace } from "../../types/ruh";
 import type { RunProgress } from "./ChatProvider";
 import { ElicitationPrompt } from "./ElicitationPrompt";
+import { cardRows, cardTitle, reasonBesides } from "../phone/logic";
 import type { ElicitationAction } from "../../utils/elicitation";
 
 function seconds(ms: number): string {
@@ -119,6 +120,32 @@ const WHERE: Record<NonNullable<ApprovalScope["where"]>["kind"], string> = {
   scratch: "In your Scratch project",
 };
 
+/** A text's or a call's card: the number, every word as it is sent or said, the cost. */
+function PhoneRows({ phone }: { phone: NonNullable<ApprovalRequest["phone"]> }) {
+  return (
+    <div role="group" aria-label="What would be sent" className="mt-1.5">
+      <dl className="space-y-1.5">
+        {cardRows(phone).map((row) => (
+          <div key={row.label}>
+            <dt className="text-xs text-muted-foreground">{row.label}</dt>
+            <dd
+              className={cn(
+                "break-words text-sm text-foreground",
+                row.block && "mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-muted p-2",
+              )}
+            >
+              {row.value}
+            </dd>
+          </div>
+        ))}
+      </dl>
+      {phone.kind === "phone_call" && (
+        <p className="mt-1.5 text-xs text-muted-foreground">The call is not recorded; spoken answers are written down for you.</p>
+      )}
+    </div>
+  );
+}
+
 /** What the person allows, whole: wrapped, and scrolled in its box when long. Where the
  *  server cut a part before it reached the page, the box says so at that place. */
 function ExactValue({ parts }: { parts: ExactPart[] }) {
@@ -190,6 +217,8 @@ export function ApprovalPrompt({
     changeShown: !!diff,
     projectNamed: where?.kind === "project",
   });
+  // A phone card's rows already show the server's words; anything else it said stays.
+  const said = approval.phone ? reasonBesides(approval.reason ?? "", approval.phone) : approval.reason;
   return (
     // The alert is inside the list item: a list may only hold list items (axe "list").
     <li>
@@ -198,8 +227,10 @@ export function ApprovalPrompt({
           <ShieldAlert className="mt-0.5 size-4 shrink-0 text-brand" aria-hidden />
           <div className="min-w-0 flex-1">
             <p className="text-xs text-muted-foreground">MIZAN asks before it does this</p>
-            <p className="mt-0.5 break-words text-sm font-medium" title={approval.tool}>{asked.title}</p>
-            {asked.exact && <ExactValue parts={asked.exact} />}
+            <p className="mt-0.5 break-words text-sm font-medium" title={approval.tool}>
+              {approval.phone ? cardTitle(approval.phone) : asked.title}
+            </p>
+            {approval.phone ? <PhoneRows phone={approval.phone} /> : asked.exact && <ExactValue parts={asked.exact} />}
             {asked.unshown ? (
               <p className="mt-1 text-xs font-medium text-foreground">
                 Cut before it reached this page: {count(asked.unshown)} more characters of this request not shown.
@@ -216,7 +247,7 @@ export function ApprovalPrompt({
                 {undo && <span className={cn(undo === "none" && "font-medium text-foreground")}>{UNDO[undo]}</span>}
               </p>
             )}
-            {approval.reason && <p className="mt-1 text-xs text-muted-foreground">{approval.reason}</p>}
+            {said && <p className="mt-1 text-xs text-muted-foreground">{said}</p>}
             {(approval.preview?.newFile || approval.preview?.truncated) && (
               <p className="mt-1.5 flex flex-wrap gap-1.5 text-xs">
                 {approval.preview.newFile && (
@@ -241,7 +272,7 @@ export function ApprovalPrompt({
                 {inputPreview(approval.input)}
               </pre>
             </details>
-            {approval.quickAllows && (
+            {approval.quickAllows && !approval.alwaysAsks && (
               <p className="mt-2 text-xs text-muted-foreground">
                 You allowed the last {approval.quickAllows} within seconds. If this is routine, use Always in this
                 chat or a project rule, and keep these questions for what needs a look.
@@ -251,9 +282,11 @@ export function ApprovalPrompt({
               <>
                 <div className="mt-2.5 flex flex-wrap gap-2">
                   <Button size="sm" disabled={busy} onClick={() => decide("allow")}>Allow</Button>
-                  <Button size="sm" variant="outline" disabled={busy} onClick={() => decide("always")}>
-                    Always in this chat
-                  </Button>
+                  {!approval.alwaysAsks && (
+                    <Button size="sm" variant="outline" disabled={busy} onClick={() => decide("always")}>
+                      Always in this chat
+                    </Button>
+                  )}
                   <Button size="sm" variant="destructive" disabled={busy} onClick={() => decide("deny", why.trim())}>Deny</Button>
                   {onStop && (
                     <Button size="sm" variant="ghost" onClick={onStop}>
@@ -261,6 +294,11 @@ export function ApprovalPrompt({
                     </Button>
                   )}
                 </div>
+                {approval.alwaysAsks && (
+                  <p className="mt-1.5 text-xs text-muted-foreground">
+                    MIZAN asks for this every time, in every mode, so there is no Always for it.
+                  </p>
+                )}
                 <details className="mt-1.5">
                   <summary className="inline-flex min-h-6 cursor-pointer items-center text-xs text-muted-foreground hover:text-foreground">
                     Say why, with a Deny

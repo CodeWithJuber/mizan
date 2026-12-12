@@ -572,6 +572,36 @@ def test_a_zero_ceiling_lets_no_one_but_administrators_spend(ledger, as_user, mo
     assert iqtisad.admit("test-model", 100, REQUEST)
 
 
+def test_a_refunded_fee_gives_its_money_back_to_the_server_day(ledger, as_user, monkeypatch):
+    # A text Twilio surely did not send is refunded (settle_fee); the server-wide day
+    # must count only what was really spent, or refunds would use up everyone's day.
+    monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", "0.05")
+    fee = iqtisad.charge_fee("alice", 0.04, "phone:sms")
+    assert fee and iqtisad.everyone_spent_today() == pytest.approx(0.04)
+    with pytest.raises(BudgetExhausted) as refused:
+        iqtisad.charge_fee("bob", 0.02, "phone:sms")
+    assert refused.value.public()["scope"] == "server"
+    assert iqtisad.settle_fee("alice", fee, 0.01)
+    assert iqtisad.everyone_spent_today() == pytest.approx(0.01)
+    assert iqtisad.summary("alice", admin=False)["spent_usd"]["day"] == pytest.approx(0.01)
+    assert iqtisad.charge_fee("bob", 0.02, "phone:sms")  # room again
+    # A settlement never raises the amount, and a second one gives back only the rest.
+    assert iqtisad.settle_fee("alice", fee, 0.5)
+    assert iqtisad.everyone_spent_today() == pytest.approx(0.03)
+    assert iqtisad.settle_fee("alice", fee, 0.0)
+    assert iqtisad.everyone_spent_today() == pytest.approx(0.02)
+    assert not iqtisad.settle_fee("bob", fee, 0.0)  # another person's fee is not theirs
+
+
+def test_an_administrators_fee_neither_counts_nor_lowers_the_server_day(ledger, monkeypatch):
+    monkeypatch.setenv("MIZAN_BUDGET_ALL_DAILY_USD", "0.05")
+    iqtisad.charge_fee("alice", 0.03, "phone:sms")
+    fee = iqtisad.charge_fee("root", 0.03, "phone:sms", admin=True)
+    assert iqtisad.everyone_spent_today() == pytest.approx(0.03)
+    assert iqtisad.settle_fee("root", fee, 0.0)
+    assert iqtisad.everyone_spent_today() == pytest.approx(0.03)  # alice's is still counted
+
+
 # ── the built-in day under an administrator's monthly-only limit ──
 
 

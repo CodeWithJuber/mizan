@@ -19,6 +19,7 @@ import { SlackLink } from "../components/SlackLink";
 import { TelegramLink } from "../components/TelegramLink";
 import { WhatsAppLink } from "../components/WhatsAppLink";
 import { NotificationsCard } from "../components/NotificationsCard";
+import { PhoneCard } from "../features/phone/PhoneCard";
 import { confirmDialog } from "@/components/ui/confirm";
 import { useIsAdmin } from "../app/auth";
 import { AdminOnly } from "../app/adminOnly";
@@ -302,6 +303,7 @@ export default function ChannelsPage({ api }: PageProps) {
           <SlackLink api={api} />
           <EmailLink api={api} />
           <WhatsAppLink api={api} />
+          <PhoneCard />
         </div>
         {!admin && <AdminOnly what="Setting up the channel bots (their tokens and whether they run)" />}
         <div className="card-grid">

@@ -15,6 +15,14 @@ from typing import Any
 from . import trace
 
 PHRASES: dict[str, dict[str, str]] = {
+    # In place of a link in a text MIZAN sends back to a phone (phone.inbound).
+    "link_in_app": {
+        "en": "(open MIZAN to see the link)",
+        "hi-latn": "(link dekhne ke liye MIZAN kholiye)",
+        "ur": "(لنک دیکھنے کے لیے میزان کھولیں)",
+        "hi": "(लिंक देखने के लिए मीज़ान खोलिए)",
+        "ar": "(افتح ميزان لترى الرابط)",
+    },
     "computed": {
         "en": "Calculated exactly by MIZAN.",
         "hi-latn": "MIZAN ne exact hisab kiya.",

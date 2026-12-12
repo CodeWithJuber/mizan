@@ -29,6 +29,10 @@ export interface ApprovalRequest {
   decision?: string;
   /** The diff a project edit or write would make, sent with the prompt. */
   preview?: { path: string; diff: string; truncated: boolean; newFile: boolean };
+  /** A text's or a call's card (send_sms, place_call): the number, every word, the price. */
+  phone?: PhonePreview;
+  /** Asked every time, in every mode (a text, a call, a pull request…): no "Always". */
+  alwaysAsks?: boolean;
   /** Approval fatigue: allows in a row given within seconds (only sent from 10 on). */
   quickAllows?: number;
   /** Where the action happens and whether it can be taken back (sent by the server). */
@@ -37,6 +41,34 @@ export interface ApprovalRequest {
    *  than one event carries), so the card says so instead of cutting silently. */
   cut?: CutAt[];
 }
+
+/** What a text would send, as the server shows it before asking (phone/service.py). */
+export interface PhoneTextPreview {
+  kind: "phone_text";
+  to: string;
+  name: string;
+  /** Every word as sent, the person's name and the STOP line included. */
+  text: string;
+  segments: number;
+  encoding: string;
+  costUsd: number | null;
+}
+
+/** What a call would say and cost, as the server shows it before asking (phone/calls.py). */
+export interface PhoneCallPreview {
+  kind: "phone_call";
+  to: string;
+  name: string;
+  disclosure: string;
+  script: string;
+  questions: string[];
+  language: string;
+  maxMinutes: number;
+  minuteUsd: number | null;
+  maxCostUsd: number | null;
+}
+
+export type PhonePreview = PhoneTextPreview | PhoneCallPreview;
 
 /** A place something was left out ("input.code", "preview.diff") and how many characters. */
 export interface CutAt {
@@ -94,6 +126,33 @@ function parsePreview(value: unknown): ApprovalRequest["preview"] {
   const item = value as Record<string, unknown>;
   if (typeof item.diff !== "string" || typeof item.path !== "string") return undefined;
   return { path: item.path, diff: item.diff, truncated: item.truncated === true, newFile: item.new_file === true };
+}
+
+const usd = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) ? value : null);
+const whole = (value: unknown, fallback: number): number =>
+  typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.round(value) : fallback;
+
+function parsePhone(value: unknown): PhonePreview | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const item = value as Record<string, unknown>;
+  const to = text(item.to).trim();
+  if (!to) return undefined;
+  const name = text(item.name).trim();
+  if (item.kind === "phone_text" && typeof item.text === "string") {
+    return {
+      kind: "phone_text", to, name, text: item.text, segments: whole(item.segments, 1),
+      encoding: text(item.encoding), costUsd: usd(item.cost_usd),
+    };
+  }
+  if (item.kind === "phone_call") {
+    const questions = Array.isArray(item.questions) ? item.questions.filter((q): q is string => typeof q === "string" && !!q.trim()) : [];
+    return {
+      kind: "phone_call", to, name, disclosure: text(item.disclosure), script: text(item.script), questions,
+      language: text(item.language), maxMinutes: whole(item.max_minutes, 1), minuteUsd: usd(item.minute_usd),
+      maxCostUsd: usd(item.max_cost_usd),
+    };
+  }
+  return undefined;
 }
 
 /** A connector (MCP elicitation) asks the person for some values mid-run, or MIZAN
@@ -192,6 +251,8 @@ export function reduceActivity(state: AgentActivity, event: Record<string, unkno
           approvalId, tool: text(event.tool, "tool"), input: event.input,
           category: text(event.category, "execute"), reason: text(event.reason),
           ...(parsePreview(event.preview) ? { preview: parsePreview(event.preview) } : {}),
+          ...(parsePhone(event.preview) ? { phone: parsePhone(event.preview) } : {}),
+          ...(event.always_asks === true ? { alwaysAsks: true } : {}),
           ...(quickAllows(event.fatigue) ? { quickAllows: quickAllows(event.fatigue) } : {}),
           ...(parseScope(event.scope) ? { scope: parseScope(event.scope) } : {}),
           ...(parseCut(event.cut) ? { cut: parseCut(event.cut) } : {}),
@@ -542,6 +603,8 @@ const IMPERATIVES: Record<string, readonly [string, Detail?]> = {
   shahid_submit: ["Submit a form on", "url"],
   calendar_add_event: ["Add an event to your calendar"],
   todo_add: ["Add a to-do"],
+  send_sms: ["Send a text"],
+  place_call: ["Place a call"],
   delegate_task: ["Hand a part to another agent"],
   subtask: ["Hand a part to a helper"],
 };

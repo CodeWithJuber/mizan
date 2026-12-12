@@ -55,6 +55,7 @@ const ConnectorsPage = lazy(() => import("../pages/ConnectorsPage"));
 const SkillsPage = lazy(() => import("../pages/SkillsPage"));
 const SpendingPanel = lazy(() => import("../components/SpendingPanel"));
 const SakkPanel = lazy(() => import("../components/SakkPanel"));
+const PhonePage = lazy(() => import("../pages/PhonePage"));
 const SettingsPage = lazy(() => import("../pages/SettingsPage"));
 const ProvidersPage = lazy(() => import("../pages/ProvidersPage"));
 const DeveloperPage = lazy(() => import("../pages/DeveloperPage"));
@@ -229,6 +230,7 @@ export const routes: RouteObject[] = [
           { path: "spending", element: <SpendingRoute /> },
           { path: "receipts", element: <ReceiptsRoute /> },
           { path: "oversight", element: <OversightPage /> },
+          { path: "phone", element: <PhonePage /> },
           // Debug compare: administrators, and everyone when MIZAN_DEBUG_MODE=users.
           { path: "developer/debug", element: <Panel><DebugPage /></Panel> },
           {

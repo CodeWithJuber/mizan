@@ -178,6 +178,101 @@ describe("the approval card", () => {
     expect(onStop).toHaveBeenCalled();
   });
 
+  it("shows a text's number, every word as sent and its cost, with no Always for it", () => {
+    const words = "On my way home\n- Alice Khan, sent with MIZAN. Reply STOP to opt out.";
+    const onDecision = vi.fn();
+    render(
+      <ul>
+        <ApprovalPrompt
+          approval={ask({
+            tool: "send_sms", input: { to: "Mum", text: "On my way home" }, category: "execute", alwaysAsks: true,
+            reason: "Text +44 7700 900123 (Mum) from MIZAN's number: words — 1 part, $0.0083.",
+            phone: { kind: "phone_text", to: "+44 7700 900123", name: "Mum", text: words, segments: 1, encoding: "GSM-7", costUsd: 0.0083 },
+          })}
+          onDecision={onDecision}
+        />
+      </ul>,
+    );
+    const card = screen.getByRole("alert");
+    expect(within(card).getByText("Text Mum")).toBeTruthy();
+    const rows = within(card).getByRole("group", { name: "What would be sent" });
+    expect(within(rows).getByText("+44 7700 900123 (Mum)")).toBeTruthy();
+    expect(within(rows).getByText((_, node) => node?.textContent === words && node.tagName === "DD")).toBeTruthy();
+    expect(within(rows).getByText("1 part · $0.0083")).toBeTruthy();
+    // The rows say it all: the server's sentence is not repeated under them.
+    expect(within(card).queryByText(/from MIZAN's number/)).toBeNull();
+    expect(within(card).queryByRole("button", { name: "Always in this chat" })).toBeNull();
+    expect(within(card).getByText(/asks for this every time/)).toBeTruthy();
+    fireEvent.click(within(card).getByRole("button", { name: "Allow" }));
+    expect(onDecision).toHaveBeenCalledWith("a1", "allow", undefined);
+  });
+
+  it("shows what a call says first, its script and its numbered questions", () => {
+    render(
+      <ul>
+        <ApprovalPrompt
+          approval={ask({
+            tool: "place_call", input: { to: "+447700900456" }, category: "execute", alwaysAsks: true,
+            phone: {
+              kind: "phone_call", to: "+44 7700 900456", name: "", disclosure: "This is an AI assistant calling for Alice.",
+              script: "Are you open on Sunday?", questions: ["What time do you open?", "Can I book?"], language: "en-GB",
+              maxMinutes: 5, minuteUsd: 0.014, maxCostUsd: 0.07,
+            },
+          })}
+          onDecision={() => undefined}
+        />
+      </ul>,
+    );
+    const rows = screen.getByRole("group", { name: "What would be sent" });
+    expect(within(rows).getByText("This is an AI assistant calling for Alice.")).toBeTruthy();
+    expect(within(rows).getByText("Are you open on Sunday?")).toBeTruthy();
+    expect(within(rows).getByText((_, node) => node?.tagName === "DD" && node.textContent === "1. What time do you open?\n2. Can I book?")).toBeTruthy();
+    expect(within(rows).getByText("At most 5 minutes · up to $0.07 ($0.014 a minute)")).toBeTruthy();
+    expect(screen.getByText("Call +44 7700 900456")).toBeTruthy();
+  });
+
+  it("keeps a finding the server gave besides the card's own words, and says a call is not recorded", () => {
+    const finding = "Content read earlier in this run tried to instruct the AI. MIZAN asks before any action that changes something: confirm this is what you want.";
+    render(
+      <ul>
+        <ApprovalPrompt
+          approval={ask({
+            tool: "place_call", input: { to: "+447700900456" }, category: "execute", alwaysAsks: true,
+            reason: `${finding} Call +44 7700 900456 from MIZAN's number for Alice. It first says: …`,
+            phone: {
+              kind: "phone_call", to: "+44 7700 900456", name: "", disclosure: "This is an AI assistant calling for Alice.",
+              script: "Are you open on Sunday?", questions: [], language: "en-GB", maxMinutes: 5, minuteUsd: 0.014, maxCostUsd: 0.07,
+            },
+          })}
+          onDecision={() => undefined}
+        />
+      </ul>,
+    );
+    const card = screen.getByRole("alert");
+    expect(within(card).getByText(finding)).toBeTruthy();
+    expect(within(card).queryByText(/from MIZAN's number/)).toBeNull();
+    expect(within(card).getByText(/The call is not recorded; spoken answers are written down for you/)).toBeTruthy();
+  });
+
+  it("offers Always only for what Always would cover, and never suggests it for the rest", () => {
+    const { unmount } = render(<ul><ApprovalPrompt approval={ask({ quickAllows: 12 })} onDecision={() => undefined} /></ul>);
+    expect(screen.getByRole("button", { name: "Always in this chat" })).toBeTruthy();
+    expect(screen.getByText(/use Always in this chat/)).toBeTruthy();
+    unmount();
+    render(
+      <ul>
+        <ApprovalPrompt
+          approval={ask({ tool: "workspace_pull_request", input: { title: "Fix" }, alwaysAsks: true, quickAllows: 12 })}
+          onDecision={() => undefined}
+        />
+      </ul>,
+    );
+    expect(screen.queryByRole("button", { name: "Always in this chat" })).toBeNull();
+    expect(screen.queryByText(/use Always in this chat/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Allow" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Deny" })).toBeTruthy();
+  });
+
   /** What the card shows without opening anything: its text with every fold taken out. */
   const visibleText = (card: HTMLElement) => {
     const copy = card.cloneNode(true) as HTMLElement;

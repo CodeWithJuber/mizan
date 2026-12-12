@@ -237,7 +237,7 @@ class Ledger:
             )
             # Ledgers written before spend named its request and Lisan task.
             have = {row[1] for row in conn.execute("PRAGMA table_info(spend)")}
-            for column in ("request_id", "task"):
+            for column in ("request_id", "task", "counted_day"):
                 if column not in have:
                     conn.execute(
                         f"ALTER TABLE spend ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"  # noqa: S608
@@ -271,21 +271,24 @@ class Ledger:
         source: str,
         *,
         everyone: bool = False,
-    ) -> None:
-        """One spend row; with ``everyone`` the server's day total moves with it."""
+    ) -> str:
+        """One spend row; with ``everyone`` the server's day total moves with it.
+        Returns the row's id (for :meth:`settle_fee`)."""
+        row_id = uuid.uuid4().hex
+        counted = _utc_day() if everyone else ""
         with self._lock, self._connect() as conn:
             if everyone:
                 conn.execute(
                     "INSERT INTO totals VALUES (?, ?) ON CONFLICT(day) DO UPDATE "
                     "SET usd = usd + excluded.usd",
-                    (_utc_day(), float(cost)),
+                    (counted, float(cost)),
                 )
             conn.execute(
                 "INSERT INTO spend (id, owner_id, day, month, model, input_tokens, "
-                "output_tokens, cost_usd, source, created, request_id, task) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                "output_tokens, cost_usd, source, created, request_id, task, counted_day) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
-                    uuid.uuid4().hex,
+                    row_id,
                     owner,
                     day,
                     month,
@@ -297,8 +300,33 @@ class Ledger:
                     datetime.now(UTC).isoformat(),
                     _REQUEST.get(),
                     _TASK.get(),
+                    counted,
                 ),
             )
+        return row_id
+
+    def settle_fee(self, owner: str, row_id: str, cost: float) -> bool:
+        """Set a fee row's amount (never above what was admitted): a refund when a
+        paid action surely did not happen, or what a call admitted for its longest
+        length really cost. What it gives back leaves the server's day total too, on
+        the day the fee was counted there (an erased row never lowers it)."""
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT cost_usd, counted_day FROM spend "
+                "WHERE id = ? AND owner_id = ? AND source = 'fee'",
+                (row_id, owner),
+            ).fetchone()
+            if row is None:
+                return False
+            admitted = float(row["cost_usd"])
+            settled = min(admitted, max(0.0, float(cost)))
+            conn.execute("UPDATE spend SET cost_usd = ? WHERE id = ?", (settled, row_id))
+            if row["counted_day"] and admitted > settled:
+                conn.execute(
+                    "UPDATE totals SET usd = MAX(0, usd - ?) WHERE day = ?",
+                    (admitted - settled, row["counted_day"]),
+                )
+            return True
 
     def total(self, day: str) -> float:
         with self._connect() as conn:
@@ -874,11 +902,35 @@ def _reserve(
             _INFLIGHT_ALL[today] = _INFLIGHT_ALL.get(today, 0.0) + ticket.reserved
 
 
-def charge_fee(owner: str, usd: float, what: str, *, admin: bool = False) -> None:
-    """Admit and record one fixed-price paid action (a WhatsApp template), or
-    raise ``BudgetExhausted``: like a model call, it is paid for only when the
-    owner's limits leave room for it."""
+def charge_fee(owner: str, usd: float, what: str, *, admin: bool = False) -> str:
+    """Admit and record one fixed-price paid action (a WhatsApp template, a text,
+    a call admitted for its longest length), or raise ``BudgetExhausted``: like a
+    model call, it is paid for only when the owner's limits leave room for it.
+    Returns the fee's row id ("" with no ledger), for :func:`settle_fee`."""
     cost = max(0.0, float(usd))
+    # Checked and recorded in one step, like a model call's reservation.
+    with _ADMIT_LOCK:
+        store = _fee_room(owner, cost, what, admin=admin)
+        if store is None:
+            return ""
+        day, month, _ = periods(owner)
+        everyone = bool(owner) and not admin
+        return store.record(owner, day, month, what, (0, 0), cost, "fee", everyone=everyone)
+
+
+def fee_fits(owner: str, usd: float, what: str, *, admin: bool = False) -> BudgetExhausted | None:
+    """Whether :func:`charge_fee` would admit this fee now (nothing recorded): the
+    refusal it would raise, or None. Lets a person be told before they are asked."""
+    try:
+        _fee_room(owner, max(0.0, float(usd)), what, admin=admin)
+    except BudgetExhausted as refusal:
+        return refusal
+    return None
+
+
+def _fee_room(owner: str, cost: float, what: str, *, admin: bool) -> Ledger | None:
+    """The ledger when the owner's limits leave room for ``cost``, None with no ledger
+    and no limits; raises ``BudgetExhausted`` otherwise."""
     limits = effective_limits(owner, admin=admin)
     everyone = bool(owner) and not admin
     ceiling = everyone_daily_limit() if everyone else None
@@ -890,27 +942,38 @@ def charge_fee(owner: str, usd: float, what: str, *, admin: bool = False) -> Non
             raise BudgetExhausted(
                 period, limits[period], 0.0, renews[period], reason="unavailable", model=what
             )
-        return
-    # Checked and recorded in one step, like a model call's reservation.
-    with _ADMIT_LOCK:
-        today = _utc_day()
-        with _INFLIGHT_LOCK:
-            inflight = _INFLIGHT.get(owner, 0.0)
-            inflight_all = _INFLIGHT_ALL.get(today, 0.0)
-        for period, column in (("day", day), ("month", month)):
-            limit = limits[period]
-            if limit is None:
-                continue
-            spent = store.spent(owner, period, column)
-            if spent + inflight + cost > limit:
-                raise BudgetExhausted(period, limit, spent, renews[period], model=what)
-        if ceiling is not None:
-            total = store.total(today)
-            if total + inflight_all + cost > ceiling:
-                raise BudgetExhausted(
-                    "day", ceiling, total, _utc_tomorrow(), model=what, scope="server"
-                )
-        store.record(owner, day, month, what, (0, 0), cost, "fee", everyone=everyone)
+        return None
+    today = _utc_day()
+    with _INFLIGHT_LOCK:
+        inflight = _INFLIGHT.get(owner, 0.0)
+        inflight_all = _INFLIGHT_ALL.get(today, 0.0)
+    for period, column in (("day", day), ("month", month)):
+        limit = limits[period]
+        if limit is None:
+            continue
+        spent = store.spent(owner, period, column)
+        if spent + inflight + cost > limit:
+            raise BudgetExhausted(period, limit, spent, renews[period], model=what)
+    if ceiling is not None:
+        total = store.total(today)
+        if total + inflight_all + cost > ceiling:
+            raise BudgetExhausted(
+                "day", ceiling, total, _utc_tomorrow(), model=what, scope="server"
+            )
+    return store
+
+
+def settle_fee(owner: str, fee: str, usd: float) -> bool:
+    """Lower a fee charged by :func:`charge_fee` to what the action really cost
+    (0 when it surely did not happen). Never raises: accounting never breaks a reply."""
+    store = ledger()
+    if store is None or not fee:
+        return False
+    try:
+        return store.settle_fee(owner, fee, usd)
+    except Exception:  # noqa: BLE001
+        logger.exception("[IQTISAD] could not settle a fee")
+        return False
 
 
 # ── reports ──────────────────────────────────────────────────────────────

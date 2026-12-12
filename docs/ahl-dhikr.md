@@ -57,6 +57,10 @@ scholar's. A question counts as being about the deen when any of these holds:
 - the `ruling` facet says so;
 - the answer cites a Quran or hadith reference (`2:153`, `Sahih al-Bukhari 1`).
 
+A turn started by a text from the person's phone is asked of their own `ilm` only too:
+its sender cannot be proven, and its claims may hold what a forged text had MIZAN
+recall ([phone.md](phone.md#texts-that-come-in)).
+
 The order of the outside sources is learned. Each source has a Beta posterior
 of settling a claim when asked, and each answer asks them in the order of a
 Thompson sample. MIZAN stops when every claim is settled or a 20-second budget
