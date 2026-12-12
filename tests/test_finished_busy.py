@@ -129,6 +129,21 @@ def test_a_retry_of_the_same_file_costs_nothing_even_when_the_server_is_full(hel
     assert instant < 0.5
 
 
+def test_a_kept_reading_is_only_the_readers_own(held):
+    """Another person's reading of the same text is not theirs to reuse: a shared kept
+    reading would tell anyone holding a text whether someone checked it lately (an instant
+    answer while the server is full)."""
+
+    async def main():
+        first = await outcome(reading(held, "alice", BIG))
+        with muhasaba.admitted("x"), muhasaba.admitted("y"):  # the server is at its bound
+            bob = await outcome(reading(held, "bob", BIG))
+            alice = await outcome(reading(held, "alice", BIG))
+        return first, bob, alice
+
+    assert asyncio.run(main()) == ("read", "busy-server", "read")
+
+
 def test_a_kept_reading_is_the_same_findings_and_changing_nothing_for_the_caller(held):
     text = "Quran 9:30\n\nقل ربي الله كتاب الله نبي لم رسول ولم عبد\n"
 

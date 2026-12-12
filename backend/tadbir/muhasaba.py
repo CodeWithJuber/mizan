@@ -138,15 +138,17 @@ STRICT_LIMIT = 100
 # 400,000-character checks took 64 s each and stalled the loop 5 s). So at most
 # ``MAX_READINGS`` run at once on the server and ``MAX_PER_OWNER`` per person; another is
 # refused at once with ``Busy`` (the routes answer 429 ``scripture_busy``), never queued. A text
-# under ``SMALL`` characters is not counted. A finished reading is kept by the SHA-256 of the
-# text (and the Quran text it was read against), so a retry of the same file costs nothing.
+# under ``SMALL`` characters is not counted. A finished reading is kept for its reader by the
+# SHA-256 of the text (and the Quran text it was read against), so a retry of the same file
+# costs nothing; never for another person, whom an instant answer would tell that someone
+# checked that exact text lately.
 MAX_READINGS = 2
 MAX_PER_OWNER = 1
 SMALL = 2_000
 KEPT_READINGS = 32
 _active = 0
 _owners: dict[str, int] = {}
-_kept: OrderedDict[tuple[str, int], tuple[Any, list[dict]]] = OrderedDict()
+_kept: OrderedDict[tuple[str, str, int], tuple[Any, list[dict]]] = OrderedDict()
 
 
 class Busy(RuntimeError):
@@ -326,7 +328,7 @@ async def scripture(
     key = None
     if quotes is not None:
         digest = hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
-        key = (digest, id(quotes))
+        key = (owner, digest, id(quotes))
         kept = _kept.get(key)
         if kept is not None and kept[0] is quotes:
             _kept.move_to_end(key)

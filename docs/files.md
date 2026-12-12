@@ -168,14 +168,19 @@ Arabic is the stated cost of the largest file a person can send, so the reading 
 person, a third (or a second by the same person) is refused at once, not queued, with 429
 `scripture_busy` ("MIZAN is already checking the quotations of other files. Try again in a
 few seconds; nothing was published." and `Retry-After`) on a publish, a Writing export and
-`GET /api/writing/{id}/quotes`; a text under 2,000 characters is not counted. Eight
-concurrent 400,000-character checks took 64 s each and stalled the loop 5.3 s before. A
-finished reading is kept (32 of them) by the SHA-256 of the text and the Quran text it was
-read against, so a retry of the same file is free and is never refused. The reading stays in
+`GET /api/writing/{id}/quotes`; a text under 2,000 characters is not counted (each is quick,
+but many distinct small texts at once still share the interpreter: 1,000 concurrent ones
+delayed other thread work up to 8.7 s in the review's probe). Eight concurrent
+400,000-character checks took 64 s each and stalled the loop 5.3 s before. A finished reading
+is kept for the person who asked (32 in all) by the SHA-256 of the text and the Quran text it
+was read against, so their retry of the same file is free and is never refused; another
+person's identical text is read again, so an instant answer never tells anyone that someone
+else checked that text lately. The reading stays in
 threads, not a child process: it needs the loaded Quran text and the source fetches in this
 process, a child would have to load them again for every file, and the interpreter-lock
 pauses (up to 0.5 s for the largest Writing document, 0.9 s at 1,000,000 characters, which
-is above the Writing size limit) are bounded by the two-reading cap; a passage that is a quote is
+is above the Writing size limit) are not shortened by the cap: two 400,000-character readings
+at once still paused the loop about 0.5 s; the cap bounds how many run together; a passage that is a quote is
 read on its own text, never on the whole line it shares with others, and only the first 400
 characters after a passage are read as its continuation.
 
