@@ -244,7 +244,7 @@ export default function SavedPromptsPage() {
                     <Button
                       size="sm"
                       variant="outline"
-                      aria-label={`Use /${item.name} in a new chat`}
+                      aria-label={`Use in a new chat: /${item.name}`}
                       onClick={() => (item.variables.length ? setFilling(item) : openInNewChat(item.text))}
                     >
                       <MessageSquarePlus aria-hidden /> Use in a new chat

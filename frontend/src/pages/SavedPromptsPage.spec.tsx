@@ -96,7 +96,7 @@ describe("SavedPromptsPage", () => {
   it("opens a new chat with a prompt's words in the composer, nothing sent", async () => {
     show();
     const row = (await screen.findByText("/translate")).closest("li") as HTMLElement;
-    fireEvent.click(within(row).getByRole("button", { name: "Use /translate in a new chat" }));
+    fireEvent.click(within(row).getByRole("button", { name: "Use in a new chat: /translate" }));
     await waitFor(() => expect(chat.setInput).toHaveBeenCalledWith("Translate to Urdu."));
     expect(chat.startNewSession).toHaveBeenCalled();
     expect(navigate).toHaveBeenCalledWith("/chat");
@@ -105,7 +105,7 @@ describe("SavedPromptsPage", () => {
   it("asks for each variable first and fills them in", async () => {
     show();
     const row = (await screen.findByText("/weekly-report")).closest("li") as HTMLElement;
-    fireEvent.click(within(row).getByRole("button", { name: "Use /weekly-report in a new chat" }));
+    fireEvent.click(within(row).getByRole("button", { name: "Use in a new chat: /weekly-report" }));
     fireEvent.change(await screen.findByLabelText("week"), { target: { value: "week 50" } });
     fireEvent.change(screen.getByLabelText("team"), { target: { value: "Bakers" } });
     fireEvent.click(screen.getByRole("button", { name: "Use in a new chat" }));
