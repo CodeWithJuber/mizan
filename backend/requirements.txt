@@ -82,7 +82,7 @@ youtube-transcript-api>=1.2.6,<2
 
 # Native NLP (mizan.nlp — backend/nlp/)
 # Track-1 sense-disambiguation artifact: per-lemma sklearn classifiers.
-scikit-learn>=1.9.1,<1.10
+scikit-learn>=1.10.0,<1.11
 joblib>=1.6.0,<2
 
 # Rūḥ Model (local Arabic-native model)
