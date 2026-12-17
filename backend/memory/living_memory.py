@@ -686,7 +686,7 @@ class LivingMemorySystem:
                 return cast(list[dict], future.result(timeout=5))
         except RuntimeError:
             # No running event loop — safe to run directly
-            return asyncio.run(self._vector_store.search(query, limit=limit))
+            return cast(list[dict], asyncio.run(self._vector_store.search(query, limit=limit)))
 
     def _extract_novel_parts(self, new_content: str, existing: MemoryTrace) -> str:
         """Extract what's genuinely new in content vs existing trace."""

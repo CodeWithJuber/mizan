@@ -6843,14 +6843,17 @@ Match the requested depth and self-correct errors."""
         from memory import azm
         from workspace.context import bound_workspace_id, current_chat_session
 
-        return await asyncio.to_thread(
-            azm.record_from_run,
-            current_user_id() or "",
-            str(decision or ""),
-            str(why or ""),
-            chat_id=current_chat_session() or "",
-            workspace_id=bound_workspace_id() or "",
-            agent_id=str(getattr(self, "_template_id", None) or self.id),
+        return cast(
+            dict,
+            await asyncio.to_thread(
+                azm.record_from_run,
+                current_user_id() or "",
+                str(decision or ""),
+                str(why or ""),
+                chat_id=current_chat_session() or "",
+                workspace_id=bound_workspace_id() or "",
+                agent_id=str(getattr(self, "_template_id", None) or self.id),
+            ),
         )
 
     async def _tool_todo_write(self, todos: list | None = None) -> dict:
