@@ -300,7 +300,7 @@ def delete(owner: str, episode_id: int) -> bool:
         conn.commit()
     finally:
         conn.close()
-    return removed > 0
+    return bool(removed > 0)
 
 
 def counts(owner: str) -> dict:

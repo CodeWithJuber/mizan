@@ -64,6 +64,6 @@ async def demo_run(
     store: VerifierStore = Depends(get_store),
 ) -> dict[str, Any]:
     try:
-        return run_demo(store, owner_id=user.user_id, payload=body.model_dump())
+        return dict(run_demo(store, owner_id=user.user_id, payload=body.model_dump()))
     except DemoRejected as exc:
         raise HTTPException(422, str(exc)) from exc

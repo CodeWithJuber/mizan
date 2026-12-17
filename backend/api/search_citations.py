@@ -31,7 +31,7 @@ SearchFn = Callable[[str], Awaitable[dict[str, Any]]]
 async def _default_search(query: str) -> dict[str, Any]:
     from skills.builtin.web_browse import WebBrowseSkill
 
-    return await WebBrowseSkill().search(query)
+    return dict(await WebBrowseSkill().search(query))
 
 
 def get_search_fn() -> SearchFn:

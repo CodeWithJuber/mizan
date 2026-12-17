@@ -143,7 +143,7 @@ class Claim:
 
     @property
     def claim_id(self) -> str:
-        return content_hash(self.to_dict())
+        return str(content_hash(self.to_dict()))
 
     def to_dict(self) -> dict[str, Any]:
         return {

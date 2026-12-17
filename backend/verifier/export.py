@@ -34,14 +34,16 @@ ANCHOR_NOTE = (
 
 def bundle_digest(bundle: dict[str, Any]) -> str:
     """Digest binding claims/evidence/verdicts to run_id + chain_head."""
-    return content_hash(
-        {
-            "run_id": bundle["run_id"],
-            "chain_head": bundle["chain_head"],
-            "claims": bundle["claims"],
-            "evidence": bundle["evidence"],
-            "verdicts": bundle["verdicts"],
-        }
+    return str(
+        content_hash(
+            {
+                "run_id": bundle["run_id"],
+                "chain_head": bundle["chain_head"],
+                "claims": bundle["claims"],
+                "evidence": bundle["evidence"],
+                "verdicts": bundle["verdicts"],
+            }
+        )
     )
 
 

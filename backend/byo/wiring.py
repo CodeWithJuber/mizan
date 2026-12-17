@@ -86,7 +86,8 @@ class CapBlocked(RuntimeError):
 
 def _usage_tokens(usage: dict | None) -> tuple[int, int]:
     usage = usage or {}
-    raw = usage.get("raw") if isinstance(usage.get("raw"), dict) else usage
+    raw_value = usage.get("raw")
+    raw: dict = raw_value if isinstance(raw_value, dict) else usage
 
     def pick(*names: str) -> int:
         for source in (usage, raw):
@@ -317,7 +318,9 @@ def create_provider_for_user(
     if not cap_check["allowed"]:
         raise CapBlocked(cap_check)
     if factory is None:
-        from providers import create_provider as factory  # noqa: PLC0415
+        from providers import create_provider as _default_factory  # noqa: PLC0415
+
+        factory = _default_factory
 
     inner = factory(provider=resolved.provider, model=model, api_key=resolved.key)
     if inner is None:
@@ -355,7 +358,7 @@ def chat_metered_provider(
     return create_provider_for_user(
         store if store is not None else ByoStore(),
         user_id,
-        provider_name,
+        str(provider_name),
         getattr(agent, "ai_model", None) or None,
         factory=factory,
         stream_timeout_seconds=stream_timeout_seconds,

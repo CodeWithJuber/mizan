@@ -300,7 +300,7 @@ def _transcribe(audio: bytes, earlier: list[str], language_hint: str = "") -> He
         if language_hint:
             # The speaker said what they speak; that wins over detection.
             # Roman Hindi/Urdu speech is Hindustani: hi/ur both transcribe it.
-            language = "hi" if language_hint == "hi-latn" else language_hint
+            language: str | None = "hi" if language_hint == "hi-latn" else language_hint
         else:
             language = spoken_language(probs, earlier) or None
         segments, info = model.transcribe(

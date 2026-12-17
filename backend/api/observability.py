@@ -33,10 +33,12 @@ async def require_admin(
 
 
 def get_summary() -> dict:
-    return build_summary(
-        ring=RING,
-        byo_db_path=byo_db_path(),
-        verifier_db_path=verifier_db_path(),
+    return dict(
+        build_summary(
+            ring=RING,
+            byo_db_path=byo_db_path(),
+            verifier_db_path=verifier_db_path(),
+        )
     )
 
 

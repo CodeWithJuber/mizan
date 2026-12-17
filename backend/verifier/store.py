@@ -311,10 +311,10 @@ class VerifierStore:
             except BaseException:
                 conn.rollback()
                 raise
-        return claim.claim_id
+        return str(claim.claim_id)
 
     def record_verdict(self, run_id: str, verdict: Verdict, *, owner_id: str) -> str:
-        verdict_id = content_hash({"run_id": run_id, "verdict": verdict.to_dict()})
+        verdict_id = str(content_hash({"run_id": run_id, "verdict": verdict.to_dict()}))
         with self._lock, self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:

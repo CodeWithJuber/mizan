@@ -61,7 +61,7 @@ def classify_tool(tool_name: str, params: Mapping[str, Any] | None = None) -> st
         return "destructive"
     if action in _EXTERNAL_ACTIONS or tool_name in always_ask_tools() or tool_name in SENT_OUT:
         return "external"
-    return tool_category(tool_name, params=dict(params))
+    return str(tool_category(tool_name, params=dict(params)))
 
 
 @dataclass(frozen=True)
@@ -208,7 +208,7 @@ class RunGate:
         return gate
 
     def export(self) -> dict[str, Any]:
-        return self.log.to_dict()
+        return dict(self.log.to_dict())
 
     def plan(self, steps: Sequence[str]) -> None:
         self.log.append("plan", {"steps": list(steps), "attended": self.attended})
