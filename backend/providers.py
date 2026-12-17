@@ -1889,6 +1889,7 @@ def configured_provider_name() -> str | None:
 def create_provider(
     provider: str | None = None,
     model: str | None = None,
+    api_key: str | None = None,
 ) -> BaseLLMProvider | None:
     """
     Create the appropriate LLM provider based on config.
@@ -1898,7 +1899,9 @@ def create_provider(
     2. Auto-detect from model name
     3. Auto-detect from available API keys
 
-    Returns None if no provider can be configured.
+    ``api_key`` overrides the server env key for anthropic / openrouter /
+    openai / compatible providers (per-user BYO keys, byo/wiring.py).
+    It is never logged. Returns None if no provider can be configured.
     """
     # Owned mode is an operator-enforced boundary, including model overrides and
     # restored preferences. Teacher support constructs its own isolated adapter.
@@ -1937,14 +1940,14 @@ def create_provider(
         return cast(BaseLLMProvider | None, create_hybrid_provider_from_env())
 
     if provider == "anthropic":
-        api_key = os.getenv("ANTHROPIC_API_KEY", "")
+        api_key = api_key or os.getenv("ANTHROPIC_API_KEY", "")
         if not api_key:
             logger.warning("ANTHROPIC_API_KEY not set")
             return None
         return AnthropicProvider(api_key=api_key)
 
     elif provider == "openrouter":
-        api_key = os.getenv("OPENROUTER_API_KEY", "")
+        api_key = api_key or os.getenv("OPENROUTER_API_KEY", "")
         if not api_key:
             logger.warning("OPENROUTER_API_KEY not set")
             return None
@@ -1963,7 +1966,7 @@ def create_provider(
         )
 
     elif provider == "openai":
-        api_key = os.getenv("OPENAI_API_KEY", "")
+        api_key = api_key or os.getenv("OPENAI_API_KEY", "")
         if not api_key:
             logger.warning("OPENAI_API_KEY not set")
             return None
@@ -1971,8 +1974,8 @@ def create_provider(
 
     elif provider in COMPATIBLE_ENDPOINTS:
         endpoint = COMPATIBLE_ENDPOINTS[provider]
-        api_key = compatible_key(provider)
-        if not compatible_configured(provider):
+        api_key = api_key or compatible_key(provider)
+        if not api_key and not compatible_configured(provider):
             logger.warning("%s not set", endpoint.get("url_setting") or endpoint["keys"][0])
             return None
         return OpenAICompatibleProvider(

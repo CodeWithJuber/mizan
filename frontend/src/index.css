@@ -29,9 +29,9 @@
   --accent: oklch(0.955 0.012 90);
   --accent-foreground: oklch(0.22 0 0);
   --destructive: oklch(0.577 0.245 27.325);
-  --success: oklch(0.6 0.13 155);
+  --success: oklch(0.52 0.13 155); /* dark enough for badge text on the light card (AA) */
   --warning: oklch(0.66 0.12 80);
-  --info: oklch(0.58 0.14 250);
+  --info: oklch(0.52 0.14 250); /* dark enough for badge text on the light card (AA) */
   --border: oklch(0.915 0 0);
   --input: oklch(0.89 0 0);
   --ring: oklch(0.76 0.135 85 / 0.6);

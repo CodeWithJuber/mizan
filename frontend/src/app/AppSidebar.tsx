@@ -1,5 +1,5 @@
 /**
- * The sidebar: a new chat, the six places, the person's chats (searchable,
+ * The sidebar: a new chat, the seven places, the person's chats (searchable,
  * grouped by date) and their account. On a phone it is a drawer.
  */
 import { useDeferredValue, useState } from "react";

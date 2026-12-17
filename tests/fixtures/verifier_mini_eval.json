@@ -1,0 +1,372 @@
+{
+  "fixture": "verifier-mini-eval-v1",
+  "sealed": "2026-12-17",
+  "note": "Builder-authored kill-test fixture, not independent gold. Expected verdicts frozen by sha256 in tests/test_verifier_demo.py.",
+  "cases": [
+    {
+      "name": "supported-one",
+      "category": "supported",
+      "expected_status": "pass",
+      "payload": {
+        "question": "Mini-eval case question?",
+        "answer_text": "Mini-eval answer.",
+        "generator_actor_id": "generator-1",
+        "verifier_actor_id": "verifier-1",
+        "min_supporting": 1,
+        "evidence": [
+          {
+            "claim_index": 0,
+            "source_kind": "quran",
+            "source_ref": "2:255",
+            "edition": "uthmani-v1.1",
+            "excerpt": "Pinned excerpt one.",
+            "stance": "supports"
+          }
+        ],
+        "claims": [
+          {
+            "text": "Mini-eval claim.",
+            "tag": "verified",
+            "epistemic_label": "verified-transmission",
+            "source_refs": [
+              {
+                "kind": "quran",
+                "ref": "2:255",
+                "edition": "uthmani-v1.1"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "supported-two-threshold",
+      "category": "supported",
+      "expected_status": "pass",
+      "payload": {
+        "question": "Mini-eval case question?",
+        "answer_text": "Mini-eval answer.",
+        "generator_actor_id": "generator-1",
+        "verifier_actor_id": "verifier-1",
+        "min_supporting": 2,
+        "evidence": [
+          {
+            "claim_index": 0,
+            "source_kind": "quran",
+            "source_ref": "2:255",
+            "edition": "uthmani-v1.1",
+            "excerpt": "Pinned excerpt one.",
+            "stance": "supports"
+          },
+          {
+            "claim_index": 0,
+            "source_kind": "quran",
+            "source_ref": "3:18",
+            "edition": "uthmani-v1.1",
+            "excerpt": "Pinned excerpt two.",
+            "stance": "supports"
+          }
+        ],
+        "claims": [
+          {
+            "text": "Mini-eval claim.",
+            "tag": "verified",
+            "epistemic_label": "verified-transmission",
+            "source_refs": [
+              {
+                "kind": "quran",
+                "ref": "2:255",
+                "edition": "uthmani-v1.1"
+              },
+              {
+                "kind": "quran",
+                "ref": "3:18",
+                "edition": "uthmani-v1.1"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "unsupported-neutral-only",
+      "category": "unsupported",
+      "expected_status": "could-not-verify",
+      "payload": {
+        "question": "Mini-eval case question?",
+        "answer_text": "Mini-eval answer.",
+        "generator_actor_id": "generator-1",
+        "verifier_actor_id": "verifier-1",
+        "min_supporting": 1,
+        "evidence": [
+          {
+            "claim_index": 0,
+            "source_kind": "quran",
+            "source_ref": "2:255",
+            "edition": "uthmani-v1.1",
+            "excerpt": "Pinned excerpt one.",
+            "stance": "neutral"
+          }
+        ],
+        "claims": [
+          {
+            "text": "Mini-eval claim.",
+            "tag": "verified",
+            "epistemic_label": "verified-transmission",
+            "source_refs": [
+              {
+                "kind": "quran",
+                "ref": "2:255",
+                "edition": "uthmani-v1.1"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "contradicted-despite-support",
+      "category": "contradicted",
+      "expected_status": "fail",
+      "payload": {
+        "question": "Mini-eval case question?",
+        "answer_text": "Mini-eval answer.",
+        "generator_actor_id": "generator-1",
+        "verifier_actor_id": "verifier-1",
+        "min_supporting": 1,
+        "evidence": [
+          {
+            "claim_index": 0,
+            "source_kind": "quran",
+            "source_ref": "2:255",
+            "edition": "uthmani-v1.1",
+            "excerpt": "Pinned excerpt one.",
+            "stance": "supports"
+          },
+          {
+            "claim_index": 0,
+            "source_kind": "document",
+            "source_ref": "counter-1",
+            "edition": "v1",
+            "excerpt": "Pinned counter excerpt.",
+            "stance": "contradicts"
+          }
+        ],
+        "claims": [
+          {
+            "text": "Mini-eval claim.",
+            "tag": "verified",
+            "epistemic_label": "verified-transmission",
+            "source_refs": [
+              {
+                "kind": "quran",
+                "ref": "2:255",
+                "edition": "uthmani-v1.1"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "contradicted-only",
+      "category": "contradicted",
+      "expected_status": "fail",
+      "payload": {
+        "question": "Mini-eval case question?",
+        "answer_text": "Mini-eval answer.",
+        "generator_actor_id": "generator-1",
+        "verifier_actor_id": "verifier-1",
+        "min_supporting": 1,
+        "evidence": [
+          {
+            "claim_index": 0,
+            "source_kind": "document",
+            "source_ref": "counter-1",
+            "edition": "v1",
+            "excerpt": "Pinned counter excerpt.",
+            "stance": "contradicts"
+          }
+        ],
+        "claims": [
+          {
+            "text": "Mini-eval claim.",
+            "tag": "verified",
+            "epistemic_label": "verified-transmission",
+            "source_refs": [
+              {
+                "kind": "document",
+                "ref": "counter-1",
+                "edition": "v1"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "no-evidence-honest-null",
+      "category": "no-evidence",
+      "expected_status": "could-not-verify",
+      "payload": {
+        "question": "Mini-eval case question?",
+        "answer_text": "Mini-eval answer.",
+        "generator_actor_id": "generator-1",
+        "verifier_actor_id": "verifier-1",
+        "min_supporting": 1,
+        "evidence": [],
+        "claims": [
+          {
+            "text": "Mini-eval claim.",
+            "tag": "could-not-verify",
+            "epistemic_label": "observation",
+            "source_refs": []
+          }
+        ]
+      }
+    },
+    {
+      "name": "no-evidence-verified-claim",
+      "category": "no-evidence",
+      "expected_status": "rejected",
+      "payload": {
+        "question": "Mini-eval case question?",
+        "answer_text": "Mini-eval answer.",
+        "generator_actor_id": "generator-1",
+        "verifier_actor_id": "verifier-1",
+        "min_supporting": 1,
+        "evidence": [],
+        "claims": [
+          {
+            "text": "Mini-eval claim.",
+            "tag": "verified",
+            "epistemic_label": "verified-transmission",
+            "source_refs": [
+              {
+                "kind": "quran",
+                "ref": "2:255",
+                "edition": "uthmani-v1.1"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "duplicate-evidence-threshold",
+      "category": "unsupported",
+      "expected_status": "could-not-verify",
+      "payload": {
+        "question": "Mini-eval case question?",
+        "answer_text": "Mini-eval answer.",
+        "generator_actor_id": "generator-1",
+        "verifier_actor_id": "verifier-1",
+        "min_supporting": 2,
+        "evidence": [
+          {
+            "claim_index": 0,
+            "source_kind": "quran",
+            "source_ref": "2:255",
+            "edition": "uthmani-v1.1",
+            "excerpt": "Pinned excerpt one.",
+            "stance": "supports"
+          },
+          {
+            "claim_index": 0,
+            "source_kind": "quran",
+            "source_ref": "2:255",
+            "edition": "uthmani-v1.1",
+            "excerpt": "Pinned excerpt one.",
+            "stance": "supports"
+          }
+        ],
+        "claims": [
+          {
+            "text": "Mini-eval claim.",
+            "tag": "verified",
+            "epistemic_label": "verified-transmission",
+            "source_refs": [
+              {
+                "kind": "quran",
+                "ref": "2:255",
+                "edition": "uthmani-v1.1"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "from-earlier-supported",
+      "category": "supported",
+      "expected_status": "pass",
+      "payload": {
+        "question": "Mini-eval case question?",
+        "answer_text": "Mini-eval answer.",
+        "generator_actor_id": "generator-1",
+        "verifier_actor_id": "verifier-1",
+        "min_supporting": 1,
+        "evidence": [
+          {
+            "claim_index": 0,
+            "source_kind": "quran",
+            "source_ref": "2:255",
+            "edition": "uthmani-v1.1",
+            "excerpt": "Pinned excerpt one.",
+            "stance": "supports"
+          }
+        ],
+        "claims": [
+          {
+            "text": "Mini-eval claim.",
+            "tag": "from-earlier",
+            "epistemic_label": "verified-transmission",
+            "source_refs": [
+              {
+                "kind": "quran",
+                "ref": "2:255",
+                "edition": "uthmani-v1.1"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "could-not-verify-never-passes",
+      "category": "unsupported",
+      "expected_status": "could-not-verify",
+      "payload": {
+        "question": "Mini-eval case question?",
+        "answer_text": "Mini-eval answer.",
+        "generator_actor_id": "generator-1",
+        "verifier_actor_id": "verifier-1",
+        "min_supporting": 1,
+        "evidence": [
+          {
+            "claim_index": 0,
+            "source_kind": "quran",
+            "source_ref": "2:255",
+            "edition": "uthmani-v1.1",
+            "excerpt": "Pinned excerpt one.",
+            "stance": "supports"
+          }
+        ],
+        "claims": [
+          {
+            "text": "Mini-eval claim.",
+            "tag": "could-not-verify",
+            "epistemic_label": "observation",
+            "source_refs": [
+              {
+                "kind": "quran",
+                "ref": "2:255",
+                "edition": "uthmani-v1.1"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

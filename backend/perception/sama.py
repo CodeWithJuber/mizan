@@ -82,6 +82,23 @@ class Heard:
     text: str
     language: str
     seconds: float
+    language_hint: str = ""
+    language_probability: float | None = None
+
+    def provenance(self) -> dict:
+        """Where this transcript came from. The probability is Whisper's
+        P(language | audio) — labelled as such, never as transcript accuracy."""
+        return {
+            "engine": "faster-whisper",
+            "model_size": _size(),
+            "language": self.language,
+            "language_hint": self.language_hint or None,
+            "language_probability": self.language_probability,
+            "confidence_note": (
+                "language_probability is P(language | audio), not transcript accuracy"
+            ),
+            "seconds": round(self.seconds, 1),
+        }
 
 
 def available() -> bool:
@@ -258,14 +275,34 @@ def _decode(audio: bytes) -> Any:
     return samples.astype(np.float32) / 32768.0
 
 
-def _transcribe(audio: bytes, earlier: list[str]) -> Heard:
+HINT_LANGUAGES = {"ar", "ur", "en", "hi", "hi-latn"}
+
+
+def normalise_hint(language_hint: str | None) -> str:
+    """An explicit hint (ar/ur/en/hi/hinglish) or HearingError; '' = detect."""
+    hint = (language_hint or "").strip().lower()
+    if hint in ("hinglish", "roman-urdu"):
+        hint = "hi-latn"
+    if hint and hint not in HINT_LANGUAGES:
+        raise HearingError(
+            f"language_hint must be one of ar, ur, en, hi, hinglish — not {language_hint!r}"
+        )
+    return hint
+
+
+def _transcribe(audio: bytes, earlier: list[str], language_hint: str = "") -> Heard:
     global _last_used
     samples = _decode(audio)
     seconds = len(samples) / SAMPLE_RATE
     with _busy:
         model = _load()
         _found, _probability, probs = model.detect_language(audio=samples, vad_filter=True)
-        language = spoken_language(probs, earlier) or None
+        if language_hint:
+            # The speaker said what they speak; that wins over detection.
+            # Roman Hindi/Urdu speech is Hindustani: hi/ur both transcribe it.
+            language = "hi" if language_hint == "hi-latn" else language_hint
+        else:
+            language = spoken_language(probs, earlier) or None
         segments, info = model.transcribe(
             samples,
             language=language,
@@ -279,7 +316,14 @@ def _transcribe(audio: bytes, earlier: list[str]) -> Heard:
     timer = threading.Timer(IDLE_SECONDS + 1, _let_go_when_idle)
     timer.daemon = True
     timer.start()
-    return Heard(text, str(info.language or language or ""), seconds)
+    probability = getattr(info, "language_probability", None)
+    return Heard(
+        text,
+        str(info.language or language or ""),
+        seconds,
+        language_hint=language_hint,
+        language_probability=round(float(probability), 4) if probability is not None else None,
+    )
 
 
 async def hear(
@@ -290,15 +334,17 @@ async def hear(
     store: Any,
     earlier: list[str] | None = None,
     limited: bool = True,
+    language_hint: str | None = None,
 ) -> Heard:
     """Transcribe one short recording for its owner, within their daily allowance."""
     import asyncio
 
+    hint = normalise_hint(language_hint)
     check(audio, mime)
     if not available():
         raise HearingError("Voice input is not installed on this server")
     if limited and left_today(store, owner) <= 0:
         raise HearingError("Today's voice allowance is used up; type instead, or try tomorrow")
-    heard = await asyncio.to_thread(_transcribe, audio, list(earlier or [])[-12:])
+    heard = await asyncio.to_thread(_transcribe, audio, list(earlier or [])[-12:], hint)
     store.put(_key(owner), str(used_today(store, owner) + heard.seconds))
     return heard

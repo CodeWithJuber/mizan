@@ -260,6 +260,49 @@ def forget_chat(owner: str, chat_id: str) -> dict:
     return {"episodes": episodes, "repeats": repeats}
 
 
+def entries(owner: str, limit: int = 500) -> list[dict]:
+    """The person's own shadow episodes, newest first, for Daftar: visible to
+    their owner and labelled shadow there; still never used in recall."""
+    if not path_of(owner).exists():
+        return []
+    conn = _open(owner)
+    try:
+        rows = conn.execute(
+            "SELECT e.id, e.chat_id, e.text, e.created, "
+            "(SELECT COUNT(*) FROM repeats r WHERE r.episode = e.id) "
+            "FROM episodes e ORDER BY e.id DESC LIMIT ?",
+            (max(1, min(limit, 1000)),),
+        ).fetchall()
+    finally:
+        conn.close()
+    return [
+        {
+            "id": int(row[0]),
+            "chat_id": row[1],
+            "text": row[2],
+            "created": row[3],
+            "repeats": int(row[4]),
+        }
+        for row in rows
+    ]
+
+
+def delete(owner: str, episode_id: int) -> bool:
+    """Forget one of the person's own episodes and the repeats it earned.
+    Owner-scoped by the private directory: another person's id is simply
+    not here. Returns False when no such episode exists."""
+    if not path_of(owner).exists():
+        return False
+    conn = _open(owner)
+    try:
+        conn.execute("DELETE FROM repeats WHERE episode = ?", (episode_id,))
+        removed = conn.execute("DELETE FROM episodes WHERE id = ?", (episode_id,)).rowcount
+        conn.commit()
+    finally:
+        conn.close()
+    return removed > 0
+
+
 def counts(owner: str) -> dict:
     """How many episodes this person has, and how many came up again (lasting)."""
     if not path_of(owner).exists():

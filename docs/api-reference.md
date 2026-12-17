@@ -4,9 +4,9 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-491 routes in 80 areas.
+510 routes in 85 areas.
 
-Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [calendar](#calendar) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [files](#files) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [inbox](#inbox) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [models](#models) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [phone](#phone) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [security](#security) · [settings](#settings) · [shares](#shares) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [todos](#todos) · [training](#training) · [upload](#upload) · [v1](#v1) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [writing](#writing) · [yaqin](#yaqin)
+Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [byo](#byo) · [calendar](#calendar) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [files](#files) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [inbox](#inbox) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [models](#models) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [needs-you](#needs-you) · [observability](#observability) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [phone](#phone) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [search](#search) · [security](#security) · [settings](#settings) · [shares](#shares) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [todos](#todos) · [training](#training) · [upload](#upload) · [v1](#v1) · [verifier](#verifier) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [writing](#writing) · [yaqin](#yaqin)
 
 ## admin
 
@@ -146,6 +146,18 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | DELETE | `/api/bab/whatsapp/link` | user | Whatsapp unlink |
 | POST | `/api/bab/whatsapp/link` | user | A one-time code (10 minutes): send "link <code>" to MIZAN's WhatsApp number. |
 
+## byo
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/byo/caps` | user | Get caps |
+| PUT | `/api/byo/caps` | user | Put caps |
+| POST | `/api/byo/forecast` | user | Forecast |
+| GET | `/api/byo/keys` | user | List keys |
+| DELETE | `/api/byo/keys/{provider}` | user | Delete key |
+| PUT | `/api/byo/keys/{provider}` | user | Put key |
+| GET | `/api/byo/usage` | user | List usage |
+
 ## calendar
 
 | Method | Path | Who | What it does |
@@ -255,6 +267,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | POST | `/api/daftar/forget` | user | Forget chosen entries, or everything about a topic (first a preview, then confirm). |
 | POST | `/api/daftar/import` | user | Daftar import |
 | GET | `/api/daftar/receipts` | user | Receipts of what you asked MIZAN to forget, newest first. |
+| DELETE | `/api/daftar/{entry_id}` | user | Forget one entry of your own memory. Another person's entry is a 404, never a silent no-op; the receipt (tombstone) carries no content. |
 | PATCH | `/api/daftar/{entry_id}` | user | Daftar edit |
 
 ## debug
@@ -511,6 +524,19 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | GET | `/api/nafs/{agent_id}` | admin | Get 7-level Nafs status for an agent. |
 | GET | `/api/nafs/{agent_id}/faculties` | admin | Get al-Insan faculty state for an agent: Hikmah wisdom and principles. |
 
+## needs-you
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/needs-you` | user | Needs you |
+| POST | `/api/needs-you/forecast` | user | Pre run forecast |
+
+## observability
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/observability/summary` | user (more for admin) | Observability summary |
+
 ## openapi.json
 
 | Method | Path | Who | What it does |
@@ -666,6 +692,12 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | POST | `/api/sandbox/run` | admin | Execute code in an isolated sandbox. Auth applied at mount time. |
 | GET | `/api/sandbox/status` | user | Report which sandbox provider (if any) is available. |
 
+## search
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| POST | `/api/search/citations` | user | Search citations |
+
 ## security
 
 | Method | Path | Who | What it does |
@@ -813,6 +845,16 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | GET | `/api/v1/tajwid/rules` | user | Return the tajwīd rule catalog with classical sources. |
 | POST | `/api/v1/tokenize` | public | Tokenize text into (root_id, pattern_id) tuples. |
 
+## verifier
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| GET | `/api/verifier/claims/{claim_id}` | user (more for admin) | Get claim |
+| POST | `/api/verifier/demo/run` | user | Demo run |
+| GET | `/api/verifier/runs/{run_id}/checkpoints` | user | List run checkpoints |
+| GET | `/api/verifier/runs/{run_id}/export` | user | Portable provenance bundle (Loop 10): claims/evidence/verdicts/ checkpoints/chain_head, verifiable offline by scripts/verify_bundle.py. |
+| GET | `/api/verifier/runs/{run_id}/verify` | user | Verify run chain |
+
 ## version
 
 | Method | Path | Who | What it does |
@@ -825,6 +867,8 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 |---|---|---|---|
 | GET | `/api/voice` | user | Whether this server can turn speech into text, and today's allowance left. |
 | POST | `/api/voice/transcribe` | user | A short voice recording as text for the composer (Sama'). The audio is heard on this server and kept nowhere; the person reads the words and sends them. |
+| POST | `/api/voice/tts` | user (more for admin) | Synthesise |
+| GET | `/api/voice/tts/voices` | user | Voices |
 
 ## websocket
 

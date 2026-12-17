@@ -1,6 +1,6 @@
 /** Daftar: everything MIZAN keeps about the user, with where it came from. */
 
-export type EntryKind = "note" | "preference" | "summary" | "learned" | "decision" | "handoff";
+export type EntryKind = "note" | "preference" | "summary" | "learned" | "decision" | "handoff" | "episode";
 
 export interface DaftarEntry {
   id: string;
@@ -16,6 +16,10 @@ export interface DaftarEntry {
   editable: boolean;
   /** Not editable but can be forgotten one by one (decisions, hand-off notes). */
   forgettable?: boolean;
+  /** Episodic shadow memory: shown to its owner, never used in answers. */
+  shadow?: boolean;
+  used_in_recall?: boolean;
+  confidence?: number | null;
 }
 
 export interface Ledger {
@@ -31,6 +35,7 @@ export const KINDS: { key: EntryKind | ""; label: string }[] = [
   { key: "learned", label: "Learned" },
   { key: "decision", label: "Decisions" },
   { key: "handoff", label: "Hand-off notes" },
+  { key: "episode", label: "Episodes (shadow)" },
 ];
 
 /** A decision reads "what — why"; the ledger keeps them in the order they were made. */
@@ -53,6 +58,7 @@ export function provenance(entry: DaftarEntry, now: Date = new Date()): string {
   if (entry.last_used) parts.push(`last used ${day(entry.last_used, now)}`);
   else if (entry.kind === "note") parts.push("not used yet");
   if (entry.expires) parts.push(`forgotten after ${day(entry.expires, now)}`);
+  if (entry.shadow) parts.push("shadow — not used in answers");
   return parts.join(" · ");
 }
 

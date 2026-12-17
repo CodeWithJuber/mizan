@@ -370,12 +370,16 @@ def test_voice_routes(tmp_path, monkeypatch, heard_by):
     ok = client.post(
         "/api/voice/transcribe", files={"file": ("a.webm", b"opus", "audio/webm")}, headers=headers
     )
-    assert ok.json() == {
+    body = ok.json()
+    assert {k: body[k] for k in ("text", "language", "seconds", "seconds_left")} == {
         "text": "What time is Asr?",
         "language": "en",
         "seconds": 4.0,
         "seconds_left": 2,
     }
+    # Loop 12: transcript provenance is additive, never a replacement field.
+    assert body["provenance"]["engine"] == "faster-whisper"
+    assert body["provenance"]["language"] == "en"
     client.post(
         "/api/voice/transcribe", files={"file": ("a.webm", b"opus", "audio/webm")}, headers=headers
     )

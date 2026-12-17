@@ -23,6 +23,7 @@ const KIND_BADGE: Record<EntryKind, { label: string; style: string }> = {
   learned: { label: "Learned", style: "badge-warning" },
   decision: { label: "Decision", style: "badge-gold" },
   handoff: { label: "Hand-off", style: "badge-info" },
+  episode: { label: "Episode (shadow)", style: "badge-warning" },
 };
 
 export default function DaftarPanel({ api }: { api: ApiClient }) {
@@ -35,17 +36,25 @@ export default function DaftarPanel({ api }: { api: ApiClient }) {
   const [topic, setTopic] = useState("");
   const [preview, setPreview] = useState<DaftarEntry[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
 
   const load = useCallback(async () => {
     try {
       const params = new URLSearchParams({ query, kind });
       const data = await api.get(`/daftar?${params.toString()}`);
-      if (isLedger(data)) setLedger(data);
+      if (isLedger(data)) {
+        setLedger(data);
+        setLoadError(false);
+      }
     } catch {
-      addToast({ type: "error", title: "Your ledger could not be loaded" });
+      // Inline error with a retry, not only a toast that disappears.
+      setLoadError(true);
+    } finally {
+      setLoading(false);
     }
-  }, [api, query, kind, addToast]);
+  }, [api, query, kind]);
 
   useEffect(() => {
     load();
@@ -158,8 +167,8 @@ export default function DaftarPanel({ api }: { api: ApiClient }) {
       <div className="card space-y-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0">
-            <div className="text-xxs font-semibold text-muted-foreground/80 uppercase tracking-widest">
-              Daftar · دفتر
+            <div className="text-sm font-semibold text-foreground">
+              Daftar · <span dir="rtl" className="font-arabic">دفتر</span>
             </div>
             <p className="text-xs text-muted-foreground mt-1">
               Everything MIZAN keeps about you, with where it came from. Change or forget anything; take it with you.
@@ -176,6 +185,7 @@ export default function DaftarPanel({ api }: { api: ApiClient }) {
               type="file"
               accept="application/json,.json"
               className="hidden"
+              aria-label="Import a Daftar JSON file"
               onChange={(event) => {
                 importFile(event.target.files?.[0]);
                 event.target.value = "";
@@ -192,10 +202,10 @@ export default function DaftarPanel({ api }: { api: ApiClient }) {
                 key={item.key || "all"}
                 role="tab"
                 aria-selected={kind === item.key}
-                className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors ${
+                className={`px-3 py-1.5 min-h-[36px] text-xs font-medium rounded-lg border transition-colors focus-ring ${
                   kind === item.key
-                    ? "bg-mizan-gold/10 text-mizan-gold border-mizan-gold/20"
-                    : "text-muted-foreground border-transparent hover:bg-gray-100 dark:hover:bg-zinc-800"
+                    ? "bg-primary/15 text-brand border-primary/30"
+                    : "text-muted-foreground border-transparent hover:bg-muted"
                 }`}
                 onClick={() => setKind(item.key)}
               >
@@ -216,6 +226,8 @@ export default function DaftarPanel({ api }: { api: ApiClient }) {
         <div className="rounded-lg border border-border p-3 space-y-2">
           <textarea
             className="input w-full h-16 resize-none text-sm"
+            dir="auto"
+            aria-label="Something MIZAN should remember about you"
             placeholder="Something MIZAN should remember about you…"
             value={draft.content}
             onChange={(event) => setDraft({ ...draft, content: event.target.value })}
@@ -223,6 +235,7 @@ export default function DaftarPanel({ api }: { api: ApiClient }) {
           <div className="flex flex-wrap items-center gap-2">
             <input
               className="input text-sm py-1.5 w-full sm:w-44"
+              aria-label="Tags (comma-separated)"
               placeholder="Tags (comma-separated)"
               value={draft.tags}
               onChange={(event) => setDraft({ ...draft, tags: event.target.value })}
@@ -249,23 +262,40 @@ export default function DaftarPanel({ api }: { api: ApiClient }) {
         </div>
       </div>
 
-      <ul className="space-y-2">
-        {ledger.entries.length === 0 && (
-          <li className="text-sm text-muted-foreground/80 text-center py-6">
+      {loadError && (
+        <div role="alert" className="card flex flex-wrap items-center gap-3">
+          <p className="text-sm text-foreground">
+            Your ledger could not be loaded. Check your connection, then try again.
+          </p>
+          <span className="flex-1" />
+          <button className="btn-secondary btn-sm" onClick={() => { setLoading(true); load(); }}>
+            Try again
+          </button>
+        </div>
+      )}
+
+      <ul className="space-y-2" aria-busy={loading}>
+        {loading && ledger.entries.length === 0 && (
+          <li className="text-sm text-muted-foreground text-center py-6">
+            <output>Loading your ledger…</output>
+          </li>
+        )}
+        {!loading && !loadError && ledger.entries.length === 0 && (
+          <li className="text-sm text-muted-foreground text-center py-6">
             {query
-              ? "Nothing about that."
+              ? "Nothing about that. Clear the search or try another word."
               : kind === "decision"
                 ? "No decisions yet. Tell MIZAN in a chat what you decided and why, and it keeps it here."
-                : "MIZAN keeps nothing about you yet."}
+                : "MIZAN keeps nothing about you yet. Add one above with Remember this, and it will show here with where it came from."}
           </li>
         )}
         {ledger.entries.map((entry) => (
           <li key={entry.id} className="card space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className={KIND_BADGE[entry.kind].style}>{KIND_BADGE[entry.kind].label}</span>
-              {entry.key && <span className="font-mono text-xs text-gray-500">{entry.key}</span>}
+              {entry.key && <span className="font-mono text-xs text-muted-foreground">{entry.key}</span>}
               {entry.tags?.map((tag) => (
-                <span key={tag} className="text-micro font-mono px-1.5 py-0.5 rounded bg-muted text-gray-500">
+                <span key={tag} className="text-micro font-mono px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
                   {tag}
                 </span>
               ))}
@@ -288,19 +318,19 @@ export default function DaftarPanel({ api }: { api: ApiClient }) {
                 </div>
               </div>
             ) : entry.kind === "decision" ? (
-              <p className="text-sm text-foreground wrap-break-word">
+              <p dir="auto" className="text-sm text-foreground wrap-break-word">
                 <span className="font-medium">{decisionParts(entry).what}</span>
                 {decisionParts(entry).why && (
                   <span className="text-muted-foreground"> because {decisionParts(entry).why}</span>
                 )}
               </p>
             ) : (
-              <p className="text-sm text-foreground whitespace-pre-wrap wrap-break-word line-clamp-6">
+              <p dir="auto" className="text-sm text-foreground whitespace-pre-wrap wrap-break-word line-clamp-6">
                 {entry.content}
               </p>
             )}
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-micro text-muted-foreground/80">{provenance(entry)}</span>
+              <span className="text-micro text-muted-foreground">{provenance(entry)}</span>
               <span className="flex-1" />
               {entry.editable && editing?.id !== entry.id && (
                 <button className="btn-ghost btn-sm" onClick={() => setEditing({ id: entry.id, text: entry.content })}>
@@ -312,19 +342,19 @@ export default function DaftarPanel({ api }: { api: ApiClient }) {
                   Forget
                 </button>
               )}
-              {entry.kind === "learned" && <span className="text-micro text-gray-400">Manage in Majlis → Learning</span>}
+              {entry.kind === "learned" && <span className="text-micro text-muted-foreground">Manage in Majlis → Learning</span>}
             </div>
           </li>
         ))}
       </ul>
 
       <div className="card space-y-2">
-        <div className="text-xxs font-semibold text-muted-foreground/80 uppercase tracking-widest">
-          Forget a topic
-        </div>
+        <div className="text-sm font-semibold text-foreground">Forget a topic</div>
         <div className="flex flex-wrap gap-2">
           <input
             className="input text-sm py-1.5 flex-1 min-w-0"
+            dir="auto"
+            aria-label="Topic to forget"
             placeholder="For example: my old job"
             value={topic}
             onChange={(event) => {
@@ -339,7 +369,7 @@ export default function DaftarPanel({ api }: { api: ApiClient }) {
         {preview && (
           <div className="space-y-2">
             {preview.length === 0 ? (
-              <p className="text-sm text-gray-400">No notes or preferences about that.</p>
+              <p className="text-sm text-muted-foreground">No notes or preferences about that. Try another topic word.</p>
             ) : (
               <>
                 <ul className="text-sm list-disc pl-5 text-foreground/80">
