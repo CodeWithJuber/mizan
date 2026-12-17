@@ -918,6 +918,37 @@ async def security_headers_middleware(request: Request, call_next):
     return response
 
 
+# ===== OBSERVABILITY (Loop 11): request ring + structured event line =====
+
+
+@app.middleware("http")
+async def observability_middleware(request: Request, call_next):
+    """Record outcome into the bounded ring; chat/verifier events also get
+    one structured JSON log line carrying the requestId (no content/secrets)."""
+    from observability import RING, log_event
+
+    request_id = request.headers.get("x-request-id") or str(uuid.uuid4())
+    started = time.perf_counter()
+    response = await call_next(request)
+    latency_ms = (time.perf_counter() - started) * 1000
+    path = request.url.path
+    if path.startswith("/api/"):
+        RING.record(
+            path=path, status=response.status_code, latency_ms=latency_ms, request_id=request_id
+        )
+        if path.startswith(("/api/chat", "/api/verifier")):
+            log_event(
+                "http_request",
+                request_id=request_id,
+                method=request.method,
+                path=path,
+                status=response.status_code,
+                latency_ms=round(latency_ms, 3),
+            )
+    response.headers.setdefault("X-Request-Id", request_id)
+    return response
+
+
 # ===== GLOBAL EXCEPTION HANDLER =====
 
 
@@ -3837,6 +3868,34 @@ async def _chat_turn(
     if agent_id not in active_agents and not req.content.startswith("/"):
         raise HTTPException(503, "No agents available")
     agent = await chat_agent_for(user, template) if agent_id in active_agents else None
+    # Loop 5 slice 1: main chat resolves the user's BYO key first (server
+    # env second), records stream usage, and honours user-set hard caps
+    # before anything is claimed or spent. Admin turns run on the shared
+    # template agent, so they are never swapped. BYO storage disabled
+    # falls back to the existing env-only client (logged by type only).
+    chat_provider_original = None
+    chat_provider_metered = None
+    if agent is not None and not user.has_role("admin"):
+        from api.byo import get_store
+        from byo.store import MasterKeyMissing, NoProviderKey
+        from byo.wiring import CapBlocked, chat_metered_provider
+
+        try:
+            chat_provider_metered = chat_metered_provider(agent, user.user_id, store=get_store())
+        except CapBlocked as blocked:
+            raise HTTPException(
+                402,
+                {"code": "hard_cap_reached", "message": str(blocked)},
+            ) from None
+        except NoProviderKey as missing:
+            raise HTTPException(
+                503,
+                {"code": "no_provider_key", "message": str(missing)},
+            ) from None
+        except MasterKeyMissing as exc:
+            logger.info("byo chat wiring fallback: %s", type(exc).__name__)
+        # Swap happens below, once the request is claimed: a refusal in
+        # between must not leave the agent holding this turn's provider.
     resume = None
     if req.continue_run:
         # Checked before the request is claimed: a refusal leaves the chat free.
@@ -3931,6 +3990,9 @@ async def _chat_turn(
     if chat_agent_binding is not _UNSET:
         # Sending with an agent binds the chat to it; an agent that is gone is unbound.
         await memory.bind_session_agent(user.user_id, req.session_id, chat_agent_binding)
+    if chat_provider_metered is not None and agent is not None:
+        chat_provider_original = agent.ai_client
+        agent.ai_client = chat_provider_metered
     channel = ChatEventChannel(
         session_id=req.session_id, message_id=message_id, request_id=request_id
     )
@@ -4517,6 +4579,14 @@ async def _chat_turn(
                 thinking_stream.complete(message_id)
             finally:
                 busy.close()
+                # Restore the agent's own client; only if ours is still in
+                # place (a concurrent turn of the same user may have swapped).
+                if (
+                    chat_provider_metered is not None
+                    and agent is not None
+                    and agent.ai_client is chat_provider_metered
+                ):
+                    agent.ai_client = chat_provider_original
                 if workspace_context and workspace_binding is not None:
                     workspace_context.reset_workspace(workspace_binding)
                 reset_principal(binding)
@@ -6418,7 +6488,7 @@ async def set_user_spending_limits(
 @app.get("/api/daftar")
 async def daftar_ledger(
     query: str = Query("", max_length=200),
-    kind: str = Query("", pattern=r"^(|note|preference|summary|learned|decision|handoff)$"),
+    kind: str = Query("", pattern=r"^(|note|preference|summary|learned|decision|handoff|episode)$"),
     user: TokenPayload = Depends(require_auth),
 ):
     from memory import daftar
@@ -6472,6 +6542,44 @@ async def daftar_edit(entry_id: str, req: DaftarEdit, user: TokenPayload = Depen
     return {"edited": entry_id}
 
 
+@app.delete("/api/daftar/{entry_id}")
+async def daftar_delete(entry_id: str, user: TokenPayload = Depends(require_auth)):
+    """Forget one entry of your own memory. Another person's entry is a 404,
+    never a silent no-op; the receipt (tombstone) carries no content."""
+    from memory import daftar, episodic, mahw
+
+    kind, _, key = entry_id.partition(":")
+    if kind == "note":
+        notes_store = await _own_memory(user)
+        if not any(entry["id"] == entry_id for entry in daftar.notes(notes_store, {})):
+            raise HTTPException(404, "No such note")
+        receipt = await mahw.erase_notes(
+            private=notes_store, owner=user.user_id, note_ids=[key], chat_db=memory.db_path
+        )
+        return {"forgotten": {"note": receipt["removed"].get("notes", 0)}, "receipt": receipt}
+    if kind == "preference":
+        chosen = {item["key"] for item in await memory.get_chat_preferences(user.user_id)}
+        if key not in chosen:
+            raise HTTPException(404, "No such preference")
+        await memory.delete_chat_preference(user.user_id, key)
+        if key in CONSENT_KEYS:
+            _consent_receipt(user.user_id, key, "default")
+        receipt = await asyncio.to_thread(
+            mahw.tombstone, user.user_id, "preference", {"preferences": 1}
+        )
+        return {"forgotten": {"preference": 1}, "receipt": receipt}
+    if kind == "episode":
+        try:
+            episode_id = int(key)
+        except ValueError:
+            raise HTTPException(404, "No such episode") from None
+        if not await asyncio.to_thread(episodic.delete, user.user_id, episode_id):
+            raise HTTPException(404, "No such episode")
+        receipt = await asyncio.to_thread(mahw.tombstone, user.user_id, "episode", {"episodes": 1})
+        return {"forgotten": {"episode": 1}, "receipt": receipt}
+    raise HTTPException(422, "Only notes, preferences and episodes can be deleted here")
+
+
 @app.post("/api/daftar/forget")
 async def daftar_forget(req: DaftarForget, user: TokenPayload = Depends(require_auth)):
     """Forget chosen entries, or everything about a topic (first a preview, then confirm)."""
@@ -6497,6 +6605,8 @@ async def daftar_forget(req: DaftarForget, user: TokenPayload = Depends(require_
 
     planning = [entry for entry in ids if entry.startswith(("decision:", "handoff:"))]
     ids = [entry for entry in ids if entry not in planning]
+    episode_ids = [entry for entry in ids if entry.startswith("episode:")]
+    ids = [entry for entry in ids if entry not in episode_ids]
     notes = [entry.partition(":")[2] for entry in ids if entry.startswith("note:")]
     others = [entry for entry in ids if not entry.startswith("note:")]
     chosen = {item["key"] for item in await memory.get_chat_preferences(user.user_id)}
@@ -6505,6 +6615,18 @@ async def daftar_forget(req: DaftarForget, user: TokenPayload = Depends(require_
     )
     if planning:
         forgotten.update(await asyncio.to_thread(azm.forget_entries, user.user_id, planning))
+    if episode_ids:
+        from memory import episodic
+
+        removed = 0
+        for entry in episode_ids:
+            try:
+                removed += await asyncio.to_thread(
+                    episodic.delete, user.user_id, int(entry.partition(":")[2])
+                )
+            except ValueError:
+                continue
+        forgotten["episode"] = int(removed)
     for key in CONSENT_KEYS:
         if key in chosen and f"preference:{key}" in others:
             _consent_receipt(user.user_id, key, "default")
@@ -7450,6 +7572,7 @@ async def transcribe(request: Request, user: TokenPayload = Depends(require_auth
             store=bab_store.store(),
             earlier=earlier,
             limited=left is not None,
+            language_hint=str(form.get("language_hint") or "")[:20] or None,
         )
     except sama.HearingError as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -7459,6 +7582,7 @@ async def transcribe(request: Request, user: TokenPayload = Depends(require_auth
         "language": heard.language,
         "seconds": round(heard.seconds, 1),
         "seconds_left": None if left is None else round(left),
+        "provenance": heard.provenance(),
     }
 
 
@@ -14851,9 +14975,12 @@ async def websocket_endpoint(websocket: WebSocket, client_id: str, token: str | 
 from api import (  # noqa: E402
     agent_skills,
     artifacts,
+    byo,
     coding_workspace,
     connectors,
     modes,
+    needs_you,
+    observability,
     qwen3,
     ruh_dialect,
     ruh_disambiguate,
@@ -14863,6 +14990,10 @@ from api import (  # noqa: E402
     ruh_screening,
     ruh_tajwid,
     sandbox,
+    search_citations,
+    verifier_demo,
+    verifier_inspect,
+    voice_tts,
     workspace_sessions,
 )
 
@@ -14949,12 +15080,19 @@ modes.set_research_runner(_deep_research_via_chat)
 # Session routes first: the public preview path must win over /{workspace_id}/...
 for feature in (
     artifacts,
+    byo,
     modes,
     sandbox,
     workspace_sessions,
     coding_workspace,
     agent_skills,
     connectors,
+    needs_you,
+    observability,
+    search_citations,
+    verifier_demo,
+    verifier_inspect,
+    voice_tts,
 ):
     app.include_router(feature.router)
 app.include_router(workspace_sessions.ws_router)

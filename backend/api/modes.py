@@ -49,6 +49,30 @@ router = APIRouter(tags=["modes"])
 # ── Shared LLM access (reuses the app's existing provider layer) ─────────────
 
 
+def _byo_provider(provider_name: str | None, model: str | None):
+    """Metered BYO provider for the signed-in user, or None to fall back.
+
+    Loop 4 slice 2: the compare/judge completion path resolves the user's
+    own key first (server env second), records usage, and surfaces cap
+    alerts in provider metadata. No key anywhere / BYO storage disabled
+    falls back to the existing env-only construction; a user-set hard
+    cap raises CapBlocked and the call does not happen.
+    """
+    from byo.store import PROVIDER_ENV_KEYS, MasterKeyMissing, NoProviderKey
+
+    user_id = current_user_id()
+    if not user_id or provider_name not in PROVIDER_ENV_KEYS:
+        return None
+    from api.byo import get_store
+    from byo.wiring import create_provider_for_user
+
+    try:
+        return create_provider_for_user(get_store(), user_id, provider_name, model)
+    except (NoProviderKey, MasterKeyMissing) as exc:
+        logger.info("byo wiring fallback to server provider: %s", type(exc).__name__)
+        return None
+
+
 def _chat_completion_sync(
     model: str | None, system: str, messages: list[dict], max_tokens: int
 ) -> tuple[str, int, int]:
@@ -58,6 +82,7 @@ def _chat_completion_sync(
     from providers import (  # noqa: PLC0415
         create_provider,
         get_provider_status,
+        model_family,
         normalize_model_for_provider,
     )
 
@@ -66,7 +91,9 @@ def _chat_completion_sync(
         selected = get_provider_status()
         selected_provider = selected["active"]
         model = selected["default_model"]
-    provider = create_provider(provider=selected_provider, model=model)
+    provider = _byo_provider(selected_provider or model_family(model or ""), model)
+    if provider is None:
+        provider = create_provider(provider=selected_provider, model=model)
     if provider is None:
         raise RuntimeError("no LLM provider configured (set an API key)")
     resolved_model = normalize_model_for_provider(model, provider.provider_name)

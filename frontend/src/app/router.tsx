@@ -67,6 +67,7 @@ const RuhModelPage = lazy(() => import("../pages/RuhModelPage"));
 const CookbookPage = lazy(() => import("../pages/CookbookPage"));
 const PerceptionPage = lazy(() => import("../pages/PerceptionPage"));
 const PluginsPage = lazy(() => import("../pages/PluginsPage"));
+const VerifierDemoPage = lazy(() => import("../pages/VerifierDemoPage"));
 
 /** Pages written before the router take `api` (and sometimes a log line). */
 function WithApi({ page: Page }: { page: React.ComponentType<{ api: ReturnType<typeof useApi>; addTerminalLine?: typeof addTerminalLine }> }) {
@@ -158,6 +159,7 @@ export const routes: RouteObject[] = [
       { path: "chat/:sessionId?", element: <ChatPage /> },
       { path: "code/:projectId?", element: <CodePage /> },
       { path: "code/:projectId/settings", element: <ProjectSettingsPage /> },
+      { path: "verifier", element: <VerifierDemoPage /> },
       {
         path: "agents",
         element: <SectionLayout title="Agents" tabs={[{ to: "/agents", label: "Your agents", end: true }, { to: "/agents/standup", label: "Standup" }, { to: "/agents/majlis", label: "Majlis" }]} />,

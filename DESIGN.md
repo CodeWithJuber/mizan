@@ -31,9 +31,9 @@ go down (`npm run lint` checks it).
 | Lines | `--border`, `--input` | `oklch(0.915 0 0)`, `oklch(0.89 0 0)` | white at 9% and 14% |
 | Focus | `--ring` | primary at 60% | primary at 55% |
 | Danger | `--destructive` | `oklch(0.577 0.245 27.3)` | `oklch(0.68 0.19 22)` |
-| Success | `--success` | `oklch(0.6 0.13 155)` | `oklch(0.72 0.14 155)` |
+| Success | `--success` | `oklch(0.52 0.13 155)` | `oklch(0.72 0.14 155)` |
 | Warning | `--warning` | `oklch(0.66 0.12 80)` | `oklch(0.8 0.13 85)` |
-| Information | `--info` | `oklch(0.58 0.14 250)` | `oklch(0.72 0.12 250)` |
+| Information | `--info` | `oklch(0.52 0.14 250)` | `oklch(0.72 0.12 250)` |
 | Charts | `--chart-1`…`--chart-5` | gold, green, blue, red, violet | |
 
 - **Type.** DM Sans (variable) for display and body; Amiri, then Noto Naskh Arabic, for
@@ -67,7 +67,7 @@ go down (`npm run lint` checks it).
 - **Heavy parts load on demand:** CodeMirror, xterm, Sandpack, recharts, Shiki, KaTeX and
   the Writing editor (TipTap) load with the route or answer that needs them; the entry bundle stays under
   `frontend/.size-limit.json`.
-- **Layout:** six-item sidebar, a page header with `page-description`, content in
+- **Layout:** seven-item sidebar (Chat, Code, Agents, Library, Tasks, Verifier, Settings), a page header with `page-description`, content in
   `page-body`; chat messages sit in `.chat-message-container` and the composer is centred
   at `max-w-3xl`.
 

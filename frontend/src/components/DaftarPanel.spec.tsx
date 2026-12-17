@@ -62,6 +62,33 @@ describe("DaftarPanel: decisions", () => {
     await waitFor(() => expect(posts).toEqual([{ path: "/daftar/forget", body: { ids: ["decision:7"] } }]));
   });
 
+  it("shows loading, not empty, while the ledger loads; inputs are labelled", async () => {
+    let resolve!: (v: unknown) => void;
+    const api = { get: vi.fn(() => new Promise((r) => { resolve = r; })), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() } as unknown as ApiClient;
+    render(<DaftarPanel api={api} />);
+    expect(screen.getByRole("status").textContent).toMatch(/Loading your ledger/);
+    expect(screen.queryByText(/keeps nothing about you yet/)).toBeNull();
+    expect(screen.getByLabelText(/Something MIZAN should remember/)).toBeTruthy();
+    expect(screen.getByLabelText(/Tags/)).toBeTruthy();
+    expect(screen.getByLabelText(/Forget a topic|Topic to forget/)).toBeTruthy();
+    expect(screen.getByText("دفتر").getAttribute("dir")).toBe("rtl");
+    resolve({ entries: [], counts: {} });
+    expect(await screen.findByText(/keeps nothing about you yet/)).toBeTruthy();
+    expect(screen.getAllByText(/Remember this/).length).toBeGreaterThan(0);
+  });
+
+  it("shows an error with a retry when the ledger cannot load", async () => {
+    const get = vi.fn()
+      .mockRejectedValueOnce(new Error("network down"))
+      .mockResolvedValue({ entries: [], counts: {} });
+    const api = { get, post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() } as unknown as ApiClient;
+    render(<DaftarPanel api={api} />);
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(/could not be loaded/);
+    fireEvent.click(screen.getByRole("button", { name: /Try again/ }));
+    expect(await screen.findByText(/keeps nothing about you yet/)).toBeTruthy();
+  });
+
   it("filters to decisions, with a next step when there are none", async () => {
     const { api } = client([]);
     render(<DaftarPanel api={api} />);

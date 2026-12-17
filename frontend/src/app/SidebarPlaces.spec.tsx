@@ -41,11 +41,19 @@ function lit(path: string): string[] {
 }
 
 describe("the sidebar's places", () => {
-  it("are six, and the fifth is Tasks, which opens the Tasks home", () => {
+  it("are seven, Tasks opens the Tasks home and Verifier opens the verifier", () => {
     const links = at("/chat");
-    expect(links.map((link) => link.textContent)).toEqual(["Chat", "Code", "Agents", "Library", "Tasks", "Settings"]);
+    expect(links.map((link) => link.textContent)).toEqual(["Chat", "Code", "Agents", "Library", "Tasks", "Verifier", "Settings"]);
     expect(within(links[4]).getByText("Tasks")).toBeTruthy();
     expect(links[4].getAttribute("href")).toBe("/tasks");
+    expect(links[5].getAttribute("href")).toBe("/verifier");
+  });
+
+  it("lights Verifier, and only Verifier, on the verifier page", () => {
+    expect(lit("/verifier")).toEqual(["Verifier"]);
+    cleanup();
+    const verifier = at("/verifier")[5];
+    expect(verifier.getAttribute("aria-current")).toBe("page");
   });
 
   it("lights Tasks, and only Tasks, on the Tasks home", () => {

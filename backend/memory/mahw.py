@@ -364,6 +364,13 @@ def _save_receipt(receipt: dict) -> None:
         )
 
 
+def tombstone(owner: str, kind: str, removed: dict[str, int]) -> dict:
+    """A content-free audit receipt for one forgotten entry (Daftar delete):
+    what kind and how many, never what it said."""
+    total = sum(removed.values())
+    return _receipt(owner, kind, f"{total} {kind}(s)", removed, 0, 0, {}, [], [], 0)
+
+
 def receipts(owner: str, limit: int = 50) -> list[dict]:
     rows = _select(
         _receipts_path(),

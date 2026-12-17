@@ -1,6 +1,6 @@
 """Daftar (دفتر): the ledger of everything MIZAN keeps about a user, which the user can read, correct and take away.
 
-One list, six kinds:
+One list, seven kinds:
 
 - **note**: something saved to remember (by the user, an import, or a knowledge source)
 - **preference**: how the user wants MIZAN to answer (name, language, tone, ...)
@@ -8,6 +8,8 @@ One list, six kinds:
 - **learned**: wording, programs and repair lessons MIZAN learned from the user's verified work
 - **decision**: what the user decided and why ('Azm), append-only, forgotten one by one
 - **handoff**: where a chat, project or agent left the work ('Azm), rewritten after each answer
+- **episode**: the person's own words kept in shadow (episodic memory) — shown
+  labelled ``shadow`` and never used in answers until its need-test passes
 
 Each entry says where it came from, when it was made and last used, and (for
 notes) when it expires. Notes and preferences can be edited and forgotten one
@@ -211,29 +213,40 @@ def learned(adaptive: Any, owner_id: str) -> list[dict]:
                 "editable": False,
             }
         )
-    try:
-        from memory import episodic
-
-        held = episodic.counts(owner_id)
-    except Exception:  # noqa: BLE001 - a missing store is simply nothing kept
-        held = {"episodes": 0, "lasting": 0}
-    if held["episodes"]:
-        entries.append(
-            {
-                "id": "learned:episodes",
-                "kind": "learned",
-                "content": (
-                    f"Things you said that MIZAN keeps as episodes: {held['episodes']}, "
-                    f"of which {held['lasting']} came up again (not yet used in answers)"
-                ),
-                "source": {"kind": "chat", "label": "your chats (learning: on)"},
-                "created": "",
-                "last_used": "",
-                "expires": "",
-                "editable": False,
-            }
-        )
     return entries
+
+
+def episodes(owner_id: str, titles: dict[str, str]) -> list[dict]:
+    """Shadow episodes, surfaced to their owner — labelled, deletable, and
+    explicitly not used in recall (docs/episodic-memory.md, "Before recall")."""
+    from memory import episodic
+
+    try:
+        held = episodic.entries(owner_id)
+    except Exception:  # noqa: BLE001 - a missing store is simply no episodes
+        return []
+    return [
+        {
+            "id": f"episode:{item['id']}",
+            "kind": "episode",
+            "content": item["text"],
+            "source": {
+                "kind": "chat",
+                "session_id": item["chat_id"],
+                "label": titles.get(item["chat_id"]) or "a chat",
+            },
+            "created": item["created"],
+            "last_used": "",
+            "expires": "",
+            "tags": ["shadow"],
+            "repeats": item["repeats"],
+            "shadow": True,
+            "used_in_recall": False,
+            "editable": False,
+            "forgettable": True,
+        }
+        for item in held
+    ]
 
 
 def search(entries: list[dict], query: str) -> list[dict]:
@@ -264,6 +277,7 @@ async def ledger(
         *(await summaries(memory, sessions)),
         *learned(adaptive, owner_id),
         *azm.ledger(owner_id),
+        *episodes(owner_id, titles),
     ]
     for entry in entries:
         # A decision or hand-off names its chat by title, as notes do.
@@ -271,6 +285,15 @@ async def ledger(
         title = titles.get(source.get("session_id") or "")
         if entry["kind"] in ("decision", "handoff") and title:
             source["label"] = f"{source['label']} ({title})"
+
+    for entry in entries:
+        # One provenance shape for every kind: where from, when, how sure
+        # (notes carry importance as confidence; other kinds have no score,
+        # said plainly as None), tags, and whether recall may use it.
+        entry.setdefault("tags", [])
+        entry.setdefault("confidence", entry.get("importance"))
+        entry.setdefault("shadow", False)
+        entry.setdefault("used_in_recall", True)
 
     counts: dict[str, int] = {}
     for entry in entries:
@@ -349,6 +372,7 @@ def to_markdown(entries: list[dict], owner: str) -> str:
         "learned": "Learned from your verified work",
         "decision": "Decisions",
         "handoff": "Hand-off notes",
+        "episode": "Episodes (shadow — not used in answers)",
     }
     for kind, title in titles.items():
         chosen = [entry for entry in entries if entry["kind"] == kind]

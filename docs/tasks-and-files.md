@@ -6,7 +6,7 @@ document** under any answer.
 
 ## The Tasks home (`/tasks`)
 
-Open it from **Tasks** in the sidebar (the fifth of its six places), or go to `/tasks`.
+Open it from **Tasks** in the sidebar (the fifth of its seven places), or go to `/tasks`.
 A row of tabs at its top, the same on every automations page, leads to **Watchers**,
 **Calendar** and **Schedules** in one click, and back to **Tasks** in one more.
 Administrators also see **Background jobs** (`/automations/tasks`: a job for one agent

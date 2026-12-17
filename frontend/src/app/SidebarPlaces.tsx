@@ -1,6 +1,6 @@
-/** The sidebar's six places (DESIGN.md), each lit on the pages it holds. */
+/** The sidebar's seven places (DESIGN.md), each lit on the pages it holds. */
 import { NavLink, useLocation } from "react-router-dom";
-import { Bot, Code2, Library, ListTodo, MessageSquare, Settings, type LucideIcon } from "lucide-react";
+import { Bot, Code2, Library, ListTodo, MessageSquare, Scale, Settings, type LucideIcon } from "lucide-react";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 
 export interface Place {
@@ -18,6 +18,8 @@ export const PLACES: Place[] = [
   { to: "/library/memory", label: "Library", icon: Library, match: ["/library"] },
   // Tasks holds the Tasks home and the automations pages, which share its tab row (TasksSection).
   { to: "/tasks", label: "Tasks", icon: ListTodo, match: ["/tasks", "/automations"] },
+  // The verifier is the trust surface: one answer checked claim by claim.
+  { to: "/verifier", label: "Verifier", icon: Scale, match: ["/verifier"] },
   { to: "/settings/account", label: "Settings", icon: Settings, match: ["/settings"] },
 ];
 
