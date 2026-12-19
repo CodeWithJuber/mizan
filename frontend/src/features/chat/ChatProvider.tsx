@@ -366,7 +366,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     queryFn: async () => (await api.get("/providers")) as unknown as ProviderStatus,
   });
 
-  // Permission mode: picked in this chat > the agent's own > this browser's last pick > the server's default > "auto".
+  // Permission mode: picked in this chat > the agent's own > this browser's last pick > the server's default > "ask".
   const { data: me } = useMe();
   const serverMode = serverPermissionDefault(me, providerStatus);
   const defaultPermissionMode = baselinePermissionMode(serverMode);

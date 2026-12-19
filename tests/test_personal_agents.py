@@ -327,13 +327,18 @@ def test_an_agent_goes_back_to_mizans_default_model(api, monkeypatch):
 
 def test_auth_me_carries_the_default_permission_mode(api, monkeypatch):
     assert (
+        api.client.get("/api/auth/me", headers=api.alice).json()["default_permission_mode"] == "ask"
+    )
+    monkeypatch.setenv("MIZAN_DEFAULT_PERMISSION_MODE", "auto")
+    assert (
         api.client.get("/api/auth/me", headers=api.alice).json()["default_permission_mode"]
         == "auto"
     )
-    monkeypatch.setenv("MIZAN_DEFAULT_PERMISSION_MODE", "ask")
-    assert (
-        api.client.get("/api/auth/me", headers=api.alice).json()["default_permission_mode"] == "ask"
-    )
+    monkeypatch.setenv("MIZAN_DEFAULT_PERMISSION_MODE", "yolo")
+    refused = api.client.get("/api/auth/me", headers=api.alice)
+    assert refused.status_code == 503
+    assert refused.json()["detail"]["code"] == "config_invalid"
+    assert refused.json()["detail"]["key"] == "MIZAN_DEFAULT_PERMISSION_MODE"
 
 
 async def test_a_stale_provider_choice_is_dropped_with_a_warning(api, monkeypatch):
@@ -1063,8 +1068,8 @@ def test_a_chat_with_no_mode_gets_the_default_and_websocket_chats_can_be_asked(c
         "/api/chat/stream", json=body, headers={"Authorization": "Bearer " + token}
     )
     assert response.status_code == 200
-    assert agent.seen[-1] == ("auto", True, True)
-    monkeypatch.setenv("MIZAN_DEFAULT_PERMISSION_MODE", "ask")
+    assert agent.seen[-1] == ("ask", True, True)
+    monkeypatch.setenv("MIZAN_DEFAULT_PERMISSION_MODE", "auto")
     with client.websocket_connect("/ws/approvals?token=" + token) as websocket:
         assert websocket.receive_json()["type"] == "connected"
         websocket.send_json({"type": "chat", "session_id": "s-2", "content": "hello"})
@@ -1076,7 +1081,62 @@ def test_a_chat_with_no_mode_gets_the_default_and_websocket_chats_can_be_asked(c
         while websocket.receive_json()["type"] != "chat_complete":
             pass
     # A WebSocket chat has an interactive approval context and an event sink now.
-    assert agent.seen[-2:] == [("ask", True, True), ("plan", True, True)]
+    assert agent.seen[-2:] == [("auto", True, True), ("plan", True, True)]
+
+
+def test_a_chat_naming_no_model_takes_the_routed_one_and_a_bad_route_is_typed(chat, monkeypatch):
+    """MIZAN_MODEL_ROUTES decides the model of a chat that names none: a settings change,
+    no code change (api/model_routing.py)."""
+    import json
+    import uuid
+
+    from api import model_choice
+
+    client, token, agent = chat
+    models = []
+    original = agent.execute
+
+    async def execute(content, context, **callbacks):
+        models.append(callbacks.get("model_override"))
+        return await original(content, context, **callbacks)
+
+    agent.execute = execute
+    agent.ai_client = SimpleNamespace(provider_name="anthropic")
+    import byo.wiring
+
+    # The person's own key (BYO) is not what this checks: the server's provider answers.
+    monkeypatch.setattr(byo.wiring, "chat_metered_provider", lambda *args, **kwargs: None)
+    headers = {"Authorization": "Bearer " + token}
+
+    def send(session: str):
+        body = {"session_id": session, "content": "hi", "request_id": str(uuid.uuid4())}
+        return client.post("/api/chat/stream", json=body, headers=headers)
+
+    assert send("r-1").status_code == 200 and models[-1] is None  # no policy: agent's own
+    routes = [{"when": {"modes": ["ask"], "providers": ["anthropic"]}, "model": "claude-haiku-5-5"}]
+    monkeypatch.setenv("MIZAN_MODEL_ROUTES", json.dumps(routes))
+    monkeypatch.setattr(model_choice, "check", lambda model: "anthropic")
+    assert send("r-2").status_code == 200 and models[-1] == "claude-haiku-5-5"
+    monkeypatch.setenv("MIZAN_DEFAULT_PERMISSION_MODE", "auto")  # the route no longer holds
+    assert send("r-3").status_code == 200 and models[-1] is None
+
+    def refuse(model):
+        raise model_choice.ModelRefused("model_not_configured", "no key for it here")
+
+    monkeypatch.setenv("MIZAN_DEFAULT_PERMISSION_MODE", "ask")
+    monkeypatch.setattr(model_choice, "check", refuse)
+    refused = send("r-4")
+    assert refused.status_code == 503
+    assert refused.json()["detail"]["code"] == "routing_model_unavailable"
+    monkeypatch.setenv("MIZAN_MODEL_ROUTES", "[not json")
+    broken = send("r-5")
+    assert broken.status_code == 503
+    assert broken.json()["detail"] == {
+        "code": "config_invalid",
+        "key": "MIZAN_MODEL_ROUTES",
+        "message": broken.json()["detail"]["message"],
+    }
+    assert len(models) == 3  # neither refusal reached the agent
 
 
 # ── Martaba (report only) and the learning view ─────────────────────────

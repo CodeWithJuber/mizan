@@ -98,10 +98,14 @@ describe("pictures in an answer", () => {
     expect(screen.getAllByRole("button", { name: /show picture from/i })).toHaveLength(paths.length);
   });
 
-  it("asks before loading a protocol-relative address", () => {
+  it("never loads a protocol-relative address", () => {
+    // streamdown 2.8's harden step blocks it before the picture rule sees it: no
+    // request, no Show button, the alt text kept.
     const { container } = render(<Markdown content="![f](//collect.example/p.png?d=secret)" />);
     expect(images(container)).toEqual([]);
-    expect(screen.getByRole("button", { name: /show picture from/i })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /show picture from/i })).toBeNull();
+    expect(container.textContent).toContain("f");
+    expect(container.innerHTML).not.toContain("collect.example");
   });
 
   it("is reachable by keyboard and named", async () => {
