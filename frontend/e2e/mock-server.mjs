@@ -583,7 +583,10 @@ async function stream(req, res) {
     if (res.writableEnded) return;
     res.write(`event: ${type}\ndata: ${JSON.stringify({ ...data, type, session_id: sid, request_id: rid })}\n\n`);
   };
-  const run = { stopped: false };
+  // A run the person stopped still takes the server a moment to cancel (a provider call
+  // or tool in flight): a new message waits for it, as the server does.
+  for (let i = 0; i < 150 && active.get(sid)?.stopping; i++) await sleep(100);
+  const run = { stopped: false, rid, slowStop: /slow stop/i.test(content) };
   active.set(sid, run);
   const slow = /slow/i.test(content);
   const needsApproval = /approve/i.test(content);
@@ -735,6 +738,10 @@ async function stream(req, res) {
     text += chunk;
     send("stream", { chunk, message_id: "m-" + rid });
     await sleep(slow ? 600 : 60);
+  }
+  if (run.stopped && run.slowStop) {
+    run.stopping = true;
+    await sleep(4000);
   }
   active.delete(sid);
   if (run.stopped) {
@@ -2189,6 +2196,11 @@ const server = http.createServer(async (req, res) => {
   match = /^\/api\/chat\/([^/]+)\/run-state$/.exec(path);
   if (match) {
     const sid = decodeURIComponent(match[1]);
+    const stopping = active.get(sid);
+    if (stopping?.stopping || (stopping?.slowStop && stopping.stopped)) {
+      const request = { session_id: sid, request_id: stopping.rid, message_id: "m-" + stopping.rid, status: "running", phase: "agent_execution", elapsed_ms: 900 };
+      return json(res, 200, { state: "active", request, history_saved: null });
+    }
     const record = cut.get(sid);
     if (!record) return json(res, 200, { state: "idle", request: null, history_saved: null });
     const request = { session_id: sid, request_id: record.rid, message_id: "m-" + record.rid, status: record.saved ? "complete" : "running", phase: record.saved ? "delivery" : "agent_execution", elapsed_ms: 900 };
