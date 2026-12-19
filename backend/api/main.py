@@ -70,6 +70,7 @@ from api.chat_stream import (
     ChatStreamLedger,
     ChatTransportGuard,
     StreamDeliveryError,
+    drop_finished,
     wait_for_stop,
     withdrawn,
 )
@@ -3979,9 +3980,9 @@ async def _chat_turn(
     if previous_lease is not None and previous_lease.stop_requested and not previous_lease.finished:
         # Stop is final for the person at once; the server may still be cancelling.
         await wait_for_stop(previous_lease)
-    if previous_lease is not None and previous_lease.finished:
-        _stream_runs.pop(stream_key, None)
-        _stream_sessions.discard(stream_key)
+    if previous_lease is not None:
+        drop_finished(_stream_runs, _stream_sessions, stream_key, previous_lease)
+        previous_lease = _stream_runs.get(stream_key)
     if stream_key in _stream_sessions:
         ledger.update(user.user_id, request_id, "rejected")
         raise HTTPException(

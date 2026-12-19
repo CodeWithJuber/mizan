@@ -102,6 +102,17 @@ async def wait_for_stop(lease: ChatRunLease, timeout: float = STOP_SETTLE_SECOND
     return lease.finished
 
 
+def drop_finished(runs: dict, sessions: set, key: object, lease: ChatRunLease) -> None:
+    """Free a chat's slot from a finished run, only while that run still holds it.
+
+    After waiting, another message may already have claimed the chat with its own
+    run; freeing that claim would let two runs go at once.
+    """
+    if lease.finished and runs.get(key) is lease:
+        runs.pop(key, None)
+        sessions.discard(key)
+
+
 class ChatStreamingResponse(StreamingResponse):
     """Bound transport writes and release capacity even before body iteration."""
 
