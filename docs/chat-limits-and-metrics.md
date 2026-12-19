@@ -315,7 +315,8 @@ Generation temperature uses the explicit agent `temperature` or
 |---------|---------|----------------|
 | `MIZAN_CHAT_PER_MINUTE` | 60 | Chat messages per signed-in user per minute (429 with `Retry-After` past it). |
 | `MIZAN_TOOL_CALLS_PER_MINUTE` | 120 | Calls of one tool by one agent per minute (Izn). |
-| `MIZAN_DEFAULT_PERMISSION_MODE` | `auto` | The permission mode of a chat that sends none. |
+| `MIZAN_DEFAULT_PERMISSION_MODE` | `ask` | The permission mode of a chat that sends none. |
+| `MIZAN_MODEL_ROUTES` | empty | Which model answers a chat that names none ([admin-settings.md](admin-settings.md#model-routes)). |
 | `MIZAN_ALWAYS_ASK_TOOLS` | empty | Tools that ask a person in every mode. |
 | `MIZAN_PRECOMPLETION`, `MIZAN_EDIT_LOOP`, `MIZAN_BUDGET_WARNINGS`, `MIZAN_EFFORT_SANDWICH`, `MIZAN_BUILD_VERIFY`, `MIZAN_LOCAL_CONTEXT`, `MIZAN_EDIT_DIAGNOSTICS`, `MIZAN_RESULT_OFFLOAD` | `on` | The agent loop's harness nudges: notes for the model, never limits ([harness.md](harness.md)). |
 

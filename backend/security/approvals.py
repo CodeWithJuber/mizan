@@ -42,6 +42,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import runtime_settings
+
 logger = logging.getLogger("mizan.approvals")
 
 MODES = ("auto", "auto_edits", "ask", "plan")
@@ -100,10 +102,18 @@ EDIT_TOOLS = frozenset(
 ALWAYS_ASK = frozenset(
     {"workspace_pull_request", "calendar_add_event", "todo_add", "send_sms", "place_call"}
 )
-# Approval fatigue: this many allows in a row, each within FAST_ALLOW seconds of the
-# question, and the next question says so (a hint only; nothing is blocked).
-FAST_ALLOW = 3.0
-FATIGUE_STREAK = 10
+
+
+def fast_allow_seconds() -> float:
+    """Approval fatigue: an allow within this many seconds of the question is quick
+    (``MIZAN_APPROVAL_FAST_ALLOW_SECONDS``)."""
+    return float(runtime_settings.current("MIZAN_APPROVAL_FAST_ALLOW_SECONDS"))
+
+
+def fatigue_streak() -> int:
+    """This many quick allows in a row and the next question says so, a hint only;
+    nothing is blocked (``MIZAN_APPROVAL_FATIGUE_STREAK``)."""
+    return int(runtime_settings.current("MIZAN_APPROVAL_FATIGUE_STREAK"))
 
 
 def dual_control_tools() -> frozenset[str]:
@@ -122,9 +132,11 @@ def always_ask_tools() -> frozenset[str]:
 
 
 def default_mode() -> str:
-    """The permission mode of a chat that sends none (``MIZAN_DEFAULT_PERMISSION_MODE``)."""
-    mode = os.getenv("MIZAN_DEFAULT_PERMISSION_MODE", "auto").strip().lower()
-    return mode if mode in MODES else "auto"
+    """The permission mode of a chat that sends none (``MIZAN_DEFAULT_PERMISSION_MODE``,
+    default ``ask``). A value outside :data:`MODES` raises ``ConfigError``, never a
+    quiet fall back to a mode that asks less."""
+    mode: str = runtime_settings.current("MIZAN_DEFAULT_PERMISSION_MODE")
+    return mode
 
 
 # Runs inside MIZAN's isolated sandbox (no host access, egress allowlist):
@@ -489,7 +501,7 @@ class ApprovalBroker:
 
     def __init__(self) -> None:
         self._pending: dict[str, _Pending] = {}
-        # Per person: allows in a row, each given within FAST_ALLOW seconds.
+        # Per person: allows in a row, each given within fast_allow_seconds().
         self._quick: dict[str, int] = {}
 
     def open(self, context: ApprovalContext, tool: str) -> tuple[str, asyncio.Future]:
@@ -508,7 +520,7 @@ class ApprovalBroker:
             return False
         if decision == "deny":
             pending.reason = " ".join(str(reason or "").split())[:500]
-        quick = decision != "deny" and time.time() - pending.created <= FAST_ALLOW
+        quick = decision != "deny" and time.time() - pending.created <= fast_allow_seconds()
         self._quick[user_id] = self._quick.get(user_id, 0) + 1 if quick else 0
         pending.future.set_result(decision)
         return True
@@ -593,7 +605,7 @@ async def request_decision(
                 # Asked every time, in every mode: the card offers no "Always in this chat".
                 **({"always_asks": True} if tool_name in always_ask_tools() else {}),
                 # Approval fatigue: the prompt suggests "Always" or a project rule.
-                **({"fatigue": {"quick_allows": streak}} if streak >= FATIGUE_STREAK else {}),
+                **({"fatigue": {"quick_allows": streak}} if streak >= fatigue_streak() else {}),
             },
             # What a value too long for one event lost on the way: the card says so.
             cuts_key="cut",
