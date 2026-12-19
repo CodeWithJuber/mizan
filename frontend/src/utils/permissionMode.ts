@@ -6,7 +6,7 @@
  * Order, first that is set:
  *   1. the mode the person picked in this chat
  *   2. the chosen agent's `settings.permission_mode`
- *   3. the mode the person last picked in this browser
+ *   3. the mode the person last picked in this browser (never Full auto)
  *   4. the server's `default_permission_mode` for the person
  *   5. "ask"
  */
@@ -28,11 +28,15 @@ function browserStore(): Store | null {
   }
 }
 
+/** Full auto runs every permitted tool without asking: it holds for the chat it was
+ *  picked in, and a new chat never starts in it because of an earlier pick. */
+const rememberable = (mode: unknown): mode is PermissionMode => isPermissionMode(mode) && mode !== "auto";
+
 /** The mode the person last picked in this browser, if any (a per-viewer convenience). */
 export function savedPermissionMode(store: Store | null = browserStore()): PermissionMode | null {
   try {
     const saved = store?.getItem(PERMISSION_STORAGE_KEY);
-    return isPermissionMode(saved) ? saved : null;
+    return rememberable(saved) ? saved : null;
   } catch {
     return null;
   }
@@ -40,7 +44,8 @@ export function savedPermissionMode(store: Store | null = browserStore()): Permi
 
 export function rememberPermissionMode(mode: PermissionMode, store: Store | null = browserStore()): void {
   try {
-    store?.setItem(PERMISSION_STORAGE_KEY, mode);
+    if (rememberable(mode)) store?.setItem(PERMISSION_STORAGE_KEY, mode);
+    else store?.removeItem(PERMISSION_STORAGE_KEY);
   } catch {
     // per-viewer convenience only
   }

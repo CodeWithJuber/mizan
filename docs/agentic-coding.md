@@ -69,12 +69,15 @@ that sends none (an older client, the WebSocket chat) gets its agent's own
 `config_invalid` naming the setting, never a quiet `auto`; `GET /api/auth/me` returns it as
 `default_permission_mode`, so the UI starts there). Every web and WebSocket chat now
 binds an interactive approval context, so a tool that asks is asked, not refused.
+The selector remembers its last pick in this browser for the next chat, except Full auto
+(`auto`): it is for the chat it was picked in, and a new chat starts from the default again
+(`frontend/src/utils/permissionMode.ts`).
 
 | Mode | Behaviour |
 |------|-----------|
-| `auto` (default) | Every permitted tool runs without prompts. |
+| `auto` | Every permitted tool runs without prompts. |
 | `auto_edits` | Project edits run. Commands, external writes and unknown tools wait for you. |
-| `ask` | Every tool that changes something waits for you. |
+| `ask` (default) | Every tool that changes something waits for you. |
 | `plan` | Read-only tools only. The agent proposes changes instead of making them. |
 
 These actions ask in every mode, `auto` included, even after an `always`, and
