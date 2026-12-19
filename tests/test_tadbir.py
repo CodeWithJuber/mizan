@@ -2064,6 +2064,48 @@ def test_a_question_about_building_or_a_plain_page_is_not_a_handoff():
     assert not project.recipe_sized(many)
 
 
+async def test_a_question_about_the_bound_project_is_answered_with_its_tools(agent, handoff):
+    """A request MIZAN has no recipe for, in a chat bound to a project, reads the
+    project with its tools instead of answering with none ("I can't see your project")."""
+    from workspace.context import bind_workspace, reset_workspace
+
+    store = handoff.store
+    workspace = store.create("Notes")["id"]
+    store.write(workspace, "app.py", "import os\n\nprint('hi')\n")
+    message = "find unused code in my project and suggest a safe cleanup plan"
+    understood = fahm.understand(message)
+    assert understood.intent == "converse" and not fahm.actionable(understood)
+    agent.ai_client = ScriptedProvider(
+        [
+            tool_use("workspace_glob", pattern="**/*"),
+            tool_use("workspace_read", "t2", path="app.py"),
+            "`import os` in app.py is unused; remove it in its own commit.",
+        ]
+    )
+    selected = bind_workspace(workspace)
+    try:
+        result = await agent.execute(message)
+    finally:
+        reset_workspace(selected)
+    model_turns = [r for r in agent.ai_client.requests if r.get("tools")]
+    assert model_turns and {"workspace_glob", "workspace_read"} <= set(
+        offered_tools(model_turns[0])
+    )
+    assert "web_search" not in offered_tools(model_turns[0])
+    assert [n for n, _ in handoff.calls] == ["workspace_glob", "workspace_read"]
+    assert result["result"] == "`import os` in app.py is unused; remove it in its own commit."
+    assert "have no tools" not in json.dumps(model_turns[0])  # not the language-only note
+    assert store.read(workspace, "app.py")["content"] == "import os\n\nprint('hi')\n"
+
+
+async def test_a_question_with_no_bound_project_is_still_answered_in_words(agent, handoff):
+    agent.ai_client = ScriptedProvider(["Paste the files and I will look at them."])
+    result = await agent.execute("find unused code in my project and suggest a safe cleanup plan")
+    assert result["result"] == "Paste the files and I will look at them."
+    assert not agent.ai_client.requests[-1].get("tools")
+    assert not handoff.calls  # no project made for a question
+
+
 async def test_a_node_project_is_edited_by_the_model_with_one_repair_turn(
     agent, handoff, monkeypatch
 ):

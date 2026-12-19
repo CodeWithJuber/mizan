@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { STILL_WORKING, phaseLabel, type ChatRecoveryState } from "../utils/chatRecovery.ts";
 
-export function ChatRunStatus({ progress, recovery, onRefresh, onStop, storageUnavailable }: {
+export function ChatRunStatus({ progress, recovery, onRefresh, onStop, storageUnavailable, stopping }: {
   progress: { startedAt: number; phase?: string } | null;
   recovery: ChatRecoveryState | null;
+  /** The run is one the person stopped: the server is still cancelling it. */
+  stopping?: boolean;
   onRefresh: () => void;
   onStop?: () => void;
   storageUnavailable?: boolean;
@@ -26,9 +28,11 @@ export function ChatRunStatus({ progress, recovery, onRefresh, onStop, storageUn
       <p className="mt-1 text-xs text-muted-foreground">Elapsed time is measured in this browser. No completion estimate is available.</p>
     </> : recovery && <>
       <p>{recovery.state === "checking" ? "Checking whether the answer is saved…"
-        : recovery.state === "active" ? STILL_WORKING
+        : recovery.state === "active" ? stopping ? "MIZAN is still stopping this run on the server." : STILL_WORKING
           : recovery.state === "unknown" ? "Not confirmed yet whether this answer finished. MIZAN checks again by itself."
-            : recovery.state === "terminal" ? recovery.historySaved === false
+            : recovery.state === "terminal" ? recovery.request?.status === "cancelled"
+              ? "This run was stopped. You can send a new message."
+              : recovery.historySaved === false
               ? "The run ended, but its answer was not saved. Your message is not sent again by itself."
               : "The run has ended. The saved answer is shown."
               : "No run is going in this chat. You can send a new message."}</p>
@@ -47,7 +51,7 @@ export function ChatRunStatus({ progress, recovery, onRefresh, onStop, storageUn
           className="btn-secondary btn-sm">
           Check now
         </button>
-        {recovery.state === "active" && onStop && <button type="button" onClick={onStop}
+        {recovery.state === "active" && onStop && !stopping && <button type="button" onClick={onStop}
           className="btn-danger btn-sm">
           Stop this run
         </button>}

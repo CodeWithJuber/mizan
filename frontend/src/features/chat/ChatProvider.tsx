@@ -555,8 +555,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
    * marked `stopped` — never silently dropped. Idempotent.
    */
   const finalizeStop = useCallback(
-    (text: string, userRequested = false) => {
+    (text: string, userRequested = false, stopRequest?: Promise<unknown>) => {
       if (!streamingRef.current) return;
+      const sid = sessionIdRef.current;
       const requestId = activeRequestIdRef.current || activeDraftRef.current?.message.requestId;
       const messageId = activeMessageIdRef.current || activeDraftRef.current?.message.messageId;
       streamingRef.current = false;
@@ -591,10 +592,12 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           persistActiveDraft();
         }
       }
-      if (requestId) recovery.begin(requestId, requestId);
-      addTerminalLine(userRequested ? "Stop requested — checking the server run" : "Response interrupted — checking the server run", "warn");
+      // A stop the person asked for is final now; the server's cancelling is read quietly.
+      if (requestId && stopRequest) void stopRequest.then(() => recovery.settleStop(requestId, sid));
+      else if (requestId) recovery.begin(requestId, requestId);
+      addTerminalLine(userRequested ? "Stopped" : "Response interrupted — checking the server run", "warn");
     },
-    [clearStopFallback, selectedAgent, persistActiveDraft, recovery.begin],
+    [clearStopFallback, selectedAgent, persistActiveDraft, recovery.begin, recovery.settleStop],
   );
 
   // When true, the next chat_complete extends the last assistant message
@@ -669,15 +672,15 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const stopGeneration = useCallback(() => {
     const requestId = activeRequestIdRef.current;
     const sid = sessionIdRef.current;
-    if (sid) {
-      void authFetch(`${config.API_URL}/chat/${encodeURIComponent(sid)}/stop`, {
+    const stopRequest = sid
+      ? authFetch(`${config.API_URL}/chat/${encodeURIComponent(sid)}/stop`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(requestId ? { request_id: requestId } : {}),
-      }).catch(() => undefined);
-    }
+      }).catch(() => undefined)
+      : undefined;
     sendControllerRef.current?.abort();
-    finalizeStop(streamBufferRef.current?.getText() ?? "", true);
+    finalizeStop(streamBufferRef.current?.getText() ?? "", true, stopRequest);
   }, [finalizeStop]);
 
   const handleChatEvent = useCallback(

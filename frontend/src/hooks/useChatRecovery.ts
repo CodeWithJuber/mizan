@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { authFetch } from "../utils/authFetch";
 import { config } from "../config";
-import { CHECK_FAILED, canDiscardRecoveredDraft, recoverChatRun, recoveryBlocksSend, recoveryRetryDelay, type ChatRecoveryState } from "../utils/chatRecovery.ts";
+import { CHECK_FAILED, canDiscardRecoveredDraft, parseRunState, recoverChatRun, recoveryBlocksSend, recoveryRetryDelay, type ChatRecoveryState } from "../utils/chatRecovery.ts";
+
+/** After Stop, the server may take a moment to cancel (a provider call or tool in flight).
+ *  It is read quietly this often, this many times, before anything is shown. */
+export const STOP_SETTLE_INTERVAL_MS = 1000;
+export const STOP_SETTLE_CHECKS = 15;
 
 export function useChatRecovery(options: {
   sessionId: string;
@@ -116,7 +121,34 @@ export function useChatRecovery(options: {
     since.current = Date.now();
     void refresh(requestId, originRequestId, sessionId);
   }, [refresh]);
+  /** A run the person stopped: read quietly until the server has finished it, without
+   *  pausing Send (the server holds a new message until the stop lands). Only a run
+   *  still going after that is checked out loud. Sending again, or any other check,
+   *  cancels this. */
+  const settleStop = useCallback(async (requestId: string, sessionId: string) => {
+    const id = ++sequence.current;
+    controller.current?.abort();
+    const current = () => sequence.current === id && sessionId === optionsRef.current.sessionId;
+    const read = () => authFetch(`${config.API_URL}/chat/${encodeURIComponent(sessionId)}/run-state?request_id=${encodeURIComponent(requestId)}`);
+    for (let attempt = 0; attempt < STOP_SETTLE_CHECKS; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, attempt ? STOP_SETTLE_INTERVAL_MS : 0));
+      if (!current()) return;
+      try {
+        const response = await read();
+        if (!current()) return;
+        if (!response.ok) continue;
+        const result = parseRunState(await response.json(), sessionId);
+        if (!current()) return;
+        if (result.state === "active") continue;
+        if (canDiscardRecoveredDraft(result)) optionsRef.current.onResolved(sessionId, requestId);
+        return;
+      } catch {
+        // A failed read is read again; after the last one the full check says what is known.
+      }
+    }
+    if (current()) begin(requestId, requestId, sessionId);
+  }, [begin]);
   const isBlocked = useCallback(() => recoveryBlocksSend(stateRef.current, optionsRef.current.sessionId), []);
   const blocked = recoveryBlocksSend(state, options.sessionId);
-  return { state: state?.sessionId === options.sessionId ? state : null, blocked, isBlocked, begin, refresh, reset };
+  return { state: state?.sessionId === options.sessionId ? state : null, blocked, isBlocked, begin, settleStop, refresh, reset };
 }
