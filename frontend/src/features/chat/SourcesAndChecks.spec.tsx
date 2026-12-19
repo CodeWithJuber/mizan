@@ -70,6 +70,21 @@ describe("SourcesAndChecks", () => {
     expect(container.innerHTML).toBe("");
   });
 
+  it("warns on the BYO spending cap, quiet when within caps", () => {
+    const billing = { scope: "last_provider_call", provider: "anthropic", cap_alert: "exceeded_100", input_tokens: 1000, output_tokens: 500, estimated_cost_usd: 0.01, cost_estimated: true };
+    render(<SourcesAndChecks meta={{ billing } as unknown as MessageUsageMeta} />);
+    const row = screen.getByRole("button", { expanded: false });
+    expect(row.textContent).toContain("spending cap reached");
+    fireEvent.click(row);
+    expect(screen.getByText("Your spending cap")).toBeTruthy();
+    expect(screen.getByText(/Last model call \(anthropic\)/)).toBeTruthy();
+    cleanup();
+    const { container } = render(
+      <SourcesAndChecks meta={{ billing: { ...billing, cap_alert: "ok" } } as unknown as MessageUsageMeta} />,
+    );
+    expect(container.innerHTML).toBe("");
+  });
+
   it("never shows a chip that only says Details: the row names what it holds", () => {
     render(<SourcesAndChecks meta={{ completion_status: "evidence_observed" } as MessageUsageMeta} />);
     const row = screen.getByRole("button", { expanded: false });

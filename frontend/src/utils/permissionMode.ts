@@ -1,18 +1,18 @@
 /**
- * Which permission mode a chat runs in. MIZAN acts on its own by default
- * ("auto"); the server may name another default for the person, an agent may
- * set its own, and a mode the person picks wins for that chat.
+ * Which permission mode a chat runs in. MIZAN asks before each change by
+ * default ("ask"); the server may name another default for the person, an agent
+ * may set its own, and a mode the person picks wins for that chat.
  *
  * Order, first that is set:
  *   1. the mode the person picked in this chat
  *   2. the chosen agent's `settings.permission_mode`
  *   3. the mode the person last picked in this browser
  *   4. the server's `default_permission_mode` for the person
- *   5. "auto"
+ *   5. "ask"
  */
 import { PERMISSION_MODES, type PermissionMode } from "./agentActivity.ts";
 
-export const DEFAULT_PERMISSION_MODE: PermissionMode = "auto";
+export const DEFAULT_PERMISSION_MODE: PermissionMode = "ask";
 export const PERMISSION_STORAGE_KEY = "mizan_permission_mode";
 
 type Store = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -65,12 +65,12 @@ export function serverPermissionDefault(...sources: unknown[]): PermissionMode |
   return null;
 }
 
-/** What a chat starts in when neither the person nor the agent chose: the server's default, else "auto". */
+/** What a chat starts in when neither the person nor the agent chose: the server's default, else "ask". */
 export function baselinePermissionMode(serverDefault?: unknown): PermissionMode {
   return isPermissionMode(serverDefault) ? serverDefault : DEFAULT_PERMISSION_MODE;
 }
 
-/** The mode for a new chat with no agent mode: the browser's saved choice, else the server's default, else "auto". */
+/** The mode for a new chat with no agent mode: the browser's saved choice, else the server's default, else "ask". */
 export function loadPermissionMode(serverDefault?: unknown, store: Store | null = browserStore()): PermissionMode {
   return savedPermissionMode(store) ?? baselinePermissionMode(serverDefault);
 }

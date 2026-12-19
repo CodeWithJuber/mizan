@@ -71,6 +71,18 @@ _LOCAL_RUNTIME_URLS = frozenset({"LLAMACPP_URL", "VLLM_URL", "LMSTUDIO_URL"})
 # An amount, or the word off: a text box, since a number box cannot hold the word.
 _AMOUNT_OR_OFF = frozenset({"MIZAN_BUDGET_ALL_DAILY_USD"})
 
+
+def _check_model_routes(text: str) -> None:
+    from api import model_routing  # lazy: the registry stays stdlib-only at import
+
+    model_routing.parse(text)
+
+
+# Settings whose text is structured: a value that does not parse is refused on save.
+_STRUCTURED = {
+    "MIZAN_MODEL_ROUTES": _check_model_routes,
+}
+
 SETTINGS: tuple[Setting, ...] = (
     # ── Orchestration ──
     Setting("MIZAN_ORCHESTRATION", "Model", "Who directs the work", "choice",
@@ -85,7 +97,19 @@ SETTINGS: tuple[Setting, ...] = (
             "What a chat does before an action when it sends no mode of its own (and its agent "
             "has none): auto runs every permitted tool, auto_edits asks before commands and "
             "outside changes, ask asks before every change, plan only reads.",
-            "auto", ("auto", "auto_edits", "ask", "plan")),
+            "ask", ("auto", "auto_edits", "ask", "plan")),
+    Setting("MIZAN_APPROVAL_FAST_ALLOW_SECONDS", "Agents", "Quick Allow (seconds)", "float",
+            "An Allow given within this many seconds of the card appearing counts as a quick "
+            "one toward the approval-fatigue hint.", "3.0", (), 0.5, 60),
+    Setting("MIZAN_APPROVAL_FATIGUE_STREAK", "Agents", "Quick Allows before the fatigue hint",
+            "int", "How many quick Allows in a row before the card says the person may be "
+            "approving without reading.", "10", (), 2, 1000),
+    Setting("MIZAN_MODEL_ROUTES", "Model", "Model routes (JSON)", "text",
+            "Which model answers a chat that names none, as a JSON list of routes tried in "
+            "order: [{\"when\": {\"modes\": [\"ask\"], \"providers\": [\"anthropic\"], "
+            "\"max_chars\": 400}, \"model\": \"claude-haiku-5-5\"}]. Every condition is "
+            "optional; the first route whose conditions all hold wins. Empty: no routing, the "
+            "agent's own model answers (docs/admin-settings.md).", ""),
     Setting("MIZAN_ALWAYS_ASK_TOOLS", "Agents", "Tools that always ask", "text",
             "Comma-separated tool names that wait for a person in every permission mode (and "
             "are held when no one is watching), for example shahid_submit. Empty: the chat's "
@@ -629,6 +653,35 @@ SETTINGS: tuple[Setting, ...] = (
 )  # fmt: skip
 
 BY_KEY = {item.key: item for item in SETTINGS}
+
+
+class ConfigError(ValueError):
+    """A setting holds a value MIZAN cannot use. Raised where it is read, never
+    papered over with a default: the API answers 503 ``config_invalid`` naming the key."""
+
+    code = "config_invalid"
+
+    def __init__(self, key: str, message: str):
+        super().__init__(f"{key}: {message}")
+        self.key = key
+
+
+def current(key: str) -> str:
+    """The value a registered setting has now: the environment's (an administrator's
+    saved value is applied there), else the registry's documented default. A value the
+    registry would refuse on save raises :class:`ConfigError`."""
+    setting = BY_KEY[key]
+    raw = os.environ.get(key)
+    if raw is None or not raw.strip():
+        return setting.default
+    try:
+        return normalize(setting, raw)
+    except ConfigError:
+        raise
+    except ValueError as exc:
+        raise ConfigError(key, str(exc)) from None
+
+
 _lock = threading.RLock()
 _baseline: dict[str, str | None] = {}
 _started: dict[str, str | None] = {}
@@ -737,6 +790,9 @@ def normalize(setting: Setting, value: Any) -> str:
         and not re.fullmatch(r"[A-Za-z0-9._:/@+-]{1,200}", text)
     ):
         raise ValueError("Model IDs use letters, digits and . _ : / @ + -")
+    check = _STRUCTURED.get(setting.key)
+    if check is not None:
+        check(text)
     return text
 
 
