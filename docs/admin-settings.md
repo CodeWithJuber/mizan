@@ -22,7 +22,9 @@ groups (`backend/runtime_settings.py`) are:
   `MIZAN_SKILL_REPLAY` (`on`) runs a skill a person recorded and saved again when a request gives
   every input, every change asked first ([skill-recorder.md](skill-recorder.md))
 - Agents: the default permission mode of a chat that sends none
-  (`MIZAN_DEFAULT_PERMISSION_MODE`, `auto`), tools that ask a person in every mode
+  (`MIZAN_DEFAULT_PERMISSION_MODE`, `ask`), the approval-fatigue hint (a quick Allow is
+  one within `MIZAN_APPROVAL_FAST_ALLOW_SECONDS`, 3; the hint after
+  `MIZAN_APPROVAL_FATIGUE_STREAK`, 10, in a row), tools that ask a person in every mode
   (`MIZAN_ALWAYS_ASK_TOOLS`, empty), the package check before installs
   (`MIZAN_WARA`, `on`: [wara.md](wara.md)), whether MIZAN asks one question before a
   change resting on a reference the person never gave (`MIZAN_TABAYYUN`, `ask` or
@@ -116,3 +118,30 @@ They stay in the server's `.env`.
 ## Who may sign up and the built-in limit
 
 `MIZAN_SIGNUP` (open | invite | closed, Security) sets who may create an account (`docs/accounts.md`). `MIZAN_BUDGET_BUILTIN` (on | off, Model) controls the $1 a day limit that applies to people who are not administrators while no daily limit is set (`docs/iqtisad.md`). `MIZAN_BUDGET_ALL_DAILY_USD` (text, Model, default 20) bounds what everyone who is not an administrator spends together in one UTC day: an amount in dollars, `0` lets nobody but administrators use a paid model, the word `off` removes the ceiling, and an empty value or reset means $20 (`docs/iqtisad.md`).
+
+## Model routes
+
+`MIZAN_MODEL_ROUTES` (text, Model, default empty) picks the model of a chat that names
+none: no `model_override` and no project default. Its value is a JSON list of routes,
+tried in order. The first route whose conditions all hold names the model
+(`api/model_routing.py`):
+
+```json
+[
+  {"when": {"modes": ["ask", "plan"], "providers": ["anthropic"], "max_chars": 400},
+   "model": "claude-haiku-5-5"},
+  {"model": "claude-sonnet-5-5"}
+]
+```
+
+- `modes`: the chat's permission mode is one of these.
+- `providers`: the agent's provider (`anthropic`, `openrouter`, `openai`, `ollama`, …).
+- `max_chars`: the message is no longer than this.
+- Leave out `when`, or any condition, and it always holds.
+
+An empty value routes nothing: the agent's own model answers, as before. Adding a model or
+a rule is a settings change, not a code change. A value that does not parse is refused on
+save. If one reaches the server anyway (from `.env`), every chat that needs it answers
+503 `config_invalid`, naming the setting and the problem. A routed model is checked like a
+person's own pick. One that no provider here can serve is a 503
+`routing_model_unavailable`, never a silent fall back to another model.

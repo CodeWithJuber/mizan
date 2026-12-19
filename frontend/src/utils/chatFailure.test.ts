@@ -89,4 +89,13 @@ check("a message's documents come back by id and name, never their text",
   withDocuments.documents?.length === 1 && withDocuments.documents[0].name === "invoice.pdf"
   && withDocuments.documents[0].kind === "pdf" && !("text" in withDocuments.documents[0]));
 check("a message without documents has none", restoredMessageFields("Hi", {}).documents === undefined);
+const billed = messageUsage({ usage: { model: "m-1" }, billing: { scope: "last_provider_call", provider: "anthropic", cap_alert: "exceeded_100", input_tokens: 1000, estimated_cost_usd: 0.01, api_key: "secret" } });
+check("billing cap alert survives normalization", billed?.billing?.cap_alert === "exceeded_100" && billed.billing.input_tokens === 1000);
+check("billing unknown fields are dropped", billed?.billing !== undefined && !("api_key" in billed.billing));
+check("billing with unknown scope is dropped, not shown", messageUsage({ billing: { scope: "turn_total", cap_alert: "exceeded_100" } }) === undefined);
+check("billing with unknown cap state is dropped", messageUsage({ billing: { scope: "cap_check_only", cap_alert: "panic" } }) === undefined);
+check("empty billing object fabricates nothing", messageUsage({ billing: {} }) === undefined);
+check("raw usage.billing never survives unvalidated", messageUsage({ usage: { billing: { scope: "turn_total", cap_alert: "panic" } } }) === undefined);
+const capOnly = messageUsage({ billing: { scope: "cap_check_only", cap_alert: "warning_80", input_tokens: 999 } });
+check("cap_check_only drops usage numbers", capOnly?.billing?.cap_alert === "warning_80" && capOnly.billing.input_tokens === undefined);
 console.log(`${checks} failure/history checks passed`);
