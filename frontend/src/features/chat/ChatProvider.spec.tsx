@@ -10,6 +10,8 @@ const calls: Call[] = [];
 let histories: Record<string, unknown> = {};
 /** Open chat streams, in the order they were sent; `finish` ends one with its answer. */
 const streams: { body: Record<string, unknown>; finish: (answer: string) => void }[] = [];
+/** Run states the server reports next, one per read; once empty, the chat is idle. */
+let runStates: unknown[] = [];
 
 const reply = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -39,7 +41,8 @@ function serve(url: string, init?: RequestInit): Response {
   if (path === "/agents") return reply({ agents: [] });
   if (path === "/chat/stream" && body) return openStream(body);
   const runState = /^\/chat\/([^/?]+)\/run-state/.exec(path);
-  if (runState) return reply({ state: "idle", request: null });
+  if (runState) return reply(runStates.shift() ?? { state: "idle", request: null });
+  if (/^\/chat\/[^/]+\/stop$/.test(path)) return reply({ stopped: true, request_id: body?.request_id });
   const chat = /^\/chat\/([^/?]+)$/.exec(path);
   if (chat && method === "DELETE") return reply({ removed: { messages: 2 }, checked: 1, traces: 0 });
   if (chat && method === "GET") {
@@ -97,6 +100,7 @@ describe("ChatProvider", () => {
     localStorage.setItem("mizan_token", "t1");
     localStorage.setItem("mizan_chat_session_id", "session_a");
     histories = {};
+    runStates = [];
   });
 
   afterEach(() => {
@@ -234,5 +238,30 @@ describe("ChatProvider", () => {
     });
     expect(await screen.findByText("First answer")).toBeTruthy();
     expect(streams).toHaveLength(1);
+  });
+
+  it("Stop ends the run at once: no 'still working' notice, and Send stays open while the server finishes stopping", async () => {
+    renderChat();
+    await waitFor(() => expect(historyReads("session_a")).toHaveLength(1));
+    act(() => { void actions.sendMessage("first question"); });
+    await waitFor(() => expect(streams).toHaveLength(1));
+    const requestId = String(streams[0].body.request_id);
+    // The server takes a moment to cancel: its run reads as active twice, then stopped.
+    const request = { session_id: "session_a", request_id: requestId, status: "running", phase: "agent_execution" };
+    runStates = [
+      { state: "active", request, history_saved: null },
+      { state: "active", request, history_saved: null },
+      { state: "terminal", request: { ...request, status: "cancelled" }, history_saved: true },
+    ];
+    act(() => actions.stopGeneration());
+    expect(screen.getByTestId("streaming").textContent).toBe("false");
+    await waitFor(() => expect(calls.some((call) => call.path === "/chat/session_a/stop")).toBe(true));
+    // Sending is never paused behind a run the person stopped.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.getByTestId("recovery").textContent).not.toBe("active");
+    act(() => { void actions.sendMessage("second question"); });
+    await waitFor(() => expect(streams).toHaveLength(2));
+    expect(streams[1].body).toMatchObject({ content: "second question" });
+    expect(screen.getByTestId("recovery").textContent).not.toBe("active");
   });
 });

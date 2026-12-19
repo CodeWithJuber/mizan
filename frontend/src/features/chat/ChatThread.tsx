@@ -228,6 +228,7 @@ export function ChatThread() {
             <ChatRunStatus
               progress={null}
               recovery={recoveryWorthShowing(state.recovery.state, stoppedRequestId) ? state.recovery.state : null}
+              stopping={!!stoppedRequestId && state.recovery.state?.originRequestId === stoppedRequestId}
               storageUnavailable={state.draftStorageFailed}
               onRefresh={() => void state.recovery.refresh()}
               onStop={actions.stopRecoveredRun}

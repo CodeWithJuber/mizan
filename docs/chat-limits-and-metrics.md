@@ -108,6 +108,15 @@ cancels the owner's active run, saves what was produced, and records the reason
 `user_stopped`. While a recovered run is active, the status banner offers
 **Stop this run**.
 
+A Stop is final for the person at once: the answer says "Stopped by you" and
+Send is open, while the server may still be cancelling for a moment. The app
+then reads run-state quietly, every second for up to 15 s
+(`settleStop` in `frontend/src/hooks/useChatRecovery.ts`), without a "still
+working" banner; a new message sent meanwhile waits on the server, up to the
+same 15 s (`wait_for_stop` in `backend/api/chat_stream.py`), for the stopped
+run to finish instead of being refused with `chat_stream_active`. Only a run
+still active after that shows "MIZAN is still stopping this run on the server."
+
 A stream that closes before a completion or error event is incomplete on that
 connection. The chat keeps the received text and a visible notice, and never
 automatically repeats an uncertain POST: it waits for the server's run and then

@@ -97,6 +97,23 @@ test("Stop keeps what arrived and says it stopped", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Send message" })).toBeVisible();
 });
 
+test("Stop is final at once while the server finishes stopping: one status, and Send is open", async ({ page }) => {
+  await signIn(page);
+  await send(page, "slow stop please");
+  await expect(page.locator(".prose").last()).toContainText("Sabr and shukr", { timeout: 15_000 });
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(page.getByText(/Stopped by you · received text kept/)).toBeVisible();
+  // The server takes 4 s to cancel; the page never says the run is still working.
+  for (let i = 0; i < 6; i++) {
+    expect(await page.getByText(/still working|Sending is paused|Checking whether the answer/).count()).toBe(0);
+    await page.waitForTimeout(500);
+  }
+  await send(page, "Compare sabr and shukr");
+  await expect(page.getByText("Compare sabr and shukr", { exact: true }).last()).toBeVisible();
+  await expect(page.getByRole("button", { name: "Send message" })).toBeVisible({ timeout: 25_000 });
+  await expect(page.locator(".prose").last().getByRole("table")).toBeVisible();
+});
+
 test("an approval prompt waits for Allow, then the run goes on", async ({ page }) => {
   await signIn(page);
   await send(page, "approve a file write");

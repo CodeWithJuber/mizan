@@ -88,6 +88,20 @@ class ChatRunLease:
         return self.transport_finished and (self.producer is None or self.producer.done())
 
 
+# How long a new message waits for a run the person stopped to finish cancelling (a
+# provider call or tool in flight) before it is refused as a run still going.
+STOP_SETTLE_SECONDS = 15.0
+
+
+async def wait_for_stop(lease: ChatRunLease, timeout: float = STOP_SETTLE_SECONDS) -> bool:
+    """Wait for a stopped run to finish cancelling; True once it has."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not lease.finished and loop.time() < deadline:
+        await asyncio.sleep(0.05)
+    return lease.finished
+
+
 class ChatStreamingResponse(StreamingResponse):
     """Bound transport writes and release capacity even before body iteration."""
 
