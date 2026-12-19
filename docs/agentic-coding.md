@@ -65,7 +65,8 @@ Project limits can be raised with `MIZAN_WORKSPACE_MAX_FILE_BYTES` (max 8 MiB),
 The chat request carries `permission_mode`. The UI's **Mode** selector sets it. A chat
 that sends none (an older client, the WebSocket chat) gets its agent's own
 `settings.permission_mode`, else the server's default, `MIZAN_DEFAULT_PERMISSION_MODE`
-(`auto` unless an administrator changes it; `GET /api/auth/me` returns it as
+(`ask` unless an administrator changes it; a value that is not a mode is a 503
+`config_invalid` naming the setting, never a quiet `auto`; `GET /api/auth/me` returns it as
 `default_permission_mode`, so the UI starts there). Every web and WebSocket chat now
 binds an interactive approval context, so a tool that asks is asked, not refused.
 
