@@ -337,7 +337,7 @@ machines. Each is set by its address alone; the key is optional
 | Was | Now |
 |---|---|
 | `MIZAN_ORCHESTRATION` default `mizan` | default `hybrid`; per agent `settings.orchestration` |
-| No mode sent: no approvals at all | `MIZAN_DEFAULT_PERMISSION_MODE` (`auto`), per agent `settings.permission_mode`; WebSocket chats bind approvals too |
+| No mode sent: no approvals at all | `MIZAN_DEFAULT_PERMISSION_MODE` (`ask`), per agent `settings.permission_mode`; WebSocket chats bind approvals too |
 | `shahid_submit` always asked | `MIZAN_ALWAYS_ASK_TOOLS` (empty) |
 | Amanah held changes after any outside content or an image | only after an Amanah finding |
 | Fitrah blocked tool calls by their words | advisory, in `result["fitrah"]` |
