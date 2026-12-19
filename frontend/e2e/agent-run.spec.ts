@@ -43,11 +43,21 @@ async function serious(page: Page) {
     .map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`);
 }
 
-test("the mode is always shown, Full auto included", async ({ page }) => {
+test("the mode is always shown, the default Ask first included", async ({ page }) => {
   await signIn(page);
-  await expect(page.getByRole("button", { name: "Full auto", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Ask first", exact: true })).toBeVisible();
   // The default has nothing to remove.
-  await expect(page.getByRole("button", { name: "Remove Full auto" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Remove Ask first" })).toHaveCount(0);
+});
+
+test("Full auto is for the chat it was picked in: a new chat starts in Ask first", async ({ page }) => {
+  await signIn(page);
+  await chooseMode(page, /^Full auto/);
+  await expect(page.getByRole("button", { name: "Full auto", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "New chat" }).first().click();
+  await expect(page.getByRole("button", { name: "Ask first", exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Ask first", exact: true })).toBeVisible();
 });
 
 test("while it asks, the run waits with a still icon and the card can stop it", async ({ page }) => {
