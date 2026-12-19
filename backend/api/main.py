@@ -4182,6 +4182,12 @@ async def _chat_turn(
                 ),
             }
 
+        def billing_now() -> dict:
+            from byo.wiring import chat_billing_metadata
+
+            result: dict = chat_billing_metadata(chat_provider_metered)
+            return result
+
         async def persist_partial(status: str, final_result: dict | None = None):
             nonlocal persisted
             if persisted or session is None:
@@ -4215,6 +4221,7 @@ async def _chat_turn(
                     "status": status,
                     "partial": True,
                     "usage": usage,
+                    "billing": billing_now(),
                     "usage_incomplete": final_result is None,
                     **receipt,
                     **(interruption_receipt() if status == "cancelled" else {}),
@@ -4465,7 +4472,7 @@ async def _chat_turn(
                 raise StreamDeliveryError("Chat response exceeds the output limit")
             if not result.get("success", True):
                 await persist_partial("error", result)
-                await channel.emit("error", **chat_failure_payload(result))
+                await channel.emit("error", **chat_failure_payload(result), billing=billing_now())
                 return
             # Artifacts first, so the saved message keeps their ids for a reload.
             for reference in result.get("artifacts", []) or []:
@@ -4481,6 +4488,11 @@ async def _chat_turn(
                 for item in result.get("images") or []
                 if isinstance(item, dict) and item.get("sha")
             ][:4]
+            # Loop 5 slice 2: cap alert + last-call usage reach the user in
+            # the terminal frame and survive reload in saved metadata.
+            # {} when no metered provider ran (admin/keyless): no billing
+            # is fabricated. Scope labels live in chat_billing_metadata.
+            billing = billing_now()
             await save_assistant(
                 final,
                 {
@@ -4488,6 +4500,7 @@ async def _chat_turn(
                     "request_id": request_id,
                     "status": "complete",
                     "usage": result.get("usage", {}),
+                    "billing": billing,
                     **chat_completion_receipt(result),
                     **({"images": made} if made else {}),
                     **({"artifacts": artifact_ids} if artifact_ids else {}),
@@ -4522,6 +4535,7 @@ async def _chat_turn(
                 images=made,
                 artifacts=artifact_ids,
                 usage=result.get("usage", {}),
+                billing=billing,
                 **chat_completion_receipt(result),
                 agent=agent.name if agent else None,
                 agent_id=agent_id,

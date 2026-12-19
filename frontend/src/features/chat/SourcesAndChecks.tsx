@@ -125,8 +125,12 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
   ].filter(Boolean).join(" / ");
   const cost = meta?.cost_usd != null && Number.isFinite(meta.cost_usd) && meta.cost_usd >= 0
     ? fmtCost(meta.cost_usd, meta.cost_estimated) : "";
+  // BYO cap alert (Loop 5): speaks only at warning/exceeded; ok/none is quiet.
+  const billing = meta?.billing;
+  const capWarning = billing?.cap_alert === "warning_80" || billing?.cap_alert === "exceeded_100"
+    ? billing : null;
 
-  if (!isnad && !sidq && !ahl && !amanah && !niyyah && !research && !recalled.length && !usage.parts.length && !diagnostics) return null;
+  if (!isnad && !sidq && !ahl && !amanah && !niyyah && !research && !recalled.length && !usage.parts.length && !diagnostics && !capWarning) return null;
 
   return (
     <div className="mt-2 text-xs">
@@ -186,13 +190,18 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
             {niyyahHeadline(niyyah)}
           </Chip>
         )}
+        {capWarning && (
+          <Chip tone="warning" title="Your spending cap">
+            {capWarning.cap_alert === "exceeded_100" ? "spending cap reached" : "near your spending cap"}
+          </Chip>
+        )}
         {(meta?.model || tokens || cost) && (
           <Chip>
             <span className="font-mono">{[meta?.model, tokens, cost].filter(Boolean).join(" · ")}</span>
           </Chip>
         )}
         {/* Nothing else to name: the row says what it holds, never a bare "Details". */}
-        {!isnad && !sidq && !ahl && !amanah && !niyyah && !research && !recalled.length && !meta?.model && !tokens && !cost && (
+        {!isnad && !sidq && !ahl && !amanah && !niyyah && !research && !recalled.length && !meta?.model && !tokens && !cost && !capWarning && (
           <Chip>{usage.parts.length ? usage.parts.join(" · ") : "Diagnostics (debug)"}</Chip>
         )}
         <ChevronRight className={cn("size-3 text-muted-foreground transition-transform", open && "rotate-90")} />
@@ -335,6 +344,25 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
                 <ul className="space-y-0.5 font-mono text-xs">
                   {niyyah.off_goal.map((item) => <li key={item} className="break-words">{item}</li>)}
                 </ul>
+              )}
+            </Section>
+          )}
+          {capWarning && (
+            <Section title="Your spending cap">
+              <p>
+                {capWarning.cap_alert === "exceeded_100"
+                  ? "Your spending cap has been reached. Alert-only caps warn and do not block this answer; a hard cap you set blocks the next run before spending."
+                  : "You are near the spending cap you set. Alert-only caps warn and do not block this answer."}
+              </p>
+              {capWarning.scope === "last_provider_call" && (
+                <p className="font-mono text-xs">
+                  Last model call{capWarning.provider ? ` (${capWarning.provider})` : ""}
+                  {typeof capWarning.input_tokens === "number" ? ` · ${fmtTokens(capWarning.input_tokens)} in` : ""}
+                  {typeof capWarning.output_tokens === "number" ? ` / ${fmtTokens(capWarning.output_tokens)} out` : ""}
+                  {typeof capWarning.estimated_cost_usd === "number"
+                    ? ` · ${fmtCost(capWarning.estimated_cost_usd, capWarning.cost_estimated)}` : ""}
+                  {capWarning.tokens_estimated ? " · tokens estimated" : ""}
+                </p>
               )}
             </Section>
           )}
