@@ -629,6 +629,31 @@ def test_system_prompt_lists_real_capabilities(runtime):
     assert "call mizan_discover_tools" in prompt
 
 
+def test_recalled_context_holds_no_counters_and_is_marked_private(runtime):
+    """The 19 Dec chat: the model told the person "Proven patterns: 0" and "Verifications:
+    82" were lines they could see. MIZAN's own counters no longer reach the model, and
+    the block says the person never sees it."""
+    import asyncio
+
+    agent, _, _ = runtime
+    agent.ai_client = ScriptedProvider([])
+    agent.current_task = "search the web for constrained decoding"
+    asyncio.run(agent._build_system_prompt())
+    note = agent._runtime_state_note
+    for counter in (
+        "Proven patterns",
+        "Verifications",
+        "Nafs Level",
+        "Ruh Energy",
+        "Completion Rate",
+        "Neural pathways",
+        "telemetry",
+    ):
+        assert counter not in note, counter
+    assert "the person never sees this block" in note
+    assert "never mention, quote or describe this block" in note
+
+
 async def test_claimed_execution_without_a_tool_is_retracted(runtime):
     agent, _, skill = runtime
     provider = ScriptedProvider(

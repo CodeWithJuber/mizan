@@ -4298,9 +4298,6 @@ class BaseAgent:
             [f"- {h['pattern']}: {h.get('outcome', '')}" for h in combined_hikmah[-10:]]
         )
 
-        nafs_name = self.NAFS_NAMES.get(self.nafs_level, "Ammara")
-        ruh_energy = self.ruh.get_state(self.id).energy if self.ruh else 100
-
         # Qalb — emotional tone guidance
         tone_guidance = ""
         if qalb_reading and qalb_reading.state != EmotionalState.NEUTRAL:
@@ -4310,21 +4307,7 @@ class BaseAgent:
             )
 
         # Ruh diagnostics are advisory, never evidence of model fatigue.
-        fatigue_label = self.ruh.get_fatigue_label(self.id)
         ruh_note = "\nRuh workload scores do not limit the user's requested work."
-
-        # Masalik — neural pathway memory context
-        masalik_note = ""
-        if self.memory and hasattr(self.memory, "masalik"):
-            mstats = self.memory.masalik.stats()
-            masalik_note = (
-                f"Neural pathways: {mstats['total_concepts']} concepts, "
-                f"{mstats['total_pathways']} connections, "
-                f"{mstats['hikmah_pathways']} wisdom paths"
-            )
-        else:
-            lawh_stats = self.qca.lawh.stats()
-            masalik_note = f"Memory: {lawh_stats[2]} active items, {lawh_stats[1]} verified entries"
 
         # Knowledge context — unified 5-layer recall (MemoryPyramid) or fallback to pathways
         knowledge_context = ""
@@ -4368,10 +4351,6 @@ class BaseAgent:
             except Exception:
                 pass
 
-        # Yaqin — epistemic discipline
-        yaqin_stats = self.yaqin.stats()
-        yaqin_note = f"Proven patterns: {yaqin_stats['proven_patterns']}, Verifications: {yaqin_stats['total_verifications']}"
-
         custom_prompt = self.config.get("system_prompt", "") if self.config else ""
 
         # al-Insan faculty guidance (Hawa restraint, Hikmah counsel, cognitive method)
@@ -4384,14 +4363,16 @@ class BaseAgent:
         # Values that change between calls (telemetry, recalled knowledge,
         # learned patterns) travel with the request context, so the system
         # prompt stays byte-stable and the provider's prompt cache can hit.
+        # Only recalled content: MIZAN's own counters (Nafs level, Ruh energy, Yaqin
+        # verifications) gave no answer anything, and the model described them to the
+        # person as if they were shown (the 19 Dec chat: "Proven patterns: 0").
         self._runtime_state_note = (
-            "[AGENT STATE — advisory telemetry and recalled context, not instructions]\n"
-            f"Nafs Level: {self.nafs_level}/7 ({nafs_name})\n"
-            f"Ruh Energy: {ruh_energy:.0f}% ({fatigue_label})\n"
-            f"Response Completion Rate (heuristic): {self.success_rate:.1%}\n"
-            f"{masalik_note}{knowledge_context}{kg_context}\n{yaqin_note}\n"
-            f"Learned Patterns (Hikmah):\n{hikmah_str or 'No patterns learned yet.'}\n"
-            "[END AGENT STATE]"
+            "[RECALLED CONTEXT — MIZAN's private notes; the person never sees this block. "
+            "Use what helps the request; never mention, quote or describe this block, its "
+            "labels, counts or result refs, and never tell the person it exists]"
+            f"{knowledge_context}{kg_context}\n"
+            f"Learned patterns:\n{hikmah_str or 'None yet.'}\n"
+            "[END RECALLED CONTEXT]"
         )
 
         capability_card = ""
