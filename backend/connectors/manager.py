@@ -719,7 +719,13 @@ def _failure(exc: BaseException) -> str | None:
         return _failure(inner[0])
     code = getattr(exc, "code", None)
     message = str(getattr(exc, "message", "") or exc).lower()
-    if type(exc).__name__ == "MCPError":
+    # mcp 2.4 raises typed MCPError subclasses for these two cases; their code
+    # and message vary by server, so the class name is the reliable signal.
+    if type(exc).__name__ == "SessionNotFoundError":
+        return "session"
+    if type(exc).__name__ == "ConnectionClosedError":
+        return "closed"
+    if any(cls.__name__ == "MCPError" for cls in type(exc).__mro__):
         if code == -32000 and "closed" in message:
             return "closed"
         if (
