@@ -27,17 +27,17 @@ const broken = {
 };
 
 describe("permission mode defaulting", () => {
-  it("is fully autonomous when nothing was chosen anywhere", () => {
-    expect(DEFAULT_PERMISSION_MODE).toBe("auto");
-    expect(loadPermissionMode(undefined, memory())).toBe("auto");
-    expect(chatPermissionMode({})).toEqual({ mode: "auto", source: "default" });
+  it("asks before each change when nothing was chosen anywhere", () => {
+    expect(DEFAULT_PERMISSION_MODE).toBe("ask");
+    expect(loadPermissionMode(undefined, memory())).toBe("ask");
+    expect(chatPermissionMode({})).toEqual({ mode: "ask", source: "default" });
   });
 
   it("uses the server's default for the person when it names a known mode", () => {
-    expect(loadPermissionMode("ask", memory())).toBe("ask");
-    expect(loadPermissionMode("everything", memory())).toBe("auto");
+    expect(loadPermissionMode("plan", memory())).toBe("plan");
+    expect(loadPermissionMode("everything", memory())).toBe("ask");
     expect(baselinePermissionMode("plan")).toBe("plan");
-    expect(baselinePermissionMode(null)).toBe("auto");
+    expect(baselinePermissionMode(null)).toBe("ask");
   });
 
   it("reads default_permission_mode from whichever loaded response has it", () => {
@@ -60,7 +60,7 @@ describe("permission mode defaulting", () => {
     const store = memory();
     store.setItem(PERMISSION_STORAGE_KEY, "yolo");
     expect(savedPermissionMode(store)).toBeNull();
-    expect(loadPermissionMode(undefined, broken)).toBe("auto");
+    expect(loadPermissionMode(undefined, broken)).toBe("ask");
     expect(() => rememberPermissionMode("plan", broken)).not.toThrow();
     expect(() => forgetPermissionMode(broken)).not.toThrow();
   });

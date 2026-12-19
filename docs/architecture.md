@@ -68,7 +68,7 @@ Interactive version, with every component linked to its source: [`diagrams/runti
   - `plan`: changes are refused.
 - **Asked in the chat.** An action that needs a person is shown as a card in the live chat. It is decided within 10 minutes, or it is declined.
 - **Held when no one is watching.** Watchers, schedules, triggers, the queue and channel messages run unattended. Their changing actions are held in `held_actions.db` with their exact parameters and SHA-256 for up to 24 hours, and decided once at `/api/chat/held/{id}`.
-- **Always asked.** Tools an administrator names in `MIZAN_ALWAYS_ASK_TOOLS` (empty by default; `shahid_submit` is the usual one) are asked in every mode. A chat that sends no mode gets its agent's own, else `MIZAN_DEFAULT_PERMISSION_MODE` (`auto`).
+- **Always asked.** Tools an administrator names in `MIZAN_ALWAYS_ASK_TOOLS` (empty by default; `shahid_submit` is the usual one) are asked in every mode. A chat that sends no mode gets its agent's own, else `MIZAN_DEFAULT_PERMISSION_MODE` (`ask`).
 
 Approvals are in-process futures, so the backend runs as one uvicorn worker.
 

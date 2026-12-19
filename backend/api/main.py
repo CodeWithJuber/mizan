@@ -1011,6 +1011,15 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
     return JSONResponse(status_code=422, content=error_body(422, jsonable_encoder(errors)))
 
 
+@app.exception_handler(runtime_settings.ConfigError)
+async def config_error_handler(request: Request, exc: runtime_settings.ConfigError):
+    # A setting MIZAN cannot use: named, so an administrator can fix it, never papered
+    # over with some default. The message says what is wrong, never the value itself.
+    detail = {"code": exc.code, "key": exc.key, "message": str(exc)}
+    logger.error("config_invalid key=%s path=%s", exc.key, request.url.path)
+    return JSONResponse(status_code=503, content=error_body(503, detail))
+
+
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     """Global exception handler - never expose stack traces"""
@@ -2223,6 +2232,29 @@ async def _drop_stale_override(agent, *, save: bool = True) -> None:
     logger.warning("Agent %s: %s", agent.name, agent.provider_warning)
     if save:
         await memory.save_agent_profile(_agent_profile(agent))
+
+
+def _routed_model(agent, mode: str, content: str) -> str | None:
+    """The model MIZAN_MODEL_ROUTES names for a chat that names none (api/model_routing.py),
+    checked like a person's own pick; None when no route matches."""
+    from api import model_choice, model_routing
+
+    provider = str(getattr(getattr(agent, "ai_client", None), "provider_name", "") or "")
+    routed: str | None = model_routing.route(mode=mode, provider=provider, chars=len(content or ""))
+    if routed is None:
+        return None
+    try:
+        model_choice.check(routed)
+    except model_choice.ModelRefused as refused:
+        raise HTTPException(
+            503,
+            {
+                "code": "routing_model_unavailable",
+                "key": model_routing.KEY,
+                "message": f"The routed model {routed!r}: {refused.message}",
+            },
+        ) from None
+    return routed
 
 
 def _permission_mode(agent) -> str:
@@ -3868,6 +3900,14 @@ async def _chat_turn(
     if agent_id not in active_agents and not req.content.startswith("/"):
         raise HTTPException(503, "No agents available")
     agent = await chat_agent_for(user, template) if agent_id in active_agents else None
+    # A chat that sends no mode gets its project's, its agent's own, else the server's
+    # default (MIZAN_DEFAULT_PERMISSION_MODE, ask). Read here, before anything is claimed,
+    # so a setting that does not parse is a 503 config_invalid, not a broken stream.
+    effective_mode = (
+        req.permission_mode or project_defaults.get("permission_mode") or _permission_mode(agent)
+    )
+    if not chosen_model and agent is not None:
+        chosen_model = _routed_model(agent, effective_mode, req.content)
     # Loop 5 slice 1: main chat resolves the user's BYO key first (server
     # env second), records stream usage, and honours user-set hard caps
     # before anything is claimed or spent. Admin turns run on the shared
@@ -4142,6 +4182,12 @@ async def _chat_turn(
                 ),
             }
 
+        def billing_now() -> dict:
+            from byo.wiring import chat_billing_metadata
+
+            result: dict = chat_billing_metadata(chat_provider_metered)
+            return result
+
         async def persist_partial(status: str, final_result: dict | None = None):
             nonlocal persisted
             if persisted or session is None:
@@ -4175,6 +4221,7 @@ async def _chat_turn(
                     "status": status,
                     "partial": True,
                     "usage": usage,
+                    "billing": billing_now(),
                     "usage_incomplete": final_result is None,
                     **receipt,
                     **(interruption_receipt() if status == "cancelled" else {}),
@@ -4333,13 +4380,7 @@ async def _chat_turn(
 
                 # A person reads this chat: they are asked, and what they allowed
                 # "always" in it earlier still holds.
-                # A chat that sends no mode gets its agent's own, else the server's
-                # default (MIZAN_DEFAULT_PERMISSION_MODE, auto).
-                mode = (
-                    req.permission_mode
-                    or project_defaults.get("permission_mode")
-                    or _permission_mode(agent)
-                )
+                mode = effective_mode
                 approval_context = (
                     client_approvals(user.user_id, req.session_id, mode, "agui")
                     if agui is not None
@@ -4431,7 +4472,7 @@ async def _chat_turn(
                 raise StreamDeliveryError("Chat response exceeds the output limit")
             if not result.get("success", True):
                 await persist_partial("error", result)
-                await channel.emit("error", **chat_failure_payload(result))
+                await channel.emit("error", **chat_failure_payload(result), billing=billing_now())
                 return
             # Artifacts first, so the saved message keeps their ids for a reload.
             for reference in result.get("artifacts", []) or []:
@@ -4447,6 +4488,11 @@ async def _chat_turn(
                 for item in result.get("images") or []
                 if isinstance(item, dict) and item.get("sha")
             ][:4]
+            # Loop 5 slice 2: cap alert + last-call usage reach the user in
+            # the terminal frame and survive reload in saved metadata.
+            # {} when no metered provider ran (admin/keyless): no billing
+            # is fabricated. Scope labels live in chat_billing_metadata.
+            billing = billing_now()
             await save_assistant(
                 final,
                 {
@@ -4454,6 +4500,7 @@ async def _chat_turn(
                     "request_id": request_id,
                     "status": "complete",
                     "usage": result.get("usage", {}),
+                    "billing": billing,
                     **chat_completion_receipt(result),
                     **({"images": made} if made else {}),
                     **({"artifacts": artifact_ids} if artifact_ids else {}),
@@ -4488,6 +4535,7 @@ async def _chat_turn(
                 images=made,
                 artifacts=artifact_ids,
                 usage=result.get("usage", {}),
+                billing=billing,
                 **chat_completion_receipt(result),
                 agent=agent.name if agent else None,
                 agent_id=agent_id,
