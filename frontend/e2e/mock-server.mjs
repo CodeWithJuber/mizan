@@ -621,6 +621,16 @@ async function stream(req, res) {
     send("chat_complete", { response: text, agent: "Khalifah", message_id: "m-" + rid, usage: { model: "claude-haiku-5-5", input_tokens: 300, output_tokens: 20, cost_usd: 0.0004 } });
     return res.end();
   }
+  if (/word lookup/i.test(content)) {
+    // An Urdu answer quoting an Arabic word: every Arabic-script word is a lookup button
+    // (issue #112). The last word sits at the line's end, where an absolute popover clipped.
+    const text = "علم کا مطلب ہے جاننا، اور قرآن میں لفظ كتاب";
+    send("stream", { chunk: text, message_id: "m-" + rid });
+    active.delete(sid);
+    chat.messages.push({ id: nextId++, role: "assistant", content: text, created_at: new Date().toISOString(), metadata: { request_id: rid, message_id: "m-" + rid } });
+    send("chat_complete", { response: text, agent: "Khalifah", message_id: "m-" + rid, usage: { model: "claude-haiku-5-5", input_tokens: 300, output_tokens: 20, cost_usd: 0.0004 } });
+    return res.end();
+  }
   if (/drop the line/i.test(content)) {
     // The first words reach the page, then the stream ends without its last event (a
     // dropped socket behind the dev proxy stays open: the page's 45 s watchdog, covered
@@ -2010,6 +2020,16 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { skills: [bundled, ...savedSkills], shadowed: [] });
   }
   if (path === "/api/agent-skills") return json(res, 200, { skills: [{ name: "tafsir-notes", description: "Notes from tafsir", enabled: true }], shadowed: [] });
+  if (path === "/api/v1/root-analyze" && method === "POST") {
+    // Sarf's answer shape (backend/api/main.py api_v1_root_analyze): a Quranic word, else unknown.
+    const { text } = await readBody(req);
+    const word = String(text || "");
+    const known = word === "كتاب" || word === "علم";
+    const entry = known
+      ? { surface: word, root_letters: word === "كتاب" ? "ك-ت-ب" : "ع-ل-م", pattern: "فِعَال", pos: "noun", meaning: word === "كتاب" ? "to write" : "to know", source: "quran" }
+      : { surface: word, root: "", source: "unknown", is_stopword: false };
+    return json(res, 200, { text: word, analysis: [entry], word_count: 1, token_count: 1, source: "Quranic Arabic Corpus (corpus.quran.com), GPL" });
+  }
   if (path === "/api/chat/stream" && method === "POST") return stream(req, res);
   if (path === "/api/workspaces" || path.startsWith("/api/workspaces/")) return workspaces(req, res, url);
   if (path === "/api/connectors" || path.startsWith("/api/connectors/")) return connectorsApi(req, res, url);

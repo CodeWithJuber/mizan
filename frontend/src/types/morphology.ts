@@ -22,6 +22,9 @@ export interface AnalyzeWordResponse {
   provenance: Provenance;
   source: string;
   note?: string | null;
+  /** The root's meaning from the corpus glosses, when Sarf found one. */
+  meaning?: string;
+  pos?: string;
 }
 
 export interface Derivative {
