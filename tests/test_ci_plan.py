@@ -226,10 +226,16 @@ def test_the_images_wait_for_every_check_and_not_for_a_skipped_one():
 
 
 def test_each_job_runs_only_when_the_plan_says_so():
-    outputs = {"bayan": "bayan", "provenance": "provenance", "test": "pytest", "lint": "lint"}
+    outputs = {"bayan": "bayan", "provenance": "provenance", "lint": "lint"}
     outputs |= {"typecheck": "verified", "ruh": "training", "own-research": "training"}
     for job, output in outputs.items():
         assert f"needs.plan.outputs.{output}" in JOBS[job]["if"], job
+    # The test job reports the required "Test (Python 3.13)" on every run: a job skipped by
+    # its `if` never evaluates its name. Each step that does work waits for the plan instead.
+    assert "if" not in JOBS["test"]
+    gated = "needs.plan.outputs.pytest != 'none'"
+    for step in JOBS["test"]["steps"]:
+        assert gated in step.get("if", "") or "pytest == 'all'" in step.get("if", ""), step
     # The first job passes on every answer the plan gives, and nothing else.
     given = set(ci_plan.plan("workflow_dispatch", None, ROOT))
     assert set(JOBS["plan"]["outputs"]) == given
