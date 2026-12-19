@@ -8,10 +8,10 @@
  "architecture": "per-lemma sklearn LogisticRegression (lbfgs, C=1.0); char 2-4-gram surface+context features (variant 'a') + optional morph family (variant 'b'); single-sense lemmas use a constant prior predictor",
  "model_file": "model.joblib",
  "model_type": "sklearn-pipeline-dict",
- "sklearn_version": "1.9.1",
+ "sklearn_version": "1.10.0",
  "joblib_version": "1.6.0",
  "numpy_version": "2.5.3",
- "trained_at": "2026-09-29",
+ "trained_at": "2026-12-19",
  "variant": "a (surface+context; PRIMARY)",
  "license": "Apache-2.0",
  "num_lemmas": 48,
@@ -23,7 +23,7 @@
  "sense_id_scheme": "qcsmp2:<lemma>:<sense-slug>",
  "sense_id_example": "qcsmp2:يَوْم:judgment-day",
  "sense_inventory_sha256": "adb724ea749223130294ea12fd984be526106b8e3a30d8fc333b88be56cc3580",
- "model_sha256": "00f7580bfb4613550ac072cd479c53e0722a45ad66e69601dcb2228cc9c95d27",
+ "model_sha256": "60440899d0f07ea077d95fcae7f7956344d640fd0ba45e5cf1e0eca24aef58d5",
  "files": [
   "manifest.json",
   "model.joblib",
@@ -66,5 +66,6 @@
    "unmapped_labels": 0
   }
  },
- "eval_note": "Point estimates on frozen n=627 split; bootstrap CIs not recomputed (v1.2.0 CIs were 97-sense space, not comparable)."
+ "eval_note": "Point estimates on frozen n=627 split; bootstrap CIs not recomputed (v1.2.0 CIs were 97-sense space, not comparable).",
+ "resave_note": "v1.2.1 re-saved on scikit-learn 1.10.0 (2026-12-19) with the unchanged frozen recipe (nlp/ayy_train/retrain_ayy.py, wsd _features sha256 566ddaf3…, same data md5 and merge maps). Test predictions of both variants are identical to the 1.9.1 save on all 627 items; accuracy and macro-F1 unchanged."
 }
