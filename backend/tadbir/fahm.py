@@ -857,8 +857,13 @@ def actionable(understanding: Understanding) -> bool:
     return float(entities.get("mappable") or 0.0) > float(entities.get("conversation") or 0.0)
 
 
-def validate_parsed(parsed: dict, message: str, language: str) -> Understanding | None:
-    """MIZAN's checks on Lisan's proposed mapping; anything doubtful is rejected."""
+def validate_parsed(
+    parsed: dict, message: str, language: str, pressed: bool = False
+) -> Understanding | None:
+    """MIZAN's checks on Lisan's proposed mapping; anything doubtful is rejected.
+
+    ``pressed``: the message is a request MIZAN's own answer offered as a button (an
+    ask line), so the person asked for the action whatever Qasd reads in its words."""
     intent = parsed.get("intent")
     entities: dict[str, Any] = {"understood_by": "lisan"}
     if intent == "compute":
@@ -943,7 +948,11 @@ def validate_parsed(parsed: dict, message: str, language: str) -> Understanding 
             return None
         # General knowledge is answered in words; a search is for what is
         # current or outside MIZAN, as MIZAN's own model judges the message.
-        if not (qasd.facet("current", message) or qasd.prefers(message, "web_search", "converse")):
+        if not (
+            pressed
+            or qasd.facet("current", message)
+            or qasd.prefers(message, "web_search", "converse")
+        ):
             return None
         entities["query"] = query
     elif intent == "watch":

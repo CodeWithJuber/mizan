@@ -12,6 +12,7 @@ import {
   createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState,
 } from "react";
 import type { ReactNode } from "react";
+import { askFromReply } from "./AskCards";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   AgentEffort, ChatMessage, CognitiveMetadata, PerceptionResult, ProviderStatus, MessageUsageMeta,
@@ -200,6 +201,8 @@ export interface SendOptions {
   permissionMode?: PermissionMode;
   /** "Continue the run": an interrupted run of this chat, its finished calls not repeated. */
   continueRun?: string;
+  /** An ask button of the previous answer (AskCards): the words are a request to act on. */
+  ask?: boolean;
 }
 
 export interface ChatActions {
@@ -1485,8 +1488,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     const images = files.filter((f) => attachmentKind(f) === "image").slice(0, 4);
     const documents = files.filter((f) => attachmentKind(f) === "document").slice(0, 4);
     // A message needs words: documents sent alone are asked to be read.
-    const content = text.trim() || !documents.length ? text
+    const typed = text.trim() || !documents.length ? text
       : documents.length === 1 ? "Read the attached document." : "Read the attached documents.";
+    // "1" after an answer that offered ask buttons sends that request, as its button would.
+    const previousAnswer = [...messages].reverse().find((m) => m.role === "assistant")?.content;
+    const chosen = askFromReply(typed, previousAnswer);
+    const content = chosen ?? typed;
+    if (chosen) options = { ...options, ask: true };
     const hasMedia = files.some((f) => f.type.startsWith("audio/"));
     const hasImages = images.length > 0;
 
@@ -1602,6 +1610,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             ...timeZoneField(),
             ...(workspaceId ? { workspace_id: workspaceId } : {}),
             ...(options.planApproved ? { plan_approved: true } : {}),
+            ...(options.ask ? { ask: true } : {}),
             ...(options.fix ? { fix: options.fix } : {}),
             ...(options.continueRun ? { continue_run: options.continueRun } : {}),
             ...(override ? { model_override: override } : {}),

@@ -45380,6 +45380,11 @@
       ],
       "title": "Continue Run"
      },
+     "ask": {
+      "type": "boolean",
+      "title": "Ask",
+      "default": false
+     },
      "research": {
       "type": "boolean",
       "title": "Research",

@@ -562,9 +562,12 @@ _LANGUAGE_ONLY_NOTE = (
     "\n\nIn this conversation you are MIZAN's language faculty and have no tools: MIZAN's own "
     "architecture performs every action (running code, searching, building or editing projects, "
     "Quran and hadith text, connectors). Never say you ran, searched, opened, saved or changed "
-    "anything. When the user wants an action, answer what you can in words and say in one line "
-    'how to ask for it, for example "run this code", "search the web for …", "build a … '
-    'app" or "use my <connector> to …".'
+    "anything. When the user wants an action, answer what you can in words, then end with the "
+    "requests that would do it as a fenced block with the language `ask`, one request per line "
+    "(at most 4), each written as the user would send it, for example:\n"
+    "```ask\nsearch the web for <topic>\nrun this code\n```\n"
+    'Other requests MIZAN acts on: "build a … app", "use my <connector> to …". The chat shows '
+    "each line as a button that sends it, so never put an ask line in running text or inline code."
 )
 # Hermes-style learned skills: an agent saves a task that worked as a skill of its user's.
 SKILL_WRITE_MAX_BYTES = 32 * 1024

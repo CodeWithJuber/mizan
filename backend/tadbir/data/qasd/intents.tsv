@@ -479,6 +479,27 @@ web_search	What's trending on the news right now?
 web_search	Find the newest research on intermittent fasting
 web_search	Kal ki khabar dhundo Pakistan ke baare me
 web_search	Search the web for MIZAN AI reviews
+# Research and technical topics too, not only news: the words after "search the web for" are
+# the query, whatever they are about. Topics vary so the asking words carry the evidence.
+web_search	Search the web for grammar-constrained decoding KL projection
+web_search	search the web for papers on protein folding benchmarks
+web_search	Search online for research on medieval Arabic astronomy
+web_search	Look up recent papers on graph neural network oversmoothing
+web_search	search the web for Rust borrow checker soundness proofs
+web_search	Find studies on microplastics in drinking water
+web_search	search the web for case law on software patents in India
+web_search	Web pe search karo quantum error correction surface codes
+web_search	sourdough fermentation ki research internet pe dhundo
+web_search	Is topic pe papers search karo: monsoon rainfall prediction
+web_search	Google karo prime gaps conjecture latest results
+web_search	بحری تجارت کی تاریخ پر مقالے انٹرنیٹ پر تلاش کریں
+web_search	मिट्टी के कटाव पर रिसर्च पेपर वेब पर खोजो
+converse	What is constrained decoding?
+converse	Explain speculative decoding to me
+converse	How does the Rust borrow checker work?
+converse	What are surface codes in quantum computing?
+converse	Quantum error correction kya hota hai samjhao
+converse	Tell me what protein folding is
 web_search	Latest news about Sudan search karo
 web_search	Search the latest news about the economy
 web_search	Aaj ke weather ki news search karo

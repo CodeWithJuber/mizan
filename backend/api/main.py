@@ -1178,6 +1178,10 @@ class StreamChatMessage(ChatMessage):
     # A button, never words: continue this person's interrupted run (Katib) without
     # repeating a tool call it finished (agents/siyaq.py, docs/agentic-coding.md).
     continue_run: str | None = Field(None, pattern=r"^[0-9a-f]{32}$")
+    # A button, never words: the message is a request MIZAN's previous answer offered (an
+    # ```ask line, AskCards.tsx), so it is an action to map even when Fahm reads its words
+    # as conversation (a long query after "search the web for" outweighs the asking words).
+    ask: bool = False
     # Deep research (docs/research.md): a toggle and its cost confirmation, both
     # buttons; research_max_angles caps the angles below the effort class's limit.
     research: bool = False
@@ -1193,6 +1197,8 @@ class StreamChatMessage(ChatMessage):
             raise ValueError("plan_approved and fix need a permission_mode that allows changes")
         if self.plan_approved and self.fix:
             raise ValueError("Send plan_approved or fix, not both")
+        if self.ask and (self.plan_approved or self.fix):
+            raise ValueError("Send ask alone, not with plan_approved or fix")
         return self
 
 
@@ -4398,6 +4404,8 @@ async def _chat_turn(
                         if req.plan_approved
                         else {"fix": req.fix.model_dump() if req.fix else {}}
                     )
+                elif approval_context is not None and req.ask:
+                    approval_context.button = {"ask": True}
                 run_seconds = chat_run_seconds()
                 run_deadline = asyncio.timeout(run_seconds)
                 try:

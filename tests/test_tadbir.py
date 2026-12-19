@@ -2390,3 +2390,48 @@ async def test_words_after_a_tool_start_a_new_paragraph(agent, monkeypatch):
     agent._llm_calls, agent._last_tool_results = [], []
     text = await agent._model_turn("What is in the project?", None, None)
     assert text == "Reading the project.\n\nDone: it has no files."
+
+
+def test_a_words_only_answer_is_told_to_offer_its_requests_as_ask_buttons():
+    # The chat turns a ```ask block into buttons that send each line (AskCards.tsx), so the
+    # language faculty must not tell the person to type a command out of the text.
+    from agents.base import _LANGUAGE_ONLY_NOTE
+
+    assert "```ask" in _LANGUAGE_ONLY_NOTE
+    assert "never put an ask line in running text or inline code" in _LANGUAGE_ONLY_NOTE
+
+
+async def test_an_ask_button_runs_a_search_fahm_reads_as_conversation(agent, monkeypatch):
+    """The 19 Dec chat: "search the web for <a long technical query>" was read as
+    conversation, so the person was told to send the very words they had sent. The
+    same words sent from an ask button are an action: Lisan maps them, MIZAN searches."""
+    from security.approvals import ApprovalContext, bind_approvals
+
+    message = "search the web for type-constrained LLM decoding probability mass"
+    assert fahm.understand(message).intent == "converse"
+    results = {
+        "results": [{"title": "Paper", "url": "https://p.example/1", "snippet": "Mass is lost."}]
+    }
+
+    # Typed: words only, no search.
+    fake = tools(agent, monkeypatch, web_search=[results])
+    agent.ai_client = ScriptedProvider(["I can explain it in words."])
+    typed = await agent.execute(message)
+    assert typed["result"] == "I can explain it in words."
+    assert not any(name == "web_search" for name, _ in fake.calls)
+
+    # Pressed: mapped to a search, and the search runs.
+    fake = tools(agent, monkeypatch, web_search=[results, results])
+    agent.ai_client = ScriptedProvider(
+        [
+            '{"steps":[{"intent":"web_search","query":"type-constrained LLM decoding probability mass"}]}',
+            "Prefix type checking loses mass [1].",
+        ]
+    )
+    context = ApprovalContext(user_id="u1", session_id="s1", mode="ask", interactive=True)
+    context.button = {"ask": True}
+    with bind_approvals(context):
+        pressed = await agent.execute(message)
+    searched = [params for name, params in fake.calls if name == "web_search"]
+    assert searched and "type-constrained" in json.dumps(searched[0])
+    assert pressed["result"].startswith("Prefix type checking loses mass [1]")

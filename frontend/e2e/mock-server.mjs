@@ -621,6 +621,15 @@ async function stream(req, res) {
     send("chat_complete", { response: text, agent: "Khalifah", message_id: "m-" + rid, usage: { model: "claude-haiku-5-5", input_tokens: 300, output_tokens: 20, cost_usd: 0.0004 } });
     return res.end();
   }
+  if (/next steps please/i.test(content)) {
+    // A words-only answer's next requests as an ```ask block: buttons that send them.
+    const text = "I have no tool to check that here.\n\n```ask\nsearch the web for constrained decoding distortion\nsearch the web for type-constrained decoding\n```";
+    send("stream", { chunk: text, message_id: "m-" + rid });
+    active.delete(sid);
+    chat.messages.push({ id: nextId++, role: "assistant", content: text, created_at: new Date().toISOString(), metadata: { request_id: rid, message_id: "m-" + rid } });
+    send("chat_complete", { response: text, agent: "Khalifah", message_id: "m-" + rid, usage: { model: "claude-haiku-5-5", input_tokens: 300, output_tokens: 20, cost_usd: 0.0004 } });
+    return res.end();
+  }
   if (/drop the line/i.test(content)) {
     // The first words reach the page, then the stream ends without its last event (a
     // dropped socket behind the dev proxy stays open: the page's 45 s watchdog, covered
