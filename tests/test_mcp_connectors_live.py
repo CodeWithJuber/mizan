@@ -241,6 +241,20 @@ async def test_a_restarted_server_is_reconnected_and_the_call_retried(env):
         served.stop()
 
 
+def test_typed_mcp_session_errors_are_classified_for_reconnect():
+    # mcp 2.4 raises typed MCPError subclasses whose code/message vary by
+    # server; the class name must still classify as a lost session/connection
+    # or the reconnect-and-retry path never runs.
+    class SessionNotFoundError(Exception):
+        pass
+
+    class ConnectionClosedError(Exception):
+        pass
+
+    assert manager_module._failure(SessionNotFoundError("Session not found")) == "session"
+    assert manager_module._failure(ConnectionClosedError("closed")) == "closed"
+
+
 async def test_a_restart_is_invisible_to_a_2026_session(env):
     manager = env
     served = Served(tools_server().streamable_http_app())
