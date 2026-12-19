@@ -370,6 +370,24 @@ export interface MessageUsageMeta {
   };
   cost_usd?: number;
   cost_estimated?: boolean;
+  /** BYO billing for this answer (Loop 5): cap alert + last provider
+   *  call's usage. `scope` says what the numbers cover — never a turn
+   *  total. Absent when no metered provider ran. */
+  billing?: {
+    scope: "last_provider_call" | "cap_check_only";
+    provider?: string;
+    key_source?: string;
+    cap_alert?: "none" | "ok" | "warning_80" | "exceeded_100";
+    cap_allowed?: boolean;
+    usage_entry_id?: number;
+    input_tokens?: number;
+    output_tokens?: number;
+    estimated_cost_usd?: number | null;
+    cost_estimated?: boolean;
+    tokens_estimated?: boolean;
+    price_source?: string;
+    stream_status?: string;
+  };
   /** Individual reported calls, used to disclose partial aggregate usage. */
   calls?: MessageUsageMeta[];
   /** How full the model's window was on the run's last call (the coding status bar). */
