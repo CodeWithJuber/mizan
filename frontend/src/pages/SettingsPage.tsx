@@ -408,7 +408,7 @@ export default function SettingsPage({ api, section }: { api: ApiClient; section
                             }
                             placeholder={`${provider.toUpperCase()}_API_KEY`}
                             className="input w-full text-sm font-mono"
-                            autoComplete="new-password"
+                            autoComplete="off"
                           />
                         </div>
                         <button
@@ -488,7 +488,7 @@ export default function SettingsPage({ api, section }: { api: ApiClient; section
                         }
                         placeholder={`${channel.name.toUpperCase()}_BOT_TOKEN`}
                         className="input w-full text-sm font-mono"
-                        autoComplete="new-password"
+                        autoComplete="off"
                       />
                     </div>
                     <button

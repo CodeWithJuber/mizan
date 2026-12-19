@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { type KeyValueRow, newRow } from "./logic";
+import { SECRET_FIELD } from "../../utils/secretField";
 
 interface Props {
   kind: "headers" | "env";
@@ -68,7 +69,7 @@ export function KeyValueEditor({ kind, rows, onChange, error, idPrefix }: Props)
                   <Input
                     className="mt-2 font-mono"
                     type="password"
-                    autoComplete="off"
+                    {...SECRET_FIELD}
                     aria-label={`New value for ${row.key}`}
                     placeholder="New value"
                     value={row.value}
@@ -97,7 +98,7 @@ export function KeyValueEditor({ kind, rows, onChange, error, idPrefix }: Props)
                     id={valueId}
                     className="font-mono"
                     type={row.secret ? "password" : "text"}
-                    autoComplete="off"
+                    {...(row.secret ? SECRET_FIELD : { autoComplete: "off" })}
                     spellCheck={false}
                     placeholder={row.required ? "Value (required)" : "Value"}
                     aria-required={row.required || undefined}
