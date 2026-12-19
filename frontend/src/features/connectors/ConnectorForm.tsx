@@ -16,6 +16,7 @@ import {
 } from "./logic";
 import { OfficialBadge } from "./parts";
 import type { Capabilities, Transport } from "./types";
+import { SECRET_FIELD } from "../../utils/secretField";
 
 export const SELECT_CLASS =
   "h-8 w-full min-w-0 rounded-lg border border-input bg-background px-2 text-sm outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30";
@@ -254,7 +255,7 @@ export function ConnectorForm({
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor={id("oauth-secret")}>Client secret</Label>
-                  <Input id={id("oauth-secret")} type="password" autoComplete="off"
+                  <Input id={id("oauth-secret")} type="password" {...SECRET_FIELD}
                     placeholder={savedClientSecret ? "Leave empty to keep it as it is" : "Optional"}
                     value={draft.oauth.client_secret}
                     onChange={(event) => set({ oauth: { ...draft.oauth, client_secret: event.target.value } })} />

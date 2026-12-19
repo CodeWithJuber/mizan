@@ -2,6 +2,7 @@
  * PasswordInput — password field with show/hide toggle.
  */
 import { useState } from "react";
+import { SECRET_FIELD } from "../utils/secretField";
 
 interface PasswordInputProps {
   id?: string;
@@ -10,6 +11,7 @@ interface PasswordInputProps {
   onChange: (v: string) => void;
   placeholder?: string;
   className?: string;
+  /** "off" marks a key or token field: a saved login is kept out of it (SECRET_FIELD). */
   autoComplete?: string;
   /** The id of the text that explains the field (the password rule). */
   describedBy?: string;
@@ -36,7 +38,7 @@ export function PasswordInput({
         type={show ? "text" : "password"}
         placeholder={placeholder}
         value={value}
-        autoComplete={autoComplete}
+        {...(autoComplete === "off" ? SECRET_FIELD : { autoComplete })}
         onChange={(e) => onChange(e.target.value)}
       />
       <button
