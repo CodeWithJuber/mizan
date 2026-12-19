@@ -2435,3 +2435,25 @@ async def test_an_ask_button_runs_a_search_fahm_reads_as_conversation(agent, mon
     searched = [params for name, params in fake.calls if name == "web_search"]
     assert searched and "type-constrained" in json.dumps(searched[0])
     assert pressed["result"].startswith("Prefix type checking loses mass [1]")
+
+
+async def test_an_ask_button_never_becomes_an_action_that_changes_something(agent, monkeypatch):
+    """An ask line is the model's words: pressed, a request Fahm did not read as one
+    may only read (ASK_INTENTS); "remember this" from a button is answered in words."""
+    from security.approvals import ApprovalContext, bind_approvals
+    from tadbir.engine import ASK_INTENTS
+
+    assert "remember" not in ASK_INTENTS and "build_project" not in ASK_INTENTS
+    message = "remember that my bank pin hint is the blue notebook"
+    fake = tools(agent, monkeypatch)
+    agent.ai_client = ScriptedProvider(
+        ['{"steps":[{"intent":"remember","text":"' + message + '"}]}', "In words only."]
+    )
+    context = ApprovalContext(user_id="u1", session_id="s1", mode="ask", interactive=True)
+    context.button = {"ask": True}
+    understood = fahm.understand(message)
+    assert understood.intent == "converse" and not fahm.actionable(understood)
+    with bind_approvals(context):
+        result = await agent.execute(message)
+    assert not fake.calls
+    assert result["result"] == "In words only."

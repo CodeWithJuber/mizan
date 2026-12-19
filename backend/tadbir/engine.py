@@ -487,13 +487,17 @@ class Tadbir:
             and len(task) <= 2000
             and (fahm.actionable(understanding) or _button().get("ask"))
         ):
+            # An ask line is the model's own words: pressed alone, it may only read.
+            pressed_only = not fahm.actionable(understanding)
             learned = self._learned_understanding(task, understanding)
-            if learned is not None:
+            if learned is not None and not (pressed_only and learned[0].intent not in ASK_INTENTS):
                 understanding, example = learned
             elif self.lisan.available:
                 # Lisan only translates the wording into MIZAN's actions; MIZAN
                 # validates every step before acting on it.
                 planned = await self._lisan_plan(task, understanding, history)
+                if pressed_only:
+                    planned = [(part, u) for part, u in planned if u.intent in ASK_INTENTS]
                 if len(planned) == 1:
                     understanding = planned[0][1]
                 elif planned:
@@ -3613,6 +3617,23 @@ def _button() -> dict:
     from security.approvals import current_approvals
 
     return dict(getattr(current_approvals(), "button", None) or {})
+
+
+# What a press of an ask button may become when Fahm did not read the words as a request
+# (the line is the model's own words, and outside text may have shaped them): reads only.
+# Anything that changes something must come from the person's own words.
+ASK_INTENTS = frozenset(
+    {
+        "web_search",
+        "web_read",
+        "quran",
+        "quran_search",
+        "quran_count",
+        "hadith",
+        "compute",
+        "recall",
+    }
+)
 
 
 def _project_button() -> bool:
