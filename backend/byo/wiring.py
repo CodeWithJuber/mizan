@@ -363,3 +363,45 @@ def chat_metered_provider(
         factory=factory,
         stream_timeout_seconds=stream_timeout_seconds,
     )
+
+
+_BILLING_FIELDS = (
+    "key_source",
+    "cap_alert",
+    "cap_allowed",
+    "usage_entry_id",
+    "input_tokens",
+    "output_tokens",
+    "estimated_cost_usd",
+    "cost_estimated",
+    "tokens_estimated",
+    "price_source",
+    "stream_status",
+)
+
+
+def chat_billing_metadata(metered: MeteredProvider | None) -> dict:
+    """Whitelisted billing dict for chat_complete / saved metadata.
+
+    Loop 5 slice 2: the cap alert and usage that used to live only on
+    ``last_metadata`` now reach the user. Scope is honest — after a call
+    the usage is the LAST provider call of the turn (a turn may make
+    several), never a turn total; before any call only the cap-check
+    state rides along and no usage number is invented. No metered
+    provider (admin/shared template, keyless) returns {} (the frame
+    carries an empty billing object; the client drops it). Unknown
+    metadata fields never leak.
+    """
+    if metered is None:
+        return {}
+    metadata = getattr(metered, "last_metadata", None) or {}
+    billing = {field: metadata[field] for field in _BILLING_FIELDS if field in metadata}
+    billing["provider"] = metered.provider_name
+    if billing.get("usage_entry_id") is None:
+        # No recorded call yet: cap state only, stale usage never rides.
+        for field in _BILLING_FIELDS[3:]:
+            billing.pop(field, None)
+        billing["scope"] = "cap_check_only"
+    else:
+        billing["scope"] = "last_provider_call"
+    return billing
