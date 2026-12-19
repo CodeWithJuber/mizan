@@ -566,6 +566,15 @@ chat's project, small or large: plan mode offers no tool that writes, so
 MIZAN's own edit recipe cannot run there. A plan for a project that does not
 exist yet is answered in words.
 
+**A question about the chat's project.** A request no recipe takes ("find
+unused code in my project", "explain this project's structure") in a chat
+already bound to a project goes to the model with the project's tools, under
+the same conditions as above (someone answers, `MIZAN_WORKSPACE_AGENT` on), not
+to words with no tools. No project is ever made for it: a chat with no project
+still gets words. The timeline shows one step ("Read the project with its tools
+and answer"); if the model changed files, MIZAN checks them and reports as in
+step 6, and when nothing changed the answer is the model's words alone.
+
 Two fields stand for buttons, never words (Fahm reads "go ahead" as
 conversation). They need a `permission_mode` other than `plan`:
 

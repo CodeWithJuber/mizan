@@ -301,9 +301,14 @@ class Tadbir:
                     if understanding.intent == "converse"
                     else None
                 )
-                if reused is None:
+                if reused is not None:
+                    outcome = reused
+                elif self._project_question():
+                    # A chat bound to a project: the model reads (and may change) it
+                    # with the project's tools, not words with none.
+                    outcome = await self._workspace_agent(task, understanding, question=True)
+                else:
                     return None
-                outcome = reused
             else:
                 outcome = await self._delegate(task, understanding)
         except Defer:
@@ -1999,7 +2004,16 @@ class Tadbir:
             and all(self._allowed(name) for name in needed)
         )
 
-    async def _workspace_agent(self, task: str, u: fahm.Understanding) -> Outcome:
+    def _project_question(self) -> bool:
+        """A request no recipe took, in a chat already bound to a project that the
+        model may work on here: it gets the project's tools (never a new project)."""
+        from workspace.context import bound_workspace_id
+
+        return bool(bound_workspace_id()) and self._handoff_ready()
+
+    async def _workspace_agent(
+        self, task: str, u: fahm.Understanding, question: bool = False
+    ) -> Outcome:
         """The model works on the chat's project (made here when the chat has none) with
         the project's tools only, every change through the chat's permission mode; MIZAN
         then checks each file that changed, gives the model one turn to repair what
@@ -2034,7 +2048,9 @@ class Tadbir:
                 model_words=True,
             )
         await self._begin(
-            [
+            ["Read the project with its tools and answer (model)"]
+            if question
+            else [
                 *(["Create the project and bind it to this chat (MIZAN)"] if create else []),
                 "Work on the project with its tools (model)",
                 "Check the changed files; one repair turn if a check fails (MIZAN)",
@@ -2105,8 +2121,10 @@ class Tadbir:
             lines += ["", f"_{phrase('handoff_repaired', u.language)}_"]
         if problem:
             lines += ["", phrase("handoff_unverified", u.language), fence(problem[-1500:], "text")]
-        report = "\n".join(lines)
-        if self._stream:
+        # A question that changed nothing is its answer alone: no empty check report.
+        untouched = question and not changed and not removed and not problem
+        report = "" if untouched else "\n".join(lines)
+        if self._stream and report:
             await self._stream(report)
         return Outcome(
             words + report,
@@ -2117,7 +2135,8 @@ class Tadbir:
                 "removed": removed,
                 "repairs": int(repaired),
             },
-            succeeded=bool(changed or removed) and not problem,
+            # An answered question succeeded; work succeeded only if it changed something.
+            succeeded=(question or bool(changed or removed)) and not problem,
             provenance="evidence",
             streamed=len(words + report),
             model_words=True,
