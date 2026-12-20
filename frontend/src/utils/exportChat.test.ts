@@ -113,6 +113,13 @@ const MSGS: ExportableMessage[] = [
 
 // ---- filenames ----
 {
+  // A long id cut at 32 characters may end on a hyphen: never two hyphens in a row (#131).
+  const d = new Date("2026-09-30T10:05:00Z");
+  const name = buildExportFilename("chat-2f3a9c41-7b2e-4d1a-9c3e-aa12bb34cc56", "markdown", d);
+  check("no double hyphen in a filename", !name.includes("--"));
+  check("an id of only symbols still names the chat", buildExportFilename("---", "text", d) === "mizan-chat-session-20260930T1005.txt");
+}
+{
   const d = new Date("2026-09-30T10:05:00Z");
   check(
     "md filename",

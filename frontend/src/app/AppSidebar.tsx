@@ -6,7 +6,7 @@ import { useDeferredValue, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
-  CircleDot, Ellipsis, Hand, LogOut, Monitor, Moon, PencilLine, Settings, SquarePen, Sun, Trash2,
+  CircleDot, Ellipsis, Hand, LogOut, Monitor, Moon, PencilLine, Settings, SquarePen, Sun, Trash2, X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -99,12 +99,32 @@ function ChatHistory() {
     <SidebarGroup className="group-data-[collapsible=icon]:hidden">
       <SidebarGroupLabel>Chats</SidebarGroupLabel>
       <SidebarGroupContent className="space-y-2">
-        <SidebarInput
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          placeholder="Search chats"
-          aria-label="Search chats"
-        />
+        <div className="relative">
+          <SidebarInput
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            onKeyDown={(event) => {
+              // Esc clears a search first; only an empty search lets Esc close the phone's drawer.
+              if (event.key === "Escape" && search) {
+                event.stopPropagation();
+                setSearch("");
+              }
+            }}
+            placeholder="Search chats"
+            aria-label="Search chats"
+            className={search ? "pr-8" : undefined}
+          />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch("")}
+              aria-label="Clear search"
+              className="absolute right-1 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            >
+              <X className="size-3.5" />
+            </button>
+          )}
+        </div>
         {isLoading ? (
           <SidebarMenu>
             {Array.from({ length: 5 }).map((_, index) => (
@@ -188,7 +208,8 @@ function AccountMenu() {
             <DropdownMenuGroup>
               <DropdownMenuLabel>
                 {name}
-                {admin && <span className="ml-1.5 text-xs font-normal text-muted-foreground">administrator</span>}
+                {/* A space, not only a margin, so read aloud it is two words (#131). */}
+                {admin && <>{" "}<span className="ml-1 text-xs font-normal text-muted-foreground">· administrator</span></>}
               </DropdownMenuLabel>
               {/* The footer has room for a word; here, what a dropped connection affects (#121). */}
               {connection.detail && (

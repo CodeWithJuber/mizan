@@ -142,6 +142,8 @@ export default function WatchersPage({ api }: { api: ApiClient }) {
 
   const place = data?.place ?? null;
   const tz = place?.tz;
+  // Prayer times come from the place: no watcher around a prayer before a city is set (#131).
+  const needsPlace = form.kind === "prayer" && !place;
 
   return (
     <div className="flex-1 flex flex-col overflow-hidden">
@@ -316,11 +318,17 @@ export default function WatchersPage({ api }: { api: ApiClient }) {
             </label>
             <button
               className="btn-gold btn-sm"
-              disabled={busy || (form.kind !== "page" && !BUILT_IN.has(taskKind) && !taskText.trim()) || (form.kind === "page" && !form.url.trim())}
+              disabled={busy || needsPlace || (form.kind !== "page" && !BUILT_IN.has(taskKind) && !taskText.trim()) || (form.kind === "page" && !form.url.trim())}
               onClick={addWatcher}
+              aria-describedby={needsPlace ? "watcher-needs-place" : undefined}
             >
               Save watcher
             </button>
+            {needsPlace && (
+              <p id="watcher-needs-place" className="w-full text-xs text-muted-foreground">
+                Set your city above first: a watcher around a prayer needs its times.
+              </p>
+            )}
           </div>
         </section>
 

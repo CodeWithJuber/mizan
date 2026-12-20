@@ -32,7 +32,10 @@ export function ToastProvider({ children }: { children?: React.ReactNode }) {
       {children}
       <Toaster
         theme={isDark ? "dark" : "light"}
-        position="bottom-right"
+        // Top right, below the 56 px header: at the bottom they covered the composer's Send (#131).
+        position="top-right"
+        offset={{ top: 64, right: 16 }}
+        mobileOffset={{ top: 64 }}
         richColors
         closeButton
         duration={4500}

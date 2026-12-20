@@ -155,7 +155,7 @@ export function AgentCard({ agent, onChat }: AgentCardProps) {
               )}
             >
               {stat.value}
-            </span>
+            </span>{" "}
             <span className="block text-xs text-muted-foreground">{stat.label}</span>
           </div>
         ))}
