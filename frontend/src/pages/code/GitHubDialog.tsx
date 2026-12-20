@@ -16,6 +16,7 @@ import { addToast } from "../../components/Toast";
 import { config } from "../../config";
 import { authFetch } from "../../utils/authFetch";
 import { jsonBody, type Project, workspaceApi } from "../../features/code/projects";
+import { SECRET_FIELD } from "../../utils/secretField";
 
 interface Credentials {
   token: boolean;
@@ -204,7 +205,7 @@ function GitHubForm({ project, onClose, onSaved }: {
               {credentials?.app ? "MIZAN's GitHub App is set up." : ""}
             </p>
             <div className="flex gap-2">
-              <Input id="gh-token" type="password" autoComplete="off" value={token} placeholder="github_pat_…" onChange={(e) => setToken(e.target.value)} />
+              <Input id="gh-token" type="password" {...SECRET_FIELD} value={token} placeholder="github_pat_…" onChange={(e) => setToken(e.target.value)} />
               <Button variant="outline" onClick={() => void saveToken()} disabled={busy || token.trim().length < 20}>Save</Button>
               {credentials?.login && <Button variant="ghost" onClick={() => void forgetToken()}>Remove</Button>}
             </div>

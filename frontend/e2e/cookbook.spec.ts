@@ -77,3 +77,20 @@ test("a local model server is saved by its address and lists the models it serve
   await servers.getByRole("button", { name: "Save" }).nth(1).click();
   await expect(servers.getByText("local-model-a")).toHaveCount(0);
 });
+
+test("a saved login is never offered for a model server's key", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/settings/developer/providers");
+  const servers = page.getByRole("region", { name: "Local model servers" });
+  await expect(servers.getByRole("heading", { name: "llama.cpp" })).toBeVisible();
+  // Browsers ignore autocomplete="off" on a password box; "new-password" keeps the saved
+  // MIZAN login (and its username, in the address field) out.
+  const keys = servers.getByLabel("API key (optional)");
+  const count = await keys.count();
+  expect(count).toBeGreaterThan(0);
+  for (let i = 0; i < count; i++) {
+    await expect(keys.nth(i)).toHaveAttribute("autocomplete", "new-password");
+    await expect(keys.nth(i)).toHaveAttribute("data-1p-ignore", "true");
+  }
+  if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/117-providers-${process.env.SHOTS_TAG}-${test.info().project.name}.png`, fullPage: false });
+});

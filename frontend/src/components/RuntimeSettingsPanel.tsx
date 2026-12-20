@@ -162,6 +162,7 @@ export default function RuntimeSettingsPanel() {
                       onChange={(text) => setEdits({ ...edits, [item.key]: text })}
                       placeholder={item.is_set ? "Saved — type to replace" : "Not set"}
                       className={field}
+                      autoComplete="off"
                     />
                   ) : (
                     <input
