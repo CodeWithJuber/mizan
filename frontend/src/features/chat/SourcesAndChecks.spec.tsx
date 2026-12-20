@@ -16,6 +16,16 @@ const isnad = {
 describe("SourcesAndChecks", () => {
   afterEach(cleanup);
 
+  it("keeps the opened Isnad in plain words, never a bare 0% or da'if (#126)", () => {
+    const unchecked = { counts: { sahih: 0, hasan: 0, daif: 7, mawdu: 0 }, claims: 7, supported: 0, ledger: [] };
+    render(<SourcesAndChecks meta={{ isnad: unchecked } as unknown as MessageUsageMeta} />);
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    const opened = screen.getByTitle("What supports each claim (Isnad)");
+    expect(opened.textContent).toContain("7 model's words only");
+    expect(opened.textContent).not.toMatch(/da'if/i);
+    expect(screen.getByRole("img", { name: /Claims/ }).getAttribute("aria-label")).toBe("Claims: 7 model's words only");
+  });
+
   it("says why each line from another chat was used (#126)", () => {
     const recalled = [{ session_id: "old", created_at: "2026-12-01T08:00:00Z", content: "I work at a bakery", because: ["bakery", "work"] }];
     render(<SourcesAndChecks meta={{ recalled } as unknown as MessageUsageMeta} />);

@@ -4,7 +4,7 @@
  */
 
 import { useState } from "react";
-import { GRADES, headline, segments, type IsnadSummary } from "../utils/isnad.ts";
+import { GRADES, gradeTerms, plainHeadline, segments, type IsnadSummary } from "../utils/isnad.ts";
 
 export default function IsnadView({ isnad, compact = false }: { isnad: IsnadSummary; compact?: boolean }) {
   const [open, setOpen] = useState(false);
@@ -23,7 +23,7 @@ export default function IsnadView({ isnad, compact = false }: { isnad: IsnadSumm
         <span
           className="inline-flex h-1.5 w-20 rounded-full overflow-hidden bg-gray-200 dark:bg-zinc-700"
           role="img"
-          aria-label={`Supported: ${Math.round((isnad.supported ?? 0) * 100)}% of ${isnad.claims} claims`}
+          aria-label={`Claims: ${plainHeadline(isnad)}`}
         >
           {bars.map((bar, index) => (
             <span
@@ -36,7 +36,8 @@ export default function IsnadView({ isnad, compact = false }: { isnad: IsnadSumm
             />
           ))}
         </span>
-        <span>{headline(isnad)}</span>
+        {/* Plain words first; the Isnad grade names stay as the tooltip (#126). */}
+        <span title={`Isnad grades: ${gradeTerms(isnad)}`}>{plainHeadline(isnad)}</span>
       </button>
       {open && (
         <ol className="mt-2 space-y-1.5">
