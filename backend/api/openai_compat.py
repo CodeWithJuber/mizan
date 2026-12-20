@@ -89,7 +89,12 @@ def agent_of(model: str) -> str | None:
     return name
 
 
-def read(request: CompletionRequest, user_id: str, chat_header: str | None) -> Turn:
+def read(
+    request: CompletionRequest,
+    user_id: str,
+    chat_header: str | None,
+    idempotency_key: str | None = None,
+) -> Turn:
     if request.tools or request.functions or request.tool_choice not in (None, "none"):
         raise Refused(
             400,
@@ -117,7 +122,16 @@ def read(request: CompletionRequest, user_id: str, chat_header: str | None) -> T
         first = next(m.get("content") for m in request.messages if m.get("role") == "user")
         seed = f"{user_id}|{_digest(system[:1])}|{_digest(first)}"
         chat_id = "oai-" + uuid.uuid5(NAMESPACE, seed).hex
-    request_id = uuid.uuid5(NAMESPACE, f"{user_id}|{chat_id}|{_digest(request.messages)}")
+    # The same messages are often a new request (an IDE's fixed system prompt, Regenerate):
+    # only the client's own Idempotency-Key marks a retry of one request.
+    if idempotency_key is None:
+        request_id = uuid.uuid4()
+    elif 0 < len(idempotency_key) <= 200 and idempotency_key.isprintable():
+        request_id = uuid.uuid5(NAMESPACE, f"{user_id}|{chat_id}|{idempotency_key}")
+    else:
+        raise Refused(
+            400, "idempotency_key_invalid", "Idempotency-Key: 1 to 200 printable characters"
+        )
     return Turn(chat_id, text, agent_of(request.model), request_id)
 
 

@@ -4828,6 +4828,7 @@ async def openai_chat_completions(
     body: dict[str, Any],
     user: TokenPayload = Depends(require_auth),
     x_mizan_chat_id: str | None = Header(None, alias="X-Mizan-Chat-Id"),
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
     """OpenAI Chat Completions over the web chat's own turn: the last user message is
     sent to the chat the conversation maps to (or ``X-Mizan-Chat-Id``); actions that
@@ -4839,7 +4840,7 @@ async def openai_chat_completions(
 
     try:
         request = openai_compat.CompletionRequest.model_validate(body)
-        turn = openai_compat.read(request, user.user_id, x_mizan_chat_id)
+        turn = openai_compat.read(request, user.user_id, x_mizan_chat_id, idempotency_key)
         req = StreamChatMessage(
             session_id=turn.chat_id,
             content=turn.text,
@@ -4852,7 +4853,9 @@ async def openai_chat_completions(
         errors = exc.errors()
         where = ".".join(str(part) for part in errors[0]["loc"]) if errors else "input"
         return refused(400, "invalid_request", f"{where}: {errors[0]['msg'] if errors else ''}")
-    if turn.agent_id is not None and turn.agent_id not in active_agents:
+    named = active_agents.get(turn.agent_id) if turn.agent_id is not None else None
+    if turn.agent_id is not None and (named is None or not _agent_visible(user, named)):
+        # Another person's private agent is answered as one that does not exist.
         return refused(404, "model_not_found", f"Unknown model {request.model!r}")
     held = agui.Held()
     try:

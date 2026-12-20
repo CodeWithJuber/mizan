@@ -6,7 +6,7 @@ Continue, Cline, Zed, Aider, Open WebUI, LibreChat, n8n, or the `openai` SDK.
 | Setting | Value |
 |---|---|
 | Base URL | `https://<your MIZAN server>/api/openai/v1` |
-| API key | a MIZAN API key (`mzn_…`, Settings → Security), sent as `Authorization: Bearer` |
+| API key | a MIZAN API key (`mzn_…`), made by any signed-in person with `POST /api/auth/api-key`, sent as `Authorization: Bearer` |
 | Model | `mizan` (your default agent) or `mizan/<agent id>` (`GET /models` lists them) |
 
 ```python
@@ -32,8 +32,10 @@ spending limits, the person's rate limit and their Sakk receipts. `stream: true`
   the first user message, so a follow-up continues the same chat (it appears in the app's
   history). A client that edits or branches the history should send
   `X-Mizan-Chat-Id: <letters, digits, - or _>` to name the chat itself.
-- **A resent request runs once.** The request id is derived from the person, the chat and
-  the messages: a client's retry gets 409 instead of a second run.
+- **A resent request runs once when it says so.** A request carrying `Idempotency-Key`
+  is known by it: the same key in the same chat gets 409 instead of a second run. Without
+  the header every request runs, since the same messages are often a new question (an
+  IDE's fixed system prompt, Regenerate).
 - **Actions are held, never asked.** No one answers an approval prompt through an OpenAI
   client: an action that needs the person is held (as for AG-UI's attended runs) and the
   answer ends with how many were held. Decide them in the app's chat or Settings →

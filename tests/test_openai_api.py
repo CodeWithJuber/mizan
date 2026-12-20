@@ -61,7 +61,7 @@ def test_a_stream_sends_deltas_then_stop_then_done(api):  # noqa: F811
     assert agent.calls[0][0] == "hello"
 
 
-def test_a_follow_up_continues_the_same_chat_and_a_resend_runs_once(api):  # noqa: F811
+def test_a_follow_up_continues_the_same_chat_and_a_keyed_retry_runs_once(api):  # noqa: F811
     main, client, tokens, users, agent = api
     key = key_for(main, users["alice"])
     first = [{"role": "system", "content": "Be brief"}, {"role": "user", "content": "hi"}]
@@ -74,10 +74,50 @@ def test_a_follow_up_continues_the_same_chat_and_a_resend_runs_once(api):  # noq
     )
     saved = client.get(f"/api/chat/{turn.chat_id}", headers=tokens["alice"]).json()["messages"]
     assert [m["content"] for m in saved if m["role"] == "user"] == ["hi", "more"]
-    # The same request resent (a client retry) is not answered twice.
+    # A retry carrying the same Idempotency-Key is not answered twice.
+    retry = {"Idempotency-Key": "retry-1"}
+    final = [*later, {"role": "assistant", "content": "Ready"}, {"role": "user", "content": "end"}]
+    sdk(client, key).chat.completions.create(model="mizan", messages=final, extra_headers=retry)
     with pytest.raises(openai.ConflictError):
-        sdk(client, key).chat.completions.create(model="mizan", messages=later)
-    assert len(agent.calls) == 2
+        sdk(client, key).chat.completions.create(model="mizan", messages=final, extra_headers=retry)
+    assert len(agent.calls) == 3
+
+
+def test_the_same_opening_message_twice_is_answered_twice(api):  # noqa: F811
+    # An IDE sends one fixed system prompt, and Regenerate resends the same words.
+    main, client, _, users, agent = api
+    key = key_for(main, users["alice"])
+    same = [{"role": "system", "content": "You are a coding assistant"},
+            {"role": "user", "content": "explain this"}]  # fmt: skip
+    for _ in range(2):
+        sdk(client, key).chat.completions.create(model="mizan", messages=same)
+    assert [call[0] for call in agent.calls] == ["explain this", "explain this"]
+
+
+def test_a_private_agent_of_another_person_is_an_unknown_model(api):  # noqa: F811
+    main, client, _, users, agent = api
+    agent.owner_id, agent.shared = users["alice"].id, False
+    message = [{"role": "user", "content": "hi"}]
+    with pytest.raises(openai.NotFoundError):
+        sdk(client, key_for(main, users["bob"])).chat.completions.create(
+            model="mizan/agui-agent", messages=message
+        )
+    assert "mizan/agui-agent" not in [
+        m.id for m in sdk(client, key_for(main, users["bob"])).models.list().data
+    ]
+    sdk(client, key_for(main, users["alice"])).chat.completions.create(
+        model="mizan/agui-agent", messages=message
+    )
+    assert len(agent.calls) == 1
+
+
+def test_a_key_ended_by_signing_out_everywhere_is_refused_as_bearer(api):  # noqa: F811
+    main, client, _, users, _ = api
+    key = key_for(main, users["alice"])
+    assert sdk(client, key).models.list().data
+    main.auth.revoke_all(users["alice"].id)
+    with pytest.raises(openai.AuthenticationError):
+        sdk(client, key).models.list()
 
 
 def test_another_persons_chat_and_client_tools_are_refused(api):  # noqa: F811
@@ -123,4 +163,8 @@ def test_text_parts_are_read_and_chat_ids_never_collide_across_people():
     request = openai_compat.CompletionRequest(messages=parts)
     mine, theirs = (openai_compat.read(request, who, None) for who in ("u1", "u2"))
     assert mine.text == "one\ntwo" and mine.chat_id != theirs.chat_id
-    assert openai_compat.read(request, "u1", None).request_id == mine.request_id
+    assert openai_compat.read(request, "u1", None).request_id != mine.request_id
+    keyed = (openai_compat.read(request, "u1", None, "k1") for _ in range(2))
+    assert len({turn.request_id for turn in keyed}) == 1
+    with pytest.raises(openai_compat.Refused):
+        openai_compat.read(request, "u1", None, "x" * 201)
