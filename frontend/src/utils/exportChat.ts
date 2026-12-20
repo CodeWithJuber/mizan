@@ -144,7 +144,8 @@ const EXT: Record<ExportFormatId, string> = {
 };
 
 export function sanitizeSessionId(sessionId: string): string {
-  return sessionId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32) || "session";
+  // Cut at 32, then no hyphen or underscore at either end, so the name never holds "--" (#131).
+  return sessionId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32).replace(/^[-_]+|[-_]+$/g, "") || "session";
 }
 
 export function buildExportFilename(

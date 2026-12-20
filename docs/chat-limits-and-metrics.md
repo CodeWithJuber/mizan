@@ -161,7 +161,10 @@ it ends. `queue_wait_ms` is now the time to take that copy.
 
 Cancellation receipts record a fixed reason, execution stage and elapsed request
 time. Provider attempt timings are included only when observed for that request;
-missing token counters stay missing. If saving a reply fails, the server emits a
+missing token counters stay missing. An answer's "in" count is every prompt token
+it sent: Anthropic reports the cached part of a prompt apart from `input_tokens`
+(`cache_read`, `cache_creation`, summed over every call), and the chat adds them
+back (`promptTokens` in `utils/responseMetrics.ts`). If saving a reply fails, the server emits a
 terminal `history_save_failed` error without claiming that the reply was saved.
 
 The authenticated run-state endpoint reports an active run, a terminal receipt,

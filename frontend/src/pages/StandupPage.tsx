@@ -290,10 +290,13 @@ export default function StandupPage() {
         {mine.data && <Board data={mine.data} tick={tick} />}
       </section>
 
-      <section aria-labelledby="computer-title" className="space-y-3">
-        <h2 id="computer-title" className="font-medium">On your computer</h2>
-        {mine.data && <Computers computers={mine.data.external ?? []} tick={tick} />}
-      </section>
+      {/* How to report a computer is developer setup: only administrators see it before one reports (#128). */}
+      {(admin || (mine.data?.external?.length ?? 0) > 0) && (
+        <section aria-labelledby="computer-title" className="space-y-3">
+          <h2 id="computer-title" className="font-medium">On your computer</h2>
+          {mine.data && <Computers computers={mine.data.external ?? []} tick={tick} />}
+        </section>
+      )}
 
       <section aria-labelledby="recent-title" className="card space-y-2 p-4">
         <h2 id="recent-title" className="font-medium">Earlier today (12 hours)</h2>

@@ -10,6 +10,8 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 import type { ApiClient } from "../types";
 import { useToast } from "./Toast";
 import {
+  axisUsd,
+  callCount,
   dailySeries,
   isSummary,
   parseLimit,
@@ -254,7 +256,7 @@ export default function SpendingPanel({ api }: { api: ApiClient }) {
             <BarChart data={series} margin={{ top: 4, right: 4, bottom: 0, left: 0 }}>
               <CartesianGrid stroke="var(--spend-grid)" vertical={false} />
               <XAxis dataKey="day" tickFormatter={(day: string) => day.slice(8)} tick={{ fontSize: 10 }} stroke="currentColor" opacity={0.6} interval="preserveStartEnd" />
-              <YAxis tickFormatter={(value: number) => usd(value)} tick={{ fontSize: 10 }} stroke="currentColor" opacity={0.6} width={56} />
+              <YAxis tickFormatter={axisUsd} tick={{ fontSize: 10 }} stroke="currentColor" opacity={0.6} width={56} />
               <Tooltip
                 formatter={(value) => [usd(Number(value)), "Spent"]}
                 labelFormatter={(day) => `${day}`}
@@ -275,7 +277,7 @@ export default function SpendingPanel({ api }: { api: ApiClient }) {
                   <td className="py-1.5 pr-2 font-mono text-foreground/90 break-all">{row.model}</td>
                   <td className="py-1.5 pr-2 text-right tabular-nums">{usd(row.cost_usd)}</td>
                   <td className="py-1.5 text-right text-muted-foreground whitespace-nowrap">
-                    {row.calls} calls{row.estimated_calls ? `, ${row.estimated_calls} priced from the list` : ""}
+                    {callCount(row.calls)}{row.estimated_calls ? `, ${row.estimated_calls} priced from the list` : ""}
                   </td>
                 </tr>
               ))}

@@ -135,6 +135,10 @@ def build_usage_summary(calls: list[dict]) -> dict:
         "output_tokens",
         "reasoning_tokens",
         "visible_output_tokens",
+        # Anthropic's input_tokens leaves the cached prompt out: its reads and writes are
+        # summed too, so an answer's "in" count is every call's, not the last call's (#127).
+        "cache_read",
+        "cache_creation",
         "latency_ms",
         "cost_usd",
     ):

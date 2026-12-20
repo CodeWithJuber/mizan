@@ -45,18 +45,18 @@ describe("words and cron", () => {
 });
 
 describe("describeJob", () => {
-  it("names the zone only when it is not the reader's", () => {
-    expect(describeJob("0 9 * * *", "Asia/Karachi", "Asia/Karachi")).toBe("Every day at 09:00");
+  it("always names the zone, as the reader's own when it is (#131)", () => {
+    expect(describeJob("0 9 * * *", "Asia/Karachi", "Asia/Karachi")).toBe("Every day at 09:00 (your time, Asia/Karachi)");
     expect(describeJob("0 9 * * *", "Europe/London", "Asia/Karachi")).toBe("Every day at 09:00 (Europe/London time)");
   });
 
   it("reads a job saved with no zone in UTC, as the server does", () => {
     expect(describeJob("0 9 * * *", null, "Asia/Karachi")).toBe("Every day at 09:00 (UTC time)");
-    expect(describeJob("0 9 * * *", undefined, "UTC")).toBe("Every day at 09:00");
+    expect(describeJob("0 9 * * *", undefined, "UTC")).toBe("Every day at 09:00 (your time, UTC)");
   });
 
   it("shows a cron it cannot put in words as it is", () => {
-    expect(describeJob("*/15 * * * *", "UTC", "UTC")).toBe("A custom schedule (*/15 * * * *)");
+    expect(describeJob("*/15 * * * *", "UTC", "Asia/Karachi")).toBe("A custom schedule (*/15 * * * *) (UTC time)");
   });
 });
 

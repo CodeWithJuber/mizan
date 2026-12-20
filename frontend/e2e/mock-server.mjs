@@ -657,11 +657,13 @@ async function stream(req, res) {
       response: text, agent: by.name, agent_id: by.id, message_id: "m-" + rid, workspace_id: project.id,
       checkpoint: { workspace_id: project.id, id: turn.id },
       usage: {
-        model: "claude-haiku-5-5", input_tokens: 400, output_tokens: 60, cost_usd: 0.0006, cost_estimated: true,
+        // Anthropic's input_tokens leaves the cached prompt out; MIZAN sums the cache apart (#127).
+        model: "claude-haiku-5-5", input_tokens: 7, cache_read: 12900, cache_creation: 900, output_tokens: 60,
+        cost_usd: 0.0006, cost_estimated: true,
         context: { used: 68000, window: 200000 },
         calls: [
-          { model: "claude-haiku-5-5", input_tokens: 150, output_tokens: 20, cost_usd: 0.0002, cost_estimated: true },
-          { model: "claude-haiku-5-5", input_tokens: 250, output_tokens: 40, cost_usd: 0.0004, cost_estimated: true },
+          { model: "claude-haiku-5-5", input_tokens: 4, cache_read: 6000, cache_creation: 900, output_tokens: 20, cost_usd: 0.0002, cost_estimated: true },
+          { model: "claude-haiku-5-5", input_tokens: 3, cache_read: 6900, output_tokens: 40, cost_usd: 0.0004, cost_estimated: true },
         ],
         run_record: "a".repeat(32),
         // A line from another chat the model was shown, with the words it was recalled for (#126).
@@ -2094,7 +2096,7 @@ const server = http.createServer(async (req, res) => {
   // Settings → Oversight: the shapes its sections read (an answer's record link opens it).
   if (path === "/api/runs") {
     const now = Date.now() / 1000;
-    return json(res, 200, { runs: [{ id: "a".repeat(32), session: "chat-old", agent: "coder", request: "Fix the login test", started: now - 7200, status: "complete", steps: 7, verdict: null, note: null }] });
+    return json(res, 200, { runs: [{ id: "a".repeat(32), session: "chat-old", agent: "7f3e9c1a-agent-id", agent_name: "Coder", request: "Fix the login test", started: now - 7200, status: "complete", steps: 7, verdict: null, note: null }] });
   }
   if (path === "/api/admin/reviews") return json(res, 200, { runs: [], scorecard: {} });
   if (path === "/api/chat/held") return json(res, 200, { held: [], expired: [], backlog: { pending: 0, oldest: null } });

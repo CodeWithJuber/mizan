@@ -47,6 +47,11 @@ export function RenameDialog({
             value={title}
             maxLength={120}
             onChange={(event) => setTitle(event.target.value)}
+            // Whole name selected from its start: a long name no longer opens scrolled to its end (#131).
+            onFocus={(event) => {
+              event.currentTarget.select();
+              event.currentTarget.scrollLeft = 0;
+            }}
             aria-label="Chat name"
           />
           <DialogFooter className="mt-4">

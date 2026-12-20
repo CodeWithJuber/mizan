@@ -364,12 +364,11 @@ function SessionArtifactsPanel({
           </div>
         )}
         {all.length === 0 && (
-          <div className="text-center text-sm text-muted-foreground/80 py-12">
-            No artifacts yet.
-            <br />
-            <span className="text-xs">
-              Jab agent code/HTML/docs banayega, woh yahan aayega.
-            </span>
+          <div className="py-12 text-center">
+            <p className="text-sm font-medium text-foreground">No artifacts yet</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Code, pages and documents MIZAN writes in this chat appear here.
+            </p>
           </div>
         )}
         {all.map((artifact) => {

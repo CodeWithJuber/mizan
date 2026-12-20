@@ -142,6 +142,12 @@ test("an answer lists its model calls and opens its run record", async ({ page }
   await page.getByTitle("Show sources and checks").last().click();
   const calls = page.getByRole("list", { name: "Model calls" });
   await expect(calls.getByRole("listitem")).toHaveCount(2);
+  // The cached prompt counts as input: 4 + 6,000 + 900, never "4 in" (#127).
+  await expect(calls.getByRole("listitem").first()).toContainText("6.9k in / 20 out");
+  await expect(page.getByText("13.8k in / 60 out", { exact: false }).first()).toBeVisible();
+  if (process.env.SHOTS_DIR) {
+    await page.screenshot({ path: `${process.env.SHOTS_DIR}/127-calls-${test.info().project.name}.png`, fullPage: true });
+  }
   // Why a line from another chat was used (#126).
   await expect(page.getByText("recalled for: tests, todo")).toBeVisible();
   if (process.env.SHOTS_DIR) {

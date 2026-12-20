@@ -14,6 +14,7 @@ import { ApiError } from "../hooks/useApi";
 import { confirmDialog } from "@/components/ui/confirm";
 import { signupInfo } from "../features/account/api";
 import { InviteCodes } from "../features/account/InviteCodes";
+import { securityChecklist } from "./securityChecklist";
 
 interface AuditEvent {
   timestamp: string;
@@ -277,20 +278,7 @@ export default function SecurityPage({ api, addTerminalLine }: PageProps) {
                 Security Checklist
               </h3>
               <div className="space-y-2">
-                {[
-                  { label: "Backend running", ok: true, info: false },
-                  {
-                    label: "HTTPS enabled",
-                    ok: !local && window.location.protocol === "https:",
-                    info: false,
-                  },
-                  {
-                    label: "Authentication configured",
-                    ok: !!token,
-                    info: false,
-                  },
-                  { label: "Running on localhost", ok: local, info: true },
-                ].map((item) => (
+                {securityChecklist({ local, signedIn: !!token, https: window.location.protocol === "https:" }).map((item) => (
                   <div
                     key={item.label}
                     className="flex items-center gap-2.5 py-1"

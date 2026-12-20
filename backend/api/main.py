@@ -5463,6 +5463,11 @@ async def list_runs(
     found = await asyncio.to_thread(
         katib.runs, user.user_id, session=session, verdict=verdict, limit=limit
     )
+    # The record keeps the agent's id; the list shows its name (None: no longer here, #120).
+    agents = _visible_agents(user)
+    for row in found:
+        agent = agents.get(row.get("agent"))
+        row["agent_name"] = str(getattr(agent, "name", "") or "") or None
     return {"runs": found}
 
 

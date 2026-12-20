@@ -642,6 +642,13 @@ def workspace_only(workspace_id: str) -> Iterator[None]:
         _workspace_only.reset(token)
 
 
+def emotional_context_line(reading: Any) -> str:
+    """The run timeline's line about the message's tone, in words: the enum's value,
+    never its repr (``EmotionalState.NEUTRAL`` reached people, #128)."""
+    state = getattr(reading, "state", None)
+    return f"Tone of the message: {getattr(state, 'value', None) or 'neutral'}"
+
+
 class BaseAgent:
     """
     Quranic Agent Architecture
@@ -5533,7 +5540,7 @@ Match the requested depth and self-correct errors."""
         qalb_reading = self.qalb.analyze(task)
         await emit_thinking(
             "perception",
-            f"Emotional context: {qalb_reading.state if hasattr(qalb_reading, 'state') else 'neutral'}",
+            emotional_context_line(qalb_reading),
             0.8,
             {"qalb": qalb_reading.to_dict() if hasattr(qalb_reading, "to_dict") else {}},
         )
