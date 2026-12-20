@@ -150,6 +150,7 @@ function AccountMenu() {
   const { theme, setTheme } = useTheme();
   const status = useSocketStatus((state) => state.status);
   const navigate = useNavigate();
+  const { isMobile } = useSidebar();
   const admin = me?.roles?.includes("admin");
   const { data: version } = useQuery({
     queryKey: ["health-version"],
@@ -179,7 +180,8 @@ function AccountMenu() {
               </span>
             </span>
           </DropdownMenuTrigger>
-          <DropdownMenuContent side="top" align="start" className="w-60">
+          {/* Beside the sidebar on a wide screen, so the chat list stays in view (#130); the phone's drawer has no room beside it. */}
+          <DropdownMenuContent side={isMobile ? "top" : "right"} align="end" className="w-60">
             <DropdownMenuGroup>
               <DropdownMenuLabel>
                 {name}
