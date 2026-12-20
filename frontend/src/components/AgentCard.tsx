@@ -113,37 +113,16 @@ export function AgentCard({ agent, onChat }: AgentCardProps) {
         <span className="whitespace-nowrap text-xs italic text-muted-foreground">{nafs.desc}</span>
       </div>
 
-      {/* Internal Ruh workload counter — backend sends 0-100 already. */}
-      {agent.ruh_energy != null && (
-        <div className="mb-3 flex items-center gap-2">
-          <span
-            className="min-w-[72px] text-xs text-muted-foreground"
-            title="Ruh: an internal task/idle counter; not training progress, CPU usage, or capability."
-          >
-            Workload
-          </span>
-          <div className="h-1 flex-1 overflow-hidden rounded-full bg-muted">
-            <div
-              className={cn(
-                "h-full rounded-full transition-all",
-                agent.ruh_energy > 60 ? "bg-success" : agent.ruh_energy > 30 ? "bg-warning" : "bg-destructive",
-              )}
-              style={{ width: `${Math.min(100, agent.ruh_energy)}%` }}
-            />
-          </div>
-          <span className="whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground">
-            {agent.ruh_energy.toFixed(0)}/100
-          </span>
-        </div>
-      )}
-
       <div className="grid grid-cols-3 gap-2">
         {[
           { label: "Tasks", value: agent.total_tasks, good: undefined as boolean | undefined, title: "Tasks it has done" },
-          {
-            label: "Success", value: `${(agent.success_rate * 100).toFixed(0)}%`, good: agent.success_rate > 0.7,
-            title: "Share of its tasks that succeeded",
-          },
+          // No tasks yet is no rate at all, not "0%" in red (#128).
+          agent.total_tasks
+            ? {
+                label: "Success", value: `${(agent.success_rate * 100).toFixed(0)}%`, good: agent.success_rate > 0.7,
+                title: "Share of its tasks that succeeded",
+              }
+            : { label: "Success", value: "—", good: undefined, title: "No tasks yet" },
           { label: "Lessons", value: agent.hikmah_count, good: undefined, title: "Hikmah: lessons it learned from its work" },
         ].map((stat) => (
           <div key={stat.label} className="rounded border border-border/60 bg-muted/50 px-1 py-1.5 text-center" title={stat.title}>
