@@ -71,7 +71,7 @@ function EventButton({ item, zone, onSelect, className = "", style, day }: {
 function DayHeader({ day, today }: { day: Day; today: string }) {
   const full = hijriLabel(day);
   return (
-    <div className="px-1 py-1.5 text-center">
+    <div className="px-1 py-1.5 text-center" data-today={day.date === today ? "" : undefined}>
       <div className={`text-xs ${day.date === today ? "font-semibold text-brand" : "font-medium"}`}>
         {dayText(day.date)}
         {day.date === today && <span className="sr-only"> (today)</span>}
@@ -94,68 +94,77 @@ function WeekGrid({ data, zone, today, onSelect }: {
     // The morning, not midnight (with 07:00's own label in view).
     if (scroller.current) scroller.current.scrollTop = 7 * HOUR_PX - 12;
   }, []);
+  useEffect(() => {
+    // A narrow grid scrolls sideways: bring today's column into view (#115).
+    const box = scroller.current;
+    const cell = box?.querySelector("[data-today]");
+    if (!box || !cell) return;
+    const past = cell.getBoundingClientRect().right - box.getBoundingClientRect().right;
+    if (past > 0) box.scrollLeft += past;
+  }, [today, data.days]);
   const hours = Array.from({ length: 24 }, (_, hour) => hour);
   const columns = "grid grid-cols-[3rem_repeat(7,minmax(0,1fr))]";
   return (
-    <div className="overflow-x-auto">
+    // One scroller both ways, so the day row (top) and the time column (left) can stick.
+    <div ref={scroller} className="max-h-[65vh] overflow-auto">
       <div className="min-w-[42rem]">
-        <div className={`${columns} border-b border-border`}>
-          <div />
-          {data.days.map((day) => <DayHeader key={day.date} day={day} today={today} />)}
-        </div>
-        <div className={`${columns} border-b border-border`}>
-          <div className="py-1 pr-1 text-right text-micro text-muted-foreground">All day</div>
-          {data.days.map((day) => (
-            <div key={day.date} className="min-h-7 space-y-0.5 border-l border-border p-0.5">
-              {allDayOn(data.events, day.date).map((item) => (
-                <EventButton key={item.id} item={item} zone={zone} day={day.date} onSelect={onSelect} className="block w-full" />
-              ))}
-            </div>
-          ))}
-        </div>
-        <div ref={scroller} className="max-h-[65vh] overflow-y-auto">
-          <div className={columns} style={{ height: 24 * HOUR_PX }}>
-            <div className="relative">
-              {hours.map((hour) => (
-                <span key={hour} className="absolute right-1 -translate-y-1/2 text-micro text-muted-foreground" style={{ top: hour * HOUR_PX }}>
-                  {hour === 0 ? "" : minutesText(hour * 60)}
-                </span>
-              ))}
-            </div>
+        <div className="sticky top-0 z-20 bg-card">
+          <div className={`${columns} border-b border-border`}>
+            <div className="sticky left-0 z-10 bg-card" />
+            {data.days.map((day) => <DayHeader key={day.date} day={day} today={today} />)}
+          </div>
+          <div className={`${columns} border-b border-border`}>
+            <div className="sticky left-0 z-10 bg-card py-1 pr-1 text-right text-micro text-muted-foreground">All day</div>
             {data.days.map((day) => (
-              <div key={day.date} className="relative border-l border-border">
-                {hours.map((hour) => (
-                  <div key={hour} className="absolute inset-x-0 border-t border-border/60" style={{ top: hour * HOUR_PX }} aria-hidden />
-                ))}
-                {prayerBlocks(day, zone).map((prayer) => (
-                  <div
-                    key={prayer.name}
-                    className="absolute inset-x-0 overflow-hidden bg-muted px-1 text-micro text-muted-foreground"
-                    style={{ top: (prayer.start / DAY_MINUTES) * 24 * HOUR_PX, height: ((prayer.end - prayer.start) / DAY_MINUTES) * 24 * HOUR_PX }}
-                  >
-                    {prayer.label}
-                    <span className="sr-only">: quiet from {minutesText(prayer.start)} to {minutesText(prayer.end)}</span>
-                  </div>
-                ))}
-                {layoutDay(data.events, day.date, zone).map((block) => (
-                  <EventButton
-                    key={block.event.id}
-                    item={block.event}
-                    zone={zone}
-                    day={day.date}
-                    onSelect={onSelect}
-                    className="absolute"
-                    style={{
-                      top: (block.start / DAY_MINUTES) * 24 * HOUR_PX,
-                      height: Math.max(18, ((block.end - block.start) / DAY_MINUTES) * 24 * HOUR_PX - 2),
-                      left: `calc(${(block.column / block.columns) * 100}% + 2px)`,
-                      width: `calc(${100 / block.columns}% - 4px)`,
-                    }}
-                  />
+              <div key={day.date} className="min-h-7 space-y-0.5 border-l border-border p-0.5">
+                {allDayOn(data.events, day.date).map((item) => (
+                  <EventButton key={item.id} item={item} zone={zone} day={day.date} onSelect={onSelect} className="block w-full" />
                 ))}
               </div>
             ))}
           </div>
+        </div>
+        <div className={columns} style={{ height: 24 * HOUR_PX }}>
+          <div className="sticky left-0 z-10 bg-card">
+            {hours.map((hour) => (
+              <span key={hour} className="absolute right-1 -translate-y-1/2 text-micro text-muted-foreground" style={{ top: hour * HOUR_PX }}>
+                {hour === 0 ? "" : minutesText(hour * 60)}
+              </span>
+            ))}
+          </div>
+          {data.days.map((day) => (
+            <div key={day.date} className="relative border-l border-border">
+              {hours.map((hour) => (
+                <div key={hour} className="absolute inset-x-0 border-t border-border/60" style={{ top: hour * HOUR_PX }} aria-hidden />
+              ))}
+              {prayerBlocks(day, zone).map((prayer) => (
+                <div
+                  key={prayer.name}
+                  className="absolute inset-x-0 overflow-hidden bg-muted px-1 text-micro text-muted-foreground"
+                  style={{ top: (prayer.start / DAY_MINUTES) * 24 * HOUR_PX, height: ((prayer.end - prayer.start) / DAY_MINUTES) * 24 * HOUR_PX }}
+                >
+                  {prayer.label}
+                  <span className="sr-only">: quiet from {minutesText(prayer.start)} to {minutesText(prayer.end)}</span>
+                </div>
+              ))}
+              {layoutDay(data.events, day.date, zone).map((block) => (
+                <EventButton
+                  key={block.event.id}
+                  item={block.event}
+                  zone={zone}
+                  day={day.date}
+                  onSelect={onSelect}
+                  className="absolute"
+                  style={{
+                    top: (block.start / DAY_MINUTES) * 24 * HOUR_PX,
+                    height: Math.max(18, ((block.end - block.start) / DAY_MINUTES) * 24 * HOUR_PX - 2),
+                    left: `calc(${(block.column / block.columns) * 100}% + 2px)`,
+                    width: `calc(${100 / block.columns}% - 4px)`,
+                  }}
+                />
+              ))}
+            </div>
+          ))}
         </div>
       </div>
     </div>
@@ -515,58 +524,62 @@ export default function CalendarPage() {
       <p className="page-description">
         Your calendars and to-dos in one place. Feeds are read-only; MIZAN adds an event or a to-do for you only when you allow it.
       </p>
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
-        <section aria-labelledby="calendar-title" className="card min-w-0 space-y-3 p-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1">
-              <Button variant="outline" size="icon-sm" aria-label={view === "week" ? "Previous week" : "Earlier"} onClick={() => setAnchor(addDays(anchor, -step))}><ChevronLeft /></Button>
-              <Button variant="outline" size="sm" onClick={() => setAnchor(today)}>Today</Button>
-              <Button variant="outline" size="icon-sm" aria-label={view === "week" ? "Next week" : "Later"} onClick={() => setAnchor(addDays(anchor, step))}><ChevronRight /></Button>
-              <h2 id="calendar-title" className="ml-2 text-sm font-medium">
-                {dayText(range.from)} – {dayText(addDays(range.to, -1))}
-              </h2>
+      {/* The side panel sits beside the week only when the page itself has room for both
+          (a container query, so the app sidebar's width counts): else the week was cut (#115). */}
+      <div className="@container">
+        <div className="grid gap-4 @6xl:grid-cols-[minmax(0,1fr)_20rem]">
+          <section aria-labelledby="calendar-title" className="card min-w-0 space-y-3 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1">
+                <Button variant="outline" size="icon-sm" aria-label={view === "week" ? "Previous week" : "Earlier"} onClick={() => setAnchor(addDays(anchor, -step))}><ChevronLeft /></Button>
+                <Button variant="outline" size="sm" onClick={() => setAnchor(today)}>Today</Button>
+                <Button variant="outline" size="icon-sm" aria-label={view === "week" ? "Next week" : "Later"} onClick={() => setAnchor(addDays(anchor, step))}><ChevronRight /></Button>
+                <h2 id="calendar-title" className="ml-2 text-sm font-medium">
+                  {dayText(range.from)} – {dayText(addDays(range.to, -1))}
+                </h2>
+              </div>
+              <fieldset className="flex gap-1">
+                <legend className="sr-only">View</legend>
+                {(["week", "agenda"] as const).map((name) => (
+                  <Button key={name} variant={view === name ? "secondary" : "ghost"} size="sm" aria-pressed={view === name} onClick={() => setView(name)}>
+                    {name === "week" ? "Week" : "Agenda"}
+                  </Button>
+                ))}
+              </fieldset>
             </div>
-            <fieldset className="flex gap-1">
-              <legend className="sr-only">View</legend>
-              {(["week", "agenda"] as const).map((name) => (
-                <Button key={name} variant={view === name ? "secondary" : "ghost"} size="sm" aria-pressed={view === name} onClick={() => setView(name)}>
-                  {name === "week" ? "Week" : "Agenda"}
-                </Button>
-              ))}
-            </fieldset>
+            {data && !data.place && (
+              <p className="text-xs text-muted-foreground">
+                Prayer times are not shown. <Link to="/automations/watchers" className="text-brand underline">Set your place</Link> to see them as quiet blocks.
+              </p>
+            )}
+            {outside && (
+              <p className="text-xs text-muted-foreground">
+                Your calendars are read from {dayText(data.covered.from)} to {dayText(addDays(data.covered.to, -1))}; events outside those days are not shown.
+              </p>
+            )}
+            {selected && (
+              <EventDetail item={selected} zone={zone} onClose={() => setSelected(null)} onDeleted={() => { setSelected(null); reload(); }} />
+            )}
+            {events.isLoading && <p className="py-6 text-center text-sm text-muted-foreground">Loading your calendar…</p>}
+            {events.isError && (
+              <p role="alert" className="py-6 text-center text-sm text-muted-foreground">
+                Your calendar could not be loaded: {message(events.error)}.{" "}
+                <button type="button" className="underline" onClick={() => void events.refetch()}>Try again</button>
+              </p>
+            )}
+            {data && (view === "week"
+              ? <WeekGrid data={data} zone={zone} today={today} onSelect={setSelected} />
+              : <AgendaList data={data} zone={zone} today={today} onSelect={setSelected} />)}
+            {data && (
+              <p className="text-micro text-muted-foreground">
+                Times in {zone}{data.place ? `; prayer times for ${data.place.label}` : ""}. Hijri dates: {data.hijri_method}
+              </p>
+            )}
+          </section>
+          <div className="space-y-4">
+            <TodoPanel zone={zone} />
+            <SourcesPanel onChanged={reload} />
           </div>
-          {data && !data.place && (
-            <p className="text-xs text-muted-foreground">
-              Prayer times are not shown. <Link to="/automations/watchers" className="text-brand underline">Set your place</Link> to see them as quiet blocks.
-            </p>
-          )}
-          {outside && (
-            <p className="text-xs text-muted-foreground">
-              Your calendars are read from {dayText(data.covered.from)} to {dayText(addDays(data.covered.to, -1))}; events outside those days are not shown.
-            </p>
-          )}
-          {selected && (
-            <EventDetail item={selected} zone={zone} onClose={() => setSelected(null)} onDeleted={() => { setSelected(null); reload(); }} />
-          )}
-          {events.isLoading && <p className="py-6 text-center text-sm text-muted-foreground">Loading your calendar…</p>}
-          {events.isError && (
-            <p role="alert" className="py-6 text-center text-sm text-muted-foreground">
-              Your calendar could not be loaded: {message(events.error)}.{" "}
-              <button type="button" className="underline" onClick={() => void events.refetch()}>Try again</button>
-            </p>
-          )}
-          {data && (view === "week"
-            ? <WeekGrid data={data} zone={zone} today={today} onSelect={setSelected} />
-            : <AgendaList data={data} zone={zone} today={today} onSelect={setSelected} />)}
-          {data && (
-            <p className="text-micro text-muted-foreground">
-              Times in {zone}{data.place ? `; prayer times for ${data.place.label}` : ""}. Hijri dates: {data.hijri_method}
-            </p>
-          )}
-        </section>
-        <div className="space-y-4">
-          <TodoPanel zone={zone} />
-          <SourcesPanel onChanged={reload} />
         </div>
       </div>
     </div>
