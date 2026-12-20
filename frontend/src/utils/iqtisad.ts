@@ -57,6 +57,16 @@ export function usd(value: number | null | undefined): string {
   return `$${value.toFixed(2)}`;
 }
 
+/** A chart axis tick: three significant digits, so 0.0175 and 0.02 never both read "$0.02". */
+export function axisUsd(value: number): string {
+  if (!Number.isFinite(value)) return "";
+  return value === 0 ? "$0" : `$${Number(value.toPrecision(3))}`;
+}
+
+export function callCount(count: number): string {
+  return `${count} ${count === 1 ? "call" : "calls"}`;
+}
+
 /** Spent as a share of the limit (0…1), or null when there is no limit. */
 export function share(spent: number, limit: number | null): number | null {
   if (limit === null || !Number.isFinite(limit)) return null;

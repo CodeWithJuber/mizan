@@ -193,9 +193,12 @@ def model_used(usage: dict | None) -> None:
         if entry is None:
             return
         for key in ("input", "output"):
-            value = (usage or {}).get(f"{key}_tokens")
-            if isinstance(value, int):
-                entry["tokens"][key] += value
+            # Anthropic says input_tokens; OpenRouter/OpenAI usage is normalised to input (#120)
+            for name in (f"{key}_tokens", key):
+                value = (usage or {}).get(name)
+                if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                    entry["tokens"][key] += value
+                    break
         entry["progress"] = _now()
 
 

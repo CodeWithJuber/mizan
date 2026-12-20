@@ -31,6 +31,8 @@ export interface RunRow {
   id: string;
   session: string;
   agent: string;
+  /** The agent's name; null when it is no longer here (an older list sends none). */
+  agent_name?: string | null;
   request: string;
   started: number;
   status: string | null;
@@ -321,6 +323,11 @@ function RunReplay({ id, owner, onJudged }: { id: string; owner?: string; onJudg
   );
 }
 
+function agentLabel(row: RunRow): string {
+  if (row.agent_name === null) return "An agent no longer here";
+  return row.agent_name || row.agent;
+}
+
 export function RunList({ rows, owner, onJudged }: { rows: RunRow[]; owner?: boolean; onJudged: () => void }) {
   const [open, setOpen] = useState<string | null>(null);
   if (!rows.length) return <p className="text-sm text-muted-foreground">No runs here.</p>;
@@ -332,7 +339,7 @@ export function RunList({ rows, owner, onJudged }: { rows: RunRow[]; owner?: boo
             aria-expanded={open === row.id} onClick={() => setOpen(open === row.id ? null : row.id)}>
             <span className="min-w-0 flex-1 truncate">{row.request}</span>
             <span className="text-xs text-muted-foreground">
-              {row.agent} · {row.steps} steps · {seconds(row.started)}{row.status === "interrupted" ? " · interrupted" : ""}{row.verdict ? ` · ${row.verdict}` : ""}
+              {agentLabel(row)} · {row.steps} steps · {seconds(row.started)}{row.status === "interrupted" ? " · interrupted" : ""}{row.verdict ? ` · ${row.verdict}` : ""}
             </span>
           </button>
           {open === row.id && (

@@ -1,4 +1,4 @@
-import { dailySeries, isSummary, parseLimit, renewal, share, usd } from "./iqtisad.ts";
+import { axisUsd, callCount, dailySeries, isSummary, parseLimit, renewal, share, usd } from "./iqtisad.ts";
 
 let checks = 0;
 function check(name: string, condition: boolean) {
@@ -20,6 +20,10 @@ check(
 );
 check("limits typed", parseLimit("") === null && parseLimit(" 2.5 ") === 2.5 && parseLimit("-1") === undefined);
 check("not a number", parseLimit("abc") === undefined);
+// Axis ticks 0.015/0.0175/0.02 read "$0.02" twice under usd()'s two decimals (#120).
+const ticks = [0, 0.005, 0.01, 0.015, 0.02, 0.025, 0.0175].map(axisUsd);
+check("axis ticks stay apart", new Set(ticks).size === ticks.length && axisUsd(0.02) === "$0.02" && axisUsd(12.5) === "$12.5");
+check("calls counted in words", callCount(1) === "1 call" && callCount(0) === "0 calls" && callCount(2) === "2 calls");
 check("renewal in words", renewal("2026-10-28T00:00:00+05:30") === "28 Oct, 00:00" && renewal("") === "");
 
 console.log(`iqtisad: ${checks} checks passed`);
