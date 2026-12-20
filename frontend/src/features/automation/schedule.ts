@@ -88,7 +88,8 @@ export function describeJob(cron: string, tz: string | null | undefined, viewer:
   const schedule = fromCron(cron);
   const zone = tz || "UTC";
   const words = schedule ? describe(schedule) : `A custom schedule (${cron.trim()})`;
-  return zone === viewer ? words : `${words} (${zone} time)`;
+  // Always the zone, so a time never reads as unanchored (#131).
+  return zone === viewer ? `${words} (your time, ${zone})` : `${words} (${zone} time)`;
 }
 
 /** Why a cron cannot be saved, in words, or null when it can. */

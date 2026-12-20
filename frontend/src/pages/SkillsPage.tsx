@@ -11,6 +11,7 @@ import AgentSkillsPanel from "../components/AgentSkillsPanel";
 import SkillDrafts from "../features/skills/SkillDrafts";
 import { useSearchParams } from "react-router-dom";
 import { confirmDialog } from "@/components/ui/confirm";
+import { permissionLabel } from "../utils/permissionLabel";
 
 /** Readable names for agent-type slugs shown under "Best For". */
 const AGENT_TYPE_LABELS: Record<string, string> = {
@@ -151,18 +152,6 @@ const SKILL_AGENT_AFFINITY: Record<string, { types: string[]; note: string }> =
       note: "Agent social network for Communication agents.",
     },
   };
-
-const PERMISSION_LABELS: Record<string, string> = {
-  network_access: "Internet Access",
-  file_read: "Read Files",
-  file_write: "Write Files",
-  sandbox_exec: "Code Sandbox",
-  calendar_access: "Calendar",
-  shell_git: "Git Commands",
-  shell_docker: "Docker",
-  agent_manage: "Manage Agents",
-  plugin_manage: "Manage Plugins",
-};
 
 export default function SkillsPage({ api, addTerminalLine }: PageProps) {
   const { addToast } = useToast();
@@ -391,7 +380,7 @@ export default function SkillsPage({ api, addTerminalLine }: PageProps) {
                   <div className="flex flex-wrap gap-1 mb-3">
                     {(skill.permissions || []).map((perm) => (
                       <span key={perm} className="tool-tag">
-                        {PERMISSION_LABELS[perm] || perm}
+                        {permissionLabel(perm)}
                       </span>
                     ))}
                   </div>
@@ -402,8 +391,8 @@ export default function SkillsPage({ api, addTerminalLine }: PageProps) {
                   <div className="mb-3 space-y-3">
                     {/* Permissions with readable labels */}
                     <div>
-                      <div className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1.5">
-                        Required Permissions
+                      <div className="text-xs font-medium text-muted-foreground mb-1.5">
+                        What it may do
                       </div>
                       <div className="flex flex-wrap gap-1">
                         {(skill.permissions || []).map((perm) => (
@@ -411,7 +400,7 @@ export default function SkillsPage({ api, addTerminalLine }: PageProps) {
                             key={perm}
                             className={`text-xs px-2 py-1 rounded-lg ${cat.bg} border ${cat.border} ${cat.text}`}
                           >
-                            {PERMISSION_LABELS[perm] || perm}
+                            {permissionLabel(perm)}
                           </span>
                         ))}
                       </div>

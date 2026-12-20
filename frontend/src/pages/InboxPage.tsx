@@ -7,6 +7,7 @@
  */
 import { useState, type FormEvent } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import { ArrowLeft, BellPlus, FileText, Mail, PenLine, RefreshCw, Send, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -106,8 +107,11 @@ function AccountForm({ onDone, onCancel }: { onDone: () => void; onCancel?: () =
   return (
     <form onSubmit={submit} className="space-y-3" aria-label="Add a mail account">
       <p className="text-sm text-muted-foreground">
-        Use an app password, or the Gmail/Outlook connector. MIZAN tries the login before saving (up to 20 seconds),
-        reads only over encrypted connections, and never shows the password again.
+        This form signs in with an app password. To sign in with Google or Microsoft instead, add the Gmail or
+        Outlook connector in{" "}
+        <Link to="/settings/connectors?add=1" className="text-brand underline underline-offset-2">Settings → Connectors</Link>.
+        MIZAN tries the login before saving (up to 20 seconds), reads only over encrypted connections, and never shows
+        the password again.
       </p>
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" size="sm" onClick={() => fill(PRESETS.gmail)}>Gmail servers</Button>

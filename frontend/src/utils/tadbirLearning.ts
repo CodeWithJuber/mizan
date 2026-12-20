@@ -79,7 +79,29 @@ export const FAMILY_LABELS: Record<string, string> = {
   converse: "Conversation",
   unplaced: "Not read by MIZAN",
   unrecorded: "Before this was recorded",
+  // Fahm's families (backend/tadbir/fahm.py FAMILIES) and the intents outside them.
+  search: "Search the web",
+  sequence: "Sequences",
+  code: "Code",
+  make: "Projects",
+  page: "Web pages",
+  again_follow: "Do it again",
+  remember: "Remember",
+  salah: "Prayer times",
+  salam: "Greetings",
+  use_tool: "Your connected tools",
+  watch: "Watchers and reminders",
+  hf_hub: "Hugging Face",
+  sarf: "Arabic word roots",
 };
+
+/** A family in words: its label, else its key without underscores (#131). */
+export function familyLabel(family: string): string {
+  const label = FAMILY_LABELS[family];
+  if (label) return label;
+  const words = family.replace(/_/g, " ").trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
 
 /** "62% (48%–75%)": the share answered with no model call and its 95 % interval. */
 export function shareText(share: number | null, interval: [number, number] | null): string {
@@ -92,6 +114,6 @@ export function topFamilies(rows: TeacherFamily[], limit = 8): (TeacherFamily & 
   return [...rows]
     .sort((a, b) => b.requests - a.requests)
     .slice(0, limit)
-    .map((row) => ({ ...row, label: FAMILY_LABELS[row.family] ?? row.family }));
+    .map((row) => ({ ...row, label: familyLabel(row.family) }));
 }
 

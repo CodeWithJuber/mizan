@@ -40,4 +40,10 @@ check("families are labelled", families[0].label === "Calculate" && families[1].
 check("a share reads with its interval", shareText(0.62, [0.48, 0.75]) === "62% (48%–75%)");
 check("no answers yet", shareText(null, null) === "no answers yet");
 
+// Every family MIZAN records reads in words, never as its key (#131: "again_follow").
+const familyRow = (family: string) => ({ family, language: "en", requests: 1, zero_call: 0, zero_call_share: 0, interval: null });
+const named = topFamilies(["again_follow", "search", "code", "make", "page", "sequence", "use_tool", "watch", "salah"].map(familyRow), 20);
+check("no family shows its key", named.every((item) => !item.label.includes("_") && item.label !== item.family));
+check("again_follow reads as words", named.find((item) => item.family === "again_follow")?.label === "Do it again");
+check("an unknown family still reads without underscores", topFamilies([familyRow("new_kind_of_work")])[0].label === "New kind of work");
 console.log(`tadbirLearning: ${checks} checks passed`);
