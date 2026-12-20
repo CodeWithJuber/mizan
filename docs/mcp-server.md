@@ -42,10 +42,15 @@ al-Dhikr, Amanah, Iqtisad's spending limits, the person's rate limit and their S
 
 ## Code
 
-- `backend/api/mcp_server.py`: the server (`MCPServer`), the tool and `build()`.
+- `backend/api/mcp_server.py`: the server (`MCPServer`), the tool and `build(host)`. The tool
+  answers through the app module that built it, never `import api.main`: served as
+  `backend.api.main` (`make serve`, `mizan serve`) that import would load a second copy with its
+  own keys, limits and agents.
 - `backend/api/main.py`: `_mcp_manager`, the exact route `/api/mcp` (`_McpEndpoint`: no
   redirect to `/api/mcp/`, which clients do not follow for a POST) and the lifespan that runs
   the manager.
 - `tests/test_mcp_server.py`: the SDK's own client against the app: the tool listed, a
   follow-up in the same chat, a held action named, 401 without a key, another person's chat
-  refused, two people at once each answered as themselves, a public Host, no redirect.
+  refused, two people at once each answered as themselves, the run bound to the caller, an unknown
+  key and an account being deleted refused, the tool using the app that built it, a public Host,
+  no redirect.

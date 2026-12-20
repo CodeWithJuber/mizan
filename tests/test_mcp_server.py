@@ -3,9 +3,11 @@
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 
 import httpx2
 import pytest
+from fastapi import HTTPException
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
@@ -31,7 +33,7 @@ async def session(main, key: str | None):
 def served(api, monkeypatch):  # noqa: F811
     """The app with a fresh session manager of its own (each runs once)."""
     main = api[0]
-    monkeypatch.setattr(main, "_mcp_manager", mcp_server.build())
+    monkeypatch.setattr(main, "_mcp_manager", mcp_server.build(main))
     return api
 
 
@@ -126,3 +128,51 @@ async def test_the_endpoint_answers_at_its_own_address_without_a_redirect(served
             reply = await http.post("/api/mcp", json=request, headers=headers)
     assert reply.status_code == 200, reply.text
     assert [tool["name"] for tool in reply.json()["result"]["tools"]] == ["ask_mizan"]
+
+
+async def test_the_run_is_the_callers_and_a_refused_credential_never_reaches_the_tool(served):
+    main, client, _, users, agent = served
+    from security.auth import current_user_id
+
+    seen = []
+    execute = agent.execute
+
+    async def recording(content, context, **callbacks):
+        seen.append(current_user_id())
+        return await execute(content, context, **callbacks)
+
+    agent.execute = recording
+    key = main.auth.create_api_key(users["alice"].id)
+    async with main._mcp_manager.run():
+        async with session(main, key) as mcp:
+            answer_of(await mcp.call_tool("ask_mizan", {"message": "hello"}))
+    assert seen == [users["alice"].id]
+    # An unknown key and an account being deleted are refused before the MCP server.
+    assert (
+        client.post(
+            "/api/mcp", json={}, headers={"Authorization": "Bearer mzn_" + "0" * 32}
+        ).status_code
+        == 401
+    )
+    main.auth.begin_deletion(users["alice"].id)
+    assert (
+        client.post("/api/mcp", json={}, headers={"Authorization": f"Bearer {key}"}).status_code
+        == 401
+    )
+
+
+async def test_the_tool_answers_through_the_app_that_built_it(served, monkeypatch):
+    # Served as backend.api.main, the tool must use that module, never load api.main again.
+    main, _, _, users, agent = served
+
+    async def refuse(authorization, x_api_key):
+        raise HTTPException(401, "not this app's key")
+
+    other = SimpleNamespace(require_auth=refuse)
+    monkeypatch.setattr(main, "_mcp_manager", mcp_server.build(other))  # type: ignore[arg-type]
+    key = main.auth.create_api_key(users["alice"].id)
+    async with main._mcp_manager.run():
+        async with session(main, key) as mcp:
+            result = await mcp.call_tool("ask_mizan", {"message": "hello"})
+    assert result.is_error
+    assert agent.calls == []

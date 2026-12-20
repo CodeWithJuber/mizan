@@ -4821,7 +4821,7 @@ async def _agui(run: AguiRunInput, user: TokenPayload, agent_id: str | None):
 
 # ── MIZAN as an MCP server: ask_mizan for any MCP client (docs/mcp-server.md) ──
 
-_mcp_manager = mcp_server.build()
+_mcp_manager = mcp_server.build(sys.modules[__name__])
 
 
 class _McpEndpoint:

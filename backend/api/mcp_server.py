@@ -7,6 +7,7 @@ and an action that needs the person is held, never asked, and named in the answe
 
 import json
 import uuid
+from types import ModuleType
 from typing import Annotated
 
 from fastapi import HTTPException
@@ -28,6 +29,11 @@ mcp = MCPServer(
 )
 
 
+# The app module serving the calls, given by ``build``: importing ``api.main`` here would
+# load a second copy (its own auth, limits, agents) when the server runs as backend.api.main.
+_host: ModuleType | None = None
+
+
 class Answer(BaseModel):
     answer: str
     chat_id: str
@@ -46,8 +52,9 @@ async def ask_mizan(
 ) -> Answer:
     """Ask MIZAN. It answers as in its web chat, with its checks; anything that would
     change something waits for the person's approval in MIZAN and is named in the answer."""
-    from api import main  # main imports this module
-
+    main = _host
+    if main is None:
+        raise ToolError("MIZAN's MCP server is not started")
     headers = ctx.headers or {}
     try:
         # Each call's own key: the identity is never carried over from another request.
@@ -75,8 +82,11 @@ async def ask_mizan(
     return Answer(answer=data["choices"][0]["message"]["content"] or "", chat_id=chat)
 
 
-def build() -> StreamableHTTPSessionManager:
-    """A new session manager for the server (each one's ``run()`` may be entered once)."""
+def build(host: ModuleType) -> StreamableHTTPSessionManager:
+    """A new session manager for the server (each one's ``run()`` may be entered once),
+    its calls served by ``host``, the app module (``api.main``) that builds it."""
+    global _host
+    _host = host
     mcp.streamable_http_app(
         json_response=True,
         stateless_http=True,
