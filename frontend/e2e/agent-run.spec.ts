@@ -175,7 +175,7 @@ test("a message sent while the run works is listed, and can be taken back", asyn
   await send(page, "slow answer please");
   await expect(page.locator(".prose").last()).toContainText("Sabr and shukr", { timeout: 15_000 });
   // The hint says what Enter does now, on a phone too.
-  await expect(page.getByText(/Enter adds your words to the run that is working/)).toBeVisible();
+  await expect(page.getByText(/Enter adds your words to this run/)).toBeVisible();
   await send(page, "and add a summary");
   await expect(page.getByText("1 message waits for this run")).toBeVisible();
   await page.getByRole("button", { name: 'Remove the waiting message "and add a summary"' }).click();

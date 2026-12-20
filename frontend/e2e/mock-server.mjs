@@ -630,6 +630,16 @@ async function stream(req, res) {
     send("chat_complete", { response: text, agent: "Khalifah", message_id: "m-" + rid, usage: { model: "claude-haiku-5-5", input_tokens: 300, output_tokens: 20, cost_usd: 0.0004 } });
     return res.end();
   }
+  if (/word lookup/i.test(content)) {
+    // An Urdu answer quoting an Arabic word: every Arabic-script word is a lookup button
+    // (issue #112). The last word sits at the line's end, where an absolute popover clipped.
+    const text = "علم کا مطلب ہے جاننا، اور قرآن میں لفظ كتاب";
+    send("stream", { chunk: text, message_id: "m-" + rid });
+    active.delete(sid);
+    chat.messages.push({ id: nextId++, role: "assistant", content: text, created_at: new Date().toISOString(), metadata: { request_id: rid, message_id: "m-" + rid } });
+    send("chat_complete", { response: text, agent: "Khalifah", message_id: "m-" + rid, usage: { model: "claude-haiku-5-5", input_tokens: 300, output_tokens: 20, cost_usd: 0.0004 } });
+    return res.end();
+  }
   if (/drop the line/i.test(content)) {
     // The first words reach the page, then the stream ends without its last event (a
     // dropped socket behind the dev proxy stays open: the page's 45 s watchdog, covered

@@ -61,7 +61,7 @@ test("a schedule is chosen in plain words, saved on the person's clock, and the 
   const created = page.waitForRequest((request) => request.url().endsWith("/api/automation/jobs") && request.method() === "POST");
   await dialog.getByRole("button", { name: "Create Job" }).click();
   expect((await created).postDataJSON()).toMatchObject({ name: "Weekly plan", cron: "30 8 * * 1", tz: "Europe/London", agent_id: "agent-2" });
-  await expect(page.getByText("Every Monday at 08:30", { exact: true })).toBeVisible();
+  await expect(page.getByText("Every Monday at 08:30 (your time, Europe/London)", { exact: true })).toBeVisible();
   await expect(page.getByText("Done by Katib")).toBeVisible();
 
   // A third job is one more than a person may keep: the server's own words say what to do.
