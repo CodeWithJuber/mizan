@@ -1,4 +1,4 @@
-import { isTalimView, parseExamples, parseLabelMap, verdict, type TalimReport } from "./talim.ts";
+import { isTalimView, loadProblem, parseExamples, parseLabelMap, verdict, type TalimReport } from "./talim.ts";
 
 let passed = 0;
 function check(name: string, ok: boolean) {
@@ -28,4 +28,10 @@ const report: TalimReport = {
 check("kept verdict", verdict(report).startsWith("Kept: 90.0% → 91.0%"));
 check("refused verdict", verdict({ ...report, kept: false, p_worse: 0.97 }).startsWith("Refused: P(worse) = 0.970"));
 check("view", isTalimView({ models: {}, batches: [] }) && !isTalimView({ models: {} }));
+// #113: an administrator saw "Teaching is for administrators" when the server failed.
+check("403 says it is the role", loadProblem({ status: 403, message: "Administrator role required" }).includes("administrators"));
+check("500 is not a role problem", !loadProblem({ status: 500, message: "Internal Server Error" }).includes("for administrators"));
+check("500 names the status", loadProblem({ status: 500, message: "Internal Server Error" }).includes("500"));
+check("no answer is unreachable", loadProblem(new TypeError("Failed to fetch")).includes("could not be reached"));
+check("unreadable answer", loadProblem(null).includes("could not read"));
 console.log(`talim: ${passed} checks passed`);

@@ -7,10 +7,12 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Button } from "@/components/ui/button";
 import type { ApiClient } from "../types";
 import { useToast } from "./Toast";
 import {
   isTalimView,
+  loadProblem,
   parseExamples,
   parseLabelMap,
   percent,
@@ -77,9 +79,11 @@ export default function TalimPanel({ api }: { api: ApiClient }) {
       if (isTalimView(data)) {
         setView(data);
         setError("");
+      } else {
+        setError(loadProblem(null));
       }
-    } catch {
-      setError("Teaching is for administrators, or MIZAN could not be reached.");
+    } catch (problem) {
+      setError(loadProblem(problem));
     }
   }, [api]);
 
@@ -156,7 +160,16 @@ export default function TalimPanel({ api }: { api: ApiClient }) {
     }
   };
 
-  if (error) return <p className="text-sm text-muted-foreground">{error}</p>;
+  if (error && !view) {
+    return (
+      <div className="space-y-2" role="alert">
+        <p className="text-sm">{error}</p>
+        <Button size="sm" variant="outline" onClick={() => void load()}>
+          Try again
+        </Button>
+      </div>
+    );
+  }
   if (!view) return <p className="text-sm text-muted-foreground">Loading…</p>;
 
   return (

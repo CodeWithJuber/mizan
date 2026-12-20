@@ -119,3 +119,10 @@ def test_teaching_is_for_administrators_only(tmp_path):
     admin = main.auth.create_token(main.auth.create_user("talimadmin", "pw", roles=["admin"]))
     seen = client.get("/api/tadbir/talim", headers={"Authorization": f"Bearer {admin}"})
     assert seen.status_code == 200 and "qasd" in seen.json()["models"]
+
+
+def test_an_unreadable_store_lists_no_batches_instead_of_failing(fresh, tmp_path):
+    # A file that is not SQLite made GET /api/tadbir/talim answer 500, which the
+    # page showed as "Teaching is for administrators" to an administrator (#113).
+    (tmp_path / "talim.db").write_bytes(b"not a database")
+    assert talim.batches() == []

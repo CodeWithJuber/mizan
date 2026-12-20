@@ -36,6 +36,23 @@ export function isTalimView(value: unknown): value is TalimView {
   return typeof view.models === "object" && view.models !== null && Array.isArray(view.batches);
 }
 
+/**
+ * Why the page could not load, named by what failed: the role, the server, the
+ * connection or the answer's shape (#113 lumped them into one sentence). `problem`
+ * is the thrown error, or null when the answer was not a TalimView.
+ */
+export function loadProblem(problem: unknown): string {
+  if (problem === null) return "MIZAN answered, but this page could not read the answer. Reload the page; if it stays, check the server log.";
+  const status = typeof problem === "object" && "status" in problem ? Number((problem as { status: unknown }).status) : 0;
+  if (status === 403) return "Teaching MIZAN is for administrators, and this account is not one. Ask an administrator to give it the admin role.";
+  if (status === 401) return "Your sign-in has ended. Sign in again, then open Teach MIZAN.";
+  if (status > 0) {
+    const message = problem instanceof Error && problem.message ? `: ${problem.message}` : "";
+    return `The server could not load Teach MIZAN (${status}${message}). Try again; if it stays, check the server log.`;
+  }
+  return "MIZAN could not be reached. Check your connection, then try again.";
+}
+
 /** One example per line, "label<TAB>text" or "label | text"; blank lines skipped. */
 export function parseExamples(
   input: string,
