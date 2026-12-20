@@ -25,6 +25,15 @@ async function send(page: Page, text: string) {
   await expect(page.getByRole("button", { name: "Send message" })).toBeVisible({ timeout: 20_000 });
 }
 
+/** Ask first is the default: allow the file the reply asks to write. */
+async function sendAndAllow(page: Page, text: string) {
+  const box = page.getByLabel("Message MIZAN");
+  await box.fill(text);
+  await box.press("Enter");
+  await page.getByRole("alert").filter({ hasText: "Write src/Todo.jsx" }).getByRole("button", { name: "Allow", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Send message" })).toBeVisible({ timeout: 20_000 });
+}
+
 async function chooseMode(page: Page, title: RegExp) {
   await page.getByRole("button", { name: "Attach and options" }).click();
   await page.getByRole("radio", { name: title }).click();
@@ -45,7 +54,7 @@ test("a project opens beside its chat, and a reply's changes can be undone or re
   await expect(page.getByRole("heading", { name: "shop" })).toBeVisible();
 
   await show(page, "Chat");
-  await send(page, "Build a todo app in React");
+  await sendAndAllow(page, "Build a todo app in React");
   await expect(page.getByText("Built the todo app")).toBeVisible();
 
   await show(page, "Project");
@@ -105,7 +114,7 @@ test("an edit asks with its diff, Always is listed, and can be taken back", asyn
 test("Rewind puts the code back to before a message, and Undo restores it", async ({ page }) => {
   await signIn(page);
   await page.goto("/chat");
-  await send(page, "Build a todo app in React");
+  await sendAndAllow(page, "Build a todo app in React");
 
   await page.getByRole("button", { name: "Rewind code to before this message" }).click();
   const dialog = page.getByRole("alertdialog");
@@ -122,7 +131,7 @@ test("Rewind puts the code back to before a message, and Undo restores it", asyn
 test("a plan for the project runs only from its button", async ({ page }) => {
   await signIn(page);
   await page.goto("/chat");
-  await send(page, "Build a todo app in React");
+  await sendAndAllow(page, "Build a todo app in React");
   await chooseMode(page, /^Plan/);
   await send(page, "Add a dark mode");
   await expect(page.getByText("Nothing has changed yet.")).toBeVisible();

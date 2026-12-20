@@ -8,6 +8,7 @@
 
 import { useCallback, useMemo } from "react";
 import { useApi } from "./useApi";
+import { readRootAnalysis } from "../features/chat/wordLookup";
 import type {
   AnalyzeWordResponse,
   BridgeResponse,
@@ -32,8 +33,9 @@ export function useMorphology() {
 
   const analyzeWord = useCallback(
     async (word: string): Promise<AnalyzeWordResponse> => {
-      const data = await api.post("/ruh/morphology/analyze", { word });
-      return data as unknown as AnalyzeWordResponse;
+      // Sarf's public analyzer; the old /ruh/morphology routes no longer exist.
+      const data = await api.post("/v1/root-analyze", { text: word });
+      return readRootAnalysis(data, word);
     },
     [api],
   );

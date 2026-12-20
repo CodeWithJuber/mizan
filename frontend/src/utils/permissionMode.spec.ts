@@ -56,6 +56,18 @@ describe("permission mode defaulting", () => {
     expect(loadPermissionMode("auto_edits", store)).toBe("auto_edits");
   });
 
+  it("never carries Full auto into another chat: it is for the chat it was picked in", () => {
+    const store = memory();
+    rememberPermissionMode("ask", store);
+    rememberPermissionMode("auto", store);
+    expect(store.items.has(PERMISSION_STORAGE_KEY)).toBe(false);
+    expect(loadPermissionMode(undefined, store)).toBe("ask");
+    // A browser that saved it before this rule asks first again.
+    store.setItem(PERMISSION_STORAGE_KEY, "auto");
+    expect(savedPermissionMode(store)).toBeNull();
+    expect(loadPermissionMode(undefined, store)).toBe("ask");
+  });
+
   it("ignores a saved value that is not a mode, and survives storage that throws", () => {
     const store = memory();
     store.setItem(PERMISSION_STORAGE_KEY, "yolo");

@@ -17,7 +17,7 @@ export function savePermissionMode(mode: PermissionMode) {
   rememberPermissionMode(mode);
 }
 
-/** The saved choice, else the server's default (when given), else "auto". */
+/** The saved choice (never Full auto), else the server's default (when given), else "ask". */
 export function loadPermissionMode(serverDefault?: unknown): PermissionMode {
   return loadMode(serverDefault);
 }

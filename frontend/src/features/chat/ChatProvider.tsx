@@ -151,7 +151,7 @@ export interface ChatState {
   agentMode: AgentMode;
   deepResearchConfirmed: boolean;
   permissionMode: PermissionMode;
-  /** The mode a chat starts in when no one chose: the server's default for the person, else "auto". */
+  /** The mode a chat starts in when no one chose: the server's default for the person, else "ask". */
   defaultPermissionMode: PermissionMode;
   /** Where `permissionMode` came from: picked in this chat, the project's default, the agent's settings, this browser, the server. */
   permissionSource: PermissionSource;
@@ -380,7 +380,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   const setPermissionMode = (mode: PermissionMode, options?: { remember?: boolean }) => {
     if (options?.remember !== false) {
       rememberPermissionMode(mode);
-      setSavedMode(mode);
+      setSavedMode(savedPermissionMode());
     }
     const sid = sessionIdRef.current;
     setChosenModes((previous) => ({ ...previous, [sid]: mode }));

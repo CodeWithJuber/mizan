@@ -2019,6 +2019,16 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { skills: [bundled, ...savedSkills], shadowed: [] });
   }
   if (path === "/api/agent-skills") return json(res, 200, { skills: [{ name: "tafsir-notes", description: "Notes from tafsir", enabled: true }], shadowed: [] });
+  if (path === "/api/v1/root-analyze" && method === "POST") {
+    // Sarf's answer shape (backend/api/main.py api_v1_root_analyze): a Quranic word, else unknown.
+    const { text } = await readBody(req);
+    const word = String(text || "");
+    const known = word === "كتاب" || word === "علم";
+    const entry = known
+      ? { surface: word, root_letters: word === "كتاب" ? "ك-ت-ب" : "ع-ل-م", pattern: "فِعَال", pos: "noun", meaning: word === "كتاب" ? "to write" : "to know", source: "quran" }
+      : { surface: word, root: "", source: "unknown", is_stopword: false };
+    return json(res, 200, { text: word, analysis: [entry], word_count: 1, token_count: 1, source: "Quranic Arabic Corpus (corpus.quran.com), GPL" });
+  }
   if (path === "/api/chat/stream" && method === "POST") return stream(req, res);
   if (path === "/api/workspaces" || path.startsWith("/api/workspaces/")) return workspaces(req, res, url);
   if (path === "/api/connectors" || path.startsWith("/api/connectors/")) return connectorsApi(req, res, url);
