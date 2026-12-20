@@ -34,7 +34,7 @@ from typing import Any, cast
 
 import httpx
 
-from agents import agent_settings, harness, siyaq, subagents, tool_args
+from agents import agent_settings, client_tools, harness, siyaq, subagents, tool_args
 from agents.events import emit as emit_event
 from agents.events import summarize as summarize_event
 from agents.execution_contract import completion_metadata, prepare_tool_call, tool_result_failed
@@ -1179,13 +1179,26 @@ class BaseAgent:
                     logger.warning("Optional tool metadata unavailable during capability selection")
         # The user's own MCP connectors (mcp__<server>__<tool>) are a source of
         # their own; the prefix is reserved so no other source can claim it.
+        # Client tools (client__<name>, agents/client_tools.py) are this run's alone.
+        reserved = ("mcp__", client_tools.PREFIX)
         sources = [
             (
-                [s for s in source_schemas if not str(s.get("name", "")).startswith("mcp__")],
-                {n: h for n, h in handlers.items() if not n.startswith("mcp__")},
+                [s for s in source_schemas if not str(s.get("name", "")).startswith(reserved)],
+                {n: h for n, h in handlers.items() if not n.startswith(reserved)},
             )
             for source_schemas, handlers in sources
         ]
+        bound_client = client_tools.schemas()
+        if bound_client:
+            sources.append(
+                (
+                    bound_client,
+                    {
+                        schema["name"]: self._client_handler(schema["name"])
+                        for schema in bound_client
+                    },
+                )
+            )
         connector_schemas = self._connector_schemas()
         if connector_schemas:
             sources.append(
@@ -1360,6 +1373,13 @@ class BaseAgent:
             return []
 
     @staticmethod
+    def _client_handler(name: str):
+        async def call_client(**arguments):
+            return await client_tools.call(name, arguments)
+
+        return call_client
+
+    @staticmethod
     def _connector_handler(name: str):
         async def call_connector(**arguments):
             from connectors.tools import call
@@ -1374,6 +1394,8 @@ class BaseAgent:
 
         if tool_name in PROJECT_READS:
             return True  # ForgeKit's and the language servers' reads observe, like git status
+        if tool_name.startswith(client_tools.PREFIX):
+            return bool(client_tools.read_only(tool_name))
         if not tool_name.startswith("mcp__"):
             return False
         from connectors.tools import read_only_hint
@@ -1479,6 +1501,9 @@ class BaseAgent:
 
         if allows_user_phone_tool(tool_name, self.skill_registry, native_tools=self.tools):
             return True
+        if tool_name.startswith(client_tools.PREFIX):
+            # Only the tools this run's client declared with its message.
+            return bool(client_tools.is_bound(tool_name))
         if tool_name.startswith("mcp__"):
             # Only the signed-in user's own connector tools, never another source.
             from connectors.tools import is_user_tool
@@ -1610,6 +1635,8 @@ class BaseAgent:
             if bound_workspace_id()
             else set()
         )
+        # A client's own tools are what it sent this message for: all of them are loaded.
+        project_tools |= {s["name"] for s in tool_schemas if client_tools.is_bound(s["name"])}
         tool_catalog = ToolCatalog(
             tool_schemas,
             task,
@@ -1620,11 +1647,11 @@ class BaseAgent:
             # them, discovery and one more fit the window.
             max_tools=max(
                 self._config_int("tool_schema_limit", window_tools, 2, 32),
-                max(16, len(project_tools) + 2) if bound_workspace_id() else 0,
+                max(16, len(project_tools) + 2) if project_tools else 0,
             ),
             max_bytes=max(
                 self._config_int("tool_schema_bytes", window_bytes, 4096, 65_536),
-                32_768 if bound_workspace_id() else 0,
+                65_536 if client_tools.names() else 32_768 if bound_workspace_id() else 0,
             ),
         )
         tool_schemas = tool_catalog.schemas()
@@ -3536,7 +3563,7 @@ class BaseAgent:
         if (
             tool_name == DISCOVER_TOOL
             or tool_name in EXFILTRATING_READS
-            or tool_name.startswith("mcp__")
+            or tool_name.startswith(("mcp__", client_tools.PREFIX))
             or tool_name in always_ask_tools()
         ):
             return False
@@ -4132,7 +4159,10 @@ class BaseAgent:
     async def _dispatch_tool(self, tool_name: str, params: dict) -> Any:
         """Run a tool that passed every check: connectors, the agent's own tools,
         skills, then plugins."""
-        # 0. The user's own MCP connectors (reserved prefix)
+        # 0. The tools this run's client declared, run on the person's own machine
+        if tool_name.startswith(client_tools.PREFIX):
+            return await client_tools.call(tool_name, params)
+        # The user's own MCP connectors (reserved prefix)
         if tool_name.startswith("mcp__"):
             from connectors.tools import call
 
@@ -5704,10 +5734,11 @@ Match the requested depth and self-correct errors."""
         if not _evaluation_only.get():
             from tadbir import full_orchestration, trace
 
-            if full_orchestration():
+            if full_orchestration() and not client_tools.names():
                 # MIZAN did not recognise an action here: the model answers in
                 # words with the full conversation, and gets no tools. execute()
-                # restores the flag when this run ends.
+                # restores the flag when this run ends. A client that declared tools
+                # sent them for this request: the model may use them.
                 _language_only.set(True)
             trace.event(
                 "plan",

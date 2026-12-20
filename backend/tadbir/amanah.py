@@ -421,7 +421,8 @@ _UNTRUSTED = frozenset(
 
 
 def untrusted(tool_name: str) -> bool:
-    return tool_name in _UNTRUSTED or tool_name.startswith("mcp__")
+    # A client tool's answer comes from the person's machine: a file there may hold anything.
+    return tool_name in _UNTRUSTED or tool_name.startswith(("mcp__", "client__"))
 
 
 _PASTED = (

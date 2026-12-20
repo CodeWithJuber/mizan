@@ -1159,6 +1159,34 @@ class ContextBlockIn(BaseModel):
     text: str = Field(..., min_length=1, max_length=32_768)
 
 
+class ClientToolIn(BaseModel):
+    """A tool the client runs on the person's own machine (agents/client_tools.py)."""
+
+    name: str = Field(..., pattern=r"^[a-z][a-z0-9_]{0,47}$")
+    description: str = Field(..., min_length=1, max_length=1000)
+    input_schema: dict[str, Any]
+    # True only for a tool that changes nothing: plan mode offers only these, and they
+    # run without asking. Every other client tool is a change, asked as the mode says.
+    read_only: bool = False
+
+    @model_validator(mode="after")
+    def _schema(self) -> "ClientToolIn":
+        if self.input_schema.get("type") != "object":
+            raise ValueError("input_schema must be a JSON Schema with type object")
+        if len(json.dumps(self.input_schema)) > CLIENT_TOOL_SCHEMA_BYTES:
+            raise ValueError(f"input_schema is over {CLIENT_TOOL_SCHEMA_BYTES} bytes")
+        return self
+
+
+class ClientWorkspace(BaseModel):
+    # A label for the person's project, shown on approval cards; never a path.
+    name: str = Field(..., min_length=1, max_length=100)
+
+
+CLIENT_TOOL_SCHEMA_BYTES = 8_192
+CLIENT_TOOLS_BYTES = 49_152
+
+
 class CodingFix(BaseModel):
     """An error the person asked MIZAN to fix ("Fix with MIZAN" on the preview)."""
 
@@ -1211,6 +1239,19 @@ class StreamChatMessage(ChatMessage):
     # The effort this message's run uses in place of the agent's own (the coding status
     # bar, docs/coding-workspaces.md); omitted keeps the agent's.
     effort: str | None = Field(None, pattern=r"^(low|medium|high|xhigh|max)$")
+    # A remote client's own tools, run on the person's machine and answered with
+    # POST /api/chat/client-tools/{call_id} (docs/api-testing.md, Client tools).
+    client_tools: list[ClientToolIn] = Field(default_factory=list, max_length=24)
+    workspace: ClientWorkspace | None = None
+
+    @model_validator(mode="after")
+    def _client_tools(self) -> "StreamChatMessage":
+        names = [tool.name for tool in self.client_tools]
+        if len(names) != len(set(names)):
+            raise ValueError("client_tools names must be unique")
+        if sum(len(json.dumps(t.model_dump())) for t in self.client_tools) > CLIENT_TOOLS_BYTES:
+            raise ValueError(f"client_tools are over {CLIENT_TOOLS_BYTES} bytes together")
+        return self
 
     @model_validator(mode="after")
     def _coding_button(self) -> "StreamChatMessage":
@@ -4413,7 +4454,7 @@ async def _chat_turn(
                         elapsed_ms=lease.public()["elapsed_ms"],
                     )
 
-                from agents import siyaq
+                from agents import client_tools, siyaq
                 from agents.events import bind_event_sink
                 from security.approvals import bind_approvals
                 from security.approvals import chat_context as approvals_for_chat
@@ -4500,6 +4541,20 @@ async def _chat_turn(
                             else nullcontext(),
                             requested_effort(chosen_effort),
                             iqtisad.project_cap(project_settings["run_usd"]),
+                            # A client's own tools: only for a person reading this chat now.
+                            client_tools.bind(
+                                [
+                                    client_tools.Declared(
+                                        t.name, t.description, t.input_schema, t.read_only
+                                    )
+                                    for t in req.client_tools
+                                ]
+                                if agui is None
+                                and approval_context is not None
+                                and approval_context.interactive
+                                else [],
+                                req.workspace.name if req.workspace else None,
+                            ),
                         ):
                             result = await agent.execute(
                                 task_content,
@@ -5438,6 +5493,36 @@ async def list_chat_approvals(user: TokenPayload = Depends(require_auth)):
     from security.approvals import broker
 
     return {"pending": broker.pending_for(user.user_id)}
+
+
+class ClientToolAnswer(BaseModel):
+    """What the client's run of a client tool returned (agents/client_tools.py)."""
+
+    output: str = Field("", max_length=262_144)
+    is_error: bool = False
+
+
+@app.post("/api/chat/client-tools/{call_id}")
+async def answer_client_tool(
+    call_id: str,
+    body: ClientToolAnswer,
+    user: TokenPayload = Depends(require_auth),
+):
+    """Answer a client_tool_call one of the caller's own live chats sent: once."""
+    import re
+
+    from agents.client_tools import broker as client_calls
+
+    outcome = (
+        client_calls.resolve(user.user_id, call_id, body.output, body.is_error)
+        if re.fullmatch(r"[0-9a-f]{32}", call_id)
+        else "unknown"
+    )
+    if outcome == "unknown":
+        raise HTTPException(404, "No pending client tool call with that id")
+    if outcome == "answered":
+        raise HTTPException(409, {"code": "already_answered", "message": "Already answered"})
+    return {"call_id": call_id, "status": "answered"}
 
 
 class ElicitationAnswer(BaseModel):

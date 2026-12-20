@@ -3965,6 +3965,95 @@
     ]
    }
   },
+  "/api/chat/client-tools/{call_id}": {
+   "post": {
+    "summary": "Answer Client Tool",
+    "description": "Answer a client_tool_call one of the caller's own live chats sent: once.",
+    "operationId": "answer_client_tool_api_chat_client_tools__call_id__post",
+    "parameters": [
+     {
+      "name": "call_id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string",
+       "title": "Call Id"
+      }
+     },
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ClientToolAnswer"
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/chat/elicitations/{elicitation_id}": {
    "post": {
     "summary": "Answer Chat Elicitation",
@@ -38872,6 +38961,72 @@
     ],
     "title": "CitationsIn"
    },
+   "ClientToolAnswer": {
+    "properties": {
+     "output": {
+      "type": "string",
+      "maxLength": 262144,
+      "title": "Output",
+      "default": ""
+     },
+     "is_error": {
+      "type": "boolean",
+      "title": "Is Error",
+      "default": false
+     }
+    },
+    "type": "object",
+    "title": "ClientToolAnswer",
+    "description": "What the client's run of a client tool returned (agents/client_tools.py)."
+   },
+   "ClientToolIn": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,47}$",
+      "title": "Name"
+     },
+     "description": {
+      "type": "string",
+      "maxLength": 1000,
+      "minLength": 1,
+      "title": "Description"
+     },
+     "input_schema": {
+      "additionalProperties": true,
+      "type": "object",
+      "title": "Input Schema"
+     },
+     "read_only": {
+      "type": "boolean",
+      "title": "Read Only",
+      "default": false
+     }
+    },
+    "type": "object",
+    "required": [
+     "name",
+     "description",
+     "input_schema"
+    ],
+    "title": "ClientToolIn",
+    "description": "A tool the client runs on the person's own machine (agents/client_tools.py)."
+   },
+   "ClientWorkspace": {
+    "properties": {
+     "name": {
+      "type": "string",
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Name"
+     }
+    },
+    "type": "object",
+    "required": [
+     "name"
+    ],
+    "title": "ClientWorkspace"
+   },
    "CodingFix": {
     "properties": {
      "source": {
@@ -45703,6 +45858,24 @@
        }
       ],
       "title": "Effort"
+     },
+     "client_tools": {
+      "items": {
+       "$ref": "#/components/schemas/ClientToolIn"
+      },
+      "type": "array",
+      "maxItems": 24,
+      "title": "Client Tools"
+     },
+     "workspace": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ClientWorkspace"
+       },
+       {
+        "type": "null"
+       }
+      ]
      }
     },
     "type": "object",
