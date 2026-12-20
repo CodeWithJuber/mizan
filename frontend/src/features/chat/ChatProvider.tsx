@@ -435,7 +435,9 @@ export function ChatProvider({ children }: { children: ReactNode }) {
   // Bounded continuations when a stream ends with finish_reason=length.
   const continuationRef = useRef(0);
   const [historyLoadError, setHistoryLoadError] = useState(false);
-  const [historyLoading, setHistoryLoading] = useState(false);
+  // Signed in, the last chat is restored on mount: say so from the first paint, never the
+  // new-chat greeting over a chat that has messages (#116).
+  const [historyLoading, setHistoryLoading] = useState(() => Boolean(localStorage.getItem("mizan_token")));
   // Older server messages exist beyond the loaded page (paged on demand).
   const [hasOlderHistory, setHasOlderHistory] = useState(false);
   const [olderHistoryLoading, setOlderHistoryLoading] = useState(false);
@@ -1249,35 +1251,41 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       setMessages([]);
       setHistoryLoadError(false);
       setTruncatedContinue(null);
-      // Render the local cache instantly, then merge server history.
+      // Loading in the same render that empties the chat, not once the cache is read (#116).
+      const opening = historyLoads.begin(() => sid === sessionIdRef.current);
       try {
-        const [cached, drafts] = await Promise.all([readCachedMessages(sid), readCachedChatDrafts(sid)]);
-        const draft = drafts[drafts.length - 1];
-        const restored = drafts.length
-          ? mergeHistoryMessages((cached ?? []) as ChatMessage[], drafts.map((row) => row.message as ChatMessage))
-          : cached;
-        setMessages((current) => hydrateCachedMessages(
-          current, restored as ChatMessage[] | null,
-          sid === sessionIdRef.current && requestToken === localStorage.getItem("mizan_token"),
-        ));
-        if (draft && sid === sessionIdRef.current && requestToken === localStorage.getItem("mizan_token")) {
-          recovery.begin(draft.message.requestId, draft.message.requestId, sid);
-          return true;
+        // Render the local cache instantly, then merge server history.
+        try {
+          const [cached, drafts] = await Promise.all([readCachedMessages(sid), readCachedChatDrafts(sid)]);
+          const draft = drafts[drafts.length - 1];
+          const restored = drafts.length
+            ? mergeHistoryMessages((cached ?? []) as ChatMessage[], drafts.map((row) => row.message as ChatMessage))
+            : cached;
+          setMessages((current) => hydrateCachedMessages(
+            current, restored as ChatMessage[] | null,
+            sid === sessionIdRef.current && requestToken === localStorage.getItem("mizan_token"),
+          ));
+          if (draft && sid === sessionIdRef.current && requestToken === localStorage.getItem("mizan_token")) {
+            recovery.begin(draft.message.requestId, draft.message.requestId, sid);
+            return true;
+          }
+        } catch {
+          /* cache is best-effort */
         }
-      } catch {
-        /* cache is best-effort */
+        if (sid !== sessionIdRef.current || requestToken !== localStorage.getItem("mizan_token")) return true;
+        let missing = false;
+        await loadChatHistory(sid, {
+          onLoaded: (count) => {
+            if (count && !streamingRef.current) recovery.begin(undefined, undefined, sid);
+          },
+          onMissing: () => { missing = true; },
+        });
+        // A message sent while the history loaded stays: its answer, or the server's refusal
+        // in its own words, comes into this chat.
+        return !missing || sentIntoRef.current === sid;
+      } finally {
+        opening.finish();
       }
-      if (sid !== sessionIdRef.current || requestToken !== localStorage.getItem("mizan_token")) return true;
-      let missing = false;
-      await loadChatHistory(sid, {
-        onLoaded: (count) => {
-          if (count && !streamingRef.current) recovery.begin(undefined, undefined, sid);
-        },
-        onMissing: () => { missing = true; },
-      });
-      // A message sent while the history loaded stays: its answer, or the server's refusal
-      // in its own words, comes into this chat.
-      return !missing || sentIntoRef.current === sid;
     },
     [loadChatHistory, persistActiveDraft, recovery.begin, recovery.reset, historyLoads, resetActivity],
   );
@@ -1357,6 +1365,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     if (!localStorage.getItem("mizan_token")) return;
     const storedSid = sessionIdRef.current;
     const requestToken = localStorage.getItem("mizan_token");
+    // Loading from now, not only once the local cache is read (#116).
+    const opening = historyLoads.begin(() => storedSid === sessionIdRef.current);
     void (async () => {
       try {
         const [cached, drafts] = await Promise.all([readCachedMessages(storedSid), readCachedChatDrafts(storedSid)]);
@@ -1391,7 +1401,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
           startNewSessionRef.current?.();
         },
       });
-    })();
+    })().finally(() => opening.finish());
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [authRevision]);
 

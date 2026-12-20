@@ -4,10 +4,12 @@ import { MemoryRouter } from "react-router-dom";
 import type { ShareTarget } from "../share/api";
 
 let messages: { role: string; content: string }[] = [];
+let historyLoading = false;
 vi.mock("./ChatProvider", () => ({
   useChatState: () => ({
     sessionId: "chat-1",
     messages,
+    historyLoading,
     workspaceId: null,
     livePreview: null,
     artifacts: [],
@@ -31,7 +33,20 @@ function show(chat: { role: string; content: string }[]) {
   return render(<MemoryRouter><ChatHeader /></MemoryRouter>);
 }
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); historyLoading = false; });
+
+describe("the chat's title", () => {
+  it("is not called a new chat while an existing chat loads (#116)", () => {
+    historyLoading = true;
+    show([]);
+    expect(screen.queryByText("New chat")).toBeNull();
+  });
+
+  it("says New chat for a new, empty chat", () => {
+    show([]);
+    expect(screen.getByText("New chat")).toBeTruthy();
+  });
+});
 
 describe("the chat's menu", () => {
   it("shares the whole chat through the preview-first dialog", async () => {
