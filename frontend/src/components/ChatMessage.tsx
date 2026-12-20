@@ -20,6 +20,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { addToast } from "./Toast";
 import { convertCopyFormat, type CopyFormatId } from "../utils/copyFormat";
 import { speakable } from "../utils/voice.ts";
@@ -101,40 +102,43 @@ function ArabicWord({
   onExplore?: (word: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  // Base UI's popover keeps it on screen, closes on Escape and returns focus.
   return (
-    <span className="relative inline-block">
-      <button
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        aria-label={`Explore Arabic word ${word}`}
-        className="underline decoration-dotted decoration-mizan-gold/60 underline-offset-2 cursor-pointer focus-ring rounded-sm"
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
+        render={
+          <button
+            type="button"
+            // Arabic script also writes Urdu and Persian: the label names no language.
+            aria-label={`Look up the word ${word}`}
+            className="underline decoration-dotted decoration-mizan-gold/60 underline-offset-2 cursor-pointer focus-ring rounded-sm"
+          />
+        }
       >
         {word}
-      </button>
-      {open && (
-        <WordTapPopover
-          word={word}
-          onExplore={onExplore}
-          onClose={() => setOpen(false)}
-        />
-      )}
-    </span>
+      </PopoverTrigger>
+      <PopoverContent
+        side="top"
+        className="w-64 max-w-[calc(100vw-1rem)] p-3 text-left"
+        aria-label={`Lookup of ${word}`}
+      >
+        {open && <WordTapPopover word={word} onExplore={onExplore} />}
+      </PopoverContent>
+    </Popover>
   );
 }
 
 function WordTapPopover({
   word,
   onExplore,
-  onClose,
 }: {
   word: string;
   onExplore?: (word: string) => void;
-  onClose: () => void;
 }) {
   const morph = useMorphology();
   const [data, setData] = useState<AnalyzeWordResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -143,9 +147,8 @@ function WordTapPopover({
       .then((res) => {
         if (!cancelled) setData(res);
       })
-      .catch((err) => {
-        if (!cancelled)
-          setError(err instanceof Error ? err.message : "Lookup failed");
+      .catch(() => {
+        if (!cancelled) setFailed(true);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -155,62 +158,59 @@ function WordTapPopover({
     };
   }, [word, morph]);
 
+  if (loading) {
+    return (
+      <span className="text-xs text-muted-foreground" role="status">
+        Looking up &ldquo;{word}&rdquo;&hellip;
+      </span>
+    );
+  }
+  if (failed || !data) {
+    return (
+      <span className="text-xs text-muted-foreground" role="status">
+        The word lookup is not available right now. Try again in a moment.
+      </span>
+    );
+  }
+  if (!data.root) {
+    return (
+      <span className="block text-xs text-muted-foreground" role="status">
+        <span dir="auto" className="block text-base font-semibold text-foreground">
+          {word}
+        </span>
+        No root found. MIZAN reads roots from the Quranic Arabic Corpus, so
+        Urdu, Persian and names written in Arabic letters often have none.
+      </span>
+    );
+  }
   return (
-    <span
-      className="absolute z-30 bottom-full left-1/2 -translate-x-1/2 mb-2 w-64 max-w-[78vw] p-3 rounded-xl bg-card border border-border shadow-xl text-left animate-fade-in"
-      role="dialog"
-      aria-label={`Preview of ${word}`}
-    >
-      <button
-        onClick={onClose}
-        aria-label="Close preview"
-        className="absolute top-1 right-1 w-8 h-8 flex items-center justify-center rounded-full text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 cursor-pointer focus-ring"
-      >
-        <svg
-          viewBox="0 0 20 20"
-          fill="currentColor"
-          className="w-4 h-4"
-          aria-hidden="true"
+    <span className="block">
+      <span dir="rtl" lang="ar" className="block text-lg font-bold text-foreground">
+        {data.word}
+      </span>
+      <span className="mt-1 flex items-center gap-2">
+        <span
+          dir="rtl"
+          lang="ar"
+          className="text-base font-semibold text-mizan-gold-text dark:text-mizan-gold"
         >
-          <path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z" />
-        </svg>
-      </button>
-      {loading && (
-        <span className="text-xs text-gray-400">
-          Looking up &ldquo;{word}&rdquo;&hellip;
+          {data.root}
+        </span>
+        <VerifiedBadge level={data.provenance} source={data.source} />
+      </span>
+      {(data.meaning || data.pos) && (
+        <span className="mt-1 block text-xs text-muted-foreground">
+          {[data.pos, data.meaning].filter(Boolean).join(" · ")}
         </span>
       )}
-      {error && !loading && (
-        <span className="text-xs text-red-600 dark:text-red-400">{error}</span>
-      )}
-      {data && !loading && (
-        <span className="block">
-          <span
-            dir="rtl"
-            lang="ar"
-            className="block text-lg font-bold text-foreground pr-6"
-          >
-            {data.word}
-          </span>
-          <span className="mt-1 flex items-center gap-2">
-            <span
-              dir="rtl"
-              lang="ar"
-              className="text-base font-semibold text-mizan-gold-text dark:text-mizan-gold"
-            >
-              {data.root || "\u2014"}
-            </span>
-            <VerifiedBadge level={data.provenance} source={data.source} />
-          </span>
-          {onExplore && (
-            <button
-              onClick={() => onExplore(word)}
-              className="mt-2 w-full min-h-[44px] px-3 text-sm font-medium rounded-lg bg-mizan-gold/15 text-mizan-gold-text dark:text-mizan-gold hover:bg-mizan-gold/25 transition-colors cursor-pointer focus-ring"
-            >
-              Explore root
-            </button>
-          )}
-        </span>
+      {onExplore && (
+        <button
+          type="button"
+          onClick={() => onExplore(word)}
+          className="mt-2 w-full min-h-[44px] px-3 text-sm font-medium rounded-lg bg-mizan-gold/15 text-mizan-gold-text dark:text-mizan-gold hover:bg-mizan-gold/25 transition-colors cursor-pointer focus-ring"
+        >
+          Explore root
+        </button>
       )}
     </span>
   );
