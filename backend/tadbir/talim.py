@@ -113,11 +113,15 @@ def languages() -> dict[str, str]:
 def batches() -> list[dict]:
     if not _path().exists():
         return []
-    with _connect() as conn:
-        found = conn.execute(
-            "SELECT b.*, COUNT(e.batch) AS size FROM batches b "
-            "LEFT JOIN examples e ON e.batch = b.id GROUP BY b.id ORDER BY b.created DESC"
-        ).fetchall()
+    try:
+        with _connect() as conn:
+            found = conn.execute(
+                "SELECT b.*, COUNT(e.batch) AS size FROM batches b "
+                "LEFT JOIN examples e ON e.batch = b.id GROUP BY b.id ORDER BY b.created DESC"
+            ).fetchall()
+    except sqlite3.Error:
+        # As rows() and languages(): an unreadable store reads empty, not a 500 (#113).
+        return []
     return [{**dict(row), "report": json.loads(row["report"])} for row in found]
 
 
