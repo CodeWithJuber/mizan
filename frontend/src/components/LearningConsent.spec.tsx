@@ -30,6 +30,16 @@ describe("LearningConsent", () => {
     expect(training.getAttribute("aria-checked")).toBe("false");
   });
 
+  it("states each default as a default, so a switch that is on never reads as off (#125)", async () => {
+    saved = [{ key: "training", value: "on" }, { key: "review", value: "on" }];
+    render(<LearningConsent />);
+    const training = screen.getByRole("switch", { name: "Let my words help train MIZAN's own model" });
+    await waitFor(() => expect(training.getAttribute("aria-checked")).toBe("true"));
+    expect(screen.queryByText(/Off unless you turn it on/)).toBeNull();
+    expect(screen.getAllByText(/^Off by default\./)).toHaveLength(2);
+    expect(screen.getByText(/^On by default\./)).toBeTruthy();
+  });
+
   it("shows the person's saved choices and saves a change as on or off", async () => {
     saved = [{ key: "learning", value: "off" }, { key: "training", value: "on" }];
     render(<LearningConsent />);

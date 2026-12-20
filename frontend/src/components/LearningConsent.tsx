@@ -14,21 +14,21 @@ const CHOICES = [
     initial: true,
     title: "Learn from my chats for me",
     detail:
-      "MIZAN keeps what it verified while helping you (wording, programs, repair lessons) so it needs the base model less next time. Everything it keeps is listed in your Daftar above and goes with a chat you erase.",
+      "On by default. MIZAN keeps what it verified while helping you (wording, programs, repair lessons) so it needs the base model less next time. Everything it keeps is listed in your Daftar above and goes with a chat you erase.",
   },
   {
     key: "training",
     initial: false,
     title: "Let my words help train MIZAN's own model",
     detail:
-      "Off unless you turn it on. When on, MIZAN's own language reader learns from each of your messages within seconds (each one is listed below and you can take it back), and your messages may become reviewed training examples. Quran and hadith text is never a training target.",
+      "Off by default. When on, MIZAN's own language reader learns from each of your messages within seconds (each one is listed below and you can take it back), and your messages may become reviewed training examples. Quran and hadith text is never a training target.",
   },
   {
     key: "review",
     initial: false,
     title: "Let an administrator review a sample of my runs",
     detail:
-      "Off unless you turn it on. When on, a small random share of your runs (their steps, with secrets covered) can be opened and judged by an administrator, so mistakes are caught and MIZAN learns from them. You always see and judge your own runs under Settings → Oversight.",
+      "Off by default. When on, a small random share of your runs (their steps, with secrets covered) can be opened and judged by an administrator, so mistakes are caught and MIZAN learns from them. You always see and judge your own runs under Settings → Oversight.",
   },
 ] as const;
 
