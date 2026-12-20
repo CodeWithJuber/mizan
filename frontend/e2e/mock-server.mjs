@@ -2092,7 +2092,7 @@ const server = http.createServer(async (req, res) => {
   // Settings → Oversight: the shapes its sections read (an answer's record link opens it).
   if (path === "/api/runs") {
     const now = Date.now() / 1000;
-    return json(res, 200, { runs: [{ id: "a".repeat(32), session: "chat-old", agent: "coder", request: "Fix the login test", started: now - 7200, status: "complete", steps: 7, verdict: null, note: null }] });
+    return json(res, 200, { runs: [{ id: "a".repeat(32), session: "chat-old", agent: "7f3e9c1a-agent-id", agent_name: "Coder", request: "Fix the login test", started: now - 7200, status: "complete", steps: 7, verdict: null, note: null }] });
   }
   if (path === "/api/admin/reviews") return json(res, 200, { runs: [], scorecard: {} });
   if (path === "/api/chat/held") return json(res, 200, { held: [], expired: [], backlog: { pending: 0, oldest: null } });

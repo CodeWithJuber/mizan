@@ -65,8 +65,9 @@ export default function SakkPanel({ api }: { api: ApiClient }) {
       <div>
         <h3 className="text-lg font-semibold text-foreground">Receipts</h3>
         <p className="text-sm text-muted-foreground">
-          Every action MIZAN takes or holds for you is written here, chained to the one before it, so nothing can be
-          changed, removed or reordered later without the chain showing it. Receipts keep no words of yours: only the
+          Every tool MIZAN uses for you, every action it holds or you decide, and every chat you erase is written
+          here, chained to the one before it, so nothing can be changed, removed or reordered later without the chain
+          showing it. A reply in words alone uses no tool and leaves no receipt. Receipts keep no words of yours: only the
           tool, how it ended, and digests under a key that is yours.
         </p>
       </div>

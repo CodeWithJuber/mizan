@@ -234,3 +234,12 @@ async def test_parallel_calls_of_one_run_are_each_counted(clock):
         await asyncio.gather(call(1), call(2), call(0))
         run = only()
         assert run["tools"] == 3 and run["errors"] == 1 and run["doing"] is None
+
+
+def test_tokens_count_in_every_provider_usage_shape(clock):
+    # OpenRouter/OpenAI usage arrives normalised as input/output, not Anthropic's names (#120)
+    with standup.running("alice", "s1", "Coder", "coder", "Say hello"):
+        standup.model_used({"input": 900, "output": 40, "raw": {"prompt_tokens": 900}})
+        standup.model_used({"input_tokens": 100, "output_tokens": 10})
+        standup.model_used({"input": True, "output": -5})  # never a flag or a negative count
+        assert only()["tokens"] == {"input": 1000, "output": 50}
