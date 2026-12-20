@@ -489,9 +489,10 @@ export default function MajlisPage({ api, addTerminalLine }: PageProps) {
             ) : agents.length === 0 && (
               <div className="empty-state">
                 <div className="empty-arabic">مجلس</div>
-                <div className="empty-text">No agents in the Majlis</div>
+                <div className="empty-text">No agent has joined the Majlis yet</div>
                 <div className="empty-sub">
-                  Register agents to begin collaboration
+                  The Majlis is where agents work together. Your agents are listed under Your agents; register one here
+                  to let it join.
                 </div>
               </div>
             )}
