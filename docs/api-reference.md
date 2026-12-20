@@ -4,9 +4,9 @@ Every route the backend serves, generated from the app (`python scripts/api_refe
 
 **Who**: `public` needs nothing; `user` needs a token or API key; `admin` needs an administrator; `user (more for admin)` serves every user and shows an administrator more; `debug mode` follows `MIZAN_DEBUG_MODE` (admins, users or off); `capability URL` is a dev-server preview whose link is the credential. The summaries come from each handler's docstring, or its name when it has none.
 
-512 routes in 86 areas.
+515 routes in 87 areas.
 
-Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [byo](#byo) · [calendar](#calendar) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [files](#files) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [inbox](#inbox) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [models](#models) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [needs-you](#needs-you) · [observability](#observability) · [openai](#openai) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [phone](#phone) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [search](#search) · [security](#security) · [settings](#settings) · [shares](#shares) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [todos](#todos) · [training](#training) · [upload](#upload) · [v1](#v1) · [verifier](#verifier) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [writing](#writing) · [yaqin](#yaqin)
+Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · [agui](#agui) · [artifacts](#artifacts) · [auth](#auth) · [automation](#automation) · [azm](#azm) · [bab](#bab) · [byo](#byo) · [calendar](#calendar) · [channels](#channels) · [chat](#chat) · [cognitive](#cognitive) · [compare](#compare) · [connectors](#connectors) · [cookbook](#cookbook) · [daftar](#daftar) · [debug](#debug) · [docs](#docs) · [doctor](#doctor) · [documents](#documents) · [escalations](#escalations) · [events](#events) · [extensibility](#extensibility) · [federation](#federation) · [files](#files) · [gateway](#gateway) · [github](#github) · [harness](#harness) · [health](#health) · [hooks](#hooks) · [imtihan](#imtihan) · [inbox](#inbox) · [integrations](#integrations) · [iqtisad](#iqtisad) · [knowledge](#knowledge) · [learner](#learner) · [mcp](#mcp) · [me](#me) · [media](#media) · [memory](#memory) · [middleware](#middleware) · [models](#models) · [modes](#modes) · [muraqabah](#muraqabah) · [nafs](#nafs) · [needs-you](#needs-you) · [observability](#observability) · [openai](#openai) · [openapi.json](#openapi.json) · [owned](#owned) · [perception](#perception) · [phone](#phone) · [plan](#plan) · [plugins](#plugins) · [preferences](#preferences) · [providers](#providers) · [public](#public) · [qalb](#qalb) · [queue](#queue) · [ruh](#ruh) · [runs](#runs) · [sakk](#sakk) · [sandbox](#sandbox) · [search](#search) · [security](#security) · [settings](#settings) · [shares](#shares) · [shura](#shura) · [skills](#skills) · [standup](#standup) · [status](#status) · [tadbir](#tadbir) · [tadrib](#tadrib) · [tasks](#tasks) · [todos](#todos) · [training](#training) · [upload](#upload) · [v1](#v1) · [verifier](#verifier) · [version](#version) · [voice](#voice) · [websocket](#websocket) · [workspaces](#workspaces) · [writing](#writing) · [yaqin](#yaqin)
 
 ## admin
 
@@ -459,6 +459,14 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 | POST | `/api/learner/review/{interaction_id}` | user | Review learning candidate |
 | GET | `/api/learner/stats` | user | Get learning data capture statistics. |
 
+## mcp
+
+| Method | Path | Who | What it does |
+|---|---|---|---|
+| DELETE | `/api/mcp` | user | MIZAN as an MCP server (Streamable HTTP, stateless): the ``ask_mizan`` tool runs the web chat's own turn for any MCP client signed in with an API key as ``Bearer mzn_…``. |
+| GET | `/api/mcp` | user | MIZAN as an MCP server (Streamable HTTP, stateless): the ``ask_mizan`` tool runs the web chat's own turn for any MCP client signed in with an API key as ``Bearer mzn_…``. |
+| POST | `/api/mcp` | user | MIZAN as an MCP server (Streamable HTTP, stateless): the ``ask_mizan`` tool runs the web chat's own turn for any MCP client signed in with an API key as ``Bearer mzn_…``. |
+
 ## me
 
 | Method | Path | Who | What it does |
@@ -866,7 +874,7 @@ Areas: [admin](#admin) · [agent-skills](#agent-skills) · [agents](#agents) · 
 
 | Method | Path | Who | What it does |
 |---|---|---|---|
-| GET | `/api/version` | admin | Version info and update check |
+| GET | `/api/version` | admin | Version info and update check. git runs in a worker thread: a slow ``git fetch`` (up to 10 s) must not stall every other request. |
 
 ## voice
 

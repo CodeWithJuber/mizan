@@ -18351,7 +18351,7 @@
   "/api/version": {
    "get": {
     "summary": "Version Info",
-    "description": "Version info and update check",
+    "description": "Version info and update check. git runs in a worker thread: a slow\n``git fetch`` (up to 10 s) must not stall every other request.",
     "operationId": "version_info_api_version_get",
     "responses": {
      "200": {

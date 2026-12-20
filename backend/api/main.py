@@ -49,6 +49,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator, model_v
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import HTTPConnection
+from starlette.routing import Route
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
@@ -60,6 +61,7 @@ from agents.agent_settings import AgentSettingsPatch
 from agents.federation import AgentFederation
 from agents.harness_profiles import Registry as HarnessProfilesRegistry
 from agents.specialized import create_agent
+from api import mcp_server
 from api.chat_stream import (
     HEARTBEAT_SECONDS,
     MAX_RESPONSE_CHARACTERS,
@@ -577,7 +579,9 @@ async def lifespan(app: FastAPI):
 
     logger.info("MIZAN ready - Bismillah!")
 
-    yield  # App is running
+    # The MCP server's calls run in its manager's task group (docs/mcp-server.md).
+    async with _mcp_manager.run():
+        yield  # App is running
 
     # Shutdown
     await connector_manager.shutdown()
@@ -4813,6 +4817,27 @@ async def _agui(run: AguiRunInput, user: TokenPayload, agent_id: str | None):
             **({"X-Chat-Request-ID": str(req.request_id)} if inner is not None else {}),
         },
     )
+
+
+# ── MIZAN as an MCP server: ask_mizan for any MCP client (docs/mcp-server.md) ──
+
+_mcp_manager = mcp_server.build()
+
+
+class _McpEndpoint:
+    """MIZAN as an MCP server (Streamable HTTP, stateless): the ``ask_mizan`` tool runs the
+    web chat's own turn for any MCP client signed in with an API key as ``Bearer mzn_…``.
+
+    An exact route, not a mount: ``/api/mcp`` answers without a redirect to ``/api/mcp/``,
+    which MCP clients do not follow for a POST. ``credentials_first`` has already refused a
+    request with no valid credential; each call checks its own key again. A class, so the
+    route passes the ASGI call through instead of wrapping it as a request handler."""
+
+    async def __call__(self, scope, receive, send) -> None:
+        await _mcp_manager.handle_request(scope, receive, send)
+
+
+app.router.routes.append(Route("/api/mcp", _McpEndpoint(), methods=["GET", "POST", "DELETE"]))
 
 
 # ── OpenAI-compatible API: the chat for any IDE or agent (docs/openai-api.md) ──
