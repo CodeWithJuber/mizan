@@ -3,10 +3,11 @@
  * the server, models, quality tools and extensions.
  */
 import { Suspense } from "react";
-import { NavLink, Outlet } from "react-router-dom";
+import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { cn } from "@/lib/utils";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { useIsAdmin } from "./auth";
+import { useDeveloperMode } from "../hooks/useDeveloperMode";
 import { useChatState } from "../features/chat/ChatProvider";
 import { PageFallback } from "./PageFallback";
 
@@ -92,7 +93,12 @@ function Link({ item }: { item: Item }) {
 export function SettingsLayout() {
   const admin = useIsAdmin();
   const { debugAllowed } = useChatState();
-  const groups = admin
+  const [developerMode] = useDeveloperMode();
+  // A developer page opened by its address keeps its menu, so the person is never lost there.
+  const onDeveloperPage = useLocation().pathname.startsWith("/settings/developer");
+  const groups = !(developerMode || onDeveloperPage)
+    ? []
+    : admin
     ? DEVELOPER_GROUPS
     : debugAllowed
       ? [{ label: "Developer", items: [{ to: "/settings/developer/debug", label: "Debug compare" }] }]
