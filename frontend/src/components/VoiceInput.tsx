@@ -25,6 +25,9 @@ export function VoiceInput({
   const [status, setStatus] = useState<VoiceStatus | null>(null);
   const [phase, setPhase] = useState<Phase>("idle");
   const [elapsed, setElapsed] = useState(0);
+  // Shown beside the button, not as a toast that is easily missed (#118).
+  const [notice, setNotice] = useState("");
+  const noticeTimer = useRef<number | null>(null);
   const recorder = useRef<MediaRecorder | null>(null);
   const timer = useRef<number | null>(null);
 
@@ -42,6 +45,7 @@ export function VoiceInput({
   useEffect(
     () => () => {
       if (timer.current) window.clearInterval(timer.current);
+      if (noticeTimer.current) window.clearTimeout(noticeTimer.current);
       recorder.current?.stream.getTracks().forEach((track) => track.stop());
     },
     [],
@@ -55,7 +59,15 @@ export function VoiceInput({
     setPhase("idle");
   };
 
+  const unheard = () => {
+    setPhase("idle");
+    setNotice("Didn't hear anything. Try again.");
+    if (noticeTimer.current) window.clearTimeout(noticeTimer.current);
+    noticeTimer.current = window.setTimeout(() => setNotice(""), 8000);
+  };
+
   const hear = async (blob: Blob) => {
+    if (!blob.size) return unheard();
     if (blob.size > status.max_bytes) return fail("That recording is too long; try a shorter one");
     setPhase("hearing");
     const form = new FormData();
@@ -65,7 +77,7 @@ export function VoiceInput({
       const response = await authFetch(`${config.API_URL}/voice/transcribe`, { method: "POST", body: form });
       const body = await response.json().catch(() => ({}));
       if (!response.ok) return fail("Could not hear that", String(body.detail || response.statusText));
-      if (!String(body.text || "").trim()) return fail("No words were heard; try again closer to the microphone");
+      if (!String(body.text || "").trim()) return unheard();
       onHeard(String(body.text));
       setStatus((current) => (current ? { ...current, seconds_left: body.seconds_left ?? null } : current));
       setPhase("idle");
@@ -92,6 +104,7 @@ export function VoiceInput({
     };
     recorder.current = made;
     made.start();
+    setNotice("");
     setElapsed(0);
     setPhase("recording");
     const began = Date.now();
@@ -115,29 +128,38 @@ export function VoiceInput({
         : `Speak instead of typing${left !== null ? ` (${clock(left)} left today)` : ""}`;
 
   return (
-    <button
-      type="button"
-      className={`chat-input-btn ${phase === "recording" ? "text-red-500! animate-pulse" : ""}`}
-      title={title}
-      aria-label={title}
-      aria-pressed={phase === "recording"}
-      disabled={disabled || phase === "hearing" || (left !== null && left <= 0)}
-      onClick={() => (phase === "recording" ? stop() : void start())}
-    >
-      {phase === "hearing" ? (
-        <svg viewBox="0 0 24 24" className="w-4 h-4 animate-spin" fill="none" stroke="currentColor" strokeWidth="2">
-          <path d="M12 3a9 9 0 1 0 9 9" strokeLinecap="round" />
-        </svg>
-      ) : phase === "recording" ? (
-        <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4">
-          <rect x="5" y="5" width="10" height="10" rx="2" />
-        </svg>
-      ) : (
-        <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4">
-          <path d="M7 4a3 3 0 016 0v6a3 3 0 11-6 0V4z" />
-          <path d="M5.5 9.643a.75.75 0 00-1.5 0V10c0 3.06 2.29 5.585 5.25 5.954V17.5h-1.5a.75.75 0 000 1.5h4.5a.75.75 0 000-1.5h-1.5v-1.546A6.001 6.001 0 0016 10v-.357a.75.75 0 00-1.5 0V10a4.5 4.5 0 01-9 0v-.357z" />
-        </svg>
+    <span className="inline-flex items-center gap-1.5">
+      {phase === "recording" && (
+        // The button's label already carries the time for screen readers; this is for eyes.
+        <span aria-hidden="true" className="text-xs tabular-nums text-destructive">
+          Recording {clock(elapsed)} / {clock(status.max_seconds)}
+        </span>
       )}
-    </button>
+      {notice && phase === "idle" && <output className="max-w-40 text-xs leading-tight text-muted-foreground">{notice}</output>}
+      <button
+        type="button"
+        className={`chat-input-btn ${phase === "recording" ? "text-destructive!" : ""}`}
+        title={title}
+        aria-label={title}
+        aria-pressed={phase === "recording"}
+        disabled={disabled || phase === "hearing" || (left !== null && left <= 0)}
+        onClick={() => (phase === "recording" ? stop() : void start())}
+      >
+        {phase === "hearing" ? (
+          <svg viewBox="0 0 24 24" className="w-4 h-4 animate-spin" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M12 3a9 9 0 1 0 9 9" strokeLinecap="round" />
+          </svg>
+        ) : phase === "recording" ? (
+          <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4">
+            <rect x="5" y="5" width="10" height="10" rx="2" />
+          </svg>
+        ) : (
+          <svg viewBox="0 0 20 20" fill="currentColor" className="w-4 h-4">
+            <path d="M7 4a3 3 0 016 0v6a3 3 0 11-6 0V4z" />
+            <path d="M5.5 9.643a.75.75 0 00-1.5 0V10c0 3.06 2.29 5.585 5.25 5.954V17.5h-1.5a.75.75 0 000 1.5h4.5a.75.75 0 000-1.5h-1.5v-1.546A6.001 6.001 0 0016 10v-.357a.75.75 0 00-1.5 0V10a4.5 4.5 0 01-9 0v-.357z" />
+          </svg>
+        )}
+      </button>
+    </span>
   );
 }
