@@ -13,7 +13,7 @@ vi.mock("../features/chat/RunTimeline", () => ({ RunTimeline: () => null }));
 vi.mock("../features/chat/SourcesAndChecks", () => ({ SourcesAndChecks: () => null }));
 vi.mock("../features/chat/MessageArtifacts", () => ({ MessageArtifacts: () => null }));
 
-import { ChatMessageBubble } from "./ChatMessage";
+import { ChatMessageBubble, ChatMessageContent } from "./ChatMessage";
 
 function answer(extra: Partial<ChatMessage> = {}): ChatMessage {
   return { id: "local-1", role: "assistant", content: "", ts: "10:00", messageId: "msg-7", ...extra } as ChatMessage;
@@ -40,5 +40,19 @@ describe("an answer's actions", () => {
   it("never offer it on the person's own message", () => {
     render(<ChatMessageBubble msg={answer({ role: "user", content: "Which grants?" })} onShare={vi.fn()} />);
     expect(screen.queryByRole("button", { name: "Share this answer" })).toBeNull();
+  });
+});
+
+describe("an answer's Arabic-script words", () => {
+  it("take one Tab stop per paragraph, the arrows moving between them", () => {
+    render(<ChatMessageContent content={"یہ ایک لمبا جواب ہے"} onExploreWord={vi.fn()} />);
+    const words = screen.getAllByRole("button", { name: /^Look up the word/ });
+    expect(words).toHaveLength(5);
+    expect(words.filter((word) => word.tabIndex === 0)).toEqual([words[0]]);
+    words[0].focus();
+    fireEvent.keyDown(words[0], { key: "End" });
+    expect(document.activeElement).toBe(words[4]);
+    fireEvent.keyDown(words[4], { key: "Home" });
+    expect(document.activeElement).toBe(words[0]);
   });
 });

@@ -6,7 +6,7 @@ import {
   cloneElement,
   memo,
 } from "react";
-import type { ReactNode } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 import type {
   ChatMessage as ChatMessageType,
   PerceptionResult,
@@ -32,6 +32,7 @@ import { PreviewableCode } from "../features/chat/CodePreview";
 import { MessageArtifacts } from "../features/chat/MessageArtifacts";
 import { SourcesAndChecks } from "../features/chat/SourcesAndChecks";
 import { RunTimeline } from "../features/chat/RunTimeline";
+import { wordFocusTarget } from "../features/chat/wordLookup";
 import { runOutcome } from "../features/chat/runOutcome";
 import { StopNote } from "../features/chat/StopNote";
 import { WatcherCard, isWatcherCard } from "../features/chat/WatcherCard";
@@ -97,9 +98,11 @@ const ARABIC_TEST_RE = /^[\u0600-\u06FF]+$/;
 function ArabicWord({
   word,
   onExplore,
+  tabbable,
 }: {
   word: string;
   onExplore?: (word: string) => void;
+  tabbable: boolean;
 }) {
   const [open, setOpen] = useState(false);
   // Base UI's popover keeps it on screen, closes on Escape and returns focus.
@@ -111,6 +114,10 @@ function ArabicWord({
             type="button"
             // Arabic script also writes Urdu and Persian: the label names no language.
             aria-label={`Look up the word ${word}`}
+            // One Tab stop per paragraph; the arrows move between its words (#130).
+            tabIndex={tabbable ? 0 : -1}
+            data-word=""
+            onKeyDown={moveBetweenWords}
             className="underline decoration-dotted decoration-mizan-gold/60 underline-offset-2 cursor-pointer focus-ring rounded-sm"
           />
         }
@@ -224,35 +231,49 @@ function linkifyArabic(
   node: ReactNode,
   onExplore: ((word: string) => void) | undefined,
   keyPrefix: string,
+  stop: { taken: boolean },
 ): ReactNode {
   if (typeof node === "string") {
     const parts = node.split(ARABIC_RUN_RE);
     if (parts.length === 1) return node;
-    return parts.map((part, i) =>
-      ARABIC_TEST_RE.test(part) ? (
+    return parts.map((part, i) => {
+      if (!ARABIC_TEST_RE.test(part)) return <span key={`${keyPrefix}-${i}`}>{part}</span>;
+      const tabbable = !stop.taken;
+      stop.taken = true;
+      return (
         <ArabicWord
           key={`${keyPrefix}-${i}`}
           word={part}
           onExplore={onExplore}
+          tabbable={tabbable}
         />
-      ) : (
-        <span key={`${keyPrefix}-${i}`}>{part}</span>
-      ),
-    );
+      );
+    });
   }
   if (Array.isArray(node)) {
     return node.map((child, i) =>
-      linkifyArabic(child, onExplore, `${keyPrefix}.${i}`),
+      linkifyArabic(child, onExplore, `${keyPrefix}.${i}`, stop),
     );
   }
   if (isValidElement<{ children?: ReactNode }>(node)) {
     if (node.type === "code") return node; // never linkify code
     return cloneElement(node, {
       key: node.key ?? keyPrefix,
-      children: linkifyArabic(node.props.children, onExplore, `${keyPrefix}.c`),
+      children: linkifyArabic(node.props.children, onExplore, `${keyPrefix}.c`, stop),
     });
   }
   return node;
+}
+function moveBetweenWords(event: KeyboardEvent<HTMLButtonElement>) {
+  const paragraph = event.currentTarget.closest("p");
+  if (!paragraph) return;
+  const words = Array.from(paragraph.querySelectorAll<HTMLButtonElement>("button[data-word]"));
+  const index = words.indexOf(event.currentTarget);
+  const rtl = getComputedStyle(paragraph).direction === "rtl";
+  const target = wordFocusTarget(event.key, index, words.length, rtl);
+  if (target === null) return;
+  event.preventDefault();
+  words[target]?.focus();
 }
 // ===== MORPH-FEAT: Arabic word tap-to-explore (end) =====
 
@@ -271,7 +292,7 @@ export function ChatMessageContent({
   // paragraphs. Memoized so the memoized <Markdown> keeps its memo.
   const arabicComponents = useMemo(() => {
     const p = ({ children }: { children?: ReactNode }) => (
-      <p dir="auto">{linkifyArabic(children, onExploreWord, "p")}</p>
+      <p dir="auto">{linkifyArabic(children, onExploreWord, "p", { taken: false })}</p>
     );
     return { p, code: PreviewableCode } as unknown as Partial<Components>;
   }, [onExploreWord]);
