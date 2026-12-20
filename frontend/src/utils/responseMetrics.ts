@@ -157,6 +157,13 @@ export function fmtCost(usd: number, estimated?: boolean): string {
   return estimated ? `~${body}` : body;
 }
 
+/** Every prompt token a call or answer sent: Anthropic counts the cached part apart (#127). */
+export function promptTokens(meta?: Pick<MessageUsageMeta, "input_tokens" | "cache_read" | "cache_creation">): number | undefined {
+  if (!meta || !count(meta.input_tokens)) return undefined;
+  const cached = [meta.cache_read, meta.cache_creation].filter(count).reduce((sum, value) => sum + value, 0);
+  return meta.input_tokens + cached;
+}
+
 export function usageMetrics(meta?: MessageUsageMeta): {
   parts: string[];
   explanations: string[];
@@ -182,7 +189,7 @@ export function usageMetrics(meta?: MessageUsageMeta): {
   const status = meta.owned_status === "abstained" ? "abstained" : meta.completion_status;
   if (status && statuses[status]) parts.push(statuses[status]);
   const counts = [
-    count(meta.input_tokens) ? `${fmtTokens(meta.input_tokens)} in` : "",
+    count(meta.input_tokens) ? `${fmtTokens(promptTokens(meta) ?? 0)} in` : "",
     count(meta.output_tokens) ? `${fmtTokens(meta.output_tokens)} out` : "",
   ].filter(Boolean);
   if (counts.length) {
