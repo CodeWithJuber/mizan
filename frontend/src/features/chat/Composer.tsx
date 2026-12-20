@@ -97,6 +97,7 @@ export function Composer() {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [searchWeb, setSearchWeb] = useState(false);
   const [steerOpen, setSteerOpen] = useState(false);
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
@@ -174,6 +175,11 @@ export function Composer() {
   };
 
   const hasSendable = input.trim().length > 0 || attachedFiles.length > 0;
+  // Search the web is a chip, not command text in the box; the command goes with the message (#129).
+  const send = () => {
+    void actions.sendMessage(searchWeb ? `/web_search ${input.trim()}` : undefined);
+    setSearchWeb(false);
+  };
   const overLimit = input.length > CHAT_INPUT_LIMIT;
   const costUnconfirmed = state.agentMode === "deep_research" && !state.deepResearchConfirmed;
   const sendDisabled = !hasSendable || recovery.blocked || overLimit || costUnconfirmed;
@@ -194,6 +200,7 @@ export function Composer() {
       title={`What MIZAN may do without asking: ${PERMISSION_LABELS[state.permissionMode].hint}. Change it in +.`}
       onClick={streaming ? undefined : () => setMenuOpen(true)}
       onRemove={state.permissionMode !== state.defaultPermissionMode ? actions.resetPermissionMode : undefined} />,
+    searchWeb && <Chip key="web" icon={Globe} label="Search the web" onRemove={() => setSearchWeb(false)} />,
     state.debugAllowed && state.debugOn && (
       <Chip key="debug" icon={Bug} label="Debug compare" onRemove={actions.toggleDebug} />
     ),
@@ -356,7 +363,7 @@ export function Composer() {
                 // While a run works, Enter adds the words to it (steering, "next").
                 if (streaming) {
                   if (input.trim()) void actions.steerMessage("next");
-                } else if (!sendDisabled) void actions.sendMessage();
+                } else if (!sendDisabled) send();
               }
             }}
           />
@@ -386,7 +393,8 @@ export function Composer() {
                     className="flex w-full items-center gap-2.5 rounded-md px-2 py-2 text-left text-sm hover:bg-muted"
                     onClick={() => {
                       setMenuOpen(false);
-                      actions.setInput((previous) => (previous.startsWith("/web_search") ? previous : `/web_search ${previous}`));
+                      setSearchWeb(true);
+                      if (input.startsWith("/web_search")) actions.setInput(input.replace(/^\/web_search\s*/, ""));
                       textareaRef.current?.focus();
                     }}
                   >
@@ -520,7 +528,7 @@ export function Composer() {
               </>
             ) : (
               <Button size="icon" className="rounded-full" disabled={sendDisabled}
-                onClick={() => void actions.sendMessage()} aria-label="Send message" title={sendTitle}>
+                onClick={send} aria-label="Send message" title={sendTitle}>
                 <ArrowUp />
               </Button>
             )}
@@ -529,7 +537,7 @@ export function Composer() {
         {/* While a run works the hint says what Enter does now, on a phone too. */}
         <p className={cn("mt-1.5 text-center text-xs text-muted-foreground", !streaming && "hidden sm:block")}>
           {streaming
-            ? "Enter adds your words to the run that is working · Send… for now or later · Esc stops it"
+            ? "Enter adds your words to this run · Send… stops it and sends, or sends when it ends · Esc stops it"
             : "Enter to send · Shift+Enter for a new line · / for commands · MIZAN can be wrong; check what matters."}
         </p>
       </div>
