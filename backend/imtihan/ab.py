@@ -426,7 +426,8 @@ def _last_run() -> dict | None:
 async def estimate(*, blocks: list[str] | None, repeats: int) -> dict:
     """How many MIZAN runs an A/B test makes, and what they may cost: the latest
     finished AGI-test run's MIZAN cost and model calls per attempt, times the runs."""
-    tasks, lite_set = _tasks(blocks)
+    # Loading the tasks may download the locked eval once: never on the event loop.
+    tasks, lite_set = await asyncio.to_thread(_tasks, blocks)
     repeats = max(1, min(runner.MAX_REPEATS, int(repeats)))
     runs_needed = len(tasks) * repeats * 2
     found: dict[str, Any] = {

@@ -10346,7 +10346,12 @@ async def system_status(detail: bool = True):
 
 @app.get("/api/version")
 async def version_info():
-    """Version info and update check"""
+    """Version info and update check. git runs in a worker thread: a slow
+    ``git fetch`` (up to 10 s) must not stall every other request."""
+    return await asyncio.to_thread(_version_info)
+
+
+def _version_info() -> dict:
     import subprocess
 
     result = {
@@ -11466,8 +11471,10 @@ async def imtihan_tasks(user: TokenPayload = Depends(require_auth)):
         lite_ids = [entry["id"] for entry in lite.frozen()["tasks"]]
     except (OSError, ValueError, KeyError, TypeError):
         lite_ids = []  # no frozen lite set: the lite option is not offered
+    # Loading the tasks may download the locked eval once: never on the event loop.
+    blocks, every = await asyncio.to_thread(lambda: (runner.catalog(), runner.load_tasks()))
     return {
-        "blocks": runner.catalog(),
+        "blocks": blocks,
         "lite": lite_ids,
         "tasks": [
             {
@@ -11477,7 +11484,7 @@ async def imtihan_tasks(user: TokenPayload = Depends(require_auth)):
                 "agentic": "instructions" in task,
                 "source": task.get("source"),
             }
-            for task in runner.load_tasks()
+            for task in every
         ],
     }
 
@@ -11488,7 +11495,7 @@ async def imtihan_run(req: ImtihanRunRequest, user: TokenPayload = Depends(requi
     from imtihan import runner
 
     _require_admin(user)
-    known = {entry["block"] for entry in runner.catalog()}
+    known = {entry["block"] for entry in await asyncio.to_thread(runner.catalog)}
     if req.blocks and not set(req.blocks) <= known:
         raise HTTPException(400, f"Unknown blocks: {sorted(set(req.blocks) - known)}")
     agent = active_agents.get(req.agent_id) if req.agent_id else _tadbir_coordinator()
@@ -11512,10 +11519,10 @@ class ImtihanABRequest(BaseModel):
     agent_id: str | None = Field(None, max_length=100)
 
 
-def _ab_blocks(blocks: list[str] | None) -> list[str] | None:
+async def _ab_blocks(blocks: list[str] | None) -> list[str] | None:
     from imtihan import runner
 
-    known = {entry["block"] for entry in runner.catalog()}
+    known = {entry["block"] for entry in await asyncio.to_thread(runner.catalog)}
     if blocks and not set(blocks) <= known:
         raise HTTPException(400, f"Unknown blocks: {sorted(set(blocks) - known)}")
     return blocks or None
@@ -11531,7 +11538,7 @@ async def imtihan_ab_estimate(
     from imtihan import ab
 
     _require_admin(user)
-    chosen = _ab_blocks([part.strip() for part in blocks.split(",") if part.strip()])
+    chosen = await _ab_blocks([part.strip() for part in blocks.split(",") if part.strip()])
     try:
         return await ab.estimate(blocks=chosen, repeats=repeats)
     except RuntimeError as exc:  # a lite task that changed (LiteChanged)
@@ -11544,7 +11551,7 @@ async def imtihan_ab_start(req: ImtihanABRequest, user: TokenPayload = Depends(r
     from imtihan import ab
 
     _require_admin(user)
-    chosen = _ab_blocks(req.blocks)
+    chosen = await _ab_blocks(req.blocks)
     agent = active_agents.get(req.agent_id) if req.agent_id else _tadbir_coordinator()
     if agent is None:
         raise HTTPException(503, "No agents available")

@@ -277,7 +277,8 @@ async def run_suite(
     progress: Callable[[int, int, str], Awaitable[None] | None] | None = None,
     lite_set: bool = False,
 ) -> dict:
-    tasks = load_tasks(blocks, lite_set=lite_set)
+    # May download the locked eval once: never on the event loop.
+    tasks = await asyncio.to_thread(load_tasks, blocks, lite_set=lite_set)
     repeats = max(1, min(MAX_REPEATS, int(repeats)))
     harness_print = await fingerprint(agent, tasks, lite_set)
     total = len(tasks) * repeats

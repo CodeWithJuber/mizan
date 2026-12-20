@@ -274,7 +274,8 @@ async def record(person: str, answers: dict[str, str], by: str, final: bool = Fa
 
     from . import runner
 
-    known = {task["id"]: task for task in runner.load_tasks() if answerable(task)}
+    every = await asyncio.to_thread(runner.load_tasks)  # may download the locked eval once
+    known = {task["id"]: task for task in every if answerable(task)}
     given = set(panel().get(person, {})) if final else set()
     scored: list[dict] = []
     for task_id, answer in answers.items():
