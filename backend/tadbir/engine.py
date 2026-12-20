@@ -251,7 +251,7 @@ class Tadbir:
         self._stream = stream_callback
         self._history = history
         started = time.time()
-        if _button() and self._handoff_ready():
+        if _project_button() and self._handoff_ready():
             # A button ("Approve plan and run", "Fix with MIZAN"), never the words: the
             # model works on the chat's project with its tools, and MIZAN checks it.
             parts, example = None, None
@@ -485,15 +485,19 @@ class Tadbir:
             parts is None
             and understanding.intent == "converse"
             and len(task) <= 2000
-            and fahm.actionable(understanding)
+            and (fahm.actionable(understanding) or _button().get("ask"))
         ):
+            # An ask line is the model's own words: pressed alone, it may only read.
+            pressed_only = not fahm.actionable(understanding)
             learned = self._learned_understanding(task, understanding)
-            if learned is not None:
+            if learned is not None and not (pressed_only and learned[0].intent not in ASK_INTENTS):
                 understanding, example = learned
             elif self.lisan.available:
                 # Lisan only translates the wording into MIZAN's actions; MIZAN
                 # validates every step before acting on it.
                 planned = await self._lisan_plan(task, understanding, history)
+                if pressed_only:
+                    planned = [(part, u) for part, u in planned if u.intent in ASK_INTENTS]
                 if len(planned) == 1:
                     understanding = planned[0][1]
                 elif planned:
@@ -595,7 +599,9 @@ class Tadbir:
         if found is None:
             return None
         parsed, example = found
-        understood = fahm.validate_parsed(parsed, task, fallback.language)
+        understood = fahm.validate_parsed(
+            parsed, task, fallback.language, pressed=bool(_button().get("ask"))
+        )
         if understood is None:
             return None
         understood.entities["understood_by"] = "mizan_learned"
@@ -812,7 +818,9 @@ class Tadbir:
             return []
         planned = []
         for step in steps:
-            understood = fahm.validate_parsed(step, task, fallback.language)
+            understood = fahm.validate_parsed(
+                step, task, fallback.language, pressed=bool(_button().get("ask"))
+            )
             if understood is None:
                 continue
             words = str(step.get("text") or "").strip()[:500]
@@ -3609,6 +3617,30 @@ def _button() -> dict:
     from security.approvals import current_approvals
 
     return dict(getattr(current_approvals(), "button", None) or {})
+
+
+# What a press of an ask button may become when Fahm did not read the words as a request
+# (the line is the model's own words, and outside text may have shaped them): reads only.
+# Anything that changes something must come from the person's own words.
+ASK_INTENTS = frozenset(
+    {
+        "web_search",
+        "web_read",
+        "quran",
+        "quran_search",
+        "quran_count",
+        "hadith",
+        "compute",
+        "recall",
+    }
+)
+
+
+def _project_button() -> bool:
+    """A button that gives the request to the model on the chat's project (plan_approved,
+    fix); an ask button only marks the words as a request to map (``_understand``)."""
+    button = _button()
+    return bool(button.get("plan_approved") or button.get("fix"))
 
 
 def _project_hashes(owner: str, workspace_id: str) -> dict[str, str]:

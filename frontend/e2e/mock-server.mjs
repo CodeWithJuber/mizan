@@ -621,10 +621,9 @@ async function stream(req, res) {
     send("chat_complete", { response: text, agent: "Khalifah", message_id: "m-" + rid, usage: { model: "claude-haiku-5-5", input_tokens: 300, output_tokens: 20, cost_usd: 0.0004 } });
     return res.end();
   }
-  if (/word lookup/i.test(content)) {
-    // An Urdu answer quoting an Arabic word: every Arabic-script word is a lookup button
-    // (issue #112). The last word sits at the line's end, where an absolute popover clipped.
-    const text = "علم کا مطلب ہے جاننا، اور قرآن میں لفظ كتاب";
+  if (/next steps please/i.test(content)) {
+    // A words-only answer's next requests as an ```ask block: buttons that send them.
+    const text = "I have no tool to check that here.\n\n```ask\nsearch the web for constrained decoding distortion\nsearch the web for type-constrained decoding\n```";
     send("stream", { chunk: text, message_id: "m-" + rid });
     active.delete(sid);
     chat.messages.push({ id: nextId++, role: "assistant", content: text, created_at: new Date().toISOString(), metadata: { request_id: rid, message_id: "m-" + rid } });

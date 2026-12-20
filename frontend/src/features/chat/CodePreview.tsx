@@ -15,6 +15,7 @@ import { addToast } from "../../components/Toast";
 import { config } from "../../config";
 import { authFetch } from "../../utils/authFetch";
 import { useChatActions, useChatState } from "./ChatProvider";
+import { AskCards, parseAsks } from "./AskCards";
 import type { Artifact, ArtifactKind } from "../../types";
 
 const ArtifactPreview = lazy(() =>
@@ -58,6 +59,9 @@ export function PreviewableCode(props: CodeProps) {
   const incomplete = useIsCodeFenceIncomplete();
   const language = /language-([^\s]+)/.exec(props.className ?? "")?.[1]?.toLowerCase() ?? "";
   const target = PREVIEWABLE[language];
+  if (language === "ask" && "data-block" in props) {
+    return <AskCards asks={parseAsks(codeText(props.children), incomplete)} />;
+  }
   // Inline code has no data-block; a block still streaming is not finished code.
   if (!("data-block" in props) || !target || incomplete) return <StreamdownCode {...props} />;
   return (
