@@ -66,8 +66,8 @@ function Chip({ icon: Icon, label, onRemove, to, onClick, title }: {
   return (
     <span title={title} className={cn("inline-flex h-7 items-center gap-1.5 rounded-full border bg-background pl-2.5 text-xs text-muted-foreground", onRemove ? "pr-0.5" : "pr-2.5")}>
       <Icon className="size-3.5 text-brand" aria-hidden />
-      {to ? <Link to={to} className="hover:text-foreground hover:underline">{label}</Link>
-        : onClick ? <button type="button" onClick={onClick} className="rounded hover:text-foreground hover:underline focus-ring">{label}</button>
+      {to ? <Link to={to} className="flex items-center self-stretch hover:text-foreground hover:underline">{label}</Link>
+        : onClick ? <button type="button" onClick={onClick} className="flex items-center self-stretch rounded hover:text-foreground hover:underline focus-ring">{label}</button>
           : <span>{label}</span>}
       {onRemove && (
         <button
