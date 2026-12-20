@@ -314,6 +314,16 @@ one whose schemas are too large for one tool.
 - **Status.** An API connector has nothing to keep open: it is `connected`
   whenever it is enabled, and **Connect** is not offered.
 
+## Tools a client runs on its own machine
+
+A connector is a server MIZAN reaches. A desktop client cannot be reached (the
+person's project is on their machine), so it declares its tools with each chat
+message instead (`client_tools`, `agents/client_tools.py`): MIZAN sends each call
+as a `client_tool_call` event and the client answers it with `POST
+/api/chat/client-tools/{call_id}`. The calls are gated, receipted and fenced like
+a connector's (`amanah.untrusted` covers `client__*`); see
+[api-testing.md](api-testing.md#client-tools).
+
 ## Connection lifetime and health
 
 Each (user, server) pair has one owner task that holds the SDK session.

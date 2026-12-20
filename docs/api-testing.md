@@ -80,6 +80,8 @@ Server-Sent Events. Body:
 | `images` | no | Up to 4 images, each `{"media_type": "image/png", "data": "<base64>"}`, at most 10 MB; see [Basar](basar.md) |
 | `documents` | no | Up to 4 documents (PDF, plain text, Markdown, CSV), each `{"name": "notes.pdf", "data": "<base64>"}`, at most 10 MB; a file MIZAN cannot read is refused before anything runs (413, 415 or 422 with a `code`); see [Documents in a chat](basar.md#documents-in-a-chat) |
 | `thinking` | no | `true` adds the agents' internal telemetry: `thinking` events, and `cognitive` and `thinking_trace` in `chat_complete`. Without it the stream carries the answer, its status and its receipts |
+| `client_tools` | no | Up to 24 tools your client runs on the person's own machine, each `{"name": "read_file", "description": "...", "input_schema": {"type": "object", ...}, "read_only": true}` (name `^[a-z][a-z0-9_]{0,47}$`, unique; a schema at most 8 KB, all of them at most 48 KB). See [Client tools](#client-tools) |
+| `workspace` | no | `{"name": "my-project"}`: a label for the person's project, shown on approval cards. Never a path |
 | `stateless` | no | `true` for an evaluation or test session (the no-memory flag). MIZAN recalls nothing from your other chats, learns nothing from the run, keeps nothing as a training candidate and saves no note ("remember this" is answered as not kept). The chat's own messages are still saved, marked so that no later chat recalls them. Reported in `usage.memory`. The AGI test and debug comparisons are always stateless |
 | `agent_id` | no | The agent that answers, and the chat is bound to it from then on. Leave it out to keep the chat's agent, else your default agent, else MIZAN's own. An agent you may not use is answered by MIZAN's own. The agent used comes back in `run_info.agent_id` |
 | `model_override` | no | A model for this message (`provider/model` or a plain name), instead of the project's, the routed one or the agent's. One no configured provider serves is refused with 422 (`model_invalid`, `model_unknown` or `model_not_configured`) before anything runs. The model used comes back in `run_info.model` and `chat_complete.model` |
@@ -183,6 +185,36 @@ missing field means the provider did not report it; nothing is invented):
 | `memory` | `stateless`, `recalled`, `learning`, `training` |
 
 A run that was a slash command has an empty `usage`.
+
+### Client tools
+
+A client that keeps the person's project on their own machine (an IDE daemon)
+declares its tools with each message in `client_tools`. MIZAN offers them to
+the model as `client__<name>`, for that run only. A call of one goes through
+every gate a MIZAN tool goes through (the permission mode, approvals, the
+signed receipt, the run record), then reaches you as an event:
+
+- `tool_start` (`name` is `client__<name>`), then
+- `client_tool_call`: `call_id` (32 hex characters), `name` (your tool's own
+  name) and `input`.
+
+Run it inside your own guards and answer once with
+**`POST /api/chat/client-tools/{call_id}`** and `{"output": "<text, at most
+256 KB>", "is_error": false}`. MIZAN answers `{"call_id", "status":
+"answered"}`; 404 for an id that is not a pending call of yours (another
+person's id reads the same), 409 `already_answered` for a second answer. A
+call you do not answer within `MIZAN_CLIENT_TOOL_SECONDS` (120 by default,
+5 to 600) fails with `code: client_timeout`, and the run goes on. Then
+`tool_result` closes the call.
+
+The permission mode decides as for any tool: a tool with `read_only: true`
+runs without asking in every mode; any other is a change, so `plan` neither
+offers nor runs it, `ask` and `auto_edits` send `approval_request` first (the
+client hears nothing unless the person allows it), and `auto` runs it. What
+you send back is outside text: MIZAN fences it as data, and an instruction
+found in it is taken out and makes later changes in the run ask first.
+Client tools are offered only to a person reading the chat now, never to a
+scheduled or unattended run.
 
 **`POST /api/chat`** takes only `session_id`, `content`, `timezone` and the
 optional `agent_id` and `model_override`: no `request_id`, images, project,

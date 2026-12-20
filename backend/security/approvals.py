@@ -255,13 +255,19 @@ def approval_scope(
         server = tool_name.split("__")[1] if tool_name.count("__") >= 2 else ""
         if server:
             scope["where"] = {"kind": "connector", "name": server[:SCOPE_NAME_CHARS]}
+    elif tool_name.startswith("client__"):
+        # The person's own machine, through their client: MIZAN cannot take it back.
+        from agents import client_tools
+
+        label = client_tools.workspace_label()
+        scope["where"] = {"kind": "client", **({"name": label[:SCOPE_NAME_CHARS]} if label else {})}
     elif host and not project:
         scope["where"] = {"kind": "host", "name": host[:SCOPE_NAME_CHARS]}
     elif project and scratch:
         scope["where"] = {"kind": "scratch"}
     elif project:
         scope["where"] = {"kind": "project", "name": project[:SCOPE_NAME_CHARS]}
-    if tool_name.startswith("mcp__") or tool_name in SENT_OUT:
+    if tool_name.startswith(("mcp__", "client__")) or tool_name in SENT_OUT:
         scope["undo"] = "none"
     elif project and checkpoint and tool_name in REWINDABLE:
         scope["undo"] = "checkpoint"
