@@ -16,6 +16,13 @@ const isnad = {
 describe("SourcesAndChecks", () => {
   afterEach(cleanup);
 
+  it("says why each line from another chat was used (#126)", () => {
+    const recalled = [{ session_id: "old", created_at: "2026-12-01T08:00:00Z", content: "I work at a bakery", because: ["bakery", "work"] }];
+    render(<SourcesAndChecks meta={{ recalled } as unknown as MessageUsageMeta} />);
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    expect(screen.getByText(/recalled for: bakery, work/)).toBeTruthy();
+  });
+
   it("shows nothing when there is nothing to show", () => {
     const { container } = render(<SourcesAndChecks meta={{} as MessageUsageMeta} />);
     expect(container.innerHTML).toBe("");

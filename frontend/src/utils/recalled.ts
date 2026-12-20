@@ -4,6 +4,8 @@ export interface RecalledLine {
   session_id: string;
   created_at: string;
   content: string;
+  /** The request's words the line was recalled for. */
+  because: string[];
 }
 
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -17,9 +19,15 @@ export function recalledLines(value: unknown): RecalledLine[] {
           session_id: typeof item.session_id === "string" ? item.session_id : "",
           created_at: typeof item.created_at === "string" ? item.created_at : "",
           content: item.content,
+          because: Array.isArray(item.because) ? item.because.filter((word): word is string => typeof word === "string") : [],
         }]
       : [],
   );
+}
+
+/** "recalled for: bakery, work" — why a line was shown to the model. */
+export function recalledFor(line: RecalledLine): string {
+  return line.because.length ? `recalled for: ${line.because.join(", ")}` : "";
 }
 
 export function recalledHeadline(lines: RecalledLine[]): string {

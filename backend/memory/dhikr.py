@@ -197,26 +197,30 @@ def _native_sense_advisory(query: str) -> str:
     return "[Native sense advisory: " + ", ".join(bits) + "]"
 
 
-def about(query: str, rows: list) -> list:
-    """The stored statements that speak of what the query speaks of, best first.
-
-    The query's distinctive words are those the user's statements use that
-    carry more information than an average word of general language (Lughah's
-    corpora): never "what", "the", "hai". A statement is about the query when
-    it holds more than half of their information. Sharing only common words
-    with a request recalls nothing.
-    """
+def distinctive_words(query: str) -> dict[str, float]:
+    """The query's words that carry more information than an average word of
+    general language (Lughah's corpora), with that information: never "what",
+    "the", "hai"."""
     from core.adaptive import tokenize
     from tadbir.ahl_dhikr import average_information, information
 
+    floor = average_information()
+    return {word: value for word in set(tokenize(query)) if (value := information(word)) > floor}
+
+
+def about(query: str, rows: list) -> list:
+    """The stored statements that speak of what the query speaks of, best first.
+
+    The query's distinctive words (``distinctive_words``) are counted only where
+    the user's statements use them. A statement is about the query when it holds
+    more than half of their information. Sharing only common words with a
+    request recalls nothing.
+    """
+    from core.adaptive import tokenize
+
     texts = [set(tokenize(row[2])) for row in rows]
     used = set().union(*texts) if texts else set()
-    floor = average_information()
-    distinctive = {
-        word: information(word)
-        for word in set(tokenize(query))
-        if word in used and information(word) > floor
-    }
+    distinctive = {word: value for word, value in distinctive_words(query).items() if word in used}
     needed = sum(distinctive.values())
     if needed <= 0:
         return []
@@ -1689,7 +1693,10 @@ class DhikrMemorySystem:
         rows = [
             row for row in rows if not _stateless_message(row[4]) and not _unproven_message(row[4])
         ]
+        from core.adaptive import tokenize
+
         candidates = about(query, rows)
+        distinctive = distinctive_words(query)
         wanted = max(0, min(limit, 5))
         selected: list = []
         for row in candidates:
@@ -1704,6 +1711,9 @@ class DhikrMemorySystem:
                 "content": row[2][:1000],
                 "created_at": row[3],
                 "source": "prior_user_statement",
+                # Which of the request's distinctive words the statement holds:
+                # why it was recalled, shown under the answer.
+                "because": sorted(word for word in distinctive if word in set(tokenize(row[2]))),
             }
             for row in selected
         ]

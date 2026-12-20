@@ -1845,6 +1845,7 @@ async def test_an_answer_says_which_words_from_other_chats_it_used(agent, monkey
             "created_at": "2026-10-20T08:00:00Z",
             "content": "My daughter Maryam starts school next week",
             "source": "prior_user_statement",
+            "because": ["school"],
         }
     ]
     result = await agent.execute(
@@ -1856,6 +1857,7 @@ async def test_an_answer_says_which_words_from_other_chats_it_used(agent, monkey
             "session_id": "chat-old",
             "created_at": "2026-10-20T08:00:00Z",
             "content": "My daughter Maryam starts school next week",
+            "because": ["school"],
         }
     ]
     without = await _plain_answer(agent)
