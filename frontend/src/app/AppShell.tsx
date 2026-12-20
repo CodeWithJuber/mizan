@@ -53,7 +53,9 @@ export function AppShell() {
           <AppSidebar />
           <SidebarInset id="main" className="min-h-0 overflow-hidden">
             <ErrorBoundary resetKey={pathname}>
-              <Suspense fallback={<PageFallback />}>
+              {/* A navigation is a transition, which keeps the old page up while the next one's
+                  code loads; a new boundary per section shows the fallback instead (#116). */}
+              <Suspense key={pathname.split("/")[1] ?? ""} fallback={<PageFallback />}>
                 <Outlet />
               </Suspense>
             </ErrorBoundary>

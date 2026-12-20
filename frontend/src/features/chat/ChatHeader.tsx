@@ -28,7 +28,10 @@ export function ChatHeader() {
   const [sharing, setSharing] = useState(false);
   const hasChat = state.messages.length > 0;
   const previewReady = Boolean(state.workspaceId) && state.livePreview?.workspaceId === state.workspaceId;
-  const title = hasChat ? chatTitle(row ?? { first_message: state.messages.find((m) => m.role === "user")?.content }) : "New chat";
+  // An existing chat still loading is never called new (#116): its listed title, or just "Chat".
+  const title = hasChat
+    ? chatTitle(row ?? { first_message: state.messages.find((m) => m.role === "user")?.content })
+    : state.historyLoading ? (row ? chatTitle(row) : "Chat") : "New chat";
 
   return (
     <header className="flex h-14 shrink-0 items-center gap-2 border-b px-3 sm:px-4">

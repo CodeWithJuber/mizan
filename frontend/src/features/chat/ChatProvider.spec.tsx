@@ -66,6 +66,7 @@ import { ChatProvider, useChatActions, useChatState, type ChatActions } from "./
 function Probe({ onActions }: { onActions: (actions: ChatActions) => void }) {
   const state = useChatState();
   const actions = useChatActions();
+  renders.push({ sid: state.sessionId, messages: state.messages.length, loading: state.historyLoading });
   useEffect(() => onActions(actions), [actions, onActions]);
   return (
     <div>
@@ -80,6 +81,10 @@ function Probe({ onActions }: { onActions: (actions: ChatActions) => void }) {
 }
 
 let actions: ChatActions;
+/** What each render showed: a chat with no messages must say it is loading (#116). */
+let renders: Array<{ sid: string; messages: number; loading: boolean }> = [];
+/** Renders of `sid` that would show the new-chat greeting instead of "Loading chat…". */
+const greetingFlashes = (sid: string) => renders.filter((r) => r.sid === sid && r.messages === 0 && !r.loading);
 const keep = (next: ChatActions) => { actions = next; };
 
 function renderChat() {
@@ -101,6 +106,7 @@ describe("ChatProvider", () => {
     localStorage.setItem("mizan_chat_session_id", "session_a");
     histories = {};
     runStates = [];
+    renders = [];
   });
 
   afterEach(() => {
@@ -148,6 +154,23 @@ describe("ChatProvider", () => {
     act(() => actions.reloadHistory());
     await waitFor(() => expect(historyReads("session_b")).toHaveLength(before + 1));
     expect(historyReads("session_a")).toHaveLength(1);
+  });
+
+  it("says it is loading, never shows an empty chat, while the last chat opens (#116)", async () => {
+    histories.session_a = { messages: [{ id: "m1", role: "user", content: "Salam" }] };
+    renderChat();
+    await screen.findByText("Salam");
+    expect(greetingFlashes("session_a")).toEqual([]);
+  });
+
+  it("says it is loading, never shows an empty chat, while another chat opens (#116)", async () => {
+    histories.session_a = { messages: [{ id: "a1", role: "user", content: "From chat a" }] };
+    histories.session_b = { messages: [{ id: "b1", role: "user", content: "From chat b" }] };
+    renderChat();
+    await screen.findByText("From chat a");
+    await act(async () => { await actions.switchSession("session_b"); });
+    expect(await screen.findByText("From chat b")).toBeTruthy();
+    expect(greetingFlashes("session_b")).toEqual([]);
   });
 
   it("starts a new, empty chat under a new id", async () => {
