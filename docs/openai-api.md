@@ -30,7 +30,10 @@ spending limits, the person's rate limit and their Sakk receipts. `stream: true`
 - **One chat per conversation.** MIZAN keeps the conversation itself: only the last user
   message is sent to the chat. The chat is found from the person, the system message and
   the first user message, so a follow-up continues the same chat (it appears in the app's
-  history). A client that edits or branches the history should send
+  history). The client's system message and earlier turns only find the chat: MIZAN uses
+  its own instructions and the history it kept. Two separate conversations with the same
+  system message and opening words share one chat. A client that edits or branches the
+  history, or keeps conversations apart, should send
   `X-Mizan-Chat-Id: <letters, digits, - or _>` to name the chat itself.
 - **A resent request runs once when it says so.** A request carrying `Idempotency-Key`
   is known by it: the same key in the same chat gets 409 instead of a second run. Without
@@ -57,7 +60,10 @@ spending limits, the person's rate limit and their Sakk receipts. `stream: true`
 
 Other fields (`temperature`, `stop`, `max_tokens`, …) are accepted and ignored: MIZAN
 chooses its own model settings. Errors use OpenAI's shape (`error.message`, `error.code`),
-which the SDKs read.
+which the SDKs read, and carry `x-should-retry: false`: a turn may have run tools before it
+failed, so the SDK must not send it again by itself (a rate limit keeps its `Retry-After`).
+A run that fails without streaming is 402 `budget_exhausted` when the money is spent, else
+502 with the run's code.
 
 ## Not yet
 

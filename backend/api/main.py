@@ -816,7 +816,13 @@ app.add_middleware(
     allow_origins=security_config.allowed_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "DELETE", "PUT"],
-    allow_headers=["Authorization", "Content-Type", "X-API-Key"],
+    allow_headers=[
+        "Authorization",
+        "Content-Type",
+        "X-API-Key",
+        "X-Mizan-Chat-Id",
+        "Idempotency-Key",
+    ],
 )
 
 # ===== GLOBAL STATE =====
@@ -4835,8 +4841,15 @@ async def openai_chat_completions(
     need the person are held, never asked, and named at the end of the answer."""
     from api import agui, openai_compat
 
-    def refused(status: int, code: str, message: str) -> JSONResponse:
-        return JSONResponse(openai_compat.error_body(code, message, status), status_code=status)
+    def refused(
+        status: int, code: str, message: str, headers: dict[str, str] | None = None
+    ) -> JSONResponse:
+        # OpenAI SDKs retry 5xx and 429 by default; a retried turn would run its tools again.
+        return JSONResponse(
+            openai_compat.error_body(code, message, status),
+            status_code=status,
+            headers={**(headers or {}), "x-should-retry": "false"},
+        )
 
     try:
         request = openai_compat.CompletionRequest.model_validate(body)
@@ -4863,7 +4876,9 @@ async def openai_chat_completions(
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
         code = str(detail.get("code") or f"http_{exc.status_code}")
-        return refused(exc.status_code, code, str(detail.get("message") or detail))
+        return refused(
+            exc.status_code, code, str(detail.get("message") or detail), dict(exc.headers or {})
+        )
     stream = openai_compat.Stream(turn, request.model)
     body_iterator = inner.body_iterator
 
@@ -4875,7 +4890,8 @@ async def openai_chat_completions(
         finally:
             await inner.close()  # the turn's own close frees the chat for its next message
         if stream.error is not None:
-            return refused(502, stream.error[0], stream.error[1])
+            code, message = stream.error
+            return refused(402 if code == "budget_exhausted" else 502, code, message)
         return JSONResponse(stream.completion(held.items))
 
     async def chunks():

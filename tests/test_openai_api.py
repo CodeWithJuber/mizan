@@ -168,3 +168,17 @@ def test_text_parts_are_read_and_chat_ids_never_collide_across_people():
     assert len({turn.request_id for turn in keyed}) == 1
     with pytest.raises(openai_compat.Refused):
         openai_compat.read(request, "u1", None, "x" * 201)
+
+
+def test_errors_tell_the_sdk_not_to_resend_a_turn_by_itself(api):  # noqa: F811
+    main, client, _, users, _ = api
+    headers = {"Authorization": "Bearer " + key_for(main, users["alice"])}
+    refused = client.post(
+        "/api/openai/v1/chat/completions",
+        json={"model": "mizan", "messages": [{"role": "user", "content": "hi"}], "n": 2},
+        headers=headers,
+    )
+    assert refused.status_code == 400 and refused.headers["x-should-retry"] == "false"
+    assert refused.json()["error"]["code"] == "n_unsupported"
+    with pytest.raises(openai_compat.Refused):
+        openai_compat.agent_of("mizan/agui-agent\n")

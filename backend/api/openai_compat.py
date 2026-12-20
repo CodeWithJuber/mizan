@@ -84,7 +84,7 @@ def agent_of(model: str) -> str | None:
     if model == PREFIX:
         return None
     name = model.removeprefix(PREFIX + "/")
-    if name == model or not agui.THREAD.match(name):
+    if name == model or not agui.THREAD.fullmatch(name):
         raise Refused(404, "model_not_found", f"Unknown model {model!r}; GET /models lists them")
     return name
 
@@ -111,7 +111,7 @@ def read(
     if not text:
         raise Refused(400, "empty_message", "The last user message has no text")
     if chat_header is not None:
-        if not agui.THREAD.match(chat_header):
+        if not agui.THREAD.fullmatch(chat_header):
             raise Refused(400, "chat_id_invalid", "X-Mizan-Chat-Id: letters, digits, - and _")
         chat_id = chat_header
     else:
