@@ -226,10 +226,12 @@ export default function ProvidersPage({ api }: PageProps) {
             <span className="text-mizan-gold font-medium">
               {status?.active}
             </span>
-            {" \u00B7 "}
+            {" \u00B7 default model "}
             <span className="text-mizan-gold font-mono text-xs">
               {status?.default_model}
             </span>
+            {/* #125: answers may name other models, so say when this one is used. */}
+            {". Used when the agent, project or chat names no model of its own."}
           </p>
         </div>
       </div>
