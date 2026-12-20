@@ -16,7 +16,7 @@ import { amanahHeadline, isAmanah, kindLabels } from "../../utils/amanah.ts";
 import { GRADES, gradeTerms, isIsnad, plainHeadline, segments } from "../../utils/isnad.ts";
 import { isSidq, sidqHeadline, sidqLines, sidqLinksNote } from "../../utils/sidq.ts";
 import { ahlHeadline, ahlLines, isAhl } from "../../utils/ahl.ts";
-import { recalledHeadline, recalledLines } from "../../utils/recalled.ts";
+import { recalledFor, recalledHeadline, recalledLines } from "../../utils/recalled.ts";
 import { goalSource, isNiyyah, niyyahHeadline } from "../../utils/niyyah.ts";
 import { cognitiveMetrics, fmtCost, fmtTokens, promptTokens, usageMetrics } from "../../utils/responseMetrics.ts";
 import IsnadView from "../../components/IsnadView";
@@ -315,6 +315,7 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
                 {recalled.map((line) => (
                   <li key={`${line.session_id}-${line.created_at}`} className="break-words">
                     <span className="font-mono">{line.created_at.slice(0, 10)}</span> “{line.content}”
+                    {recalledFor(line) && <span className="text-muted-foreground"> · {recalledFor(line)}</span>}
                   </li>
                 ))}
               </ul>

@@ -5178,6 +5178,7 @@ Match the requested depth and self-correct errors."""
                         "session_id": str(item.get("session_id", "")),
                         "created_at": str(item.get("created_at", "")),
                         "content": str(item.get("content", ""))[:200],
+                        "because": [str(word) for word in item.get("because") or []][:8],
                     }
                     for item in recalled[:5]
                     if isinstance(item, dict)

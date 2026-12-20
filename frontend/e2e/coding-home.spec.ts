@@ -148,6 +148,12 @@ test("an answer lists its model calls and opens its run record", async ({ page }
   if (process.env.SHOTS_DIR) {
     await page.screenshot({ path: `${process.env.SHOTS_DIR}/127-calls-${test.info().project.name}.png`, fullPage: true });
   }
+  // Why a line from another chat was used (#126).
+  await expect(page.getByText("recalled for: tests, todo")).toBeVisible();
+  if (process.env.SHOTS_DIR) {
+    await page.getByText("recalled for: tests, todo").scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `${process.env.SHOTS_DIR}/126-recalled-${test.info().project.name}.png` });
+  }
   await page.getByRole("link", { name: "Open this run's record" }).click();
   await expect(page).toHaveURL(new RegExp(`/settings/oversight\\?run=${"a".repeat(32)}`));
   await expect(page.getByRole("heading", { name: "This run" })).toBeVisible();
