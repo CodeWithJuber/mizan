@@ -13,7 +13,7 @@ The **Mizan** (balance) is the share of the answer's claims graded sahih or hasa
 
 ## Where it shows
 
-- **Chat:** under each answer, an **Isnad** bar with its grade counts. Open it to see each claim, its grade and its support. It is saved with the message (`usage.isnad`).
+- **Chat:** under each answer, an **Isnad** bar with its counts in plain words ("2 verified · 1 model's words only"; the grade names are the tooltip, here and when opened). Open it to see each claim, its grade and its support. It is saved with the message (`usage.isnad`).
 - **Debug mode:** both answers are graded. The base model's claims are weighed against MIZAN's evidence, so a base claim that contradicts MIZAN's facts shows as da'if and an invented action as mawdu'.
 - **AGI test:** each arm's average share of supported claims and its count of fabricated claims.
 
