@@ -104,3 +104,21 @@ test("the next message's model is picked from the providers' list in +", async (
   await send(page, "Which model answers?");
   expect((await sent).postDataJSON().model_override).toBe("claude-haiku-5-5");
 });
+
+// Search the web is a chip that goes with the message, not command text typed into the box (#129).
+test("Search the web is a chip, and the message is sent with the search", async ({ page }) => {
+  await signIn(page);
+  const box = page.getByLabel("Message MIZAN");
+  await box.fill("Prayer times in Dubai today");
+  await page.getByRole("button", { name: "Attach and options" }).click();
+  await page.getByRole("dialog", { name: "Attach and options" }).getByRole("button", { name: "Search the web" }).click();
+  await expect(box).toHaveValue("Prayer times in Dubai today");
+  await expect(page.getByRole("button", { name: "Remove Search the web" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Attach and options" })).toHaveCount(0);
+  await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running"));
+  if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/129-search-chip-${test.info().project.name}.png` });
+  const sent = page.waitForRequest((request) => request.url().includes("/api/chat/stream") && request.method() === "POST");
+  await box.press("Enter");
+  expect(JSON.parse((await sent).postData() ?? "{}").content).toBe("/web_search Prayer times in Dubai today");
+  await expect(page.getByRole("button", { name: "Remove Search the web" })).toHaveCount(0);
+});

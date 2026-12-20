@@ -10,14 +10,18 @@ const actions = vi.hoisted(() => ({
   stopGeneration: vi.fn(), toggleDebug: vi.fn(),
 }));
 
-vi.mock("./ChatProvider", () => ({
-  useChatActions: () => actions,
-  useChatState: () => ({
+const chatState = vi.hoisted(() => ({
+  current: {} as Record<string, unknown>,
+  base: {
     input: "", streaming: true, attachedFiles: [], recovery: { blocked: false }, messages: [{ id: 1 }],
     historyLoading: false, steerQueue: [], permissionMode: "auto", permissionSource: "default",
     defaultPermissionMode: "auto", agentMode: false, chatModelOverride: null, debugAllowed: false, debugOn: false,
     deepResearchConfirmed: false, sessionId: "s1", workspaceId: null,
-  }),
+  } as Record<string, unknown>,
+}));
+vi.mock("./ChatProvider", () => ({
+  useChatActions: () => actions,
+  useChatState: () => ({ ...chatState.base, ...chatState.current }),
 }));
 vi.mock("./ChatControls", () => ({ PlanApproval: () => null, useAllowedAlways: () => ({ allowed: [], revoke: vi.fn() }) }));
 // What the server answers, by path: the skills, the models a person may pick, this chat's connectors.
@@ -97,5 +101,42 @@ describe("Composer: connectors and the model for the next message", () => {
     fireEvent.click(await within(choices).findByRole("radio", { name: /Llama 3\.3/ }));
     expect(actions.setChatModelOverride).toHaveBeenLastCalledWith("llama3.3");
     expect(within(choices).getByText("Ollama · Price unknown")).toBeTruthy();
+  });
+});
+
+describe("Composer: Search the web and the hint while a run works (#129)", () => {
+  beforeEach(() => useAuth.setState({ token: "t" }));
+  afterEach(() => {
+    cleanup();
+    chatState.current = {};
+    actions.sendMessage.mockClear();
+    actions.setInput.mockClear();
+  });
+
+  it("puts a removable chip in place of a raw command, and the message goes with the search", async () => {
+    chatState.current = { streaming: false, input: "prayer times in Dubai" };
+    const box = renderComposer();
+    fireEvent.click(screen.getByRole("button", { name: "Attach and options" }));
+    const menu = await screen.findByRole("dialog", { name: "Attach and options" });
+    fireEvent.click(within(menu).getByRole("button", { name: "Search the web" }));
+    expect(actions.setInput).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Remove Search the web" })).toBeTruthy();
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(actions.sendMessage).toHaveBeenCalledWith("/web_search prayer times in Dubai");
+  });
+
+  it("sends plainly once the chip is removed", async () => {
+    chatState.current = { streaming: false, input: "prayer times in Dubai" };
+    const box = renderComposer();
+    fireEvent.click(screen.getByRole("button", { name: "Attach and options" }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Attach and options" })).getByRole("button", { name: "Search the web" }));
+    fireEvent.click(screen.getByRole("button", { name: "Remove Search the web" }));
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(actions.sendMessage).toHaveBeenCalledWith(undefined);
+  });
+
+  it("says in plain words what Enter, Send and Esc do while a run works", () => {
+    renderComposer();
+    expect(screen.getByText("Enter adds your words to this run · Send… stops it and sends, or sends when it ends · Esc stops it")).toBeTruthy();
   });
 });

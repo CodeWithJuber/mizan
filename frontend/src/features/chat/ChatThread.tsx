@@ -101,6 +101,12 @@ export function ChatThread() {
   const onEdit = useCallback((text: string) => {
     actions.setInput(text);
     actions.focusComposer();
+    // An edit is a new turn, not a branch: say so before it is sent (#129).
+    addToast({
+      type: "info",
+      title: "Your message is in the box",
+      description: "Sending it asks again at the end of this chat. The earlier answer stays as it is.",
+    });
   }, [actions]);
   const onRewind = useCallback((checkpoint: { workspace_id: string; id: string }) => {
     void import("../code/rewind").then(({ rewindTo }) => rewindTo(checkpoint));
