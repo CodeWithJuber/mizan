@@ -20,11 +20,26 @@ Results are merged, deduplicated, and ranked by (relevance × certainty × recen
 import asyncio
 import inspect
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from typing import cast
 
 from core.adaptive import bm25_scores, normalise
+
+# What a run writes beside a long tool result it shortened (agents/siyaq.py, the excerpts
+# in agents/base.py): a ref such as "r6" that read_result reads only within that run.
+# Recalled in a later chat it names nothing, and the model told the person about it.
+_RUN_REFS = re.compile(
+    r'\s*"(?:ref": "r\d+|whole": "read_result[^"]*|more": "call read_result[^"]*'
+    r'|shown": "the first \d+ characters)",?'
+)
+
+
+def recalled_text(content: str, limit: int = 150) -> str:
+    """A memory as the prompt shows it: no run-scoped result refs, at most ``limit`` chars."""
+    return _RUN_REFS.sub("", content).replace("\n", " ")[:limit]
+
 
 logger = logging.getLogger("mizan.memory_pyramid")
 
@@ -264,20 +279,17 @@ class MemoryPyramid:
         if not hits:
             return ""
 
-        lines = ["Unified Memory Recall:"]
-        for hit in hits:
-            source = hit.source_layer.upper()
-            content_preview = hit.content[:150].replace("\n", " ")
-            lines.append(f"  [{source}] {content_preview}")
-
-        return "\n".join(lines)
+        # No layer names: the model repeated them to the person ("Lawh memory").
+        return "Unified Memory Recall:\n" + "\n".join(
+            f"  - {recalled_text(hit.content)}" for hit in hits
+        )
 
     async def format_for_prompt_async(self, text: str, top_k: int = 5) -> str:
         hits = await self.query_async(text, top_k)
         if not hits:
             return ""
         return "Unified Memory Recall:\n" + "\n".join(
-            f"  [{hit.source_layer.upper()}] {hit.content[:150]}" for hit in hits
+            f"  - {recalled_text(hit.content)}" for hit in hits
         )
 
     def stats(self) -> dict:
