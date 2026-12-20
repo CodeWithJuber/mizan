@@ -10,6 +10,7 @@ import type { ApiClient } from "../types";
 import { config } from "../config";
 import { authFetch } from "../utils/authFetch";
 import { useToast } from "./Toast";
+import { Markdown } from "./Markdown";
 import { checkLine, isReceipt } from "../utils/mahw.ts";
 import { confirmDialog } from "./ui/confirm";
 import {
@@ -324,6 +325,11 @@ export default function DaftarPanel({ api }: { api: ApiClient }) {
                   <span className="text-muted-foreground"> because {decisionParts(entry).why}</span>
                 )}
               </p>
+            ) : entry.kind === "handoff" ? (
+              // A hand-off is MIZAN's own Markdown (## Goal, todos): rendered, not shown raw (#122).
+              <div dir="auto" className="max-h-48 overflow-y-auto text-sm text-foreground wrap-break-word">
+                <Markdown content={entry.content} />
+              </div>
             ) : (
               <p dir="auto" className="text-sm text-foreground whitespace-pre-wrap wrap-break-word line-clamp-6">
                 {entry.content}
