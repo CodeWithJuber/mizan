@@ -7,6 +7,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { PageProps, Notebook } from "../types";
 import { useToast } from "../components/Toast";
+import { Markdown } from "../components/Markdown";
 import { confirmDialog } from "@/components/ui/confirm";
 
 const CELL_BORDER_COLOR: Record<string, string> = {
@@ -610,6 +611,11 @@ export default function NotebookPage({ api, addTerminalLine }: PageProps) {
                       Cancel
                     </button>
                   </div>
+                </div>
+              ) : cell.cell_type === "markdown" && cell.source ? (
+                // A Markdown cell reads as text, not as its source (#122).
+                <div dir="auto" className="px-3 py-2 text-sm">
+                  <Markdown content={cell.source} />
                 </div>
               ) : (
                 <pre

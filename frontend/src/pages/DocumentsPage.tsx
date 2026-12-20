@@ -297,7 +297,7 @@ export default function DocumentsPage() {
       />
       <div className="grid gap-4 lg:grid-cols-[20rem_1fr]">
         <section aria-labelledby="documents-title" className="card space-y-2 p-3">
-          <h2 id="documents-title" className="font-medium">Your documents ({documents.length})</h2>
+          <h2 id="documents-title" className="font-medium">Your documents{list.data ? ` (${documents.length})` : ""}</h2>
           {list.isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
           {list.isError && (
             <p role="alert" className="text-sm text-muted-foreground">

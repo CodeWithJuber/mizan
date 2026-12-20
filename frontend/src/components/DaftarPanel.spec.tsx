@@ -96,3 +96,15 @@ describe("DaftarPanel: decisions", () => {
     expect(await screen.findByText(/Tell MIZAN in a chat what you decided and why/)).toBeTruthy();
   });
 });
+
+describe("DaftarPanel: hand-offs", () => {
+  afterEach(cleanup);
+
+  it("renders a hand-off's Markdown instead of showing its source (#122)", async () => {
+    const { api } = client([handoff]);
+    render(<DaftarPanel api={api} />);
+    expect(await screen.findByRole("heading", { name: "Goal" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Open items" })).toBeTruthy();
+    expect(screen.queryByText(/## Goal/)).toBeNull();
+  });
+});
