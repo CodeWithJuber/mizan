@@ -58,3 +58,36 @@ test("a lost connection says MIZAN is still working, and the saved answer appear
   await expect(page.getByRole("button", { name: "Send message" })).toBeEnabled();
   expect(posts).toBe(1);
 });
+
+// The account footer says what a lost live connection means, and never "Reconnecting" for a
+// connection that is fine (#121).
+test("the footer says what waits while live updates reconnect, and Connected once they are back", async ({ page }) => {
+  let drop = true;
+  await page.routeWebSocket(/\/ws\//, (ws) => {
+    if (drop) ws.close();
+    else ws.send(JSON.stringify({ type: "connected", message: "MIZAN", agents: 2 }));
+  });
+  await page.goto("/chat");
+  await page.getByLabel("Username").fill("tester");
+  await page.getByLabel("Password", { exact: true }).fill("secret");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page).not.toHaveURL(/\/login/);
+  await page.evaluate(() => localStorage.setItem("mizan_setup_complete", "1"));
+  await page.goto("/chat");
+  if (test.info().project.name === "mobile") await page.getByRole("button", { name: "Toggle Sidebar" }).first().click();
+
+  const footer = page.getByRole("button", { name: /Account and theme|tester/ }).last();
+  await expect(footer).toContainText("Reconnecting…");
+  await expect(footer).toContainText("Chats still work. Task output, queue updates and voice notes wait until it is back.");
+  await expect(footer.locator("[title]")).toHaveAttribute("title", /Chats still work/);
+  // Opening the account menu says it in full, on a phone too, where there is no hover.
+  await footer.click();
+  await expect(page.getByRole("menu").getByText(/Live updates dropped\. Chats still work\./)).toBeVisible();
+  await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running"));
+  if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/121-reconnecting-${test.info().project.name}.png` });
+  await page.keyboard.press("Escape");
+
+  drop = false;
+  await expect(footer).toContainText("Connected", { timeout: 10_000 });
+  await expect(footer).not.toContainText("Chats still work");
+});

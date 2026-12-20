@@ -23,13 +23,15 @@ import { authFetch } from "../utils/authFetch";
 import { confirmDialog } from "../components/ui/confirm";
 import { useTheme, type ThemeMode } from "../hooks/useTheme";
 import { signOut, useMe } from "./auth";
-import { useSocketStatus } from "../realtime/socket";
+import { connectionWords, useSocketStatus } from "../realtime/socket";
 import { useChatActions } from "../features/chat/ChatProvider";
 import { useChatSummary } from "../features/chat/liveStore";
 import { chatTitle, groupChats, useChatSessions, type ChatSessionRow } from "../features/chat/sessions";
 import { RenameDialog } from "../features/chat/RenameDialog";
 import { chatMarker, type LiveState, statusWord, useLiveRuns } from "../features/code/sessions";
 import { SidebarPlaces } from "./SidebarPlaces";
+
+const DOT = { success: "bg-success", warning: "bg-warning", destructive: "bg-destructive" } as const;
 
 /** A chat's live run in words, with a still icon (status never pulses). */
 function RunMarker({ status }: { status: LiveState }) {
@@ -162,7 +164,7 @@ function AccountMenu() {
       return typeof data.version === "string" ? data.version : null;
     },
   });
-  const live = status === "connected";
+  const connection = connectionWords(status);
   const name = me?.username ?? "…";
   return (
     <SidebarMenu>
@@ -174,9 +176,10 @@ function AccountMenu() {
             </span>
             <span className="min-w-0 flex-1 text-left leading-tight">
               <span className="block truncate text-sm font-medium">{name}</span>
-              <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <span className={`size-1.5 rounded-full ${live ? "bg-success" : status === "auth_required" ? "bg-destructive" : "bg-warning"}`} />
-                {live ? "Connected" : status === "auth_required" ? "Signed out" : "Reconnecting…"}
+              <span className="flex items-center gap-1.5 text-xs text-muted-foreground" title={connection.detail}>
+                <span className={`size-1.5 rounded-full ${DOT[connection.tone]}`} />
+                {connection.label}
+                {connection.detail && <span className="sr-only">. {connection.detail}</span>}
               </span>
             </span>
           </DropdownMenuTrigger>
@@ -187,6 +190,12 @@ function AccountMenu() {
                 {name}
                 {admin && <span className="ml-1.5 text-xs font-normal text-muted-foreground">administrator</span>}
               </DropdownMenuLabel>
+              {/* The footer has room for a word; here, what a dropped connection affects (#121). */}
+              {connection.detail && (
+                <p className="px-1.5 pb-1.5 text-xs text-muted-foreground">
+                  {connection.label} {connection.detail}
+                </p>
+              )}
             </DropdownMenuGroup>
             <DropdownMenuSeparator />
             <DropdownMenuGroup>

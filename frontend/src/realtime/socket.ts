@@ -10,14 +10,64 @@ import { config } from "../config";
 import { useAuth } from "../app/auth";
 import { addTerminalLine } from "./terminal";
 
-export type SocketStatus = "connecting" | "connected" | "reconnecting" | "disconnected" | "auth_required";
+export type SocketStatus =
+  | "connecting"
+  | "connected"
+  | "reconnecting"
+  | "disconnected"
+  | "auth_required";
 
 interface SocketState {
   status: SocketStatus;
   attempts: number;
 }
 
-export const useSocketStatus = create<SocketState>(() => ({ status: "connecting", attempts: 0 }));
+export const useSocketStatus = create<SocketState>(() => ({
+  status: "connecting",
+  attempts: 0,
+}));
+
+export interface ConnectionWords {
+  label: string;
+  tone: "success" | "warning" | "destructive";
+  /** What still works and what waits, for anything short of connected (#121). */
+  detail?: string;
+}
+
+const WAITS =
+  "Chats still work. Task output, queue updates and voice notes wait until it is back.";
+
+/** The socket's state in words: never "Reconnecting" before a first connection was lost. */
+export function connectionWords(status: SocketStatus): ConnectionWords {
+  switch (status) {
+    case "connected":
+      return { label: "Connected", tone: "success" };
+    case "connecting":
+      return {
+        label: "Connecting…",
+        tone: "warning",
+        detail: "Opening live updates. Chats already work.",
+      };
+    case "reconnecting":
+      return {
+        label: "Reconnecting…",
+        tone: "warning",
+        detail: `Live updates dropped. ${WAITS}`,
+      };
+    case "disconnected":
+      return {
+        label: "Live updates off",
+        tone: "warning",
+        detail: `The server cannot be reached for live updates; MIZAN keeps trying. ${WAITS}`,
+      };
+    case "auth_required":
+      return {
+        label: "Signed out",
+        tone: "destructive",
+        detail: "Sign in again to continue.",
+      };
+  }
+}
 
 type Handler = (data: Record<string, unknown>) => void;
 let handler: Handler = () => {};
@@ -47,7 +97,8 @@ export function useRealtimeSocket() {
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     let attempts = 0;
     let disposed = false;
-    const setStatus = (status: SocketStatus) => useSocketStatus.setState({ status, attempts });
+    const setStatus = (status: SocketStatus) =>
+      useSocketStatus.setState({ status, attempts });
 
     const connect = () => {
       if (disposed) return;
@@ -58,10 +109,14 @@ export function useRealtimeSocket() {
       }
       try {
         setStatus(attempts > 0 ? "reconnecting" : "connecting");
-        const currentSocket = new WebSocket(`${config.WS_URL}/${clientId}?token=${encodeURIComponent(wsToken)}`);
+        const currentSocket = new WebSocket(
+          `${config.WS_URL}/${clientId}?token=${encodeURIComponent(wsToken)}`,
+        );
         socket = currentSocket;
         const isCurrent = () =>
-          !disposed && socket === currentSocket && wsToken === localStorage.getItem("mizan_token");
+          !disposed &&
+          socket === currentSocket &&
+          wsToken === localStorage.getItem("mizan_token");
 
         currentSocket.onopen = () => {
           if (!isCurrent()) {
@@ -106,7 +161,10 @@ export function useRealtimeSocket() {
           addTerminalLine("Connection error", "error");
         };
       } catch (error: unknown) {
-        addTerminalLine(`Connection failed: ${(error as Error).message}`, "error");
+        addTerminalLine(
+          `Connection failed: ${(error as Error).message}`,
+          "error",
+        );
         attempts++;
         reconnectTimer = setTimeout(connect, 5000);
       }
