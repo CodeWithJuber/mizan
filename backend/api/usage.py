@@ -159,6 +159,37 @@ def build_usage_summary(calls: list[dict]) -> dict:
     return summary
 
 
+def verification_summary(usage: dict, tool_calls: int = 0) -> dict:
+    """What checked this answer, read only from the run's own ``usage`` (never invented):
+    ``checked`` with the names of the checks that ran, else ``skipped`` with the reason.
+
+    ``isnad`` counts when it graded at least one claim, ``sidq`` and ``ahl`` when their report
+    exists, ``nazm`` when it ran a check, ``task`` when MIZAN verified the work itself. Amanah's
+    scan of outside text is reported apart (``usage.amanah``): it guards the run, it does not
+    verify the answer."""
+
+    def report(name: str) -> dict:
+        value = usage.get(name)
+        return value if isinstance(value, dict) else {}
+
+    checks = []
+    if report("isnad").get("claims"):
+        checks.append("isnad")
+    checks += [name for name in ("sidq", "ahl") if report(name)]
+    if report("nazm").get("checks"):
+        checks.append("nazm")
+    if usage.get("task_verified") is True:
+        checks.append("task")
+    if checks:
+        return {"status": "checked", "checks": checks}
+    reason = (
+        "No claim in the answer could be checked and no tools ran."
+        if not tool_calls
+        else "Tools ran, but no claim in the answer was checked."
+    )
+    return {"status": "skipped", "checks": [], "reason": reason}
+
+
 def context_of(blocks: list[dict]) -> dict:
     """How full a model's window got in the run: its fullest call that reported its input
     (input tokens plus the cache reads and writes, which Anthropic counts apart), with that

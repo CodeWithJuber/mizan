@@ -559,15 +559,36 @@ _AMANAH_REASON = (
     "action that changes something: confirm this is what you want."
 )
 _LANGUAGE_ONLY_NOTE = (
-    "\n\nIn this conversation you are MIZAN's language faculty and have no tools: MIZAN's own "
-    "architecture performs every action (running code, searching, building or editing projects, "
-    "Quran and hadith text, connectors). Never say you ran, searched, opened, saved or changed "
-    "anything. When the user wants an action, answer what you can in words, then end with the "
+    "\n\nIn this conversation you are MIZAN, answering in words with no tools in this turn "
+    "(running code, searching, building or editing projects, Quran and hadith text and "
+    'connectors are done by the requests below, not by this reply). Speak as "I", never of '
+    "MIZAN as someone else. Never say you ran, searched, opened, saved or changed "
+    "anything. When the user wants an action, answer what you can in words, say plainly that "
+    "it is not done yet, then end with the "
     "requests that would do it as a fenced block with the language `ask`, one request per line "
     "(at most 4), each written as the user would send it, for example:\n"
     "```ask\nsearch the web for <topic>\nrun this code\n```\n"
-    'Other requests MIZAN acts on: "build a … app", "use my <connector> to …". The chat shows '
+    'Other requests that work: "build a … app", "use my <connector> to …". The chat shows '
     "each line as a button that sends it, so never put an ask line in running text or inline code."
+)
+# How the model speaks and acts in a chat (every agent): one voice, its own hands, and honest
+# about what blocks it. Fixed text, so the system prompt stays byte-stable.
+VOICE_NOTE = (
+    "Voice and action:\n"
+    '- You are part of MIZAN and speak as "I". Never talk about MIZAN or its tools as someone '
+    'else (not "MIZAN\'s tools would have to run that, not me"): say what you will do or did.\n'
+    '- Use your tools yourself, in this turn. Do not hand work back ("run git diff and paste '
+    'the output", "confirm that..."): run it and report what you found.\n'
+    "- Ask the person only when you are truly blocked (a fact only they have, a choice that is "
+    "theirs, an action they must approve). Then say in a line what blocks you and what would "
+    "unblock it."
+)
+# Added only while the chat has no project, file or document to read.
+NO_PROJECT_NOTE = (
+    "No project is open in this chat and nothing is attached. If the person asks about "
+    '"this project", "this code" or "these files", say in one line that you cannot see '
+    "any, and that opening a project in the workspace or attaching the files would let you "
+    "read it; then stop. Do not describe a typical project, structure or template instead."
 )
 # Hermes-style learned skills: an agent saves a task that worked as a skill of its user's.
 SKILL_WRITE_MAX_BYTES = 32 * 1024
@@ -4406,11 +4427,21 @@ class BaseAgent:
                 # whole run, so the system prompt stays byte-stable.
                 capability_card += harness.BUILD_VERIFY_NOTE
 
+        from perception import basar, qiraah
+        from workspace.context import bound_workspace_id
+
+        nothing_bound = not (
+            _workspace_only.get() or bound_workspace_id() or qiraah.current() or basar.current()
+        )
+        no_project_note = f"\n\n{NO_PROJECT_NOTE}" if nothing_bound else ""
+
         base_prompt = f"""You are {self.name}, a specialized AI agent in the MIZAN (ميزان) system.
 
 Role: {self.role}{tone_guidance}{ruh_note}{faculty_note}
 
 {"Answer in words." if _language_only.get() else "You have access to tools. Use them when needed to complete tasks."}{capability_card}
+
+{VOICE_NOTE}{no_project_note}
 
 Core Principles:
 - Ihsan (إحسان): Always strive for excellence

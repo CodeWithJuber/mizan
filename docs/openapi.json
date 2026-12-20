@@ -3504,6 +3504,76 @@
     ]
    }
   },
+  "/api/chat/capabilities": {
+   "get": {
+    "summary": "Chat Capabilities",
+    "description": "What a chat of this person's starts with, before it sends anything: the model and\npermission mode their default agent would use, the modes a request may ask for, and the\nnames of the tools that agent can call (names only; ``mizan_discover_tools`` loads their\nschemas inside a run). A chat has no project until a request names one.",
+    "operationId": "chat_capabilities_api_chat_capabilities_get",
+    "parameters": [
+     {
+      "name": "authorization",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "Authorization"
+      }
+     },
+     {
+      "name": "X-API-Key",
+      "in": "header",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ],
+       "title": "X-Api-Key"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Successful Response",
+      "content": {
+       "application/json": {
+        "schema": {}
+       }
+      }
+     },
+     "422": {
+      "description": "Validation Error",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HTTPValidationError"
+        }
+       }
+      }
+     }
+    },
+    "x-mizan-access": "user",
+    "security": [
+     {
+      "bearer": []
+     },
+     {
+      "apiKey": []
+     }
+    ]
+   }
+  },
   "/api/chat/preferences": {
    "get": {
     "summary": "Get Chat Preferences",
@@ -39271,6 +39341,28 @@
     "title": "Context",
     "description": "A named piece of ambient information given to the agent for the run,\ndistinct from the conversation."
    },
+   "ContextBlockIn": {
+    "properties": {
+     "kind": {
+      "type": "string",
+      "pattern": "^[a-z_]{1,32}$",
+      "title": "Kind"
+     },
+     "text": {
+      "type": "string",
+      "maxLength": 32768,
+      "minLength": 1,
+      "title": "Text"
+     }
+    },
+    "type": "object",
+    "required": [
+     "kind",
+     "text"
+    ],
+    "title": "ContextBlockIn",
+    "description": "Text the client sends beside a message (its own context, say an open file or a\nselection): outside data the model reads, never the person's words."
+   },
    "ContextRequest": {
     "properties": {
      "mode": {
@@ -45526,6 +45618,14 @@
       "type": "array",
       "maxItems": 4,
       "title": "Documents"
+     },
+     "context_blocks": {
+      "items": {
+       "$ref": "#/components/schemas/ContextBlockIn"
+      },
+      "type": "array",
+      "maxItems": 8,
+      "title": "Context Blocks"
      },
      "thinking": {
       "type": "boolean",
