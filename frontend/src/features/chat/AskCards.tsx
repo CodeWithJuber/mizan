@@ -44,7 +44,7 @@ export function AskCards({ asks }: { asks: string[] }) {
   const { streaming } = useChatState();
   if (asks.length === 0) return null;
   return (
-    <div className="my-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap" role="group" aria-label="Ask MIZAN next">
+    <fieldset className="my-3 flex min-w-0 flex-col gap-2 border-0 p-0 sm:flex-row sm:flex-wrap" aria-label="Ask MIZAN next">
       {asks.map((ask) => (
         <button
           key={ask}
@@ -58,6 +58,6 @@ export function AskCards({ asks }: { asks: string[] }) {
           <ArrowUpRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground group-hover:text-brand" />
         </button>
       ))}
-    </div>
+    </fieldset>
   );
 }

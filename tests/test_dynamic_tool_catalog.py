@@ -752,3 +752,39 @@ async def test_a_connector_switched_off_in_the_chat_is_neither_discovered_nor_lo
     finally:
         reset_principal(principal)
         switches.invalidate()
+
+
+async def test_recalled_memory_shows_no_layer_names_or_run_result_refs(monkeypatch):
+    """The 19 Dec chat: "Lawh memory mein read_result ke r6 aur r11". A saved tool result
+    that a run shortened keeps its ref, which names nothing in a later chat; the prompt
+    shows the memory without the ref and without MIZAN's layer names."""
+    import json
+
+    from agents import siyaq
+    from memory.memory_pyramid import MemoryHit, MemoryPyramid
+
+    stubbed = siyaq.stub("r6", "web_search", "Prefix checking loses probability mass", False)
+    excerpt = json.dumps(
+        {
+            "compacted": True,
+            "excerpt": "constrained decoding",
+            "ref": "r11",
+            "whole": "read_result with this ref returns the full result",
+        }
+    )
+    hits = [MemoryHit(text, "lawh", 1.0, 1.0, 1.0) for text in (stubbed, excerpt)]
+    pyramid = MemoryPyramid()
+
+    async def found(*_args, **_kwargs):
+        return hits
+
+    monkeypatch.setattr(pyramid, "query_async", found)
+    monkeypatch.setattr(pyramid, "query", lambda *_a, **_k: hits)
+    for shown in (
+        await pyramid.format_for_prompt_async("decoding"),
+        pyramid.format_for_prompt("decoding"),
+    ):
+        assert "Prefix checking loses probability mass" in shown
+        assert "constrained decoding" in shown
+        for leaked in ("r6", "r11", "read_result", "LAWH", "the first"):
+            assert leaked not in shown, leaked
