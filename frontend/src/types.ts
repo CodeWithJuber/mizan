@@ -317,6 +317,9 @@ export interface MessageUsageMeta {
   model?: string;
   input_tokens?: number;
   output_tokens?: number;
+  /** Prompt tokens read from or written to the provider's cache, outside input_tokens. */
+  cache_read?: number;
+  cache_creation?: number;
   /** Provider-reported reasoning usage; it may be part of output_tokens. */
   reasoning_tokens?: number;
   /** Derived output minus reasoning tokens; may include tool calls, not just visible text. */

@@ -1,5 +1,5 @@
 import type { CognitiveMetadata } from "../types.ts";
-import { cognitiveMetrics, usageMetrics } from "./responseMetrics.ts";
+import { cognitiveMetrics, promptTokens, usageMetrics } from "./responseMetrics.ts";
 
 let passed = 0;
 function check(name: string, condition: boolean) {
@@ -57,6 +57,10 @@ check("agent timer scope is explicit", measured.explanations.join().includes("AP
 const estimated = usageMetrics({ cost_usd: 0.0012, cost_estimated: true });
 check("estimated cost is visibly marked", estimated.parts.includes("~$0.0012"));
 check("reported cost is not called an estimate", usageMetrics({ cost_usd: 0.0012, cost_estimated: false }).explanations.includes("Cost is reported in the provider response."));
+// Anthropic's input_tokens leaves out the cached prompt: "4 in" for a 6.9k-token prompt (#127).
+const cached = usageMetrics({ input_tokens: 4, cache_read: 6000, cache_creation: 900, output_tokens: 30 });
+check("cached prompt tokens count as input", cached.parts.includes("6.9k in / 30 out tokens"));
+check("no cache, input as reported", promptTokens({ input_tokens: 12 }) === 12 && promptTokens({ cache_read: 5 }) === undefined);
 check("partial aggregated token counts are disclosed", usageMetrics({ input_tokens: 10, calls: [{ input_tokens: 10 }, {}] }).explanations.join().includes("totals are partial"));
 check("unverified completion is labeled", usageMetrics({ completion_status: "unverified_answer" }).parts.includes("Answer not verified"));
 check("MIZAN-verified answers are labeled", usageMetrics({ completion_status: "verified_by_mizan", orchestrator: "mizan" }).parts.join("|") === "Done by MIZAN|Verified by MIZAN");

@@ -18,7 +18,7 @@ import { isSidq, sidqHeadline, sidqLines, sidqLinksNote } from "../../utils/sidq
 import { ahlHeadline, ahlLines, isAhl } from "../../utils/ahl.ts";
 import { recalledHeadline, recalledLines } from "../../utils/recalled.ts";
 import { goalSource, isNiyyah, niyyahHeadline } from "../../utils/niyyah.ts";
-import { cognitiveMetrics, fmtCost, fmtTokens, usageMetrics } from "../../utils/responseMetrics.ts";
+import { cognitiveMetrics, fmtCost, fmtTokens, promptTokens, usageMetrics } from "../../utils/responseMetrics.ts";
 import IsnadView from "../../components/IsnadView";
 
 interface Props {
@@ -72,7 +72,7 @@ function researchView(report: ResearchReport) {
 /** One model call of the answer: its model, tokens and cost, as reported (FR-004). */
 function callLine(call: MessageUsageMeta): string {
   const tokens = [
-    typeof call.input_tokens === "number" ? `${fmtTokens(call.input_tokens)} in` : "",
+    typeof call.input_tokens === "number" ? `${fmtTokens(promptTokens(call) ?? call.input_tokens)} in` : "",
     typeof call.output_tokens === "number" ? `${fmtTokens(call.output_tokens)} out` : "",
   ].filter(Boolean).join(" / ");
   const cost = typeof call.cost_usd === "number" && Number.isFinite(call.cost_usd)
@@ -120,7 +120,7 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
   // Debug diagnostics count only when something was measured: no row opens onto nothing.
   const diagnostics = measured && (measured.pills.length > 0 || measured.details.length > 0) ? measured : null;
   const tokens = [
-    meta?.input_tokens ? `${fmtTokens(meta.input_tokens)} in` : "",
+    meta?.input_tokens ? `${fmtTokens(promptTokens(meta) ?? meta.input_tokens)} in` : "",
     meta?.output_tokens ? `${fmtTokens(meta.output_tokens)} out` : "",
   ].filter(Boolean).join(" / ");
   const cost = meta?.cost_usd != null && Number.isFinite(meta.cost_usd) && meta.cost_usd >= 0

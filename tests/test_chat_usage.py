@@ -395,3 +395,21 @@ def test_teacher_share_counts_zero_call_answers_with_intervals():
     assert share["lisan_tasks"] == {"answer": 1, "write_code": 1, "cross_check": 1}
     empty = teacher_share([])
     assert empty["requests"] == 0 and empty["zero_call_share"] is None
+
+
+def test_summary_sums_cache_reads_and_writes_across_calls():
+    """An answer's "in" count with prompt caching (#127): Anthropic's input_tokens leaves
+    out the cached prompt, so the summary sums cache reads and writes over every call,
+    not the last call's alone."""
+    calls = [
+        {"response": LLMResponse(content=[], usage=usage)}
+        for usage in [
+            {"input": 4, "output": 10, "cache_read": 6000, "cache_creation": 900},
+            {"input": 3, "output": 20, "cache_read": 6900},
+            {"input": 50, "output": 5},
+        ]
+    ]
+    summary = build_usage_summary(calls)
+    assert summary["input_tokens"] == 57
+    assert summary["cache_read"] == 12900
+    assert summary["cache_creation"] == 900
