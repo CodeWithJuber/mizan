@@ -140,6 +140,16 @@ class UserRecord:
     api_key_times: dict[str, float] = field(default_factory=dict)
 
 
+def _api_key_bearer(
+    authorization: str | None, api_key: str | None
+) -> tuple[str | None, str | None]:
+    """An API key sent as ``Authorization: Bearer mzn_…`` (how OpenAI clients send a key)
+    is read as the key it is, with the key's own checks; a JWT stays a JWT."""
+    if not api_key and authorization and authorization.startswith("Bearer mzn_"):
+        return None, authorization[7:]
+    return authorization, api_key
+
+
 class MizanAuth:
     """
     Authentication and authorization system.
@@ -378,6 +388,7 @@ class MizanAuth:
     ) -> str | None:
         """Whose credential this is when it is genuine, without the other checks (to
         say why it was refused)."""
+        authorization, api_key = _api_key_bearer(authorization, api_key)
         if authorization and authorization.startswith("Bearer "):
             try:
                 payload = jwt.decode(
@@ -503,6 +514,7 @@ class MizanAuth:
         Extract and verify token from various sources.
         Supports: Bearer token, API key, query param.
         """
+        authorization, api_key = _api_key_bearer(authorization, api_key)
         # Try Bearer token
         if authorization and authorization.startswith("Bearer "):
             token = authorization[7:]

@@ -4809,6 +4809,104 @@ async def _agui(run: AguiRunInput, user: TokenPayload, agent_id: str | None):
     )
 
 
+# ── OpenAI-compatible API: the chat for any IDE or agent (docs/openai-api.md) ──
+
+
+@app.get("/api/openai/v1/models")
+async def openai_models(user: TokenPayload = Depends(require_auth)):
+    """The models an OpenAI client may name: ``mizan`` (your default agent) and
+    ``mizan/<agent id>`` for each agent you may use."""
+    from api import openai_compat
+
+    return openai_compat.models(
+        [agent for agent in active_agents.values() if _agent_visible(user, agent)]
+    )
+
+
+@app.post("/api/openai/v1/chat/completions")
+async def openai_chat_completions(
+    body: dict[str, Any],
+    user: TokenPayload = Depends(require_auth),
+    x_mizan_chat_id: str | None = Header(None, alias="X-Mizan-Chat-Id"),
+):
+    """OpenAI Chat Completions over the web chat's own turn: the last user message is
+    sent to the chat the conversation maps to (or ``X-Mizan-Chat-Id``); actions that
+    need the person are held, never asked, and named at the end of the answer."""
+    from api import agui, openai_compat
+
+    def refused(status: int, code: str, message: str) -> JSONResponse:
+        return JSONResponse(openai_compat.error_body(code, message, status), status_code=status)
+
+    try:
+        request = openai_compat.CompletionRequest.model_validate(body)
+        turn = openai_compat.read(request, user.user_id, x_mizan_chat_id)
+        req = StreamChatMessage(
+            session_id=turn.chat_id,
+            content=turn.text,
+            agent_id=turn.agent_id,
+            request_id=turn.request_id,
+        )
+    except openai_compat.Refused as exc:
+        return refused(exc.status, exc.code, str(exc))
+    except ValidationError as exc:
+        errors = exc.errors()
+        where = ".".join(str(part) for part in errors[0]["loc"]) if errors else "input"
+        return refused(400, "invalid_request", f"{where}: {errors[0]['msg'] if errors else ''}")
+    if turn.agent_id is not None and turn.agent_id not in active_agents:
+        return refused(404, "model_not_found", f"Unknown model {request.model!r}")
+    held = agui.Held()
+    try:
+        inner = await _chat_turn(req, user, agui=held)
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {"message": str(exc.detail)}
+        code = str(detail.get("code") or f"http_{exc.status_code}")
+        return refused(exc.status_code, code, str(detail.get("message") or detail))
+    stream = openai_compat.Stream(turn, request.model)
+    body_iterator = inner.body_iterator
+
+    if not request.stream:
+        try:
+            async for frame in body_iterator:
+                if not frame.startswith(":"):
+                    stream.deltas(frame)
+        finally:
+            await inner.close()  # the turn's own close frees the chat for its next message
+        if stream.error is not None:
+            return refused(502, stream.error[0], stream.error[1])
+        return JSONResponse(stream.completion(held.items))
+
+    async def chunks():
+        try:
+            yield stream.chunk({"role": "assistant", "content": ""})
+            async for frame in body_iterator:
+                if frame.startswith(":"):
+                    yield frame  # heartbeat: an SSE comment every client skips
+                    continue
+                for words in stream.deltas(frame):
+                    yield stream.chunk({"content": words})
+                if stream.error is not None:
+                    yield stream.chunk({"content": f"\n\n[{stream.error[1]}]"})
+                    break
+            note = openai_compat.held_note(held.items)
+            if note:
+                yield stream.chunk({"content": note})
+            yield stream.chunk({}, finish="stop")
+            yield "data: [DONE]\n\n"
+        except Exception:
+            logger.exception("OpenAI-compatible stream failed for chat %s", turn.chat_id)
+            yield stream.chunk({"content": "\n\n[The run could not complete]"}, finish="stop")
+            yield "data: [DONE]\n\n"
+        finally:
+            await body_iterator.aclose()
+
+    return ChatStreamingResponse(
+        chunks(),
+        release_stream=inner.take_release(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache, no-store", "X-Accel-Buffering": "no"},
+    )
+
+
 @app.post("/api/chat")
 async def chat(
     req: ChatMessage,

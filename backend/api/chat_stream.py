@@ -171,8 +171,12 @@ class ChatTransportGuard:
         if (
             scope["type"] != "http"
             or scope.get("method") != "POST"
-            # AG-UI's runs (POST /api/agui[/agent]) wrap the same chat stream.
-            or not (path in ("/api/chat/stream", "/api/agui") or path.startswith("/api/agui/"))
+            # AG-UI's runs (POST /api/agui[/agent]) and OpenAI-compatible completions
+            # wrap the same chat stream.
+            or not (
+                path in ("/api/chat/stream", "/api/agui", "/api/openai/v1/chat/completions")
+                or path.startswith("/api/agui/")
+            )
         ):
             await self.app(scope, receive, send)
             return
