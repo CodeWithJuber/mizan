@@ -25,6 +25,11 @@ async function showChat(page: Page) {
   if (phone(page)) await page.getByRole("button", { name: "Chat", exact: true }).click();
 }
 
+/** Ask first is the default: allow the file the reply asks to write. */
+async function allowEdit(page: Page) {
+  await page.getByRole("alert").filter({ hasText: "Write src/Todo.jsx" }).getByRole("button", { name: "Allow", exact: true }).click();
+}
+
 /** Starts a session from the coding home on a new project; returns the project's name. */
 async function startFromHome(page: Page, task: string): Promise<string> {
   const name = `home-${Date.now().toString(36)}`;
@@ -36,6 +41,7 @@ async function startFromHome(page: Page, task: string): Promise<string> {
   await expect(page).toHaveURL(/\/code\/ws-/);
   await expect(page.getByRole("heading", { name })).toBeVisible();
   await showChat(page);
+  await allowEdit(page);
   await expect(page.getByText("Built the todo app")).toBeVisible({ timeout: 20_000 });
   await expect(page.getByRole("button", { name: "Send message" })).toBeVisible({ timeout: 20_000 });
   return name;
@@ -78,6 +84,7 @@ test("the status bar shows the run and sends a chosen effort with the next messa
 
   await bar.getByRole("button", { name: /^Effort:/ }).click();
   await page.getByRole("menuitemradio", { name: "Max" }).click();
+  await page.keyboard.press("Escape");
   await expect(bar.getByRole("button", { name: /^Effort: Max/ })).toBeVisible();
 
   const sent = page.waitForRequest((request) => request.url().includes("/api/chat/stream") && request.method() === "POST");
@@ -85,6 +92,7 @@ test("the status bar shows the run and sends a chosen effort with the next messa
   await box.fill("Now add a dark mode toggle");
   await box.press("Enter");
   expect((await sent).postDataJSON().effort).toBe("max");
+  await allowEdit(page);
   await expect(page.getByRole("button", { name: "Send message" })).toBeVisible({ timeout: 20_000 });
   // For the next message only, as a model chosen for one message is.
   await expect(bar.getByRole("button", { name: /^Effort: default/ })).toBeVisible();

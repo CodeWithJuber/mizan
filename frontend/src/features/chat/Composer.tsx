@@ -188,7 +188,7 @@ export function Composer() {
       <Chip key="deep" icon={Telescope} label={state.deepResearchConfirmed ? "Deep research" : "Deep research · confirm cost in +"}
         onRemove={() => actions.setAgentMode("single")} />
     ),
-    // How much MIZAN may do on its own is always shown, the default (Full auto) included.
+    // How much MIZAN may do on its own is always shown, the default (Ask first) included.
     <Chip key="mode" icon={ShieldCheck}
       label={`${PERMISSION_LABELS[state.permissionMode].title}${state.permissionSource === "agent" ? " · set by the agent" : state.permissionSource === "project" ? " · the project's default" : ""}`}
       title={`What MIZAN may do without asking: ${PERMISSION_LABELS[state.permissionMode].hint}. Change it in +.`}
