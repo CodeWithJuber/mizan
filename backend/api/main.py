@@ -4854,11 +4854,13 @@ async def openai_chat_completions(
     try:
         request = openai_compat.CompletionRequest.model_validate(body)
         turn = openai_compat.read(request, user.user_id, x_mizan_chat_id, idempotency_key)
-        req = StreamChatMessage(
-            session_id=turn.chat_id,
-            content=turn.text,
-            agent_id=turn.agent_id,
-            request_id=turn.request_id,
+        req = StreamChatMessage.model_validate(
+            {
+                "session_id": turn.chat_id,
+                "content": turn.text,
+                "agent_id": turn.agent_id,
+                "request_id": turn.request_id,
+            }
         )
     except openai_compat.Refused as exc:
         return refused(exc.status, exc.code, str(exc))
