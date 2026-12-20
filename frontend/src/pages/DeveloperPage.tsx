@@ -70,6 +70,7 @@ export default function DeveloperPage({ api, tab }: { api: ApiClient; tab?: Deve
   const [pluginTools, setPluginTools] = useState<PluginTool[]>([]);
   const [loading, setLoading] = useState(false);
   const [versionInfo, setVersionInfo] = useState<VersionInfo | null>(null);
+  const [versionFailed, setVersionFailed] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
 
   const fetchAll = useCallback(async () => {
@@ -110,7 +111,9 @@ export default function DeveloperPage({ api, tab }: { api: ApiClient; tab?: Deve
     try {
       const data = (await api.get("/version")) as unknown as VersionInfo;
       setVersionInfo(data);
+      setVersionFailed(false);
     } catch {
+      setVersionFailed(true);
       addToast({
         type: "error",
         title: "Couldn't load version info — check your connection.",
@@ -123,6 +126,7 @@ export default function DeveloperPage({ api, tab }: { api: ApiClient; tab?: Deve
     try {
       const data = (await api.get("/version")) as unknown as VersionInfo;
       setVersionInfo(data);
+      setVersionFailed(false);
       if (!data.updates_available) {
         addToast({ type: "success", title: "You're up to date." });
       } else {
@@ -211,9 +215,15 @@ export default function DeveloperPage({ api, tab }: { api: ApiClient; tab?: Deve
                     MIZAN
                   </h3>
                   <div className="flex items-center gap-3">
-                    <span className="text-3xl font-bold text-mizan-gold">
-                      v{versionInfo?.version || "..."}
-                    </span>
+                    {versionInfo?.version ? (
+                      <span className="text-3xl font-bold text-mizan-gold">v{versionInfo.version}</span>
+                    ) : (
+                      <span className="text-sm text-muted-foreground" aria-live="polite">
+                        {versionFailed
+                          ? "Version unavailable: the server did not answer. Use Check for Updates to try again."
+                          : "Loading the version…"}
+                      </span>
+                    )}
                     {versionInfo?.updates_available ? (
                       <span className="badge badge-warning">
                         {versionInfo.updates_available} update

@@ -300,3 +300,39 @@ async def test_runner_tasks_can_run_the_mizan_arm_alone(monkeypatch):
     found = await runner.run_task(Stub(), task, 1, None, arms=("mizan",))
     await asyncio.sleep(0)
     assert called == ["mizan"] and [row["arm"] for row in found["rows"]] == ["mizan"]
+
+
+async def test_slow_task_loading_never_stalls_other_requests(client, monkeypatch):
+    # Loading tasks may download the locked eval (a blocking call): the AGI test's
+    # price and task list once held every other request behind it (#119).
+    import asyncio
+    import time
+
+    from imtihan import runner
+
+    http, admin, _user = client
+    real = runner.load_tasks
+
+    def slow(*args, **kwargs):
+        time.sleep(0.8)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(runner, "load_tasks", slow)
+
+    began = time.perf_counter()
+
+    async def done_at(path: str) -> float:
+        response = await http.get(path, headers=admin)
+        assert response.status_code == 200, response.text
+        return time.perf_counter() - began
+
+    async def quick_after_a_moment() -> float:
+        await asyncio.sleep(0.1)  # the slow requests are already loading
+        return await done_at("/api/imtihan/ab/runs")
+
+    _price, _tasks, quick = await asyncio.gather(
+        done_at("/api/imtihan/ab/estimate?repeats=1"),
+        done_at("/api/imtihan/tasks"),
+        quick_after_a_moment(),
+    )
+    assert quick < 0.6, f"a quick request finished {quick:.2f}s after the slow ones began"
