@@ -34,3 +34,19 @@ export function readRootAnalysis(payload: unknown, word: string): AnalyzeWordRes
     pos: text(entry.pos) || undefined,
   };
 }
+
+/**
+ * Where a key moves focus among a paragraph's word buttons (a roving tab stop: one
+ * Tab stop per paragraph, arrows between its words); null for any other key.
+ * Left and right follow the reading direction, so in a right-to-left line Left is next.
+ */
+export function wordFocusTarget(key: string, index: number, count: number, rtl: boolean): number | null {
+  if (count <= 0 || index < 0) return null;
+  const forward = rtl ? "ArrowLeft" : "ArrowRight";
+  const back = rtl ? "ArrowRight" : "ArrowLeft";
+  if (key === forward || key === "ArrowDown") return Math.min(count - 1, index + 1);
+  if (key === back || key === "ArrowUp") return Math.max(0, index - 1);
+  if (key === "Home") return 0;
+  if (key === "End") return count - 1;
+  return null;
+}
