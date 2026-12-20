@@ -34,6 +34,7 @@ import { agentStarterPrompts } from "../../utils/agentSettings.ts";
 import { useSelectedAgent } from "../agents/agents";
 import { ConnectorMenu } from "../connectors/ConnectorMenuButton";
 import { LazyModelPicker } from "../models/LazyModelPicker";
+import { useDeveloperMode } from "../../hooks/useDeveloperMode";
 import { type SteerPriority, useChatActions, useChatState } from "./ChatProvider";
 import { PlanApproval, useAllowedAlways } from "./ChatControls";
 
@@ -93,6 +94,7 @@ const STEER_CHOICES: { priority: SteerPriority; label: string; hint: string }[] 
 export function Composer() {
   const state = useChatState();
   const actions = useChatActions();
+  const [developerMode] = useDeveloperMode();
   const api = useApi();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -455,7 +457,7 @@ export function Composer() {
                   <LazyModelPicker idPrefix="composer-model" value={state.chatModelOverride}
                     onChange={actions.setChatModelOverride}
                     ownModel={state.workspaceId ? "the project's, else the agent's" : agent?.model} />
-                  {state.debugAllowed && (
+                  {state.debugAllowed && developerMode && (
                     <div className="flex items-center justify-between gap-3 pt-1">
                       <Label htmlFor="debug-compare" className="flex items-center gap-2 font-normal">
                         <Bug className="size-4 text-muted-foreground" /> Debug compare
