@@ -1151,6 +1151,14 @@ class DocumentIn(BaseModel):
     data: str = Field(..., min_length=4, max_length=14_000_000)
 
 
+class ContextBlockIn(BaseModel):
+    """Text the client sends beside a message (its own context, say an open file or a
+    selection): outside data the model reads, never the person's words."""
+
+    kind: str = Field(..., pattern=r"^[a-z_]{1,32}$")
+    text: str = Field(..., min_length=1, max_length=32_768)
+
+
 class CodingFix(BaseModel):
     """An error the person asked MIZAN to fix ("Fix with MIZAN" on the preview)."""
 
@@ -1173,6 +1181,9 @@ class StreamChatMessage(ChatMessage):
     # Documents the user attached (Qira'ah): PDF, text, Markdown or CSV, read on the
     # server and given to the model as outside data with this message and the next.
     documents: list[DocumentIn] = Field(default_factory=list, max_length=4)
+    # The client's own context (Qira'ah, same path as documents): fenced as outside data and
+    # labelled with its kind; not saved as the person's words, not learned from, not read by Fahm.
+    context_blocks: list[ContextBlockIn] = Field(default_factory=list, max_length=8)
     # The agents' internal telemetry ("thinking" events, cognitive scores) is
     # sent only when asked for (the web app's thinking panel); by default the
     # stream carries the answer, its status and its receipts.
@@ -2273,6 +2284,16 @@ def _routed_model(agent, mode: str, content: str) -> str | None:
             },
         ) from None
     return routed
+
+
+def _orchestration(agent) -> str:
+    """Who directs this agent's runs (mizan | hybrid | llm): its own setting, else the server's."""
+    from agents import agent_settings
+    from tadbir import engine
+
+    own = agent_settings.of(getattr(agent, "config", None)).get("orchestration")
+    with engine.bind_mode(own):
+        return str(engine.orchestration_mode())
 
 
 def _permission_mode(agent) -> str:
@@ -3977,7 +3998,8 @@ async def _chat_turn(
         message_id,
         # The receipt keeps which images and documents were sent, never the files.
         {
-            **req.model_dump(mode="json", exclude={"images", "documents"}),
+            **req.model_dump(mode="json", exclude={"images", "documents", "context_blocks"}),
+            "context_blocks": [block.kind for block in req.context_blocks],
             "images": [image.sha for image in attached],
             "documents": [document.sha for document in documents],
         },
@@ -4061,7 +4083,7 @@ async def _chat_turn(
 
     async def process_stream():
         nonlocal cancellation_reason
-        from api.usage import build_usage_summary
+        from api.usage import build_usage_summary, verification_summary
 
         binding = bind_principal(user)
         workspace_binding = (
@@ -4088,6 +4110,8 @@ async def _chat_turn(
         terminal_status = "error"
         trace = thinking_stream.create_trace(message_id)
         artifact_ids: list[str] = []  # delivered, in order; kept on the message
+        tool_calls = [0]  # tool_start frames of this run, for chat_complete.verification
+        selected_model: str | None = None
 
         async def deliver(kind: str, **data):
             nonlocal cancellation_reason, execution_stage
@@ -4271,6 +4295,15 @@ async def _chat_turn(
                     )
                     return
             selected_model = chosen_model or (agent.ai_model if agent else None)
+            # First frame: what this run will use, so a client need not guess (docs/api-testing.md).
+            await channel.emit(
+                "run_info",
+                model=selected_model,
+                permission_mode=effective_mode,
+                agent_id=agent_id,
+                workspace_bound=bool(workspace_id),
+                orchestration=_orchestration(agent),
+            )
             await channel.emit(
                 "status",
                 status="accepted",
@@ -4389,6 +4422,8 @@ async def _chat_turn(
 
                 async def activity_sink(kind: str, payload: dict):
                     # Structured tool/todo/approval frames for this run only.
+                    if kind == "tool_start":
+                        tool_calls[0] += 1
                     if kind == "steer_applied":
                         # Words the person sent mid-run join the chat where the run read them.
                         await memory.save_message(
@@ -4445,7 +4480,15 @@ async def _chat_turn(
                             # Fahm, Tadbir's recipes, Qasd's learning, the learner and
                             # "remember" read the person's words alone, so a document
                             # never maps to an action (Qira'ah).
-                            qiraah.bind(read_now),
+                            qiraah.bind(
+                                [
+                                    *read_now,
+                                    *(
+                                        qiraah.context_document(block.kind, block.text)
+                                        for block in req.context_blocks
+                                    ),
+                                ]
+                            ),
                             # Messages sent while this run works join it (Steer, "next").
                             steering.bind(user.user_id, req.session_id),
                             # AG-UI: what this run holds becomes its interrupts.
@@ -4558,6 +4601,9 @@ async def _chat_turn(
                 images=made,
                 artifacts=artifact_ids,
                 usage=result.get("usage", {}),
+                # The run's main model: the override or the agent's, else the last call's.
+                model=selected_model or result.get("usage", {}).get("model"),
+                verification=verification_summary(result.get("usage") or {}, tool_calls[0]),
                 billing=billing,
                 **chat_completion_receipt(result),
                 agent=agent.name if agent else None,
@@ -5283,6 +5329,38 @@ async def list_sessions(
 
 class ChatPreferenceValue(BaseModel):
     value: str = Field(min_length=1, max_length=2000)
+
+
+@app.get("/api/chat/capabilities")
+async def chat_capabilities(user: TokenPayload = Depends(require_auth)):
+    """What a chat of this person's starts with, before it sends anything: the model and
+    permission mode their default agent would use, the modes a request may ask for, and the
+    names of the tools that agent can call (names only; ``mizan_discover_tools`` loads their
+    schemas inside a run). A chat has no project until a request names one."""
+    from security.approvals import MODES
+
+    default_id = await _default_agent_id(user.user_id)
+    template = (
+        (active_agents.get(default_id) if default_id else None)
+        or _mizan_own_agent()
+        or _fallback_agent(user.user_id)
+    )
+    agent = await chat_agent_for(user, template) if template is not None else None
+    tools: list[str] = []
+    if agent is not None:
+        binding = bind_principal(user)
+        try:
+            tools = sorted({str(item["name"]) for item in agent.get_tool_schemas()})[:500]
+        finally:
+            reset_principal(binding)
+    return {
+        "model": agent.ai_model if agent is not None else None,
+        "default_permission_mode": _permission_mode(agent),
+        "permission_modes": list(MODES),
+        "tools": tools,
+        "workspace_bound": False,
+        "version": __version__,
+    }
 
 
 @app.get("/api/chat/preferences")

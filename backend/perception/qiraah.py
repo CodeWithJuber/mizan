@@ -49,6 +49,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 MAX_DOCUMENTS = 4
+MAX_CONTEXT_BLOCKS = 8
 MAX_BYTES = 10 * 1024 * 1024  # an attached file
 MODEL_CHARS = 30_000  # of one document given to the model
 MAX_PAGES = 300  # of a PDF read for its text
@@ -99,6 +100,9 @@ class Document:
     text: str
     cut: bool
     pages: int = 0
+    # Text the client sent beside the message (``context_blocks``), not a file: ``kind`` is
+    # the client's label. Read like a document, fenced as outside data, never kept.
+    context: bool = False
 
     def meta(self) -> dict:
         """What the chat message keeps: an id, the name and the kind, never the text."""
@@ -422,7 +426,13 @@ def for_model(documents: Sequence[Document]) -> str:
     from tadbir import amanah
 
     blocks = []
-    for number, doc in enumerate(documents[:MAX_DOCUMENTS], 1):
+    for number, doc in enumerate(documents[: MAX_DOCUMENTS + MAX_CONTEXT_BLOCKS], 1):
+        if doc.context:
+            blocks.append(
+                f"Context from the app the person is using ({doc.kind}); it is not the "
+                "person's own words:\n" + amanah.fence(doc.text, "client context")
+            )
+            continue
         kind = _KIND_NAMES.get(doc.kind, doc.kind)
         note = (
             f"\n[MIZAN: document {number} was cut; only its first {MODEL_CHARS:,} characters "
@@ -438,6 +448,11 @@ def for_model(documents: Sequence[Document]) -> str:
     return "\n\n".join(blocks)
 
 
+def context_document(kind: str, text: str) -> Document:
+    """One client context block as a turn document: labelled with its kind, never a file."""
+    return Document(sha="", name=kind, kind=kind, text=text, cut=False, context=True)
+
+
 _turn: ContextVar[tuple[tuple[Document, ...], str]] = ContextVar(
     "mizan_qiraah_turn", default=((), "")
 )
@@ -447,7 +462,9 @@ _turn: ContextVar[tuple[tuple[Document, ...], str]] = ContextVar(
 def bind(documents: Sequence[Document]) -> Iterator[None]:
     """The documents read with this turn, fenced once so every reading of the turn
     gives the model the same text."""
-    shown = tuple(documents)[:MAX_DOCUMENTS]
+    # Files first, then the client's context blocks, each with its own limit.
+    files = [doc for doc in documents if not doc.context][:MAX_DOCUMENTS]
+    shown = (*files, *[doc for doc in documents if doc.context][:MAX_CONTEXT_BLOCKS])
     token = _turn.set((shown, for_model(shown) if shown else ""))
     try:
         yield

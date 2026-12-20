@@ -347,8 +347,9 @@ def test_unicode_completion_usage_and_no_websocket_leaks(api, monkeypatch):
     assert response.headers["content-type"].startswith("text/event-stream")
     assert response.headers["x-accel-buffering"] == "no"
     events = frames(response.text)
-    assert events[0]["type"] == "status"
-    assert events[0]["streaming_mode"] == "buffered"
+    assert events[0]["type"] == "run_info" and events[0]["model"] == "ruh-remote"
+    assert events[1]["type"] == "status"
+    assert events[1]["streaming_mode"] == "buffered"
     assert [e["chunk"] for e in events if e["type"] == "chat_stream"] == ["مرحبا\n", "world"]
     final = events[-1]
     assert final["type"] == "chat_complete"

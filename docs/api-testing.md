@@ -81,6 +81,10 @@ Server-Sent Events. Body:
 | `documents` | no | Up to 4 documents (PDF, plain text, Markdown, CSV), each `{"name": "notes.pdf", "data": "<base64>"}`, at most 10 MB; a file MIZAN cannot read is refused before anything runs (413, 415 or 422 with a `code`); see [Documents in a chat](basar.md#documents-in-a-chat) |
 | `thinking` | no | `true` adds the agents' internal telemetry: `thinking` events, and `cognitive` and `thinking_trace` in `chat_complete`. Without it the stream carries the answer, its status and its receipts |
 | `stateless` | no | `true` for an evaluation or test session (the no-memory flag). MIZAN recalls nothing from your other chats, learns nothing from the run, keeps nothing as a training candidate and saves no note ("remember this" is answered as not kept). The chat's own messages are still saved, marked so that no later chat recalls them. Reported in `usage.memory`. The AGI test and debug comparisons are always stateless |
+| `agent_id` | no | The agent that answers, and the chat is bound to it from then on. Leave it out to keep the chat's agent, else your default agent, else MIZAN's own. An agent you may not use is answered by MIZAN's own. The agent used comes back in `run_info.agent_id` |
+| `model_override` | no | A model for this message (`provider/model` or a plain name), instead of the project's, the routed one or the agent's. One no configured provider serves is refused with 422 (`model_invalid`, `model_unknown` or `model_not_configured`) before anything runs. The model used comes back in `run_info.model` and `chat_complete.model` |
+| `effort` | no | `low`, `medium`, `high`, `xhigh` or `max`: how hard a thinking model works on this message. Leave it out to use the project's or the agent's |
+| `context_blocks` | no | Up to 8 `{"kind": "open_file", "text": "..."}` (`kind`: lowercase letters and `_`, 1-32; `text` at most 32,768 characters): your app's own context. The model reads each as outside data, fenced and labelled with its `kind`, never as your words: the chat saves only `content`, learns nothing from them and MIZAN's request reader (Fahm) never sees them. They apply to this message only, so send them again each time |
 
 ```bash
 curl -N $MIZAN/api/chat/stream -H "Authorization: Bearer $TOKEN" \
@@ -88,34 +92,97 @@ curl -N $MIZAN/api/chat/stream -H "Authorization: Bearer $TOKEN" \
   -d "{\"session_id\":\"test-1\",\"request_id\":\"$(python3 -c 'import uuid;print(uuid.uuid4())')\",\"content\":\"What is 17*23?\"}"
 ```
 
-Events arrive in this order:
+### The event stream
 
-- `status` and `typing`: progress.
-- `todo`: MIZAN's plan steps.
-- `thinking`: only when the request has `thinking: true`.
-- `chat_stream`: the answer, in its `chunk` field.
-- `chat_retract`: the agent withdrew the draft it was streaming (it checks its
-  work once before a final answer that follows a change, or it wrongly said it
-  had no tools; [harness.md](harness.md)). Drop the last `characters` code
-  points of the text received so far; what streams next replaces them.
-- `chat_complete` or `error`. The closing event holds:
-  - `response`: the full answer. It equals the `chat_stream` chunks joined,
-    less what a `chat_retract` withdrew, with two exceptions: when the Truth Gate corrected or removed a claim
-    (`usage.sidq` lists each change), or when a tool's output carried an
-    instruction and its planted words were taken out of the answer
-    (`usage.amanah.removed_from_answer`). Notes
-    about the answer (what sources said, a ruling question's referral to a
-    scholar in `usage.ahl.referral`) are never added to the text;
-  - `usage`: model, tokens and cost, plus `isnad` (each claim's grade), `sidq`
-    (Truth Gate), `ahl` (what sources said), `amanah` (injections removed) and
-    `orchestrator` (`mizan` when MIZAN did the work itself);
-    each of these is present only when it applies (no claims to grade, no
-    gate run, no source asked, nothing injected), so read them as optional;
-  - `artifacts`: the ids of the artifacts saved during this answer (each also
-    arrived earlier as an `artifact` event, without its content). The same ids
-    are kept in the saved message's `metadata.artifacts`; read the content
-    with `GET /api/artifacts/{id}/versions`;
-  - `task_verified` and `completion_status`.
+Every frame is one SSE record, `id: <n>`, `event: <kind>` and `data: <JSON>`. The JSON
+always holds `type` (the same as `event`), `session_id`, `message_id` and `request_id`,
+and the fields below. A frame sent while the reader is still attached is never
+replayed. **A client must ignore a `type` it does not know**: new kinds are added without
+a version change (AG-UI shows one as a `mizan.<kind>` custom event, and the OpenAI
+endpoint says nothing for it). Lines that begin with `:` are heartbeats.
+
+Order: `run_info` first, then `status` and `typing`, then any mix of the activity frames
+while the answer streams, then exactly one `chat_complete` or `error`.
+
+| `type` | When | Fields |
+|---|---|---|
+| `run_info` | First frame of every stream | `model` (the model this run will use: your `model_override`, else the project's, the routed one or the agent's), `permission_mode` (the one in force after your request, the project, the agent and the server default are resolved), `agent_id`, `workspace_bound` (the chat has a coding project), `orchestration` (`mizan`, `hybrid` or `llm`: who directs the work) |
+| `status` | Progress | `status` (`accepted`, then `running`), `phase` (`context_preparation`, `queued`, `agent_execution`, `delivery`...), `elapsed_ms`; on `accepted` also `streaming_mode` (`provider` or `buffered`) and `input_modalities` |
+| `typing` | The agent starts | `agent` (name), `agent_id` |
+| `thinking` | Only with `thinking: true` | `phase`, `content`, `confidence`, `metadata` |
+| `chat_stream` | The answer, in pieces | `chunk` |
+| `chat_retract` | The agent withdrew the draft it was streaming (see below) | `characters` |
+| `tool_use` | A tool is chosen (older, short form) | `tool_name` |
+| `tool_start` | A tool call begins | `call_id`, `name`, `input` (secrets covered, long values cut) |
+| `tool_result` | The call ended | `call_id`, `name`, `ok`, `summary`, `duration_ms`; a file change adds `diff` and `path` |
+| `tool_progress` | A connector tool reports progress | `tool`, `server`, `name`, `progress`, `total`, `message` |
+| `approval_request` | The permission mode needs your answer before an action | `approval_id`, `tool`, `input`, `category`, `reason`, `expires_in` (seconds), and when they apply `preview` (a diff), `scope` (where it acts, whether it can be undone), `always_asks`, `fatigue`, `cut` (what a long value lost). Answer with `POST /api/chat/approvals/{approval_id}`; with no answer in time it is denied |
+| `approval_resolved` | The request was answered | `approval_id`, `decision` (`allow`, `deny` or `always`) |
+| `elicitation` | A connector (or MIZAN) asks you a question | `id`, `server`, `message`, `schema`, `expires_in`, and `url`, `kind`, `tool`, `argument` when they apply |
+| `elicitation_resolved` | It was answered | `id`, `action` |
+| `todo` | MIZAN's plan changed | `todos`: a list of `{content, status}` (`pending`, `in_progress`, `completed`) |
+| `steer_applied` | A message you sent during the run was read by it | `id`, `text` |
+| `note` | A short progress note | `text` |
+| `skill` | An Agent Skill was used or saved | `name`, `scope`, and `saved: true` when it was just written |
+| `workspace` | The run made a coding project | `workspace_id`, `name`, `created` |
+| `preview` | A project server started | `workspace_id`, `port`, `preview_url` |
+| `checkpoint` | The project was saved before this message | `workspace_id`, and `checkpoint_id`, `checkpoint_kind`, `reused`, `created_at`; or `error` when it could not be saved |
+| `artifact` | An artifact was saved | `artifact`: its record without the content (read that from `GET /api/artifacts/{id}/versions`) |
+| `chat_complete` | The answer is final and saved | see below |
+| `error` | The run ended without an answer | `code`, `message` (a fixed public sentence), `usage`, `billing`, `completion_status`, `answer_delivered`, `task_verified`; read the chat's history for what was saved |
+
+`chat_retract`: drop the last `characters` code points of the text received so far;
+what streams next replaces them. The agent does this when it checks its work once
+before a final answer that follows a change, or when it wrongly said it had no tools
+([harness.md](harness.md)).
+
+**`chat_complete`** closes a good run:
+
+- `response`: the full answer. It equals the `chat_stream` chunks joined, less what a
+  `chat_retract` withdrew, with two exceptions: when the Truth Gate corrected or removed
+  a claim (`usage.sidq` lists each change), or when a tool's output carried an
+  instruction and its planted words were taken out of the answer
+  (`usage.amanah.removed_from_answer`). Notes about the answer (what sources said, a
+  ruling question's referral to a scholar in `usage.ahl.referral`) are never added to
+  the text;
+- `model`: the run's main model. It is the one `run_info` named (your override, or the
+  agent's), else the model of the last call in `usage.calls`. `usage.model` is that last
+  call's model as the provider reported it;
+- `usage`: see the next list;
+- `verification`: what checked this answer, read from `usage` and nothing else. Either
+  `{"status": "checked", "checks": [...]}`, naming each check that ran (`isnad`: claims
+  graded; `sidq`: the Truth Gate; `ahl`: what sources said; `nazm`: the answer's shape
+  checks; `task`: MIZAN verified the work itself), or `{"status": "skipped", "checks": [],
+  "reason": "..."}` in plain words, for example that no claim in the answer could be
+  checked and no tools ran. `usage.amanah` (planted instructions removed) is reported
+  apart: it guards the run and does not verify the answer. Each action's tamper-evident
+  receipt (Sakk) is a record you read afterwards, not part of this frame;
+- `billing`: the cost and cap state of your own provider key, `{}` when none ran;
+- `artifacts`: the ids of the artifacts saved during this answer (each also arrived
+  earlier as an `artifact` frame, without its content). The same ids are kept in the
+  saved message's `metadata.artifacts`; `images` lists pictures MIZAN made;
+- `agent`, `agent_id`, `success`, `workspace_id` (the chat's project, including one the
+  run just made) and `checkpoint`;
+- `task_verified`, `completion_status`, `answer_delivered`; with `thinking: true` also
+  `cognitive` and `thinking_trace`.
+
+**`usage`** is every provider call of the run, summed where a value was reported (a
+missing field means the provider did not report it; nothing is invented):
+
+| Field | Meaning |
+|---|---|
+| `input_tokens`, `output_tokens` | Summed over the calls; `reasoning_tokens`, `visible_output_tokens`, `cache_read` and `cache_creation` when the provider reports them |
+| `cost_usd`, `cost_estimated` | The cost in US dollars: the provider's own figure, else an estimate from MIZAN's price table with `cost_estimated: true` (show it with a `~`). Absent when any call has no price |
+| `latency_ms` | Summed over the calls |
+| `model` | The last call's model, as the provider reported it |
+| `calls` | One entry per provider call, each with its own `model`, `input_tokens`, `output_tokens`, `cost_usd`, `latency_ms` and `finish_reason` |
+| `context` | `{used, window}`: how full the fullest call's context got |
+| `orchestrator` | `mizan` when MIZAN's own recipes did the work, else `language_model` |
+| `isnad`, `sidq`, `ahl`, `nazm`, `amanah` | The checks above, each present only when it applies (no claims to grade, no gate run, no source asked, nothing injected, so read them as optional) |
+| `lisan` | How much of the request a hosted model did: `calls`, `zero_call`, `tasks`, `family`, `language` |
+| `memory` | `stateless`, `recalled`, `learning`, `training` |
+
+A run that was a slash command has an empty `usage`.
 
 **`POST /api/chat`** takes only `session_id`, `content`, `timezone` and the
 optional `agent_id` and `model_override`: no `request_id`, images, project,
@@ -128,6 +195,7 @@ pushed over the WebSocket `/ws/{client_id}`.
 | `GET /api/chat/{session_id}` | The chat's messages, newest page; `?before=<id>` pages back |
 | `GET /api/chat/sessions/list` | Your chats, newest first, each with its `title` (null until named); `?q=` keeps those whose title or first message contains it (any case, at most 200 characters) |
 | `PATCH /api/chat/{session_id}` | Name the chat: `{"title": "..."}` (1-120 characters after trimming, no control characters); returns `{"session_id", "title"}` |
+| `GET /api/chat/capabilities` | What a new chat of yours starts with: `model`, `default_permission_mode` (your default agent's own, else the server's), `permission_modes`, `tools` (the names your default agent can call; a run loads their definitions on demand), `workspace_bound` (always `false`: a chat has no project until a request names one) and `version` |
 | `GET /api/chat/{session_id}/run-state` | Whether an answer is still being written |
 | `POST /api/chat/{session_id}/stop` | Stop it |
 | `DELETE /api/chat/{session_id}` | Erase the chat everywhere (Mahw) and get a receipt |
