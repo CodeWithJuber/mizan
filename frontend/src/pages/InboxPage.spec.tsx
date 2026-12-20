@@ -30,6 +30,7 @@ vi.mock("../utils/authFetch", () => ({
 }));
 
 import InboxPage from "./InboxPage";
+import { MemoryRouter } from "react-router-dom";
 
 const account: Account = {
   id: "a".repeat(32), address: "amina@example.com", username: "amina@example.com", imap_host: "imap.example.com",
@@ -48,7 +49,7 @@ const draft: Draft = {
 
 function show() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(<QueryClientProvider client={client}><InboxPage /></QueryClientProvider>);
+  return render(<MemoryRouter><QueryClientProvider client={client}><InboxPage /></QueryClientProvider></MemoryRouter>);
 }
 
 function withMail(drafts: Draft[] = [], messages: Message[] = [message]) {
@@ -75,7 +76,9 @@ describe("InboxPage", () => {
     routes = { "GET /inbox/accounts": { body: { accounts: [] } }, "GET /inbox/settings": { body: { poll: false } } };
     show();
     await screen.findByRole("form", { name: "Add a mail account" });
-    expect(screen.getByText(/Use an app password, or the Gmail\/Outlook connector/)).toBeTruthy();
+    expect(screen.getByText(/This form signs in with an app password/)).toBeTruthy();
+    // #131: the connector it mentions is one click away, not only named.
+    expect(screen.getByRole("link", { name: "Settings → Connectors" }).getAttribute("href")).toBe("/settings/connectors?add=1");
     const address = screen.getByLabelText("Email address");
     fireEvent.change(address, { target: { value: "amina@gmail.com" } });
     fireEvent.blur(address);

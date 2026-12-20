@@ -14,7 +14,9 @@ async function signIn(page: Page) {
 
 const phone = () => test.info().project.name === "mobile";
 const shot = async (page: Page, name: string) => {
-  if (process.env.SHOTS_DIR) await page.screenshot({ path: `${process.env.SHOTS_DIR}/131-${name}-${test.info().project.name}.png` });
+  if (!process.env.SHOTS_DIR) return;
+  await page.waitForFunction(() => document.getAnimations().every((animation) => animation.playState !== "running"));
+  await page.screenshot({ path: `${process.env.SHOTS_DIR}/131-${name}-${test.info().project.name}.png` });
 };
 
 test("the chat search has a clear button, and the account menu reads its role as a word", async ({ page }) => {
@@ -23,6 +25,7 @@ test("the chat search has a clear button, and the account menu reads its role as
   if (phone()) await page.getByRole("button", { name: "Toggle Sidebar" }).first().click();
   const search = page.getByRole("textbox", { name: "Search chats" }).last();
   await search.fill("orchard");
+  await shot(page, "search");
   await page.getByRole("button", { name: "Clear search" }).last().click();
   await expect(search).toHaveValue("");
   await search.fill("orchard");
@@ -47,5 +50,6 @@ test("an agent's counts read with a space between number and word", async ({ pag
   await page.goto("/agents");
   const tasks = page.getByTitle("Tasks it has done").first();
   await expect(tasks).toBeVisible();
+  await shot(page, "agent-counts");
   expect((await tasks.textContent())?.trim()).toMatch(/^\d+ Tasks$/);
 });
