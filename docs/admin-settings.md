@@ -1,7 +1,11 @@
 # Admin settings
 
 Administrators manage server settings in **Settings → Developer → System settings**. The
-groups (`backend/runtime_settings.py`) are:
+groups (`backend/runtime_settings.py`) are listed below. Every **Settings → Developer → …** page in these
+docs shows in the Settings menu only while **Developer mode** is on (Settings → Appearance; off by
+default, kept on the device, `hooks/useDeveloperMode.ts`). A developer page opened by its address keeps
+its menu, and the switch hides menu items only: who may open each page is still checked by the server.
+The groups are:
 
 - Model: who directs the work (`MIZAN_ORCHESTRATION`, `hybrid` by default), the feature switches
   (debug mode, Ta'lim, Muhasaba, Truth Gate, Ahl al-Dhikr, Amanah, Muraqabah,
