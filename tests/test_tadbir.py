@@ -1985,7 +1985,15 @@ def offered_tools(request):
     return sorted(tool["name"] for tool in request.get("tools") or [])
 
 
-async def test_a_react_app_is_built_by_the_model_with_project_tools_only(agent, handoff):
+# Both modes in which MIZAN directs: its checked hand-off is not only for "mizan".
+CHECKED_MODES = pytest.mark.parametrize("mode", ["mizan", "hybrid"])
+
+
+@CHECKED_MODES
+async def test_a_react_app_is_built_by_the_model_with_project_tools_only(
+    agent, handoff, monkeypatch, mode
+):
+    monkeypatch.setenv("MIZAN_ORCHESTRATION", mode)
     message = "Build me a todo app in React"
     understood = fahm.understand(message)
     assert understood.intent == "converse" and fahm.actionable(understood)
@@ -2256,7 +2264,9 @@ async def test_a_handoff_whose_tests_still_fail_is_not_verified(agent, handoff, 
     assert result["completion_status"] != "verified_by_mizan"
 
 
-async def test_plan_mode_reads_the_project_and_changes_nothing(agent, handoff):
+@CHECKED_MODES
+async def test_plan_mode_reads_the_project_and_changes_nothing(agent, handoff, monkeypatch, mode):
+    monkeypatch.setenv("MIZAN_ORCHESTRATION", mode)
     from workspace.context import bind_workspace, reset_workspace
 
     store = handoff.store
@@ -2320,7 +2330,11 @@ async def test_plan_mode_offers_reads_only_and_a_small_project_is_still_read(
     assert store.files(workspace) == {"index.html": b"<h1>Todo</h1>\n"}
 
 
-async def test_approve_plan_and_run_goes_to_the_model_without_reading_the_words(agent, handoff):
+@CHECKED_MODES
+async def test_approve_plan_and_run_goes_to_the_model_without_reading_the_words(
+    agent, handoff, monkeypatch, mode
+):
+    monkeypatch.setenv("MIZAN_ORCHESTRATION", mode)
     from workspace.context import bind_workspace, reset_workspace
 
     store = handoff.store

@@ -197,6 +197,11 @@ immediately. Each agent may choose its own (`settings.orchestration` on the agen
 mode is bound for each run of that agent (`tadbir.engine.bind_mode`), so two agents
 in one chat team can work differently.
 
+The Docker Compose templates default to `hybrid`. A deployed server keeps its own
+Compose file and only receives new images (`scripts/deploy_production.sh`), so a server
+installed while the templates defaulted to `mizan` keeps `mizan` until an administrator
+sets **Who directs the work** to `hybrid` in System settings.
+
 | Mode | Behaviour |
 |------|-----------|
 | `hybrid` (default) | Tadbir runs its recipes (Quran, hadith, Sarf, computing, code, projects, dates, web search and reading, memory). The model-driven agent loop takes everything else, and chains tools itself: a request MIZAN does not recognise, a request for a connected tool (`use_tool`), a request of several parts none of which is scripture, and any request on which Tadbir itself failed. The loop keeps the capability and execution guards (approvals, Amanah, Hudud, the sandbox for non-admins), and Sidq still checks every Quran and hadith quote in the model's words. A request with a Quran or hadith part stays with MIZAN, whose text comes from the source. |

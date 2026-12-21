@@ -519,8 +519,8 @@ plugin's code, installed by an administrator.
 A React or Next.js app, a server, or a change to a project that installs and
 builds (`package.json`, `pyproject.toml`, `requirements.txt`), or one with more
 than eight text files or 60 KB, is more than MIZAN's own recipes can see and
-check. In the default `mizan` mode such a request is given to the model, with
-the project's tools only (Tadbir `_workspace_agent`):
+check. In `hybrid` (the default) and `mizan` modes such a request is given to the
+model, with the project's tools only (Tadbir `_workspace_agent`):
 
 1. **Only when someone answers.** The chat must be read by a person who answers
    approval prompts (the web chat with a `permission_mode`), and
@@ -568,9 +568,12 @@ exist yet is answered in words.
 
 **A question about the chat's project.** A request no recipe takes ("find
 unused code in my project", "explain this project's structure") in a chat
-already bound to a project goes to the model with the project's tools, under
-the same conditions as above (someone answers, `MIZAN_WORKSPACE_AGENT` on), not
-to words with no tools. No project is ever made for it: a chat with no project
+already bound to a project goes to the model with the project's tools, not to
+words with no tools. In `hybrid` mode the agent loop takes it, with the web and the
+person's connectors as well as the project's tools, and no check step of MIZAN's after
+it; in `mizan` mode it gets the project's tools only, under the same conditions as
+above (someone answers, `MIZAN_WORKSPACE_AGENT` on), and the rest of this paragraph
+applies. No project is ever made for it: a chat with no project
 still gets words. The timeline shows one step ("Read the project with its tools
 and answer"); if the model changed files, MIZAN checks them and reports as in
 step 6, and when nothing changed the answer is the model's words alone.
