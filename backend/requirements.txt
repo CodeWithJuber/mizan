@@ -29,7 +29,7 @@ bcrypt>=5.0.0,<6
 cryptography>=51.0.1,<52
 
 # Automation
-croniter>=6.2.4,<8
+croniter>=6.2.4,<9
 hijridate>=2.6.0,<3  # Umm al-Qura Hijri calendar (Tadbir dates)
 adhanpy>=1.0.5,<2  # Prayer times computed locally (Muraqabah quiet windows), MIT
 icalendar>=7.3.3,<8  # Reads ICS feeds and CalDAV events (taqwim/), BSD-2-Clause
