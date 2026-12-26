@@ -23,7 +23,7 @@
 
 ## Architecture
 
-MIZAN directs, the language model speaks. A request is read by MIZAN's own understanding (**Fahm**), planned and carried out by its own orchestration (**Tadbir**), and every action passes one gate that checks permissions and writes a signed receipt. The language model (**Lisan**) is called only for language: writing a program, or wording an answer from facts MIZAN already holds. Quran and hadith text and computed results never come from the model.
+MIZAN directs, the language model speaks. A request is read by MIZAN's own understanding (**Fahm**), planned and carried out by its own orchestration (**Tadbir**), and every action passes one gate that checks permissions and writes a signed receipt. The language model (**Lisan**) writes programs and words answers from facts MIZAN already holds; in the default `hybrid` mode it also works through what no recipe takes, calling only the tools that gate allows. Quran and hadith text and computed results never come from the model.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/overview-dark.svg">

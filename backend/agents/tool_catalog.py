@@ -170,7 +170,9 @@ class ToolCatalog:
                 continue
             score = sum(math.log1p(len(self._schemas) / self._frequency[term]) for term in matches)
             score += 1000 if exact else 0
-            score += 1 if name in context_names else 0
+            # Above any number of incidental word matches, below a tool the request names:
+            # a project's own tools never lose their place to a word in passing.
+            score += 500 if name in context_names else 0
             if score or not relevant_only:
                 scores[name] = score
         return sorted(scores, key=lambda name: (-scores[name], name))

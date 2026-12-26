@@ -2005,7 +2005,6 @@ class Tadbir:
         needed = _HANDOFF_READS + (() if approvals.mode == "plan" else _HANDOFF_WRITES)
         return bool(
             os.getenv("MIZAN_WORKSPACE_AGENT", "on").strip().lower() != "off"
-            and full_orchestration()
             and self._model is not None
             and not self._nested
             and has_event_sink()
@@ -2014,10 +2013,11 @@ class Tadbir:
 
     def _project_question(self) -> bool:
         """A request no recipe took, in a chat already bound to a project that the
-        model may work on here: it gets the project's tools (never a new project)."""
+        model may work on here: it gets the project's tools (never a new project). In
+        hybrid mode the agent loop takes it, with the web and connectors as well."""
         from workspace.context import bound_workspace_id
 
-        return bool(bound_workspace_id()) and self._handoff_ready()
+        return full_orchestration() and bool(bound_workspace_id()) and self._handoff_ready()
 
     async def _workspace_agent(
         self, task: str, u: fahm.Understanding, question: bool = False
