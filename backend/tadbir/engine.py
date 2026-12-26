@@ -2095,8 +2095,8 @@ class Tadbir:
                     )
                 after = await asyncio.to_thread(_project_hashes, owner, workspace_id)
                 # A person who said no (Stop, a pause, a change they did not approve)
-                # ended the work: no one asks again, and the student is not charged.
-                ended = self._person_ended()
+                # ended the student's work: no one asks again, and it is not charged.
+                ended = bool(student) and self._person_ended()
                 took_over = bool(student) and not ended
                 took_over = took_over and self._teacher_takes_over(finished, after != before)
                 if took_over:
