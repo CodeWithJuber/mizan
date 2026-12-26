@@ -33,7 +33,11 @@ HOST = "mail.test.example"
 def certificate(name: str) -> tuple[Path, Path, str]:
     """(certificate file, key file, certificate PEM) for one DNS name."""
     key = ec.generate_private_key(ec.SECP256R1())
-    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    # Each its own subject: before Python 3.13 (no partial-chain flag by default) a trust
+    # store holding two self-signed roots of one name checks a server against the first.
+    # The name the client checks is the SAN below.
+    unique = f"{name} {x509.random_serial_number():x}"
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, unique)])
     now = datetime.datetime.now(datetime.UTC)
     cert = (
         x509.CertificateBuilder()
