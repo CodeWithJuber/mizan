@@ -218,9 +218,13 @@ scheduled or unattended run.
 
 Send `"workspace": {"name": "<the project's label>"}` with the tools (1-100
 characters, never a path). The model is then told that this project is open in
-the person's app and is read, changed and run with the `client__` tools, and that
-MIZAN's own `workspace_` tools act on a separate project on the server. Without
-any client tools the model reads that no project is open in the chat.
+the person's app and is read, changed and run with the `client__` tools. MIZAN's
+own file and shell tools (`workspace_*`, `write_file`, `read_file`, `list_files`,
+`bash`) are off for that message, so "create a file" goes to your tool and never
+makes a project on the server. Declare a tool for everything the person may ask
+for (write, read, list, run a command): with no tool that writes, nothing can be
+written. A chat bound to a server project (`workspace_id`) keeps its tools.
+Without any client tools the model reads that no project is open in the chat.
 `workspace_bound` in `GET /api/chat/capabilities` is about a project on the
 server, so it stays `false` for a client's own project.
 
@@ -249,7 +253,9 @@ it can be undone), `always_asks` (offer no "Always") and `fatigue`.
 Every way out sends `approval_resolved` with `approval_id` and `decision`. When no
 one answered (the deadline, the stream gone, a `DELETE`), `decision` is `deny`
 and `expired` is `true`: nothing was done, and the agent says no one answered,
-never that the person declined. No approval is left pending.
+never that the person declined. No approval is left pending. In the same run the
+same call (tool and input) that was not allowed is not asked again: the agent is told
+to say what was not done. A message the person sends while the run works lifts that.
 
 `GET /api/chat/approvals` lists your pending ones as `{"pending": [...]}`, each with
 `approval_id`, `session_id`, `tool`, `created_at`, `expires_at`, `input` (`text`,

@@ -7,6 +7,8 @@ Each way out must end the server's wait; none may leave a pending approval behin
 import asyncio
 from datetime import UTC, datetime
 
+import pytest
+
 from agents import events
 from security import approvals
 from security.approvals import ApprovalContext, bind_approvals, request_decision
@@ -142,3 +144,45 @@ def test_withdrawing_over_http_is_for_the_owner_of_a_live_approval(sse_api):  # 
     unknown = client.delete("/api/chat/approvals/" + "b" * 32, headers=headers)
     assert unknown.status_code == 404
     assert client.delete("/api/chat/approvals/not-an-id", headers=headers).status_code == 404
+
+
+@pytest.mark.parametrize("answer", ["deny", None])
+async def test_what_the_person_did_not_allow_is_not_asked_again_in_the_same_run(
+    monkeypatch, answer
+):
+    """Live, 26 Dec: after a Deny the model sent the same write again, and a second card."""
+    if answer is None:
+        monkeypatch.setattr(approvals, "APPROVAL_TIMEOUT_SECONDS", 0.05)
+    agent = agent_with([])
+
+    async def handler(**params):
+        raise AssertionError("never allowed")
+
+    agent.tools["workspace_write"] = handler
+    agent._chat_tool_allowed = lambda name: True
+    context = ApprovalContext(USER.user_id, "chat-1", "ask")
+    recorder = Recorder()
+    call = {"path": "a.txt", "content": "hi"}
+
+    async def write(params):
+        running = asyncio.create_task(agent._execute_tool_safe("workspace_write", params))
+        if answer:
+            card = await _asked(recorder)
+            approvals.broker.resolve(USER.user_id, card["approval_id"], answer, "not here")
+        return await running
+
+    def cards():
+        return [data for kind, data in recorder.events if kind == "approval_request"]
+
+    with events.bind_event_sink(recorder), bind_approvals(context):
+        first = await write(call)
+        again = await agent._execute_tool_safe("workspace_write", dict(reversed(call.items())))
+        assert len(cards()) == 1  # the same call, whatever the key order: no second card
+        assert again["declined"] is True and again.get("expired") == first.get("expired")
+        assert "Do not ask for it again" in again["error"]
+        if answer:
+            assert "not here" in again["error"]  # the person's reason still says why
+        context.refused.clear()  # the person wrote again (steering): it may be asked anew
+        monkeypatch.setattr(approvals, "APPROVAL_TIMEOUT_SECONDS", 0.05)
+        await agent._execute_tool_safe("workspace_write", call)
+        assert len(cards()) == 2

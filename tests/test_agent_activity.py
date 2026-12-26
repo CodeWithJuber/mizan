@@ -178,6 +178,8 @@ async def test_deny_and_timeout_return_receipts(monkeypatch):
     result, ran, _ = await run_with_decision(agent, context, "deny")
     assert result["declined"] is True and not ran
     monkeypatch.setattr(approvals, "APPROVAL_TIMEOUT_SECONDS", 0.05)
+    # The person's next message: in the same run a refused call is not asked again.
+    context = ApprovalContext(USER.user_id, "chat-1", "ask")
     result, ran, _ = await run_with_decision(agent, context, None)
     assert result["declined"] is True and not ran
 

@@ -164,6 +164,8 @@ async def test_a_protected_write_asks_even_in_auto_mode(agent):
     assert declined.get("declined")
     assert store.read(workspace, ".env")["content"] == "MODE=dev\n"
     assert ".env" in asked[0]["reason"] and asked[0]["preview"]["path"] == ".env"
+    # The person's next message: in the same run a refused call is not asked again.
+    context = ApprovalContext("alice", "chat", "auto", interactive=True)
     written, _asked = await decide("allow", context, call)
     assert "error" not in written
     assert store.read(workspace, ".env")["content"] == "MODE=prod\n"

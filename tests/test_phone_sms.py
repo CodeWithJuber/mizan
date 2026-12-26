@@ -112,6 +112,8 @@ async def test_full_auto_asks_and_the_card_shows_number_text_and_cost(
     with tabayyun.bind(SAID), bind_approvals(ApprovalContext("alice", "chat-1", mode="auto")):
         denied = await agent._execute_tool_safe("send_sms", dict(TEXT))
         assert denied["declined"] and phone_env.sent == []
+    # The person's next message: in the same run a refused call is not asked again.
+    with tabayyun.bind(SAID), bind_approvals(ApprovalContext("alice", "chat-1", mode="auto")):
         sent = await agent._execute_tool_safe("send_sms", dict(TEXT))
     assert len(asked) == 2
     card = asked[-1]["reason"]

@@ -407,6 +407,10 @@ class ApprovalContext:
     unproven: bool = False
     # Set when the app reading this run's events goes away (ChatEventChannel.gone).
     reader_gone: asyncio.Event | None = None
+    # What the agent was told for each call, by (tool, params digest), that the person did
+    # not allow in this run: the same call is not put to them twice. Emptied when they
+    # write again (steering).
+    refused: dict[tuple[str, str], dict] = field(default_factory=dict)
 
     @property
     def unattended(self) -> bool:

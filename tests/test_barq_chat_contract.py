@@ -175,10 +175,59 @@ async def test_a_project_open_in_the_persons_app_is_read_with_its_tools_not_call
         prompt = await agent._build_system_prompt()
     assert "No project is open" not in prompt
     line = next(row for row in prompt.split("\n") if "open in the person's own app" in row)
-    assert '"p06c-demo"' in line and "client__" in line and "workspace_" in line
+    assert '"p06c-demo"' in line and "client__" in line
     with client_tools.bind([write]):  # tools, no project name
         assert "No project is open" not in await agent._build_system_prompt()
     assert "open in the person's own app" not in await agent._build_system_prompt()
+
+
+SERVER_PROJECT_TOOLS = (
+    "workspace_create",
+    "workspace_write",
+    "workspace_run",
+    "write_file",
+    "read_file",
+    "list_files",
+    "bash",
+)
+
+
+@pytest.mark.parametrize("name", SERVER_PROJECT_TOOLS)
+def test_with_the_apps_project_open_the_servers_project_tools_are_off(name):
+    from agents import client_tools
+    from workspace.context import bind_workspace, reset_workspace
+
+    write = client_tools.Declared("write_file", "Write a file", {"type": "object"}, False)
+    agent = make_agent([])
+    assert agent._chat_tool_allowed(name)
+    with client_tools.bind([write], "p06c-demo"):
+        assert not agent._chat_tool_allowed(name)
+        assert agent._chat_tool_allowed("client__write_file")
+        assert agent._chat_tool_allowed("python_exec")  # a calculation touches no project
+    with client_tools.bind([write]):  # tools, no project: nothing changes
+        assert agent._chat_tool_allowed(name)
+    chosen = bind_workspace("ws-1")  # a server project the person chose keeps its tools
+    try:
+        alone = agent._chat_tool_allowed(name)
+        with client_tools.bind([write], "p06c-demo"):
+            assert agent._chat_tool_allowed(name) == alone
+    finally:
+        reset_workspace(chosen)
+
+
+async def test_a_file_asked_for_in_the_apps_project_never_makes_a_server_project():
+    """Barq, 26 Dec: "create a file" made a project on the server, not the file."""
+    from agents import client_tools
+    from tadbir import engine, fahm
+
+    write = client_tools.Declared("write_file", "Write a file", {"type": "object"}, False)
+    tadbir = engine.Tadbir.__new__(engine.Tadbir)
+    tadbir.agent = make_agent([])
+    tadbir.lisan = SimpleNamespace(available=True)
+    tadbir._tool_names = lambda: {"workspace_create", "workspace_write"}
+    asked = fahm.Understanding("build_project", "en", 0.9, {"kind": "web"})
+    with client_tools.bind([write], "p06c-demo"), pytest.raises(engine.Defer):
+        await tadbir._build_project("Create a file hello.txt", asked)
 
 
 async def test_the_no_project_line_tells_it_to_stop_not_to_write_a_template():

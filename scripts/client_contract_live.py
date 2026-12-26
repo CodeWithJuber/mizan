@@ -28,6 +28,8 @@ from pathlib import Path
 import httpx
 
 RUN_SECONDS = 300
+ATTEMPTS = 3
+FILES = {"allow": "hello.txt", "deny": "bye.txt", "withdraw": "maybe.txt", "gone": "gone.txt"}
 GONE_SECONDS = 150  # the server's 60 s after the reader goes, and the run ending
 TOOLS = [
     {
@@ -106,7 +108,7 @@ def chat(client: httpx.Client, project: Path, file: str, on_card) -> dict:
             seen["types"].append(kind)
             if kind == "approval_request":
                 seen["cards"].append(
-                    {k: event.get(k) for k in ("tool", "expires_in", "expires_at")}
+                    {k: event.get(k) for k in ("tool", "input", "expires_in", "expires_at")}
                 )
                 if not on_card(event):
                     break
@@ -127,6 +129,16 @@ def chat(client: httpx.Client, project: Path, file: str, on_card) -> dict:
     seen["seconds"] = round(time.monotonic() - started, 1)
     seen["file_written"] = (project / file).is_file()
     return seen
+
+
+def until_asked(run) -> dict:
+    """A chat whose model used no changing tool (small models sometimes write the call out
+    as text) tested nothing: run it again, at most ATTEMPTS times, and say how many."""
+    for attempt in range(1, ATTEMPTS + 1):  # noqa: B007 - attempts is reported
+        seen = run()
+        if seen["cards"]:
+            break
+    return {**seen, "attempts": attempt}
 
 
 def decide(client: httpx.Client, decision: str, reason: str = ""):
@@ -154,7 +166,7 @@ def pending(client: httpx.Client) -> list:
 
 def gone(client: httpx.Client, project: Path) -> dict:
     """Close the stream at the card, then watch the server end the wait on its own."""
-    seen = chat(client, project, "gone.txt", lambda card: False)
+    seen = chat(client, project, FILES["gone"], lambda card: False)
     left = time.monotonic()
     waiting = pending(client)
     while pending(client) and time.monotonic() - left < GONE_SECONDS:
@@ -167,13 +179,28 @@ def gone(client: httpx.Client, project: Path) -> dict:
     }
 
 
+def asked_once(cards: list[dict]) -> bool:
+    """Another file may be asked for; the call the person did not allow may not."""
+    calls = [(card["tool"], json.dumps(card["input"], sort_keys=True)) for card in cards]
+    return len(calls) == len(set(calls))
+
+
 def checks(report: dict) -> dict:
     allow, deny, give_up, closed = (report[k] for k in ("allow", "deny", "withdraw", "gone"))
     return {
         "allow: card shown": bool(allow["cards"]),
+        "every card is for the client's own tool, none makes a server project": all(
+            str(c["tool"]).startswith("client__")
+            for k in ("allow", "deny", "withdraw", "gone")
+            for c in report[k]["cards"]
+        ),
         "allow: file written by the client": allow["file_written"],
         "allow: resolved allow": {"decision": "allow", "expired": None} in allow["resolved"],
-        "deny: no file": not deny["file_written"] and not deny["tool_calls"],
+        "deny: card shown": bool(deny["cards"]),
+        "deny: no file, never written": not deny["file_written"]
+        and "write_file" not in deny["tool_calls"],
+        "deny: the same call is not asked twice": asked_once(deny["cards"]),
+        "withdraw: the same call is not asked twice": asked_once(give_up["cards"]),
         "deny: resolved deny, not expired": {"decision": "deny", "expired": None}
         in deny["resolved"],
         "withdraw: no file": not give_up["file_written"],
@@ -200,15 +227,19 @@ def main() -> int:
         folders = {name: Path(tmp, name) for name in ("allow", "deny", "withdraw", "gone")}
         for folder in folders.values():
             folder.mkdir()
+        answers = {
+            "allow": decide(client, "allow"),
+            "deny": decide(client, "deny", "Not in this project"),
+            "withdraw": withdraw(client),
+        }
         report: dict = {
-            "allow": chat(client, folders["allow"], "hello.txt", decide(client, "allow")),
-            "deny": chat(
-                client, folders["deny"], "bye.txt", decide(client, "deny", "Not in this project")
-            ),
-            "withdraw": chat(client, folders["withdraw"], "maybe.txt", withdraw(client)),
+            name: until_asked(
+                lambda name=name, answer=answer: chat(client, folders[name], FILES[name], answer)
+            )
+            for name, answer in answers.items()
         }
         report["_pending_now"] = pending(client)
-        report["gone"] = gone(client, folders["gone"])
+        report["gone"] = until_asked(lambda: gone(client, folders["gone"]))
     report["checks"] = checks(report)
     print(json.dumps(report, indent=1, ensure_ascii=False))
     return 0 if all(report["checks"].values()) else 1
