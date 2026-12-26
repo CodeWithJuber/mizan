@@ -725,6 +725,10 @@ def test_a_personal_agents_model_name_is_never_a_free_local_row(ledger, as_user,
     ollama._client = answering(asked)
     ollama.create("llama3.2", 100, "s", hi)
     assert asked == ["llama3.2"]
+    # Whatever Ollama serves is free, as any local runtime's model: a small model a
+    # person pulled (Wazn's student) is not refused as an unknown price.
+    ollama.create("qwen3:4b", 100, "s", hi)
+    assert asked == ["llama3.2", "qwen3:4b"]
 
 
 # ── admissions at the same moment, and free models ──

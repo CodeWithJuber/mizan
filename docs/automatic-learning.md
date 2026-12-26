@@ -334,6 +334,18 @@ An admin may list candidate models for Lisan's code work, cheapest first, in `MI
 - **No list:** Lisan uses the agent's model. At most six models are read from the list.
 - **An image in the turn (Basar):** only listed models that read images (as far as the provider's catalog says) are candidates.
 
+### The student does project work first
+
+The same list decides who does an agent's work on a project, the work MIZAN checks itself (each changed file, the project's tests, the servers it started). Wazn keeps this kind of work apart, as `agent:project`.
+
+- **Student first.** The cheapest listed model that is ready, and cheaper than the agent's own, does the work with the project's tools. Where no listed model is ready, or the agent's own model is already the cheapest, the agent's model works as before.
+- **Teacher on failure.** When MIZAN's checks fail, the agent's own model (the teacher) gets the one repair turn, with the request and what failed. When the student cannot be reached, stops partway or changes nothing, the teacher does the work from the start.
+- **What Wazn learns.** A student whose work passed every check is credited; one whose work failed is charged. Work the teacher took over, and work nothing checked, say nothing about the student.
+- **Never instead of a choice.** A model the person chose, for one message or for the agent, does the work itself. A question about the project is answered in words that nothing checks, so it stays with the agent's own model.
+- **When a person said no.** A change the person declined, a held approval, Stop or a pause ends the work. The teacher does not ask again.
+- **Free when local.** Any model Ollama serves is free under the spending limits, so a small model a person pulled is not refused as an unknown price.
+- **Shown per answer** in `usage.lisan.student` ([teacher calls](teacher-calls.md)).
+
 ## Safety omission (Furqan)
 
 A tool's result can carry a warning or an error, such as skipped files, a deprecation, a truncated result or a rate limit, even when the call succeeded. Furqan checks Lisan's wording of a tool result: if the wording drops such a warning, MIZAN uses its own wording, which shows the result in full.

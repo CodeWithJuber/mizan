@@ -19,7 +19,13 @@ from typing import Any
 
 from api.iqtisad import BudgetExhausted, bind_task
 from perception import basar, qiraah
-from providers import REASONING_EFFORT, effective_limits, provider_retry_delay
+from providers import (
+    REASONING_EFFORT,
+    client_for,
+    effective_limits,
+    normalize_model_for_provider,
+    provider_retry_delay,
+)
 
 from . import amanah, tajdid, trace, wazn
 
@@ -315,6 +321,10 @@ class Lisan:
         if not self.available:
             raise LisanUnavailable("No language model is configured")
         provider = self.agent.ai_client
+        if model and model != self.agent.ai_model:
+            # A listed model may live elsewhere (a small one on Ollama beside a hosted agent).
+            provider = client_for(model, provider)
+            model = normalize_model_for_provider(model, getattr(provider, "provider_name", ""))
         model = model or self.agent.ai_model
         # Never ask for more output than the serving model allows.
         max_tokens = max(1, min(max_tokens, effective_limits(provider, model or "")[1]))

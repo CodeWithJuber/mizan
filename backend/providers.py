@@ -775,9 +775,10 @@ class OpenAICompatibleProvider(BaseLLMProvider):
 
     def _priced(self, model: str) -> str:
         prefix = getattr(self, "price_prefix", "")
-        if prefix == "local" and model:
+        if self._local() and model:
             # A local runtime's model is free, whatever it is called: vLLM serves
-            # Hugging Face ids (org/name) that must not be priced as OpenRouter's.
+            # Hugging Face ids (org/name) that must not be priced as OpenRouter's, and
+            # Ollama any model a person pulled (qwen3:4b).
             return f"local/{model}"
         if prefix and model and "/" not in model:
             return f"{prefix}/{model}"
@@ -2044,6 +2045,15 @@ def create_provider(
     else:
         logger.error(f"Unknown provider: {provider}")
         return None
+
+
+def client_for(model: str, current: BaseLLMProvider | None) -> BaseLLMProvider | None:
+    """The provider that serves ``model`` by its name (a small model on Ollama beside a
+    hosted agent), or the one in use when it serves it or no other is set up."""
+    route = model_route(model)
+    if current is None or route is None or route == getattr(current, "provider_name", ""):
+        return current
+    return create_provider(model=model) or current
 
 
 def normalize_model_for_provider(model: str, provider_name: str) -> str:

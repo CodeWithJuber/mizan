@@ -381,9 +381,10 @@ SETTINGS: tuple[Setting, ...] = (
             "inside it. refuse blocks such calls; allow lets them run and charges what the "
             "provider reports.", "refuse", ("refuse", "allow")),
     Setting("MIZAN_LISAN_MODELS", "Model", "Models for code work (Wazn)", "text",
-            "Optional comma-separated model IDs, cheapest first. MIZAN sends code work to the "
-            "cheapest model whose verified success is high enough and moves one step up after "
-            "each failed attempt. Empty uses the agent's model.", ""),
+            "Optional comma-separated model IDs, cheapest first. MIZAN sends code work and an "
+            "agent's work on a project to the cheapest model whose verified success is high "
+            "enough; when its checks fail, the agent's own model takes over. Empty uses the "
+            "agent's model.", ""),
     Setting("MIZAN_LISAN_READINESS", "Model", "Readiness for a cheaper model", "float",
             "How often (0.05-0.99) a cheaper model's work must verify before MIZAN gives it "
             "the work first.", "0.7", (), 0.05, 0.99),
