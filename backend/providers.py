@@ -775,7 +775,8 @@ class OpenAICompatibleProvider(BaseLLMProvider):
 
     def _priced(self, model: str) -> str:
         prefix = getattr(self, "price_prefix", "")
-        if self._local() and model and not model.endswith(("-cloud", ":cloud")):
+        cloud = (model or "").strip().lower().endswith(("-cloud", ":cloud"))
+        if self._local() and model and not cloud:
             # A local runtime's model is free, whatever it is called: vLLM serves
             # Hugging Face ids (org/name) that must not be priced as OpenRouter's, and
             # Ollama any model a person pulled (qwen3:4b). Ollama's cloud models run, and
