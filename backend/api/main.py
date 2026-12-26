@@ -4492,6 +4492,8 @@ async def _chat_turn(
                     )
                 elif approval_context is not None and req.ask:
                     approval_context.button = {"ask": True}
+                if approval_context is not None and agui is None:
+                    approval_context.reader_gone = channel.gone
                 run_seconds = chat_run_seconds()
                 run_deadline = asyncio.timeout(run_seconds)
                 try:
@@ -5486,6 +5488,29 @@ async def resolve_chat_approval(
         f"approval · {body.decision}",
     )
     return {"approval_id": approval_id, "decision": body.decision}
+
+
+@app.delete("/api/chat/approvals/{approval_id}")
+async def withdraw_chat_approval(approval_id: str, user: TokenPayload = Depends(require_auth)):
+    """The app that showed an approval gives it up (its own wait ran out, it closed):
+    the run stops waiting and reads it as unanswered, so no approval is left pending."""
+    import re
+
+    from security.approvals import broker
+
+    if not re.fullmatch(r"[0-9a-f]{32}", approval_id) or not broker.withdraw(
+        user.user_id, approval_id
+    ):
+        raise HTTPException(404, "No pending approval with that id")
+    from security import sakk
+
+    sakk.record(
+        user.user_id,
+        "approval",
+        {"approval": approval_id, "decision": "withdrawn"},
+        "approval · withdrawn",
+    )
+    return {"approval_id": approval_id, "decision": "withdrawn"}
 
 
 @app.get("/api/chat/approvals")

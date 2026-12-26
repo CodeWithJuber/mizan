@@ -591,6 +591,12 @@ NO_PROJECT_NOTE = (
     "any, and that opening a project in the workspace or attaching the files would let you "
     "read it; then stop. Do not describe a typical project, structure or template instead."
 )
+# Added while a remote client (an IDE) declared its own tools with a project name.
+CLIENT_PROJECT_NOTE = (
+    "The project {label} is open in the person's own app: read, change and run it with "
+    "the client__ tools, which act there. The workspace_ tools act on a separate project "
+    "on the MIZAN server, not on this one."
+)
 # Hermes-style learned skills: an agent saves a task that worked as a skill of its user's.
 SKILL_WRITE_MAX_BYTES = 32 * 1024
 # 'Azm (3:159): a decision the person stated, kept so later chats start from it.
@@ -4006,7 +4012,7 @@ class BaseAgent:
                         else "Held for the owner's approval: no one is watching this run",
                         "held_for_approval": held_id,
                     }
-                decision, said = await request_decision(
+                outcome = await request_decision(
                     approvals,
                     tool_name,
                     params,
@@ -4014,6 +4020,15 @@ class BaseAgent:
                     preview=self._approval_preview(tool_name, params),
                     scope=self._approval_scope(tool_name, params),
                 )
+                decision, said = outcome
+                if getattr(outcome, "expired", False):
+                    # No one answered: say so, never that the person declined.
+                    return {
+                        "error": "No one answered the approval in time, so this was not "
+                        "done. Ask again only if the person wants it.",
+                        "declined": True,
+                        "expired": True,
+                    }
                 if decision == "deny":
                     # The person's reason is their own words: the agent changes course by it.
                     return {
@@ -4485,10 +4500,20 @@ class BaseAgent:
         from perception import basar, qiraah
         from workspace.context import bound_workspace_id
 
+        # A client that declared its own tools reads the person's project itself.
         nothing_bound = not (
-            _workspace_only.get() or bound_workspace_id() or qiraah.current() or basar.current()
+            _workspace_only.get()
+            or bound_workspace_id()
+            or qiraah.current()
+            or basar.current()
+            or client_tools.names()
         )
         no_project_note = f"\n\n{NO_PROJECT_NOTE}" if nothing_bound else ""
+        client_label = client_tools.workspace_label()
+        if client_label and client_tools.names():
+            no_project_note = "\n\n" + CLIENT_PROJECT_NOTE.format(
+                label=json.dumps(client_label, ensure_ascii=False)
+            )
 
         base_prompt = f"""You are {self.name}, a specialized AI agent in the MIZAN (ميزان) system.
 

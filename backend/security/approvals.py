@@ -48,6 +48,9 @@ logger = logging.getLogger("mizan.approvals")
 
 MODES = ("auto", "auto_edits", "ask", "plan")
 APPROVAL_TIMEOUT_SECONDS = 600
+# The app that showed the card went away (closed, reloaded, gave up): no one else can
+# answer it, so the wait ends this long after, not at the deadline (docs/api-testing.md).
+READER_GONE_SECONDS = 60
 
 # Tools that only observe. Everything else may change state.
 READ_ONLY_TOOLS = frozenset(
@@ -402,6 +405,8 @@ class ApprovalContext:
     # No one proved the request came from the owner (an inbound text): every tool but
     # the local reads of :data:`UNPROVEN_READS` waits for the owner.
     unproven: bool = False
+    # Set when the app reading this run's events goes away (ChatEventChannel.gone).
+    reader_gone: asyncio.Event | None = None
 
     @property
     def unattended(self) -> bool:
@@ -500,6 +505,23 @@ class _Pending:
     future: asyncio.Future
     created: float
     reason: str = ""  # what the person said with a Deny, for the agent to read
+    expires: float = 0.0
+    card: dict = field(default_factory=dict)  # input, category, reason: to draw it again
+
+
+# The app that asked gave the approval up (DELETE): no one answered it.
+_WITHDRAWN = "withdrawn"
+
+
+class Decision(tuple):
+    """``(decision, said)`` as callers unpack it, and ``expired``: no one answered."""
+
+    expired: bool
+
+    def __new__(cls, decision: str, said: str, expired: bool = False) -> Decision:
+        made = super().__new__(cls, (decision, said))
+        made.expired = expired
+        return made
 
 
 class ApprovalBroker:
@@ -510,13 +532,39 @@ class ApprovalBroker:
         # Per person: allows in a row, each given within fast_allow_seconds().
         self._quick: dict[str, int] = {}
 
-    def open(self, context: ApprovalContext, tool: str) -> tuple[str, asyncio.Future]:
+    def open(
+        self,
+        context: ApprovalContext,
+        tool: str,
+        expires: float | None = None,
+        card: dict | None = None,
+    ) -> tuple[str, asyncio.Future]:
         approval_id = uuid.uuid4().hex
         future: asyncio.Future = asyncio.get_running_loop().create_future()
+        now = time.time()
         self._pending[approval_id] = _Pending(
-            context.user_id, context.session_id, tool, future, time.time()
+            context.user_id,
+            context.session_id,
+            tool,
+            future,
+            now,
+            expires=now + APPROVAL_TIMEOUT_SECONDS if expires is None else expires,
+            card=dict(card or {}),
         )
         return approval_id, future
+
+    def withdraw(self, user_id: str, approval_id: str) -> bool:
+        """The app that asked gives the approval up: the wait ends as if unanswered."""
+        pending = self._pending.get(approval_id)
+        if pending is None or pending.user_id != user_id or pending.future.done():
+            return False
+        pending.future.set_result(_WITHDRAWN)
+        return True
+
+    def shorten(self, approval_id: str, until: float) -> None:
+        pending = self._pending.get(approval_id)
+        if pending is not None:
+            pending.expires = min(pending.expires, until)
 
     def resolve(self, user_id: str, approval_id: str, decision: str, reason: str = "") -> bool:
         pending = self._pending.get(approval_id)
@@ -551,6 +599,8 @@ class ApprovalBroker:
                 "session_id": item.session_id,
                 "tool": item.tool,
                 "created_at": item.created,
+                "expires_at": _iso(item.expires),
+                **item.card,
             }
             for approval_id, item in self._pending.items()
             if item.user_id == user_id and not item.future.done()
@@ -558,6 +608,33 @@ class ApprovalBroker:
 
 
 broker = ApprovalBroker()
+
+
+def _iso(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, UTC).isoformat(timespec="seconds")
+
+
+async def _answer(approval_id: str, future: asyncio.Future, timeout: float, gone) -> str | None:
+    """The decision, or None when no one answered: by the deadline, or within
+    READER_GONE_SECONDS of the app that showed the card going away."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    if gone is not None and not gone.is_set():
+        waiter = asyncio.ensure_future(gone.wait())
+        try:
+            await asyncio.wait({future, waiter}, timeout=timeout, return_when="FIRST_COMPLETED")
+        finally:
+            waiter.cancel()
+    if future.done():
+        return str(future.result())
+    remaining = deadline - loop.time()
+    if gone is not None and gone.is_set() and remaining > READER_GONE_SECONDS:
+        remaining = READER_GONE_SECONDS
+        broker.shorten(approval_id, time.time() + remaining)
+    try:
+        return str(await asyncio.wait_for(future, max(0.0, remaining)))
+    except TimeoutError:
+        return None
 
 
 async def request_approval(
@@ -573,7 +650,7 @@ async def request_approval(
     decision, _said = await request_decision(
         context, tool_name, params, reason=reason, timeout=timeout, preview=preview
     )
-    return decision
+    return str(decision)
 
 
 async def request_decision(
@@ -585,16 +662,24 @@ async def request_decision(
     timeout: float | None = None,
     preview: dict | None = None,
     scope: dict | None = None,
-) -> tuple[str, str]:
+) -> Decision:
     """Ask the user through the run's event sink: (allow | deny | always, the reason
-    they gave with a Deny). ``preview`` (a file change's diff) is shown on the prompt,
-    and ``scope`` (approval_scope: where it acts, whether it can be undone)."""
+    they gave with a Deny), and ``.expired`` when no one answered. ``preview`` (a file change's diff)
+    is shown on the prompt, and ``scope`` (approval_scope: where it acts, whether it can
+    be undone). Unanswered (the deadline, the app gone, the app withdrawing it) is a deny."""
     from agents.events import emit, has_event_sink
 
     if not has_event_sink():
-        return "deny", ""
+        return Decision("deny", "")
     timeout = APPROVAL_TIMEOUT_SECONDS if timeout is None else timeout
-    approval_id, future = broker.open(context, tool_name)
+    category = tool_category(tool_name, params=params)
+    expires = time.time() + timeout
+    approval_id, future = broker.open(
+        context,
+        tool_name,
+        expires,
+        {"input": shown(params), "category": category, "reason": reason},
+    )
     streak = broker.quick_allows(context.user_id)
     try:
         await emit(
@@ -603,9 +688,10 @@ async def request_decision(
                 "approval_id": approval_id,
                 "tool": tool_name,
                 "input": params,
-                "category": tool_category(tool_name, params=params),
+                "category": category,
                 "reason": reason,
                 "expires_in": int(timeout),
+                "expires_at": _iso(expires),
                 **({"preview": preview} if preview else {}),
                 **({"scope": scope} if scope else {}),
                 # Asked every time, in every mode: the card offers no "Always in this chat".
@@ -616,10 +702,11 @@ async def request_decision(
             # What a value too long for one event lost on the way: the card says so.
             cuts_key="cut",
         )
-        try:
-            decision = str(await asyncio.wait_for(future, timeout=timeout))
-        except TimeoutError:
-            decision = "deny"
+        answered = await _answer(approval_id, future, timeout, context.reader_gone)
+        expired = answered in (None, _WITHDRAWN)
+        decision = "deny" if expired or answered is None else answered
+        if expired:
+            logger.info("Approval %s for %s ended with no answer", approval_id, tool_name)
         if decision == "always" and tool_name in always_ask_tools():
             # Asked every time: an "always" from a client that offered it anyway is this
             # one call, and nothing is kept for a later one.
@@ -630,8 +717,15 @@ async def request_decision(
                 if context.persist_always:
                     chat_always_store().add(context.user_id, context.session_id, key)
         said = broker.reason(approval_id) if decision == "deny" else ""
-        await emit("approval_resolved", {"approval_id": approval_id, "decision": decision})
-        return decision, said
+        await emit(
+            "approval_resolved",
+            {
+                "approval_id": approval_id,
+                "decision": decision,
+                **({"expired": True} if expired else {}),
+            },
+        )
+        return Decision(decision, said, expired)
     finally:
         broker.close(approval_id)
 

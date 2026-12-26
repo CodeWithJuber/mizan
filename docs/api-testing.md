@@ -216,6 +216,46 @@ found in it is taken out and makes later changes in the run ask first.
 Client tools are offered only to a person reading the chat now, never to a
 scheduled or unattended run.
 
+Send `"workspace": {"name": "<the project's label>"}` with the tools (1-100
+characters, never a path). The model is then told that this project is open in
+the person's app and is read, changed and run with the `client__` tools, and that
+MIZAN's own `workspace_` tools act on a separate project on the server. Without
+any client tools the model reads that no project is open in the chat.
+`workspace_bound` in `GET /api/chat/capabilities` is about a project on the
+server, so it stays `false` for a client's own project.
+
+### Approvals: asking, answering, giving up
+
+A change in `ask` or `auto_edits` mode waits for the person. MIZAN sends
+`approval_request` with `approval_id` (32 hex characters), `tool`, `input`,
+`category`, `reason`, `expires_in` (seconds) and `expires_at` (ISO 8601, UTC),
+and sometimes `preview` (a file change's diff), `scope` (where it acts and whether
+it can be undone), `always_asks` (offer no "Always") and `fatigue`.
+
+- **Answer** with `POST /api/chat/approvals/{approval_id}` and
+  `{"decision": "allow" | "always" | "deny", "reason": "<with a deny, optional>"}`.
+  The agent reads a deny's reason and changes course.
+- **Wait until `expires_at`** (600 s from the request), not a fixed short timeout:
+  a person decides at human speed.
+- **Give it up** with `DELETE /api/chat/approvals/{approval_id}` when your own wait
+  ends or your window closes. The run stops waiting at once and reads it as
+  unanswered. Both routes answer 404 for an id that is not a pending approval of
+  yours (another person's id reads the same).
+- **When the stream that showed the card goes away** (the app closed, reloaded or
+  stopped reading), no one else can see the card, so the run waits only 60 more
+  seconds, not the full 600.
+- **Stopping the run** (`POST /api/chat/{session_id}/stop`) ends its approvals too.
+
+Every way out sends `approval_resolved` with `approval_id` and `decision`. When no
+one answered (the deadline, the stream gone, a `DELETE`), `decision` is `deny`
+and `expired` is `true`: nothing was done, and the agent says no one answered,
+never that the person declined. No approval is left pending.
+
+`GET /api/chat/approvals` lists your pending ones as `{"pending": [...]}`, each with
+`approval_id`, `session_id`, `tool`, `created_at`, `expires_at`, `input` (`text`,
+`complete`, `params_sha256`), `category` and `reason`: enough to draw the card
+again after reconnecting.
+
 **`POST /api/chat`** takes only `session_id`, `content`, `timezone` and the
 optional `agent_id` and `model_override`: no `request_id`, images, project,
 permission mode, `thinking` or `stateless`. It answers
@@ -231,7 +271,7 @@ pushed over the WebSocket `/ws/{client_id}`.
 | `GET /api/chat/{session_id}/run-state` | Whether an answer is still being written |
 | `POST /api/chat/{session_id}/stop` | Stop it |
 | `DELETE /api/chat/{session_id}` | Erase the chat everywhere (Mahw) and get a receipt |
-| `GET /api/chat/approvals`, `POST /api/chat/approvals/{id}` | Actions waiting for your Allow/Deny |
+| `GET /api/chat/approvals`, `POST /api/chat/approvals/{id}`, `DELETE /api/chat/approvals/{id}` | Actions waiting for your Allow/Deny; `DELETE` gives one up (see Approvals above) |
 | `GET /api/chat/held`, `POST /api/chat/held/{id}` | Actions an unattended run (a watcher, a Telegram, email or WhatsApp message) held for you |
 
 ## Base model against MIZAN (debug mode)

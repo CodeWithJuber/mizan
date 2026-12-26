@@ -164,6 +164,23 @@ async def test_the_no_project_line_appears_only_while_nothing_is_bound(tmp_path,
         assert "No project is open" not in await agent._build_system_prompt()
 
 
+async def test_a_project_open_in_the_persons_app_is_read_with_its_tools_not_called_absent():
+    from agents import client_tools
+
+    write = client_tools.Declared(
+        "write_file", "Write a file in the open project", {"type": "object"}, False
+    )
+    agent = make_agent([])
+    with client_tools.bind([write], "p06c-demo"):
+        prompt = await agent._build_system_prompt()
+    assert "No project is open" not in prompt
+    line = next(row for row in prompt.split("\n") if "open in the person's own app" in row)
+    assert '"p06c-demo"' in line and "client__" in line and "workspace_" in line
+    with client_tools.bind([write]):  # tools, no project name
+        assert "No project is open" not in await agent._build_system_prompt()
+    assert "open in the person's own app" not in await agent._build_system_prompt()
+
+
 async def test_the_no_project_line_tells_it_to_stop_not_to_write_a_template():
     prompt = await make_agent([])._build_system_prompt()
     line = prompt[prompt.index("No project is open") :].split("\n")[0]

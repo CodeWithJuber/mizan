@@ -368,6 +368,8 @@ class ChatEventChannel:
         # restarting proxy) or stopped reading. The run is not tied to it: it
         # finishes and saves its answer, which the app reads from history.
         self.detached = False
+        # Set with ``detached``: an approval only that reader could answer ends soon.
+        self.gone = asyncio.Event()
 
     async def emit(self, kind: str, **data: Any) -> None:
         if self.closed:
@@ -416,6 +418,7 @@ class ChatEventChannel:
 
     def detach(self) -> None:
         self.detached = True
+        self.gone.set()
 
     def close(self) -> None:
         self.closed = True
