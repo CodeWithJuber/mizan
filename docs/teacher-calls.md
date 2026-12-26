@@ -19,6 +19,8 @@ Every answer's `usage` (saved with the assistant message, returned in the chat s
 
 The running summary of a very long chat (`reasoning/context_engine.py`) is a model call made outside the agent: Iqtisad charges it, but it is not in `usage.calls` or `usage.lisan`.
 
+In the chat, an answer's Sources and checks row names who did the work: **MIZAN alone** when no model was called, **Small model · name** when a cheaper listed model did project work, or **Teacher called · name** when the agent's own model took over from it. Opened, the row says why (`frontend/src/features/chat/whoAnswered.ts`). When the agent's own model simply answered, the model chip already names it, so nothing is added.
+
 ## Over time: `GET /api/tadbir/teacher-calls`
 
 `?days=30` (1 to 365) and `scope=me` (your own answers) or `scope=all` (administrators: every user's). It reads the saved answers' usage only, never their text, and returns:

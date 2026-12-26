@@ -18,6 +18,7 @@ import { isSidq, sidqHeadline, sidqLines, sidqLinksNote } from "../../utils/sidq
 import { ahlHeadline, ahlLines, isAhl } from "../../utils/ahl.ts";
 import { recalledFor, recalledHeadline, recalledLines } from "../../utils/recalled.ts";
 import { goalSource, isNiyyah, niyyahHeadline } from "../../utils/niyyah.ts";
+import { whoAnswered } from "./whoAnswered";
 import { cognitiveMetrics, fmtCost, fmtTokens, promptTokens, usageMetrics } from "../../utils/responseMetrics.ts";
 import IsnadView from "../../components/IsnadView";
 
@@ -80,12 +81,14 @@ function callLine(call: MessageUsageMeta): string {
   return [call.model || "model not reported", tokens, cost].filter(Boolean).join(" · ");
 }
 
-function Chip({ children, tone, title }: { children: React.ReactNode; tone?: "warning"; title?: string }) {
+function Chip({ children, tone, title, wrap }: { children: React.ReactNode; tone?: "warning"; title?: string; wrap?: boolean }) {
   return (
     <span
       title={title}
       className={cn(
-        "inline-flex items-center gap-1 whitespace-nowrap",
+        "inline-flex items-center gap-1",
+        // A long model name and its usage may break at spaces: a phone is narrower than they are.
+        wrap ? "max-w-full whitespace-normal" : "whitespace-nowrap",
         tone === "warning" ? "text-amber-800 dark:text-warning" : "text-muted-foreground",
       )}
     >
@@ -115,6 +118,7 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
   const reported = meta && "research" in meta ? meta.research : undefined;
   const research = isResearch(reported) ? { report: reported, ...researchView(reported) } : null;
   const usage = usageMetrics(meta);
+  const who = whoAnswered(meta?.lisan);
   const calls = Array.isArray(meta?.calls) ? meta.calls : [];
   const measured = debug && cognitive ? cognitiveMetrics(cognitive) : null;
   // Debug diagnostics count only when something was measured: no row opens onto nothing.
@@ -130,7 +134,7 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
   const capWarning = billing?.cap_alert === "warning_80" || billing?.cap_alert === "exceeded_100"
     ? billing : null;
 
-  if (!isnad && !sidq && !ahl && !amanah && !niyyah && !research && !recalled.length && !usage.parts.length && !diagnostics && !capWarning) return null;
+  if (!isnad && !sidq && !ahl && !amanah && !niyyah && !research && !recalled.length && !usage.parts.length && !diagnostics && !capWarning && !who) return null;
 
   return (
     <div className="mt-2 text-xs">
@@ -195,13 +199,14 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
             {capWarning.cap_alert === "exceeded_100" ? "spending cap reached" : "near your spending cap"}
           </Chip>
         )}
+        {who && <Chip title={who.title} wrap>{who.label}</Chip>}
         {(meta?.model || tokens || cost) && (
-          <Chip>
+          <Chip wrap>
             <span className="font-mono">{[meta?.model, tokens, cost].filter(Boolean).join(" · ")}</span>
           </Chip>
         )}
         {/* Nothing else to name: the row says what it holds, never a bare "Details". */}
-        {!isnad && !sidq && !ahl && !amanah && !niyyah && !research && !recalled.length && !meta?.model && !tokens && !cost && !capWarning && (
+        {!isnad && !sidq && !ahl && !amanah && !niyyah && !research && !recalled.length && !meta?.model && !tokens && !cost && !capWarning && !who && (
           <Chip>{usage.parts.length ? usage.parts.join(" · ") : "Diagnostics (debug)"}</Chip>
         )}
         <ChevronRight className={cn("size-3 text-muted-foreground transition-transform", open && "rotate-90")} />
@@ -367,8 +372,9 @@ export function SourcesAndChecks({ meta, cognitive, debug = false }: Props) {
               )}
             </Section>
           )}
-          {(usage.parts.length > 0 || meta?.run_record) && (
+          {(usage.parts.length > 0 || meta?.run_record || who) && (
             <Section title="Model and usage">
+              {who && <p>{who.title}</p>}
               {usage.parts.length > 0 && <p className="font-mono text-xs">{usage.parts.join(" · ")}</p>}
               {usage.explanations.map((text) => <p key={text}>{text}</p>)}
               {calls.length > 1 && (

@@ -676,6 +676,9 @@ async function stream(req, res) {
           { model: "claude-haiku-5-5", input_tokens: 3, cache_read: 6900, output_tokens: 40, cost_usd: 0.0004, cost_estimated: true },
         ],
         run_record: "a".repeat(32),
+        // A smaller listed model tried the project work first; its checks failed, so the
+        // agent's own model repaired it (docs/teacher-calls.md, usage.lisan.student).
+        lisan: { calls: 2, zero_call: false, source: "language_model", verified: true, student: { model: "qwen3:4b", passed: false, teacher: "claude-haiku-5-5" } },
         // A line from another chat the model was shown, with the words it was recalled for (#126).
         recalled: [{ session_id: "older-chat", created_at: "2026-12-01T08:00:00Z", content: "I always want tests with a todo app", because: ["tests", "todo"] }],
       },

@@ -308,6 +308,17 @@ export interface HeldActionRef {
 
 // ===== Model Transparency / Cost Types (chat upgrade workstreams C + E) =====
 
+/** An answer's language-model calls (`usage.lisan`, docs/teacher-calls.md). `student` is
+ *  there only when a cheaper listed model did project work first: whether MIZAN's checks
+ *  passed it (null: nothing was checked) and the agent's own model that took over, if any. */
+export interface LisanUsage {
+  calls?: number;
+  zero_call?: boolean;
+  source?: "mizan" | "language_model";
+  verified?: boolean;
+  student?: { model: string; passed: boolean | null; teacher: string };
+}
+
 /** Observed per-message provider usage and application-measured timing.
  *  `model` is the OBSERVED model id from the wire, not the requested one.
  *  `cost_usd` is provider-reported (authoritative) when `cost_estimated`
@@ -331,6 +342,8 @@ export interface MessageUsageMeta {
   completion_status?: "abstained" | "unverified_answer" | "evidence_observed" | "incomplete"
     | "human_review_required" | "reviewed_memory" | "missing_receipt" | "empty_response" | "tool_request" | "failed"
     | "verified_by_mizan" | "stopped";
+  /** How often this answer called a language model, and who did the work (docs/teacher-calls.md). */
+  lisan?: LisanUsage;
   /** "mizan" when MIZAN's own orchestration (Tadbir) produced the answer. */
   orchestrator?: "mizan" | "language_model";
   /** What supports each claim of the answer (Isnad). */
