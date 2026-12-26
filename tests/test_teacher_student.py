@@ -206,8 +206,8 @@ def test_a_listed_model_is_called_at_the_provider_that_serves_it(monkeypatch):
 
 async def test_a_person_who_stopped_the_student_neither_charges_it_nor_calls_the_teacher(
     shop,
-    agent,
-    monkeypatch,  # noqa: F811
+    agent,  # noqa: F811
+    monkeypatch,
 ):
     act, writes = agent._execute_tool_safe, []
 
@@ -262,3 +262,28 @@ def test_an_owned_model_or_a_persons_own_key_keeps_its_provider(monkeypatch):
     hosted = Hosted()
     assert providers.client_for("qwen3:4b", hosted) is hosted
     assert not providers.serves("qwen3:4b", hosted)
+
+
+async def test_without_a_student_a_change_the_person_declined_gets_no_repair_turn(
+    shop,
+    agent,  # noqa: F811
+    monkeypatch,
+):
+    monkeypatch.setenv("MIZAN_LISAN_MODELS", "")
+    act, writes = agent._execute_tool_safe, []
+
+    async def ask(name, params):
+        if name == "workspace_write":
+            writes.append(params)
+            if len(writes) > 1:  # the first change approved, the second not
+                return {"error": "The user declined this action", "declined": True}
+        return await act(name, params)
+
+    monkeypatch.setattr(agent, "_execute_tool_safe", ask)
+    await shop.run(
+        [],
+        [edit(3), edit(4, "t2"), "You declined, so I stopped."],
+        [_verdict("FAIL", "AssertionError: expected 2, actual 3")],
+    )
+    assert shop.total() == "export const total = 3;\n"
+    assert len(shop.big.requests) == 3 and len(writes) == 2  # asked once, never again
