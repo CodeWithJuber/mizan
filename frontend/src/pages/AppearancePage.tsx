@@ -18,7 +18,7 @@ export default function AppearancePage() {
   const [developerMode, setDeveloperMode] = useDeveloperMode();
   return (
     <div className="page-wrapper">
-      <PageHeader title="Appearance" description="How MIZAN looks on this device." />
+      <PageHeader sub title="Appearance" description="How MIZAN looks on this device." />
       <div className="page-body">
         <div role="radiogroup" aria-label="Theme" className="grid max-w-xl grid-cols-3 gap-3">
           {MODES.map(({ mode, label, icon: Icon }) => (

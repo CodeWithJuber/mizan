@@ -429,7 +429,7 @@ export default function AccountPage() {
 
   return (
     <div className="page-wrapper">
-      <PageHeader title="Account" description={who ? `Signed in as ${who.username}` : "Your sign-in, recovery codes and account."} />
+      <PageHeader sub title="Account" description={who ? `Signed in as ${who.username}` : "Your sign-in, recovery codes and account."} />
       <div className="page-body">
         {!who && me.isError ? (
           <div className="max-w-2xl space-y-2">

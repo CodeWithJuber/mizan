@@ -36,6 +36,7 @@ function reply(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
+vi.mock("@/components/ui/sidebar", () => ({ SidebarTrigger: () => null }));
 vi.mock("../../utils/authFetch", () => ({
   authFetch: vi.fn(async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
@@ -104,7 +105,7 @@ describe("one search over your connectors and the catalogue", () => {
   });
 
   it("opens Add connector when the address asks for it, with an API (OpenAPI) way in", async () => {
-    window.history.replaceState(null, "", "/settings/connectors?add=1");
+    window.history.replaceState(null, "", "/connectors?add=1");
     renderPage();
     expect(await screen.findByRole("heading", { name: "Add a connector" })).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: "API (OpenAPI)" }));

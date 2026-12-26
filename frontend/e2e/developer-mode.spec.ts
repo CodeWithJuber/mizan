@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { openSettingsPage, settingsPages } from "./settings-menu";
 
 // Developer mode (#124): an administrator's Settings and the chat's + menu hold only
 // what everyone uses until Developer mode is on (Settings → Appearance); a developer
@@ -36,11 +37,9 @@ test("developer tools stay out of the menus until Developer mode is on", async (
 }) => {
   await signIn(page);
   await page.goto("/settings/account");
-  const menu = page.getByRole("navigation", { name: "Settings" });
-  await expect(menu.getByRole("link", { name: "Spending" })).toBeVisible();
-  await expect(menu.getByRole("link", { name: "System settings" })).toHaveCount(
-    0,
-  );
+  await expect(page.locator("[data-settings-page]")).toBeVisible();
+  expect(await settingsPages(page)).toContain("Spending");
+  expect(await settingsPages(page)).not.toContain("System settings");
   await shot(page, "settings-off");
 
   await page.goto("/chat");
@@ -56,9 +55,7 @@ test("developer tools stay out of the menus until Developer mode is on", async (
   await expect(
     page.getByRole("switch", { name: "Developer mode" }),
   ).toBeChecked();
-  await expect(
-    menu.getByRole("link", { name: "System settings" }),
-  ).toBeVisible();
+  await expect.poll(() => settingsPages(page)).toContain("System settings");
   await shot(page, "settings-on");
 
   await page.goto("/chat");
@@ -71,9 +68,38 @@ test("a developer page opened by its address keeps its menu", async ({
 }) => {
   await signIn(page);
   await page.goto("/settings/developer/system");
-  await expect(
-    page
-      .getByRole("navigation", { name: "Settings" })
-      .getByRole("link", { name: "System settings" }),
-  ).toBeVisible();
+  await expect(page.locator("[data-settings-page]")).toBeVisible();
+  expect(await settingsPages(page)).toContain("System settings");
+});
+
+// #114: the menu is taller than the window. It scrolled the whole page instead of itself,
+// so a page opened from its end sat above the fold and the pane looked blank.
+for (const [link, path] of [
+  ["Hooks", "hooks"],
+  ["Plugins", "plugins"],
+  ["Teach MIZAN", "teach"],
+] as const) {
+  test(`${link}, at the end of the menu, opens in view`, async ({ page }) => {
+    await signIn(page);
+    await page.goto("/settings/developer/system");
+    await openSettingsPage(page, link);
+    await expect(page).toHaveURL(new RegExp(`/settings/developer/${path}$`));
+    const box = await page.locator("[data-settings-page]").boundingBox();
+    expect(box!.y).toBeGreaterThanOrEqual(0);
+    expect(box!.y).toBeLessThan(160);
+  });
+}
+
+test("a page past the end of the menu's own scroll is shown in the menu when opened by its address", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/settings/developer/hooks");
+  if (page.viewportSize()!.width < 768) {
+    // On a phone the picker itself names the open page.
+    await expect(page.getByRole("combobox", { name: "Settings page" })).toHaveText(/Hooks/);
+    return;
+  }
+  const link = page.getByRole("navigation", { name: "Settings" }).getByRole("link", { name: "Hooks", exact: true });
+  await expect(link).toBeInViewport();
+  const box = await page.locator("[data-settings-page]").boundingBox();
+  expect(box!.y).toBeGreaterThanOrEqual(0);
 });

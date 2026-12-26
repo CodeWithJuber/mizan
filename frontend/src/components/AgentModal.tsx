@@ -696,7 +696,7 @@ export function AgentModal({
                   ))}
                   {connectors.isSuccess && connectorRows.length === 0 && (
                     <p className={hint}>
-                      No connectors yet. <Link to="/settings/connectors" className="font-medium text-brand hover:underline">Add one</Link>.
+                      No connectors yet. <Link to="/connectors" className="font-medium text-brand hover:underline">Add one</Link>.
                     </p>
                   )}
                 </div>

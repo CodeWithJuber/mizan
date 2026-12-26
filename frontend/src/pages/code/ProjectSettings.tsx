@@ -231,7 +231,7 @@ function Connectors({ project }: { project: Project }) {
         <p className="text-sm text-muted-foreground">Loading your connectors…</p>
       ) : connectors.length === 0 ? (
         <p className="text-sm text-muted-foreground">
-          No connectors yet. <Link to="/settings/connectors" className="text-brand underline">Add one in Settings → Connectors</Link>.
+          No connectors yet. <Link to="/connectors" className="text-brand underline">Add one in Connectors</Link>.
         </p>
       ) : (
         <ul className="divide-y rounded-lg border" aria-label="Connectors for this project">

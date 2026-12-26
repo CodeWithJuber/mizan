@@ -9,8 +9,9 @@
  * AI are held by Amanah until the person trusts them.
  */
 import { useEffect, useRef, useState } from "react";
-import { Plug, PlugZap, Plus, Search } from "lucide-react";
+import { PlugZap, Plus, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Input } from "@/components/ui/input";
 import { confirmDialog } from "@/components/ui/confirm";
 import { addToast } from "../components/Toast";
@@ -319,23 +320,21 @@ export default function ConnectorsPage() {
       <div className="page-body">
         <div className="mx-auto w-full max-w-5xl min-w-0 space-y-6">
           <header className="space-y-3">
-            <div className="flex flex-wrap items-start gap-3">
-              <div className="min-w-0 flex-1">
-                <h2 className="page-title flex items-center gap-2">
-                  <Plug className="size-6 text-brand" aria-hidden /> Connectors
-                </h2>
-                <p className="page-description">
-                  MCP servers whose tools your agent can use (GitHub, Notion, databases, search and more), outside
-                  AG-UI agents it can ask and APIs described by an OpenAPI document. Their tools still pass permission
-                  checks and your approval mode.
-                </p>
-              </div>
+            <div className="flex flex-wrap items-center gap-3">
+              {/* Its own place in the sidebar now, so it brings the phone's menu button. */}
+              <SidebarTrigger className="-ml-1 md:hidden" />
+              <h1 className="min-w-0 flex-1 text-lg font-semibold tracking-tight sm:text-xl">Connectors</h1>
               {!showAdd && (
                 <Button onClick={() => setAdding(true)}>
                   <Plus aria-hidden /> Add connector
                 </Button>
               )}
             </div>
+            {/* Under the row, not in it: beside the button a phone squeezes it to a few words a line. */}
+            <p className="page-description">
+              Apps, MCP servers and APIs that MIZAN can use for you, such as GitHub, Notion or a database. Every tool
+              still goes through permission checks and your approval mode.
+            </p>
             {data && <CapabilityBadges capabilities={capabilities} />}
           </header>
 

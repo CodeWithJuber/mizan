@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import { openSettingsPage } from "./settings-menu";
 
 // Agents that work alone (docs/automation.md, docs/muraqabah.md, docs/bab.md), against
 // the mock API: a schedule chosen in plain words on the person's own clock, its runs with
@@ -163,7 +164,7 @@ test("a watcher's runs and agent are shown, and its agent is changed by name", a
 test("Connected apps shows each app's state, links one, and chooses who answers there", async ({ page }) => {
   await signIn(page);
   await page.goto("/settings/account");
-  await page.getByRole("link", { name: "Connected apps" }).click();
+  await openSettingsPage(page, "Connected apps");
   await expect(page).toHaveURL(/\/settings\/apps$/);
   await expect(page.getByRole("heading", { name: "Connected apps" })).toBeVisible();
 

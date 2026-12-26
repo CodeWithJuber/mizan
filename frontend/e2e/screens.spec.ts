@@ -47,11 +47,15 @@ for (const scheme of ["light", "dark"] as const) {
   });
 }
 
-const PAGES = ["/agents", "/library/memory", "/automations/watchers", "/settings/developer/system", "/settings/connectors", "/code"];
+const PAGES = [
+  "/agents", "/agents/majlis", "/library/memory", "/library/documents", "/tasks", "/automations/watchers", "/agents/verifier", "/connectors", "/code",
+  "/settings/skills", "/settings/channels", "/settings/spending", "/settings/developer/system",
+  "/settings/developer/debug", "/settings/developer/compare", "/settings/developer/agi", "/settings/developer/teach",
+  "/settings/developer/plugins", "/settings/developer/events", "/settings/developer/hooks",
+];
 
 for (const scheme of ["light", "dark"] as const) {
   test(`pages ${scheme}`, async ({ page }, info) => {
-    test.skip(info.project.name !== "desktop", "desktop only");
     await open(page, scheme);
     for (const path of PAGES) {
       await page.goto(path);
@@ -74,6 +78,7 @@ for (const scheme of ["light", "dark"] as const) {
     const box = page.getByLabel("Message MIZAN");
     await box.fill("Build a todo app in React");
     await box.press("Enter");
+    await page.getByRole("alert").filter({ hasText: "Write src/Todo.jsx" }).getByRole("button", { name: "Allow", exact: true }).click();
     await page.getByRole("button", { name: "Send message" }).waitFor({ timeout: 20_000 });
     await page.waitForTimeout(400);
     await page.screenshot({ path: `${OUT}/${tag}-code-chat.png` });
@@ -93,7 +98,7 @@ for (const scheme of ["light", "dark"] as const) {
     const tag = `${info.project.name}-${scheme}`;
     await open(page, scheme);
     await page.request.post("/api/e2e/connectors/reset", { headers: { Authorization: "Bearer e2e-token" } });
-    await page.goto("/settings/connectors");
+    await page.goto("/connectors");
     await page.getByRole("heading", { name: "GitHub" }).waitFor();
     await page.waitForTimeout(400);
     await page.screenshot({ path: `${OUT}/${tag}-connectors.png`, fullPage: true });

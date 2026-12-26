@@ -41,19 +41,23 @@ function lit(path: string): string[] {
 }
 
 describe("the sidebar's places", () => {
-  it("are seven, Tasks opens the Tasks home and Verifier opens the verifier", () => {
+  it("are seven, Tasks opens the Tasks home and Connectors opens the connectors", () => {
     const links = at("/chat");
-    expect(links.map((link) => link.textContent)).toEqual(["Chat", "Code", "Agents", "Library", "Tasks", "Verifier", "Settings"]);
+    expect(links.map((link) => link.textContent)).toEqual(["Chat", "Code", "Agents", "Library", "Tasks", "Connectors", "Settings"]);
     expect(within(links[4]).getByText("Tasks")).toBeTruthy();
     expect(links[4].getAttribute("href")).toBe("/tasks");
-    expect(links[5].getAttribute("href")).toBe("/verifier");
+    expect(links[5].getAttribute("href")).toBe("/connectors");
   });
 
-  it("lights Verifier, and only Verifier, on the verifier page", () => {
-    expect(lit("/verifier")).toEqual(["Verifier"]);
+  it("lights Connectors, and only Connectors, on the connectors page", () => {
+    expect(lit("/connectors")).toEqual(["Connectors"]);
     cleanup();
-    const verifier = at("/verifier")[5];
-    expect(verifier.getAttribute("aria-current")).toBe("page");
+    const connectors = at("/connectors")[5];
+    expect(connectors.getAttribute("aria-current")).toBe("page");
+  });
+
+  it("lights Agents on the verifier, which lives under Agents", () => {
+    expect(lit("/agents/verifier")).toEqual(["Agents"]);
   });
 
   it("lights Tasks, and only Tasks, on the Tasks home", () => {

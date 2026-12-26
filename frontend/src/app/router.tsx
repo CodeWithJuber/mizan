@@ -159,14 +159,17 @@ export const routes: RouteObject[] = [
       { path: "chat/:sessionId?", element: <ChatPage /> },
       { path: "code/:projectId?", element: <CodePage /> },
       { path: "code/:projectId/settings", element: <ProjectSettingsPage /> },
-      { path: "verifier", element: <VerifierDemoPage /> },
+      // The verifier lives under Agents now; its old address still opens it.
+      { path: "verifier", element: <Navigate to="/agents/verifier" replace /> },
+      { path: "connectors", ...page(<WithApi page={ConnectorsPage} />) },
       {
         path: "agents",
-        element: <SectionLayout title="Agents" tabs={[{ to: "/agents", label: "Your agents", end: true }, { to: "/agents/standup", label: "Standup" }, { to: "/agents/majlis", label: "Majlis" }]} />,
+        element: <SectionLayout title="Agents" tabs={[{ to: "/agents", label: "Your agents", end: true }, { to: "/agents/standup", label: "Standup" }, { to: "/agents/majlis", label: "Majlis" }, { to: "/agents/verifier", label: "Verifier" }]} />,
         children: [
           { index: true, element: <AgentsPage /> },
           { path: "standup", ...page(<StandupPage />) },
           { path: "majlis", ...page(<WithApi page={MajlisPage} />) },
+          { path: "verifier", element: <VerifierDemoPage /> },
         ],
       },
       {
@@ -227,7 +230,7 @@ export const routes: RouteObject[] = [
           { path: "appearance", element: <AppearancePage /> },
           { path: "channels", ...page(<WithApi page={ChannelsPage} />) },
           { path: "apps", ...page(<WithApi page={ConnectedAppsPage} />) },
-          { path: "connectors", ...page(<WithApi page={ConnectorsPage} />) },
+          { path: "connectors", element: <ToConnectors /> },
           { path: "skills", ...page(<WithApi page={SkillsPage} />) },
           { path: "spending", element: <SpendingRoute /> },
           { path: "receipts", element: <ReceiptsRoute /> },
@@ -273,6 +276,12 @@ export const routes: RouteObject[] = [
 
 export const router = createBrowserRouter(routes);
 
+
+/** Settings → Connectors moved to /connectors; bookmarks and ?add=1 links still arrive. */
+function ToConnectors() {
+  const { search, hash } = useLocation();
+  return <Navigate to={`/connectors${search}${hash}`} replace />;
+}
 
 function SettingsOutlet() {
   return <Outlet />;

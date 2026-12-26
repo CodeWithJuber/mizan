@@ -29,6 +29,7 @@ function reply(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 }
 
+vi.mock("@/components/ui/sidebar", () => ({ SidebarTrigger: () => null }));
 vi.mock("../../utils/authFetch", () => ({
   authFetch: vi.fn(async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";

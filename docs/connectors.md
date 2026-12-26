@@ -8,7 +8,7 @@ back to the initialize handshake for older servers.
 
 ## Adding a server
 
-Open **Settings → Connectors** (`/settings/connectors`; `?add=1` opens the add
+Open **Connectors** in the sidebar (`/connectors`, which `/settings/connectors` still reaches; `?add=1` opens the add
 panel, which the chat's connector menu links to). One search box, **Search your
 connectors and apps**, covers your own connectors, the presets ("Apps you can
 add", each marked **Added** when you have one) and the MCP Registry (asked once

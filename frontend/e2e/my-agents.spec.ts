@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import { settled } from "./settled";
 
 // Personal agents in use, against the mock API: the builder fits a phone and needs no
 // model, a chat keeps its agent and its header says who answers, an answer carries its
@@ -25,6 +26,7 @@ const card = (page: Page, name: string) =>
  * fail 4.5:1 on their tint, a finding of their own, not of these pages.
  */
 async function seriousFindings(page: Page): Promise<string[]> {
+  await settled(page);
   const results = await new AxeBuilder({ page }).exclude("[data-sonner-toaster]").analyze();
   return results.violations
     .filter((v) => v.impact === "critical" || v.impact === "serious")
