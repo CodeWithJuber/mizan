@@ -369,7 +369,13 @@ class PinnedIMAP(imaplib.IMAP4_SSL):
             literal_cap=IMAP_LITERAL,
             session_cap=IMAP_SESSION,
         )
-        self.file = self._wire  # type: ignore[assignment]  # read through the bounds
+
+    def shutdown(self) -> None:
+        """imaplib's own closes a file object it opened, whose name depends on the Python
+        version (``file``, ``_file`` from 3.14); this connection reads through ``Wire``."""
+        with contextlib.suppress(OSError):  # the server hung up first
+            self.sock.shutdown(socket.SHUT_RDWR)
+        self.sock.close()
 
     def read(self, size: int) -> bytes:
         assert self._wire is not None

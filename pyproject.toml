@@ -116,7 +116,8 @@ ml = [
 nlp = [
     # Native inference deps for mizan.nlp (nlp/) — CPU-friendly WSD.
     # Phase 1: sklearn per-lemma classifiers (joblib artifact). Install with: pip install "pymizan[nlp]"
-    "scikit-learn>=1.10.0,<1.11",
+    "scikit-learn>=1.10.0,<1.11; python_version >= '3.12'",
+    "scikit-learn>=1.9.1,<1.10; python_version < '3.12'",
     "joblib>=1.6.0,<2",
     "numpy>=2.4.6,<2.5; python_version < '3.12'",
     "numpy>=2.5.3,<3; python_version >= '3.12'",
