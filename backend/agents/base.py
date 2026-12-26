@@ -93,6 +93,7 @@ from providers import (
     ProviderRefusal,
     anthropic_effort,
     assistant_turn_content,
+    client_for,
     configured_provider_name,
     context_overflow,
     create_provider,
@@ -661,6 +662,24 @@ def workspace_only(workspace_id: str) -> Iterator[None]:
         yield
     finally:
         _workspace_only.reset(token)
+
+
+@contextmanager
+def running_on(agent: Any, model: str) -> Iterator[None]:
+    """While it holds, this run's turns go to ``model``, at the provider that serves it
+    and with its own harness profile; then back to the model the run was bound to (a
+    stronger one Tawbah chose inside is undone with it)."""
+    from workspace.store import FUZZY_EDITS
+
+    provider = client_for(model, agent.ai_client)
+    model = normalize_model_for_provider(model, getattr(provider, "provider_name", ""))
+    with ExitStack() as undo:  # whatever binding was made is undone, last first
+        undo.callback(
+            _execution_provider.reset, _execution_provider.set((id(agent), model, provider))
+        )
+        undo.callback(harness.reset_profile, harness.bind_model(model))
+        undo.callback(FUZZY_EDITS.reset, FUZZY_EDITS.set(weak_tier(provider)))
+        yield
 
 
 def emotional_context_line(reading: Any) -> str:
@@ -3610,11 +3629,17 @@ class BaseAgent:
             self.tawbah.loop(self.id, task, diagnosis)
         except Exception:  # noqa: BLE001 - a record must never break the run
             logger.debug("Tawbah record not kept", exc_info=True)
-        client = self.ai_client
         stronger = wazn.stronger(self.ai_model)
         if stronger:
+            client = self.ai_client
+            if not getattr(self, "_model_chosen", False):  # a person's choice keeps its provider
+                try:
+                    client = client_for(stronger, client)
+                except Exception:  # noqa: BLE001 - the stronger model's provider is not set up
+                    logger.warning("[TAWBAH] no provider for %s; same one kept", stronger)
+            served = normalize_model_for_provider(stronger, getattr(client, "provider_name", ""))
             # Undone with the run's own binding when the run ends (_execute_run).
-            _execution_provider.set((id(self), stronger, client))
+            _execution_provider.set((id(self), served, client))
             diagnosis["escalated_to"] = stronger
         logger.info(
             "[TAWBAH] %s failed %d times the same way (%s)%s",
@@ -4983,6 +5008,11 @@ Match the requested depth and self-correct errors."""
                 raise ValueError("Requested model provider is unavailable")
             model = normalize_model_for_provider(model_override, provider.provider_name)
         binding = _execution_provider.set((id(self), model, provider))
+        # A model the person chose, for this message or for this agent, does the work
+        # itself: no student stands in for it (Tadbir._student).
+        self._model_chosen = bool(model_override) or isinstance(
+            self.config.get("provider_override"), dict
+        )
         # The run's harness profile: the first saved one matching its model (agents/
         # harness_profiles.py), unless an A/B arm bound one for everything inside it.
         profile_binding = harness.bind_model(str(model or ""))
@@ -5198,6 +5228,7 @@ Match the requested depth and self-correct errors."""
                 len(getattr(self, "_llm_calls", []) or []),
                 getattr(self, "_lisan_tasks", None),
                 getattr(self, "_understood", None),
+                getattr(self, "_student", None),
             )
             asked = tabayyun.summary(inquiry)
             if asked:
@@ -5550,6 +5581,8 @@ Match the requested depth and self-correct errors."""
         # this request's usage.lisan (docs/teacher-calls.md).
         self._lisan_tasks: dict[str, int] = {}
         self._understood: dict[str, Any] | None = None
+        # The student (Wazn) that did project work, if one did, and how it went.
+        self._student: dict[str, Any] | None = None
         self._last_tool_results = []
         self._tool_invocation_started = False
         self._provider_attempt_started = False

@@ -9,6 +9,10 @@ failed attempt at the same work moves one step to a stronger model instead
 of asking the same model again. With no list, Lisan uses the agent's model.
 When the user attached an image to the turn (Basar), only models that read
 images are candidates, as far as the provider's catalog says.
+
+An agent's own work on a project starts the same way (``student``): the cheapest
+ready model does what MIZAN then checks itself, and the agent's own model, the
+teacher, repairs what failed the checks.
 """
 
 from __future__ import annotations
@@ -23,6 +27,8 @@ from .tajdid import CONTRACTS, store
 
 _PRIOR = {"alpha": 2.0, "beta": 1.0, "prior_alpha": 2.0, "prior_beta": 1.0, "forgetting": 0.99}
 _RNG = random.Random()
+# An agent's work on a project, which MIZAN checks file by file and with its tests.
+PROJECT_WORK = "agent:project"
 
 
 def models() -> list[str]:
@@ -60,20 +66,40 @@ def _posterior(task: str, model: str) -> BetaEstimator:
         return BetaEstimator(**_PRIOR)
 
 
+def estimate(task: str, model: str) -> float:
+    """How often this model's work of this kind has verified, so far."""
+    return float(_posterior(task, model).mean)
+
+
+def _ready(task: str, candidates: list[str], rng: random.Random | None) -> int | None:
+    """The index of the cheapest candidate whose sampled success reaches the level."""
+    generator = rng or _RNG
+    level = readiness()
+    for index, model in enumerate(candidates):
+        posterior = _posterior(task, model)
+        sample = generator.betavariate(max(posterior.alpha, 1e-6), max(posterior.beta, 1e-6))
+        if sample >= level:
+            return index
+    return None
+
+
+def student(task: str, own: str | None, rng: random.Random | None = None) -> str | None:
+    """The cheapest ready model listed before the agent's ``own``, or None: then the
+    agent's own model does the work itself."""
+    candidates = _candidates()
+    if own in candidates:
+        candidates = candidates[: candidates.index(own)]
+    index = _ready(task, candidates, rng)
+    return None if index is None else candidates[index]
+
+
 def choose(task: str, attempt: int, default: str | None, rng: random.Random | None = None) -> Any:
     """The model for this call: cheapest ready one, one step stronger per failed attempt."""
     candidates = _candidates()
     if not candidates or not task:
         return default
-    generator = rng or _RNG
-    level = readiness()
-    start = len(candidates) - 1
-    for index, model in enumerate(candidates):
-        estimate = _posterior(task, model)
-        sample = generator.betavariate(max(estimate.alpha, 1e-6), max(estimate.beta, 1e-6))
-        if sample >= level:
-            start = index
-            break
+    ready = _ready(task, candidates, rng)
+    start = len(candidates) - 1 if ready is None else ready
     return candidates[min(start + max(0, attempt), len(candidates) - 1)]
 
 
@@ -98,15 +124,15 @@ def record(task: str, model: str | None, worked: bool) -> None:
 
 def report() -> list[dict]:
     rows = []
-    for task in CONTRACTS:
+    for task in (PROJECT_WORK, *CONTRACTS):
         for model in models():
-            estimate = _posterior(task, model)
+            posterior = _posterior(task, model)
             rows.append(
                 {
                     "task": task,
                     "model": model,
-                    "success": round(float(estimate.mean), 3),
-                    "evidence": round(float(estimate.evidence), 2),
+                    "success": round(float(posterior.mean), 3),
+                    "evidence": round(float(posterior.evidence), 2),
                 }  # fmt: skip
             )
     return rows

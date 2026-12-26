@@ -26,6 +26,7 @@ import asyncio
 import base64
 import difflib
 import json
+import logging
 import math
 import os
 import re
@@ -74,6 +75,8 @@ from . import (
 )
 from .express import cautions, fence, furqan, phrase
 from .lisan import INSTRUCTIONS, Lisan, LisanUnavailable, language_name, long_files
+
+logger = logging.getLogger("mizan.tadbir")
 
 MODES = ("mizan", "hybrid", "strict", "llm")
 _RENEWALS: set[asyncio.Task] = set()  # instruction renewals running in the background
@@ -2078,22 +2081,45 @@ class Tadbir:
             await self._step()
         assert workspace_id is not None
         prompt = _handoff_prompt(task, _button(), u.language)
+        # Wazn: the cheapest ready model does work MIZAN checks itself; a question is
+        # answered in words nothing checks, so it stays with the agent's own model.
+        student = None if question else self._student()
         try:
             with workspace_context.running_in(owner, workspace_id):
                 before = await asyncio.to_thread(_project_hashes, owner, workspace_id)
                 with workspace_only(workspace_id):
-                    words = await model(prompt)
-                await self._step()
+                    words, finished = (
+                        await self._student_turn(student, prompt)
+                        if student
+                        else (await model(prompt), True)
+                    )
                 after = await asyncio.to_thread(_project_hashes, owner, workspace_id)
+                # A person who said no (Stop, a pause, a change they did not approve)
+                # ended the work: no model asks again, and a student is not charged.
+                ended = self._person_ended()
+                took_over = bool(student) and not ended
+                took_over = took_over and self._teacher_takes_over(finished, after != before)
+                if took_over:
+                    with workspace_only(workspace_id):
+                        said = await model(prompt)
+                    words = f"{words}\n\n{said}" if words else said
+                    after = await asyncio.to_thread(_project_hashes, owner, workspace_id)
+                    ended = self._person_ended()
+                await self._step()
                 checks, problem, changed, removed = await self._handoff_checks(
                     owner, workspace_id, before, after
                 )
+                if student and not ended:
+                    self._student_outcome(student, checks, problem)
                 repaired = False
-                if problem:
+                if problem and not ended:
                     # One repair turn, the problems shown to the model as data.
                     repaired = True
+                    repair = _repair_prompt(problem, u.language)
+                    if student and not took_over:  # the teacher has not read the request yet
+                        repair = f"{prompt}\n\nFiles were already changed for this. {repair}"
                     with workspace_only(workspace_id):
-                        words += "\n\n" + await model(_repair_prompt(problem, u.language))
+                        words += "\n\n" + await model(repair)
                     after = await asyncio.to_thread(_project_hashes, owner, workspace_id)
                     checks, problem, changed, removed = await self._handoff_checks(
                         owner, workspace_id, before, after
@@ -2149,6 +2175,67 @@ class Tadbir:
             streamed=len(words + report),
             model_words=True,
         )
+
+    def _student(self) -> str | None:
+        """The cheaper model that may do this project work first, or None. A model the
+        person chose is never replaced."""
+        from providers import serves
+
+        if getattr(self.coordinator, "_model_chosen", False):
+            return None
+        student = wazn.student(wazn.PROJECT_WORK, getattr(self.coordinator, "ai_model", None))
+        # Only a model a provider here serves by its name: one whose provider has no key,
+        # or that would leave an owned model or a person's own key, is never tried.
+        return student if student and serves(student, self.coordinator.ai_client) else None
+
+    async def _student_turn(self, student: str, prompt: str) -> tuple[str, bool]:
+        """What the student said, and whether it got to the end of its turn."""
+        from agents.base import running_on
+
+        assert self._model is not None
+        agent = self.coordinator
+        agent._student = {"model": student, "passed": None, "teacher": ""}
+        try:
+            with running_on(agent, student):
+                return await self._model(prompt), True
+        except Exception as exc:  # noqa: BLE001 - whatever stopped it, the teacher can work
+            logger.warning("[WAZN] student %s stopped (%s)", student, type(exc).__name__)
+            return str(getattr(agent, "_turn_text", "") or ""), False
+
+    def _person_ended(self) -> bool:
+        """Whether a person ended the model's last turn: Stop, a pause, or a change they
+        did not approve (each turn starts its tool results afresh, ``BaseAgent.think``)."""
+        agent = self.coordinator
+        results = getattr(agent, "_last_tool_results", None) or []
+        return bool(getattr(agent, "_paused", None)) or any(
+            isinstance(item.get("result"), dict)
+            and any(item["result"].get(key) for key in ("declined", "held_for_approval", "paused"))
+            for item in results
+        )
+
+    def _teacher_takes_over(self, finished: bool, changed: bool) -> bool:
+        """The student stopped partway or changed nothing: the agent's own model does the
+        work."""
+        if finished and changed:
+            return False
+        self.coordinator._student["teacher"] = str(self.coordinator.ai_model or "")
+        return True
+
+    def _student_outcome(
+        self, student: str, checks: list[tuple[str, bool | None, str]], problem: str
+    ) -> None:
+        """Credit the student with what MIZAN's checks found; work the teacher took over
+        and work nothing checked say nothing about it. A problem goes to the teacher."""
+        used = self.coordinator._student
+        if used["teacher"]:
+            return
+        if problem:
+            used.update(passed=False, teacher=str(self.coordinator.ai_model or ""))
+        elif checks and all(ok is True for _label, ok, _detail in checks):
+            used["passed"] = True
+        if used["passed"] is not None:
+            wazn.record(wazn.PROJECT_WORK, student, used["passed"])
+            trace.event("learn", "wazn", task=wazn.PROJECT_WORK, **used)
 
     async def _handoff_checks(
         self, owner: str, workspace_id: str, before: dict[str, str], after: dict[str, str]

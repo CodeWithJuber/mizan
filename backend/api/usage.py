@@ -222,6 +222,7 @@ def teacher_calls(
     calls: int,
     tasks: dict[str, int] | None,
     understood: dict | None,
+    student: dict | None = None,
 ) -> dict:
     """How much of one request the hosted model did, by MIZAN's own kinds of work.
 
@@ -229,7 +230,10 @@ def teacher_calls(
     the Lisan tasks among them, the rest being the model answering in words
     ("answer"). ``zero_call`` is the goal's measure: the answer needed no hosted
     model at all. ``family``/``language`` are what Fahm read ("unplaced" when MIZAN
-    did not read the request: ``llm`` mode or an evaluation). docs/teacher-calls.md.
+    did not read the request: ``llm`` mode or an evaluation). ``student`` is there only
+    when a cheaper listed model did project work: ``model``, whether MIZAN's checks
+    ``passed`` it (None: nothing was checked) and the ``teacher`` that took over, if one
+    did. docs/teacher-calls.md.
     """
     tally = {str(k): int(v) for k, v in (tasks or {}).items() if int(v) > 0}
     direct = calls - sum(tally.values())
@@ -244,6 +248,7 @@ def teacher_calls(
         "language": str(read.get("language") or "unknown"),
         "source": "mizan" if result.get("orchestrator") == "mizan" else "language_model",
         "verified": bool(result.get("task_verified")),
+        **({"student": student} if student else {}),
     }
 
 

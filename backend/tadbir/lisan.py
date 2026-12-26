@@ -19,7 +19,13 @@ from typing import Any
 
 from api.iqtisad import BudgetExhausted, bind_task
 from perception import basar, qiraah
-from providers import REASONING_EFFORT, effective_limits, provider_retry_delay
+from providers import (
+    REASONING_EFFORT,
+    client_for,
+    effective_limits,
+    normalize_model_for_provider,
+    provider_retry_delay,
+)
 
 from . import amanah, tajdid, trace, wazn
 
@@ -270,7 +276,10 @@ class Lisan:
         it (mapping and arguments keep the agent's own model), and must be given where
         what the call reads depends on it (``qiraah.OWN_WORDS``): the caller's name is a
         fallback a wrapper around this method changes."""
-        model = model or wazn.choose(task or "", attempt, getattr(self.agent, "ai_model", None))
+        own = getattr(self.agent, "ai_model", None)
+        if getattr(self.agent, "_model_chosen", False):  # a person's choice is never replaced
+            model = model or own
+        model = model or wazn.choose(task or "", attempt, own)
         if task:
             self.last.setdefault(task, {})["model"] = model
         purpose = purpose or task or sys._getframe(1).f_code.co_name  # the Lisan task that asked
@@ -315,6 +324,10 @@ class Lisan:
         if not self.available:
             raise LisanUnavailable("No language model is configured")
         provider = self.agent.ai_client
+        if model and model != self.agent.ai_model:
+            # A listed model may live elsewhere (a small one on Ollama beside a hosted agent).
+            provider = client_for(model, provider)
+            model = normalize_model_for_provider(model, getattr(provider, "provider_name", ""))
         model = model or self.agent.ai_model
         # Never ask for more output than the serving model allows.
         max_tokens = max(1, min(max_tokens, effective_limits(provider, model or "")[1]))

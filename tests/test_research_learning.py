@@ -320,3 +320,14 @@ async def test_the_harness_report_is_for_admins_and_can_be_reset(agent, monkeypa
             "/api/tadbir/lessons", headers={"Authorization": f"Bearer {member}"}
         )
         assert lessons.status_code == 200 and lessons.json()["lessons"] == 0
+
+
+async def test_a_model_the_person_chose_does_lisans_work_too(agent, monkeypatch):
+    monkeypatch.setenv("MIZAN_LISAN_MODELS", "small,large")
+    for _ in range(30):
+        wazn.record("write_code", "small", True)
+        wazn.record("fix_code", "small", True)
+    agent.ai_client, agent.ai_model = ScriptedProvider([WRONG, RIGHT, RIGHT]), "chosen-model"
+    sandbox(agent, monkeypatch, FAILED, PASSED, PASSED)
+    await agent.execute(REQUEST, model_override="chosen-model")
+    assert {request["model"] for request in agent.ai_client.requests} == {"chosen-model"}

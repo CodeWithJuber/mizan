@@ -15,6 +15,7 @@ Every answer's `usage` (saved with the assistant message, returned in the chat s
 | `language` | The language Lughah read |
 | `source` | `mizan` (a recipe MIZAN ran) or `language_model` (the model answered) |
 | `verified` | Whether MIZAN verified the result itself |
+| `student` | Only when a cheaper listed model did project work first ([Wazn](automatic-learning.md#the-student-does-project-work-first)): `model`, whether MIZAN's checks `passed` it (`null` when nothing was checked) and the `teacher` that took over, empty when none did |
 
 The running summary of a very long chat (`reasoning/context_engine.py`) is a model call made outside the agent: Iqtisad charges it, but it is not in `usage.calls` or `usage.lisan`.
 
