@@ -148,6 +148,12 @@ test("an answer lists its model calls and opens its run record", async ({ page }
   if (process.env.SHOTS_DIR) {
     await page.screenshot({ path: `${process.env.SHOTS_DIR}/127-calls-${test.info().project.name}.png`, fullPage: true });
   }
+  // Who did the work: a smaller model tried first, and the agent's own model took over.
+  await expect(page.getByText("Teacher called · claude-haiku-5-5")).toBeVisible();
+  await expect(page.getByText(/qwen3:4b, a smaller model, tried first, but its work failed MIZAN's checks/)).toBeVisible();
+  if (process.env.SHOTS_DIR) {
+    await page.screenshot({ path: `${process.env.SHOTS_DIR}/who-answered-${test.info().project.name}.png` });
+  }
   // Why a line from another chat was used (#126).
   await expect(page.getByText("recalled for: tests, todo")).toBeVisible();
   if (process.env.SHOTS_DIR) {
