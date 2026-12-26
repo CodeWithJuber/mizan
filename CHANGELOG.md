@@ -199,6 +199,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 - An approval no one could answer no longer waits its full 600 s: when the stream that showed the card goes away, the run waits 60 more seconds. Every unanswered approval ends with `approval_resolved` `expired: true`, and the agent says no one answered instead of that the person declined. The same call is not asked twice in one run once it was denied or went unanswered (`docs/api-testing.md`, Approvals).
+- A message that asks for no action (a greeting, a one-word question) no longer starts one effort step above the run's own on Claude models, where the thinking could use the whole output limit and the answer had to be asked for again (`docs/harness.md`, `MIZAN_EFFORT_SANDWICH`).
 - When a person declined a change, held it or pressed Stop during an agent's work on a project, MIZAN still gave the model a repair turn if its checks failed: the model ran again after Stop, and could ask again for the change the person had refused. That work now ends there (`docs/automatic-learning.md`).
 - On Python 3.11, a Cookbook hardware probe that wrote more than its limit hung for good: waiting for the stopped program also waited for its output pipe, which unread output had paused. What is left is now read away first (`backend/cookbook/hardware.py`).
 - A settings page opened from the end of the menu (Hooks, Plugins, Teach MIZAN) no longer opens above the fold looking blank: the menu, taller than the window, scrolled the whole page with it (#114).

@@ -1820,19 +1820,24 @@ class BaseAgent:
     # Fahm's families of requests that work on code or a project.
     _CODING_FAMILIES = frozenset({"code", "make"})
 
-    def _coding_request(self, task: str) -> bool:
-        """Whether this request works on code: what Fahm read for this run when it read
-        anything (Tadbir), else Qasd's own decisive reading of the words."""
+    def _request_family(self, task: str) -> str | None:
+        """The family of action this request asks for, None when none: what Fahm read for
+        this run when it read anything (Tadbir), else Qasd's own decisive reading of the
+        words."""
         try:
             from tadbir import fahm
 
             understood = getattr(self, "_understood", None)
             intent = understood.get("intent") if isinstance(understood, dict) else None
             found = fahm.family(str(intent)) if intent else fahm.decisive_family(str(task or ""))
-        except Exception:  # noqa: BLE001 - unread is not coding; the run goes on
+        except Exception:  # noqa: BLE001 - unread is no action; the run goes on
             logger.warning("Request family unavailable", exc_info=True)
-            return False
-        return found in self._CODING_FAMILIES
+            return None
+        return None if found == "converse" else found
+
+    def _coding_request(self, task: str) -> bool:
+        """Whether this request works on code."""
+        return self._request_family(task) in self._CODING_FAMILIES
 
     async def _edit_diagnostics(self, params: Any, result: Any) -> Any:
         """A successful edit's result with fast diagnostics of the edited file, from the
@@ -2241,7 +2246,10 @@ class BaseAgent:
         lawwama_note: dict | None = None  # this turn's checkpoint, a budget note joins it
         # The planning call's level (None: the run's own); the verification call's is
         # read when PreCompletion asks for it.
-        raise_next: str | None = self._sandwich_effort("plan")
+        # A message with nothing to do has nothing to plan: raised, a one-word answer can
+        # think through its whole output limit and be asked for again.
+        planned = _workspace_only.get() or self._request_family(original_task)
+        raise_next: str | None = self._sandwich_effort("plan") if planned else None
         self._result_store = harness.ResultStore()
         # Results are held whole only where a run can be excerpted (Claude compacts on
         # the server instead: _compact_run_messages).

@@ -510,7 +510,10 @@ def call_tool(n, name="workspace_edit"):
     )
 
 
-async def sandwich_run(agent, script, model="claude-opus-5-5", stream=False):
+WORK = "fix the login bug in auth.py"  # work to plan, by its own words
+
+
+async def sandwich_run(agent, script, model="claude-opus-5-5", stream=False, task=WORK):
     agent.ai_model = model
     agent.ai_client = ClaudeScripted(script)
 
@@ -520,7 +523,7 @@ async def sandwich_run(agent, script, model="claude-opus-5-5", stream=False):
     agent._execute_tool_safe = run_tool
     schemas = [{"name": "workspace_edit", "description": "d", "input_schema": {"type": "object"}}]
     async for _chunk in agent._agentic_loop(
-        "sys", [{"role": "user", "content": "fix it"}], schemas, stream, "fix it"
+        "sys", [{"role": "user", "content": task}], schemas, stream, task
     ):
         pass
     return [request["effort"] for request in agent.ai_client.requests]
@@ -560,6 +563,21 @@ async def test_the_sandwich_follows_the_agents_own_effort_and_the_model(agent, s
         AGENT_EFFORT.reset(token)
     # A version with no xhigh: one step above high is clamped back to high, so unchanged.
     assert await sandwich_run(agent, [receipt("hi")], model="claude-opus-4-6") == [None]
+
+
+@pytest.mark.parametrize(
+    "words", ["salaam", "What is the capital of the UAE? One word.", "explain TCP slow start"]
+)
+async def test_a_message_with_nothing_to_do_is_answered_at_the_runs_own_effort(
+    agent, sandwich, words
+):
+    """Muse, 26 Dec: a one-word answer in plan mode used 1494 output tokens and hit the limit."""
+    assert await sandwich_run(agent, [receipt("hi")], task=words) == [None]
+    # What Fahm read for this run decides first; work it read is planned as before.
+    agent._understood = {"intent": "build_project"}
+    assert await sandwich_run(agent, [receipt("hi")], task=words) == ["xhigh"]
+    agent._understood = {"intent": "converse"}
+    assert await sandwich_run(agent, [receipt("hi")], task="fix the login bug") == [None]
 
 
 async def test_no_sandwich_off_anthropic_or_when_turned_off(agent, sandwich, monkeypatch):
