@@ -33,6 +33,21 @@ describe("SourcesAndChecks", () => {
     expect(screen.getByText(/recalled for: bakery, work/)).toBeTruthy();
   });
 
+  it("names who did the work: a small model, the teacher it called, or MIZAN alone", () => {
+    const lisan = { calls: 5, student: { model: "qwen3:4b", passed: false, teacher: "claude-sonnet-5" } };
+    render(<SourcesAndChecks meta={{ model: "claude-sonnet-5", lisan } as MessageUsageMeta} />);
+    expect(screen.getByText("Teacher called · claude-sonnet-5")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { expanded: false }));
+    expect(screen.getByText(/qwen3:4b, a smaller model, tried first, but its work failed MIZAN's checks/)).toBeTruthy();
+    cleanup();
+    render(<SourcesAndChecks meta={{ lisan: { calls: 0, zero_call: true } } as MessageUsageMeta} />);
+    expect(screen.getByText("MIZAN alone")).toBeTruthy();
+    cleanup();
+    // The agent's own model simply answered: its chip names it, nothing is added.
+    render(<SourcesAndChecks meta={{ model: "claude-sonnet-5", lisan: { calls: 1, zero_call: false } } as MessageUsageMeta} />);
+    expect(screen.queryByText(/Small model|Teacher called|MIZAN alone/)).toBeNull();
+  });
+
   it("shows nothing when there is nothing to show", () => {
     const { container } = render(<SourcesAndChecks meta={{} as MessageUsageMeta} />);
     expect(container.innerHTML).toBe("");
