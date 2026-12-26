@@ -309,7 +309,7 @@ function OverviewView({
       {/* pattern / wazn */}
       <div className="flex items-center justify-between gap-2 p-3 rounded-xl bg-muted/60 border border-border/60">
         <div>
-          <div className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
+          <div className="text-xs font-semibold text-muted-foreground">
             Pattern (wazn)
           </div>
           <div
@@ -330,7 +330,7 @@ function OverviewView({
       {rootEntry ? (
         <div className="p-3 rounded-xl bg-muted/60 border border-border/60 space-y-1">
           <div className="flex items-center justify-between gap-2">
-            <div className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
+            <div className="text-xs font-semibold text-muted-foreground">
               Meaning
             </div>
             <VerifiedBadge
@@ -360,7 +360,7 @@ function OverviewView({
       {rootEntry && rootEntry.derivatives.length > 0 && (
         <div>
           <div className="flex items-center justify-between mb-1.5">
-            <div className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
+            <div className="text-xs font-semibold text-muted-foreground">
               Derivatives
             </div>
             <VerifiedBadge

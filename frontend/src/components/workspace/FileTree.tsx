@@ -89,7 +89,7 @@ export default function FileTree({ entries, selected, disabled, onOpen, onCreate
   return (
     <div className="flex flex-col min-h-0">
       <div className="flex items-center justify-between px-2 py-2">
-        <h2 className="text-2xs uppercase tracking-wider font-semibold text-gray-500">Files</h2>
+        <h2 className="text-xs font-semibold text-muted-foreground">Files</h2>
         <div className="flex gap-1">
           <button type="button" className="p-1 rounded hover:bg-gray-100 dark:hover:bg-zinc-800" aria-label="New file" disabled={disabled} onClick={() => setDraft({ kind: "file", value: "" })}>
             <FilePlus className="w-3.5 h-3.5" />

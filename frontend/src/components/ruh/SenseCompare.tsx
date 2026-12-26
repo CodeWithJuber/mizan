@@ -90,7 +90,7 @@ export function SenseCompare({
 
   return (
     <div>
-      <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">
+      <h4 className="text-xs font-semibold text-muted-foreground mb-2">
         Senses of “{word}” ({senses.length})
       </h4>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">

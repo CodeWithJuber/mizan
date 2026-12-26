@@ -75,14 +75,14 @@ export function ModelArchitectureView({ api }: ModelArchitectureViewProps) {
       {/* Config overview */}
       <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
         {[
-          { label: "Total Params", value: formatParams(arch.total_params) },
+          { label: "Total params", value: formatParams(arch.total_params) },
           { label: "Layers", value: arch.n_layers },
           { label: "d_model", value: arch.d_model },
           { label: "Heads", value: arch.n_heads },
           { label: "Roots", value: formatParams(arch.n_roots) },
           { label: "Patterns", value: arch.n_patterns },
           { label: "d_root", value: arch.d_root },
-          { label: "Max Seq", value: arch.max_seq_len },
+          { label: "Max sequence", value: arch.max_seq_len },
         ].map((item) => (
           <div
             key={item.label}
@@ -91,7 +91,7 @@ export function ModelArchitectureView({ api }: ModelArchitectureViewProps) {
             <span className="block font-mono text-sm text-foreground">
               {item.value}
             </span>
-            <span className="block text-[10px] text-gray-400 uppercase tracking-wider mt-0.5">
+            <span className="block text-xs text-muted-foreground mt-0.5">
               {item.label}
             </span>
           </div>
@@ -100,8 +100,8 @@ export function ModelArchitectureView({ api }: ModelArchitectureViewProps) {
 
       {/* Architecture flow diagram */}
       <div className="space-y-1">
-        <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">
-          Layer Stack
+        <h4 className="text-xs font-semibold text-muted-foreground mb-2">
+          Layer stack
         </h4>
 
         <div className="relative">
@@ -140,8 +140,8 @@ export function ModelArchitectureView({ api }: ModelArchitectureViewProps) {
       {/* Component details */}
       {arch.components.length > 0 && (
         <div className="space-y-1">
-          <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">
-            Module Parameters
+          <h4 className="text-xs font-semibold text-muted-foreground mb-2">
+            Module parameters
           </h4>
           <div className="space-y-1">
             {arch.components.map((comp) => {

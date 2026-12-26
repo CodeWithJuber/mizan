@@ -74,8 +74,8 @@ export function LossCurveChart({ metrics, history = [] }: LossCurveChartProps) {
 
   return (
     <div className="space-y-2">
-      <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-        Loss Curve
+      <h4 className="text-xs font-semibold text-muted-foreground">
+        Loss curve
       </h4>
       {noData ? (
         <div className="flex items-center justify-center h-48 bg-muted/40 rounded-lg border border-dashed border-border">

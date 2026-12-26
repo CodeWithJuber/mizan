@@ -523,8 +523,8 @@ export default function ProvidersPage({ api }: PageProps) {
 
         {/* Setup Guide */}
         <div className="card">
-          <h3 className="text-sm font-semibold text-muted-foreground mb-2 uppercase tracking-wider">
-            Quick Setup
+          <h3 className="text-sm font-semibold text-muted-foreground mb-2">
+            Quick setup
           </h3>
           <p className="text-sm text-muted-foreground">
             Add your API keys in{" "}

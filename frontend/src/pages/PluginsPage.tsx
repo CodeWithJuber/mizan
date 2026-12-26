@@ -373,8 +373,8 @@ export default function PluginsPage({ api, addTerminalLine }: PageProps) {
               </div>
             )}
             <div className="card">
-              <div className="text-2xs font-semibold text-muted-foreground/80 uppercase tracking-widest mb-3">
-                Event Hooks · خطافات
+              <div className="text-xs font-semibold text-muted-foreground mb-3">
+                Event hooks · خطافات
               </div>
               {hooks.map((hook, i) => (
                 <div
@@ -492,8 +492,8 @@ export default function PluginsPage({ api, addTerminalLine }: PageProps) {
             </div>
 
             <div className="card">
-              <div className="text-xxs font-semibold text-muted-foreground/80 uppercase tracking-widest mb-3">
-                Plugin Types
+              <div className="text-xs font-semibold text-muted-foreground mb-3">
+                Plugin types
               </div>
               {Object.entries(TYPE_LABELS).map(([type, label]) => {
                 const ts = TYPE_STYLES[type] || TYPE_STYLES.ayah;

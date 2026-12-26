@@ -97,7 +97,7 @@ function ShapesCard({ ladder, corrections, earned, replay }: {
   const measured = ladder.filter((row) => row.questions > 0);
   return (
     <div className="card">
-      <div className="text-xxs font-semibold text-muted-foreground/80 uppercase tracking-widest mb-1">
+      <div className="text-xs font-semibold text-muted-foreground mb-1">
         Corrections, earned skills and replays · إصلاح · إتقان · أثر
       </div>
       <p className="text-xs text-muted-foreground mb-3">
@@ -196,7 +196,7 @@ function OnItsOwn({ api }: { api: ApiClient }) {
   const tasks = Object.entries(data.lisan_tasks ?? {}).slice(0, 6);
   return (
     <div className="card">
-      <div className="text-xxs font-semibold text-muted-foreground/80 uppercase tracking-widest mb-1">
+      <div className="text-xs font-semibold text-muted-foreground mb-1">
         On its own · بنفسه
       </div>
       <p className="text-xs text-muted-foreground mb-2">
@@ -270,7 +270,7 @@ function LiveLearning({ api }: { api: ApiClient }) {
           <span className="absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-60 motion-safe:animate-ping" />
           <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
         </span>
-        <div className="text-xxs font-semibold text-muted-foreground/80 uppercase tracking-widest">
+        <div className="text-xs font-semibold text-muted-foreground">
           Learning now · سجل
         </div>
       </div>
@@ -404,7 +404,7 @@ export default function TadbirLearning({ api }: { api: ApiClient }) {
       <OnItsOwn api={api} />
 
       <div className="card">
-        <div className="text-xxs font-semibold text-muted-foreground/80 uppercase tracking-widest mb-1">
+        <div className="text-xs font-semibold text-muted-foreground mb-1">
           Who does which work · مَن يعمل ماذا
         </div>
         <p className="text-xs text-muted-foreground mb-3">
@@ -438,7 +438,7 @@ export default function TadbirLearning({ api }: { api: ApiClient }) {
       </div>
 
       <div className="card">
-        <div className="text-xxs font-semibold text-muted-foreground/80 uppercase tracking-widest mb-1">
+        <div className="text-xs font-semibold text-muted-foreground mb-1">
           Wording MIZAN learned from you · تعلّم
         </div>
         <p className="text-xs text-muted-foreground mb-3">
@@ -477,7 +477,7 @@ export default function TadbirLearning({ api }: { api: ApiClient }) {
       </div>
 
       <div className="card">
-        <div className="text-xxs font-semibold text-muted-foreground/80 uppercase tracking-widest mb-1">
+        <div className="text-xs font-semibold text-muted-foreground mb-1">
           Programs MIZAN keeps · حفظ
         </div>
         <p className="text-xs text-muted-foreground mb-3">
@@ -528,7 +528,7 @@ export default function TadbirLearning({ api }: { api: ApiClient }) {
       </div>
 
       <div className="card">
-        <div className="text-xxs font-semibold text-muted-foreground/80 uppercase tracking-widest mb-1">
+        <div className="text-xs font-semibold text-muted-foreground mb-1">
           Answers MIZAN learned from sources · تلقّي
         </div>
         <p className="text-xs text-muted-foreground mb-3">
@@ -570,7 +570,7 @@ export default function TadbirLearning({ api }: { api: ApiClient }) {
       <ShapesCard ladder={ladder} corrections={corrections} earned={earned} replay={replay} />
 
       <div className="card">
-        <div className="text-xxs font-semibold text-muted-foreground/80 uppercase tracking-widest mb-1">
+        <div className="text-xs font-semibold text-muted-foreground mb-1">
           Lessons from repairs · تجربة
         </div>
         <p className="text-xs text-muted-foreground mb-3">
@@ -613,7 +613,7 @@ export default function TadbirLearning({ api }: { api: ApiClient }) {
 
       {harness && (
         <div className="card">
-          <div className="text-xxs font-semibold text-muted-foreground/80 uppercase tracking-widest mb-1">
+          <div className="text-xs font-semibold text-muted-foreground mb-1">
             Instructions MIZAN renewed · تجديد
           </div>
           <p className="text-xs text-muted-foreground mb-3">
@@ -672,7 +672,7 @@ export default function TadbirLearning({ api }: { api: ApiClient }) {
           </ul>
           {harness.models.length > 0 && (
             <>
-              <div className="text-xxs font-semibold text-muted-foreground/80 uppercase tracking-widest mb-1">
+              <div className="text-xs font-semibold text-muted-foreground mb-1">
                 Models for code work · وزن
               </div>
               <ul className="text-micro font-mono text-muted-foreground space-y-0.5">

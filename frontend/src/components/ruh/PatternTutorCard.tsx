@@ -85,7 +85,7 @@ export function PatternTutorCard({
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2">
-        <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+        <h4 className="text-xs font-semibold text-muted-foreground">
           Pattern tutor
         </h4>
         {!data.available ? (
@@ -118,7 +118,7 @@ export function PatternTutorCard({
 
       {data.siblings.length > 0 ? (
         <div>
-          <div className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider mb-1.5">
+          <div className="text-xs font-semibold text-muted-foreground mb-1.5">
             Sibling words on this pattern
           </div>
           <div className="flex flex-wrap gap-1.5">

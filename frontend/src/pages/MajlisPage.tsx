@@ -913,8 +913,8 @@ export default function MajlisPage({ api, addTerminalLine }: PageProps) {
             </div>
 
             <div className="card">
-              <div className="text-xxs font-semibold text-muted-foreground/80 uppercase tracking-widest mb-3">
-                Agent Leaderboard · لوحة الشرف
+              <div className="text-xs font-semibold text-muted-foreground mb-3">
+                Agent leaderboard · لوحة الشرف
               </div>
 
               {leaderboard.length === 0 && (

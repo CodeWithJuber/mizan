@@ -79,7 +79,7 @@ export function WordFamilyGraph({
   return (
     <div>
       <div className="flex items-center justify-between mb-1">
-        <span className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+        <span className="text-xs font-semibold text-muted-foreground">
           Word family
         </span>
         <VerifiedBadge level={provenance} source={source} />

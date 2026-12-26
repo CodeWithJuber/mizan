@@ -113,7 +113,7 @@ export function QueueDashboard({ api, onCancel, refreshKey }: QueueDashboardProp
             <span className={`block font-mono text-lg font-semibold ${item.color}`}>
               {item.value}
             </span>
-            <span className="block text-[10px] text-gray-400 uppercase tracking-wider mt-0.5">
+            <span className="block text-xs text-muted-foreground mt-0.5">
               {item.label}
             </span>
           </div>
@@ -135,8 +135,8 @@ export function QueueDashboard({ api, onCancel, refreshKey }: QueueDashboardProp
       {/* Task list */}
       {(status.tasks ?? []).length > 0 ? (
         <div className="space-y-1">
-          <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-            Recent Tasks ({status.total})
+          <h4 className="text-xs font-semibold text-muted-foreground">
+            Recent tasks ({status.total})
           </h4>
           <div className="space-y-1 max-h-64 overflow-y-auto">
             {(status.tasks ?? []).map((task: QueueTask) => (

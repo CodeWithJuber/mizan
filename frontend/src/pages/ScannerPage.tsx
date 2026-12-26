@@ -349,8 +349,8 @@ export default function ScannerPage({ api, addTerminalLine }: PageProps) {
                         /100
                       </span>
                     </div>
-                    <div className="text-micro text-muted-foreground/80 uppercase">
-                      Risk Score — {riskLevel(report.summary.risk_score || 0)}
+                    <div className="text-micro text-muted-foreground">
+                      Risk score — {riskLevel(report.summary.risk_score || 0)}
                     </div>
                   </div>
                 </div>
@@ -376,7 +376,7 @@ export default function ScannerPage({ api, addTerminalLine }: PageProps) {
                           >
                             {count}
                           </div>
-                          <div className="text-micro uppercase tracking-wider text-muted-foreground/80 wrap-break-word">
+                          <div className="capitalize text-micro text-muted-foreground wrap-break-word">
                             {sev}
                           </div>
                         </div>
@@ -387,7 +387,7 @@ export default function ScannerPage({ api, addTerminalLine }: PageProps) {
               </div>
             )}
 
-            <div className="text-xxs font-semibold text-muted-foreground/80 uppercase tracking-widest">
+            <div className="text-xs font-semibold text-muted-foreground">
               Findings ({(report.findings || []).length})
             </div>
 
