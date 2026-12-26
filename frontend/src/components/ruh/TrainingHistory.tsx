@@ -82,8 +82,8 @@ export function TrainingHistory({ api }: TrainingHistoryProps) {
 
   return (
     <div className="space-y-2">
-      <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-        Training History ({runs.length} runs)
+      <h4 className="text-xs font-semibold text-muted-foreground">
+        Training history ({runs.length} runs)
       </h4>
 
       <div className="space-y-2">

@@ -13,7 +13,7 @@ import { useSearchParams } from "react-router-dom";
 import { confirmDialog } from "@/components/ui/confirm";
 import { permissionLabel } from "../utils/permissionLabel";
 
-/** Readable names for agent-type slugs shown under "Best For". */
+/** Readable names for agent-type slugs shown under "Best for". */
 const AGENT_TYPE_LABELS: Record<string, string> = {
   browser: "Browser",
   mubashir: "Mubashir",
@@ -409,8 +409,8 @@ export default function SkillsPage({ api, addTerminalLine }: PageProps) {
                     {/* Agent affinity */}
                     {affinity && (
                       <div>
-                        <div className="text-xs font-medium text-muted-foreground uppercase tracking-wider mb-1.5">
-                          Best For
+                        <div className="text-xs font-medium text-muted-foreground mb-1.5">
+                          Best for
                         </div>
                         <p className="text-xs text-foreground/75 leading-relaxed">
                           {affinity.note}

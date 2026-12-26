@@ -70,8 +70,8 @@ export function DataComposition({ api }: DataCompositionProps) {
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between">
-        <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-          Training Data
+        <h4 className="text-xs font-semibold text-muted-foreground">
+          Training data
         </h4>
         <div className="flex items-center gap-3 text-xs text-gray-400">
           <span>{formatNum(stats.total_samples)} samples</span>
@@ -91,7 +91,7 @@ export function DataComposition({ api }: DataCompositionProps) {
       {/* Seed data section */}
       {seedSources.length > 0 && (
         <div className="space-y-1">
-          <h5 className="text-[10px] text-gray-400 uppercase tracking-wider">Seed Data (On Disk)</h5>
+          <h5 className="text-xs text-muted-foreground">Seed data (on disk)</h5>
           <div className="grid grid-cols-2 gap-2">
             {seedSources.map((s) => (
               <div
@@ -121,7 +121,7 @@ export function DataComposition({ api }: DataCompositionProps) {
       {/* HuggingFace datasets */}
       {hfSources.length > 0 && (
         <div className="space-y-1">
-          <h5 className="text-[10px] text-gray-400 uppercase tracking-wider">HuggingFace Datasets</h5>
+          <h5 className="text-xs text-muted-foreground">Hugging Face datasets</h5>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
             {hfSources.map((s) => (
               <div

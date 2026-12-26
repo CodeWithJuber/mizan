@@ -39,7 +39,7 @@ function MetricItem({
       <span className="block font-mono text-sm text-foreground">
         {value}
       </span>
-      <span className="block text-xs text-muted-foreground/80 uppercase tracking-wider">
+      <span className="block text-xs text-muted-foreground">
         {label}
       </span>
       {subtext && (
@@ -164,8 +164,8 @@ export function TrainingDashboard({
       {/* Learner stats */}
       {learnerStats && (
         <div className="space-y-2">
-          <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-            Learner Stats
+          <h4 className="text-xs font-semibold text-muted-foreground">
+            Learner stats
           </h4>
           <div className="grid grid-cols-3 gap-2">
             <MetricItem
@@ -177,7 +177,7 @@ export function TrainingDashboard({
               value={learnerStats.exportable_count}
             />
             <MetricItem
-              label="Last Export"
+              label="Last export"
               value={formatLastExport(learnerStats.last_export)}
             />
           </div>

@@ -158,7 +158,7 @@ export default function WatchersPage({ api }: { api: ApiClient }) {
         <section className="card space-y-3" aria-label="Your place and today's prayer times">
           <div className="flex flex-wrap items-end gap-2">
             <div className="flex-1 min-w-[12rem]">
-              <div className="text-xxs font-semibold text-muted-foreground/80 uppercase tracking-widest mb-1">
+              <div className="text-xs font-semibold text-muted-foreground mb-1">
                 Your place
               </div>
               <p className="text-sm text-foreground">
@@ -225,7 +225,7 @@ export default function WatchersPage({ api }: { api: ApiClient }) {
               <div className="flex flex-wrap gap-2">
                 {Object.entries(data.today.times).map(([name, value]) => (
                   <div key={name} className="rounded-lg border border-border px-3 py-1.5 text-center min-w-[4.5rem]">
-                    <div className="text-micro uppercase tracking-wide text-gray-400">{name}</div>
+                    <div className="capitalize text-micro text-muted-foreground">{name}</div>
                     <div className="font-mono text-sm text-foreground">{value}</div>
                   </div>
                 ))}
@@ -240,7 +240,7 @@ export default function WatchersPage({ api }: { api: ApiClient }) {
         </section>
 
         <section className="card space-y-3" aria-label="New watcher">
-          <div className="text-xxs font-semibold text-muted-foreground/80 uppercase tracking-widest">New watcher</div>
+          <div className="text-xs font-semibold text-muted-foreground">New watcher</div>
           <p className="text-xs text-muted-foreground">
             Or just ask in chat: “Har subah Fajr ke baad ek ayat aur Hijri date bhejo”.
           </p>
@@ -444,7 +444,7 @@ export default function WatchersPage({ api }: { api: ApiClient }) {
         </section>
 
         <section className="card space-y-2" aria-label="Recent notices">
-          <div className="text-xxs font-semibold text-muted-foreground/80 uppercase tracking-widest">Recent notices</div>
+          <div className="text-xs font-semibold text-muted-foreground">Recent notices</div>
           {data && (
             <p className="text-micro text-muted-foreground">
               Useful so far:{" "}

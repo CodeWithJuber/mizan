@@ -97,8 +97,8 @@ export function TasrifVisualizer({ api }: TasrifVisualizerProps) {
   return (
     <div className="space-y-4">
       <div>
-        <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-1">
-          Tasrif Operator Playground
+        <h4 className="text-xs font-semibold text-muted-foreground mb-1">
+          Tasrif operator playground
         </h4>
         <p className="text-xs text-gray-400">
           Explore how morphophonemic operators transform 6D articulatory feature vectors.
@@ -107,7 +107,7 @@ export function TasrifVisualizer({ api }: TasrifVisualizerProps) {
 
       {/* Feature sliders */}
       <div className="space-y-2">
-        <h5 className="text-[10px] text-gray-400 uppercase tracking-wider">Input Features</h5>
+        <h5 className="text-xs text-muted-foreground">Input features</h5>
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
           {DIMENSIONS.map((dim, idx) => (
             <div key={dim} className="space-y-1">
@@ -146,8 +146,8 @@ export function TasrifVisualizer({ api }: TasrifVisualizerProps) {
 
       {/* Operator selection */}
       <div className="space-y-2">
-        <h5 className="text-[10px] text-gray-400 uppercase tracking-wider">
-          Select Operators ({selectedOps.length} selected)
+        <h5 className="text-xs text-muted-foreground">
+          Select operators ({selectedOps.length} selected)
         </h5>
         <div className="flex flex-wrap gap-1.5">
           {availableOps.map((op) => {
@@ -207,11 +207,11 @@ export function TasrifVisualizer({ api }: TasrifVisualizerProps) {
               {/* Before/After comparison */}
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <span className="text-[10px] text-gray-400 uppercase">Before</span>
+                  <span className="text-xs text-muted-foreground">Before</span>
                   <FeatureBar values={step.input} changedDims={[]} />
                 </div>
                 <div>
-                  <span className="text-[10px] text-gray-400 uppercase">After</span>
+                  <span className="text-xs text-muted-foreground">After</span>
                   <FeatureBar values={step.output} changedDims={step.changed_dims} />
                 </div>
               </div>
@@ -237,7 +237,7 @@ export function TasrifVisualizer({ api }: TasrifVisualizerProps) {
             </h5>
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <span className="text-[10px] text-gray-400 uppercase">Original</span>
+                <span className="text-xs text-muted-foreground">Original</span>
                 <FeatureBar values={result.original} changedDims={[]} />
                 <div className="flex gap-1 mt-1">
                   {result.original.map((v, i) => (
@@ -248,7 +248,7 @@ export function TasrifVisualizer({ api }: TasrifVisualizerProps) {
                 </div>
               </div>
               <div>
-                <span className="text-[10px] text-gray-400 uppercase">Final</span>
+                <span className="text-xs text-muted-foreground">Final</span>
                 <FeatureBar
                   values={result.final}
                   changedDims={result.original.reduce<number[]>((acc, v, i) => {

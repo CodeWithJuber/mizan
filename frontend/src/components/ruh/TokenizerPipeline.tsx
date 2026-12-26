@@ -52,8 +52,8 @@ export function TokenizerPipeline({ api }: TokenizerPipelineProps) {
   return (
     <div className="space-y-4">
       <div>
-        <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-2">
-          Tokenizer Pipeline Explorer
+        <h4 className="text-xs font-semibold text-muted-foreground mb-2">
+          Tokenizer pipeline explorer
         </h4>
         <p className="text-xs text-gray-400 mb-3">
           Enter Arabic or English text to see how the Bayan tokenizer processes it step by step.
@@ -125,13 +125,13 @@ export function TokenizerPipeline({ api }: TokenizerPipelineProps) {
       {/* Per-word analysis */}
       {result && result.analysis.length > 0 && (
         <div className="space-y-2">
-          <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
-            Per-Word Analysis
+          <h4 className="text-xs font-semibold text-muted-foreground">
+            Per-word analysis
           </h4>
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
               <thead>
-                <tr className="text-gray-400 uppercase tracking-wider">
+                <tr className="text-muted-foreground">
                   <th className="text-left py-1.5 px-2">Word</th>
                   <th className="text-left py-1.5 px-2">Root</th>
                   <th className="text-left py-1.5 px-2">Pattern</th>

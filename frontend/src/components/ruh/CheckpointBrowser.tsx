@@ -58,7 +58,7 @@ export function CheckpointBrowser({ api }: CheckpointBrowserProps) {
 
   return (
     <div className="space-y-2">
-      <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
+      <h4 className="text-xs font-semibold text-muted-foreground">
         Checkpoints ({checkpoints.length})
       </h4>
       <div className="space-y-1">

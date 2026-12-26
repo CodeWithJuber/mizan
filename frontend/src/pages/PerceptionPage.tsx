@@ -405,8 +405,8 @@ export default function PerceptionPage({ api }: PageProps) {
                     {/* Extracted text */}
                     {result.perception.basirah.extracted_text && (
                       <div className="rounded-lg bg-muted/50 border border-border/60 p-3">
-                        <span className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
-                          Extracted Text
+                        <span className="text-xs font-medium text-muted-foreground">
+                          Extracted text
                         </span>
                         <p className="text-xs text-foreground/80 mt-1 whitespace-pre-wrap">
                           {result.perception.basirah.extracted_text}
@@ -475,8 +475,8 @@ export default function PerceptionPage({ api }: PageProps) {
                   {/* Key terms */}
                   {result.key_terms?.length > 0 && (
                     <div>
-                      <span className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
-                        Key Terms
+                      <span className="text-xs font-medium text-muted-foreground">
+                        Key terms
                       </span>
                       <div className="flex flex-wrap gap-1.5 mt-1">
                         {result.key_terms.map((term, i) => (
@@ -519,8 +519,8 @@ export default function PerceptionPage({ api }: PageProps) {
                   {result.roots_identified &&
                     Object.keys(result.roots_identified).length > 0 && (
                       <div>
-                        <span className="text-[11px] font-medium text-muted-foreground uppercase tracking-wider">
-                          Arabic Roots (ISM — base word-forms)
+                        <span className="text-xs font-medium text-muted-foreground">
+                          Arabic roots (ISM — base word-forms)
                         </span>
                         <div className="flex flex-wrap gap-1.5 mt-1">
                           {Object.entries(result.roots_identified).map(

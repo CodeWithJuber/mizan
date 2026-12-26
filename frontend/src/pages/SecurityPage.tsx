@@ -251,7 +251,7 @@ export default function SecurityPage({ api, addTerminalLine }: PageProps) {
                 <div className="text-2xl font-mono text-emerald-600 dark:text-emerald-400 mb-1">
                   {token ? "Yes" : "No"}
                 </div>
-                <div className="text-xs text-muted-foreground uppercase tracking-wider">
+                <div className="text-xs text-muted-foreground">
                   Authenticated
                 </div>
               </div>
@@ -259,7 +259,7 @@ export default function SecurityPage({ api, addTerminalLine }: PageProps) {
                 <div className="text-2xl font-semibold text-foreground mb-1">
                   {local ? "This device" : "A remote server"}
                 </div>
-                <div className="text-xs text-muted-foreground uppercase tracking-wider">
+                <div className="text-xs text-muted-foreground">
                   Where you&apos;re connected
                 </div>
               </div>
@@ -267,7 +267,7 @@ export default function SecurityPage({ api, addTerminalLine }: PageProps) {
                 <div className="text-2xl font-mono text-mizan-gold mb-1">
                   {local ? "Open" : token ? "Protected" : "Unprotected"}
                 </div>
-                <div className="text-xs text-muted-foreground uppercase tracking-wider">
+                <div className="text-xs text-muted-foreground">
                   Status
                 </div>
               </div>
@@ -593,15 +593,15 @@ export default function SecurityPage({ api, addTerminalLine }: PageProps) {
                     <div className="text-2xl font-mono text-foreground mb-1">
                       {auditData.total_events}
                     </div>
-                    <div className="text-xs text-muted-foreground uppercase tracking-wider">
-                      Total Events
+                    <div className="text-xs text-muted-foreground">
+                      Total events
                     </div>
                   </div>
                   <div className="card text-center">
                     <div className="text-2xl font-mono text-amber-600 dark:text-amber-400 mb-1">
                       {auditData.warnings}
                     </div>
-                    <div className="text-xs text-muted-foreground uppercase tracking-wider">
+                    <div className="text-xs text-muted-foreground">
                       Warnings
                     </div>
                   </div>
@@ -609,7 +609,7 @@ export default function SecurityPage({ api, addTerminalLine }: PageProps) {
                     <div className="text-2xl font-mono text-red-600 dark:text-red-400 mb-1">
                       {auditData.errors}
                     </div>
-                    <div className="text-xs text-muted-foreground uppercase tracking-wider">
+                    <div className="text-xs text-muted-foreground">
                       Errors
                     </div>
                   </div>

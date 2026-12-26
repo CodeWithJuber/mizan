@@ -45,7 +45,7 @@ export function RootBridgeCard({ onExploreRoot }: RootBridgeCardProps) {
   return (
     <div className="space-y-3">
       <div>
-        <h4 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-1">
+        <h4 className="text-xs font-semibold text-muted-foreground mb-1">
           Concept → root bridge
         </h4>
         <p className="text-xs text-gray-400">

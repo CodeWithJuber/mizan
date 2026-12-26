@@ -364,7 +364,7 @@ export default function RuhModelPage({ api }: { api: ApiClient }) {
                     >
                       {item.value}
                     </div>
-                    <div className="text-[10px] text-gray-400 uppercase tracking-wider mt-0.5">
+                    <div className="text-xs text-muted-foreground mt-0.5">
                       {item.label}
                     </div>
                   </div>
@@ -421,7 +421,7 @@ export default function RuhModelPage({ api }: { api: ApiClient }) {
                     >
                       {item.value}
                     </div>
-                    <div className="text-[10px] text-gray-400 uppercase tracking-wider mt-0.5">
+                    <div className="text-xs text-muted-foreground mt-0.5">
                       {item.label}
                     </div>
                   </div>
@@ -602,24 +602,24 @@ export default function RuhModelPage({ api }: { api: ApiClient }) {
                     <div className="text-lg font-mono font-semibold text-blue-600 dark:text-blue-400">
                       {(learnerStats.total_interactions ?? 0).toLocaleString()}
                     </div>
-                    <div className="text-[10px] text-gray-400 uppercase tracking-wider mt-0.5">
-                      Total Interactions
+                    <div className="text-xs text-muted-foreground mt-0.5">
+                      Total interactions
                     </div>
                   </div>
                   <div className="bg-muted/50 rounded-lg p-3 text-center border border-border/60">
                     <div className="text-lg font-mono font-semibold text-emerald-600 dark:text-emerald-400">
                       {(learnerStats.exportable_count ?? 0).toLocaleString()}
                     </div>
-                    <div className="text-[10px] text-gray-400 uppercase tracking-wider mt-0.5">
-                      Reviewed Candidates
+                    <div className="text-xs text-muted-foreground mt-0.5">
+                      Reviewed candidates
                     </div>
                   </div>
                   <div className="bg-muted/50 rounded-lg p-3 text-center border border-border/60">
                     <div className="text-sm font-mono text-foreground/75 truncate">
                       {learnerStats.last_export ?? "Not tracked"}
                     </div>
-                    <div className="text-[10px] text-gray-400 uppercase tracking-wider mt-0.5">
-                      Last Export
+                    <div className="text-xs text-muted-foreground mt-0.5">
+                      Last export
                     </div>
                   </div>
                 </div>

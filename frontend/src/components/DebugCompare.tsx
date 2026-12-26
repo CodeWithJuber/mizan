@@ -184,7 +184,7 @@ function SpanRow({ span, depth }: { span: TraceSpan; depth: number }) {
         className="w-full text-left flex items-center gap-2 py-1 text-sm hover:bg-gray-100 dark:hover:bg-zinc-800/60 rounded px-1"
         aria-expanded={open}
       >
-        <span className="text-[10px] uppercase tracking-wide text-gray-500 w-20 shrink-0">
+        <span className="text-xs text-muted-foreground w-20 shrink-0">
           {opLabel(span)}
         </span>
         <span className={`font-mono truncate ${span.status === "error" ? "text-red-500" : ""}`}>
@@ -201,7 +201,7 @@ function SpanRow({ span, depth }: { span: TraceSpan; depth: number }) {
             <>
               {(["system", "user", "reply"] as const).map((key) => (
                 <div key={key}>
-                  <div className="text-[10px] uppercase tracking-wide text-gray-500">
+                  <div className="text-xs text-muted-foreground">
                     {key === "user" ? "Prompt" : key === "reply" ? "Lisan's reply" : "Instructions"}
                   </div>
                   <pre className="text-xs whitespace-pre-wrap bg-muted/50 rounded p-2 max-h-64 overflow-auto">
