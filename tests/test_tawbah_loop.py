@@ -247,3 +247,29 @@ async def test_the_fourth_edit_result_carries_the_note_and_nothing_is_blocked(mo
     ):
         pass
     assert not any("edit_loop" in r for r in tool_results(agent.ai_client.seen[-1]))
+
+
+async def test_a_model_the_person_chose_is_escalated_on_its_own_provider(monkeypatch):
+    monkeypatch.setenv("MIZAN_LISAN_MODELS", "cheap-model,strong-model")
+    elsewhere = []
+    monkeypatch.setattr(
+        "agents.base.client_for", lambda model, current: elsewhere.append(model) or current
+    )
+    agent = agent_with([call(1), call(2), call(3), text("Stopped.")])
+    agent._tawbah_loops, agent._model_chosen = [], True
+    await run(agent)
+    assert not elsewhere
+    assert agent.ai_client.models == ["cheap-model"] * 3 + ["strong-model"]
+
+
+async def test_a_stronger_model_no_provider_can_serve_keeps_the_runs_own(monkeypatch):
+    monkeypatch.setenv("MIZAN_LISAN_MODELS", "cheap-model,strong-model")
+
+    def broken(model, current):
+        raise RuntimeError("the provider's package is not installed")
+
+    monkeypatch.setattr("agents.base.client_for", broken)
+    agent = agent_with([call(1), call(2), call(3), text("Stopped.")])
+    agent._tawbah_loops = []
+    await run(agent)
+    assert agent.ai_client.models == ["cheap-model"] * 3 + ["strong-model"]

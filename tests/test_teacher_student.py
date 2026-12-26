@@ -202,3 +202,63 @@ def test_a_listed_model_is_called_at_the_provider_that_serves_it(monkeypatch):
     assert providers.client_for("qwen3:4b", current) is local
     # No provider is set up for it: the agent's own is asked, as before.
     assert providers.client_for("openai/gpt-x", current) is current
+
+
+async def test_a_person_who_stopped_the_student_neither_charges_it_nor_calls_the_teacher(
+    shop,
+    agent,
+    monkeypatch,  # noqa: F811
+):
+    act, writes = agent._execute_tool_safe, []
+
+    async def ask(name, params):
+        if name == "workspace_write":
+            writes.append(params)
+            if len(writes) > 1:  # the first change approved, the second not
+                return {"error": "The user declined this action", "declined": True}
+        return await act(name, params)
+
+    monkeypatch.setattr(agent, "_execute_tool_safe", ask)
+    await shop.run(
+        [edit(3), edit(4, "t2"), "You declined, so I stopped."],
+        [],
+        [_verdict("FAIL", "AssertionError: expected 2, actual 3")],
+    )
+    assert shop.total() == "export const total = 3;\n"
+    assert not shop.big.requests and shop.moved() == 0  # no repair, and no charge
+
+
+async def test_a_student_no_provider_here_serves_is_never_tried(shop, monkeypatch):
+    monkeypatch.setattr("providers.serves", lambda model, current: False)
+    result = await shop.run([], [edit(2), "The total is 2."], [_verdict("PASS")])
+    assert not shop.small.requests and "student" not in result["usage"]["lisan"]
+
+
+def test_an_owned_model_or_a_persons_own_key_keeps_its_provider(monkeypatch):
+    import providers
+    from byo.wiring import MeteredProvider
+
+    monkeypatch.setattr(providers, "create_provider", lambda model: object())
+    monkeypatch.delenv("MIZAN_OWNED_ONLY", raising=False)
+
+    class Owned:
+        provider_name = "mizan-owned"
+
+    owned = Owned()
+    assert providers.client_for("qwen3:4b", owned) is owned
+    assert not providers.serves("qwen3:4b", owned)
+    # A person's own key: billed and capped as theirs, never swapped for the server's.
+    byo = MeteredProvider.__new__(MeteredProvider)
+    byo.provider_name = "openrouter"
+    assert providers.client_for("qwen3:4b", byo) is byo
+    assert not providers.serves("qwen3:4b", byo)
+    assert providers.serves("vendor/small", byo)  # its own provider serves it, on their key
+    # Owned-only server: nothing leaves the owned model.
+    monkeypatch.setenv("MIZAN_OWNED_ONLY", "1")
+
+    class Hosted:
+        provider_name = "anthropic"
+
+    hosted = Hosted()
+    assert providers.client_for("qwen3:4b", hosted) is hosted
+    assert not providers.serves("qwen3:4b", hosted)

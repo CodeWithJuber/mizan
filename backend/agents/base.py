@@ -673,15 +673,13 @@ def running_on(agent: Any, model: str) -> Iterator[None]:
 
     provider = client_for(model, agent.ai_client)
     model = normalize_model_for_provider(model, getattr(provider, "provider_name", ""))
-    binding = _execution_provider.set((id(agent), model, provider))
-    profile = harness.bind_model(model)
-    fuzzy = FUZZY_EDITS.set(weak_tier(provider))
-    try:
+    with ExitStack() as undo:  # whatever binding was made is undone, last first
+        undo.callback(
+            _execution_provider.reset, _execution_provider.set((id(agent), model, provider))
+        )
+        undo.callback(harness.reset_profile, harness.bind_model(model))
+        undo.callback(FUZZY_EDITS.reset, FUZZY_EDITS.set(weak_tier(provider)))
         yield
-    finally:
-        FUZZY_EDITS.reset(fuzzy)
-        harness.reset_profile(profile)
-        _execution_provider.reset(binding)
 
 
 def emotional_context_line(reading: Any) -> str:
@@ -3633,9 +3631,15 @@ class BaseAgent:
             logger.debug("Tawbah record not kept", exc_info=True)
         stronger = wazn.stronger(self.ai_model)
         if stronger:
-            client = client_for(stronger, self.ai_client)
+            client = self.ai_client
+            if not getattr(self, "_model_chosen", False):  # a person's choice keeps its provider
+                try:
+                    client = client_for(stronger, client)
+                except Exception:  # noqa: BLE001 - the stronger model's provider is not set up
+                    logger.warning("[TAWBAH] no provider for %s; same one kept", stronger)
+            served = normalize_model_for_provider(stronger, getattr(client, "provider_name", ""))
             # Undone with the run's own binding when the run ends (_execute_run).
-            _execution_provider.set((id(self), stronger, client))
+            _execution_provider.set((id(self), served, client))
             diagnosis["escalated_to"] = stronger
         logger.info(
             "[TAWBAH] %s failed %d times the same way (%s)%s",

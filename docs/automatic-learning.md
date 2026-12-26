@@ -342,8 +342,9 @@ The same list decides who does an agent's work on a project, the work MIZAN chec
 - **Teacher on failure.** When MIZAN's checks fail, the agent's own model (the teacher) gets the one repair turn, with the request and what failed. When the student cannot be reached, stops partway or changes nothing, the teacher does the work from the start.
 - **What Wazn learns.** A student whose work passed every check is credited; one whose work failed is charged. Work the teacher took over, and work nothing checked, say nothing about the student.
 - **Never instead of a choice.** A model the person chose, for one message or for the agent, does the work itself. A question about the project is answered in words that nothing checks, so it stays with the agent's own model.
-- **When a person said no.** A change the person declined, a held approval, Stop or a pause ends the work. The teacher does not ask again.
-- **Free when local.** Any model Ollama serves is free under the spending limits, so a small model a person pulled is not refused as an unknown price.
+- **When a person said no.** A change the person declined, a held approval, Stop or a pause ends the work. No one asks again (no repair turn), and the student is not charged for work the person stopped.
+- **Only where a provider serves it.** A listed model is called at the provider that serves it by name. It is not tried when that provider has no key. It never replaces an owned model (`mizan-owned`, `MIZAN_OWNED_ONLY`), whose data stays at home, or a person's own key, which is billed and capped as theirs. A model the person chose also keeps its provider when Tawbah moves the run to a stronger model, and it does Lisan's work too.
+- **Free when local.** Any model Ollama serves is free under the spending limits, so a small model a person pulled is not refused as an unknown price. Ollama's cloud models (`…-cloud`, `…:cloud`) run and are billed elsewhere, so they are priced as unknown.
 - **Shown per answer** in `usage.lisan.student` ([teacher calls](teacher-calls.md)).
 
 ## Safety omission (Furqan)

@@ -775,10 +775,11 @@ class OpenAICompatibleProvider(BaseLLMProvider):
 
     def _priced(self, model: str) -> str:
         prefix = getattr(self, "price_prefix", "")
-        if self._local() and model:
+        if self._local() and model and not model.endswith(("-cloud", ":cloud")):
             # A local runtime's model is free, whatever it is called: vLLM serves
             # Hugging Face ids (org/name) that must not be priced as OpenRouter's, and
-            # Ollama any model a person pulled (qwen3:4b).
+            # Ollama any model a person pulled (qwen3:4b). Ollama's cloud models run, and
+            # are billed, elsewhere.
             return f"local/{model}"
         if prefix and model and "/" not in model:
             return f"{prefix}/{model}"
@@ -2047,13 +2048,37 @@ def create_provider(
         return None
 
 
+def _keeps_provider(current: Any) -> bool:
+    """An owned model keeps the data at home, and a person's own key (``byo``) is billed
+    and capped as theirs: neither is swapped for a provider on the server's keys."""
+    from byo.wiring import MeteredProvider
+    from mizan_owned.provider import owned_only
+
+    return (
+        owned_only()
+        or getattr(current, "provider_name", "") == "mizan-owned"
+        or isinstance(current, MeteredProvider)
+    )
+
+
 def client_for(model: str, current: BaseLLMProvider | None) -> BaseLLMProvider | None:
     """The provider that serves ``model`` by its name (a small model on Ollama beside a
-    hosted agent), or the one in use when it serves it or no other is set up."""
+    hosted agent), or the one in use when it serves it, no other is set up, or it must
+    not be left (``_keeps_provider``)."""
     route = model_route(model)
     if current is None or route is None or route == getattr(current, "provider_name", ""):
         return current
+    if _keeps_provider(current):
+        return current
     return create_provider(model=model) or current
+
+
+def serves(model: str, current: BaseLLMProvider | None) -> bool:
+    """Whether ``client_for`` puts ``model`` on a provider that serves it by its name."""
+    route = model_route(model)
+    if current is None or route is None:
+        return False
+    return route == getattr(current, "provider_name", "") or not _keeps_provider(current)
 
 
 def normalize_model_for_provider(model: str, provider_name: str) -> str:

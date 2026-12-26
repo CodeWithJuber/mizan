@@ -276,7 +276,10 @@ class Lisan:
         it (mapping and arguments keep the agent's own model), and must be given where
         what the call reads depends on it (``qiraah.OWN_WORDS``): the caller's name is a
         fallback a wrapper around this method changes."""
-        model = model or wazn.choose(task or "", attempt, getattr(self.agent, "ai_model", None))
+        own = getattr(self.agent, "ai_model", None)
+        if getattr(self.agent, "_model_chosen", False):  # a person's choice is never replaced
+            model = model or own
+        model = model or wazn.choose(task or "", attempt, own)
         if task:
             self.last.setdefault(task, {})["model"] = model
         purpose = purpose or task or sys._getframe(1).f_code.co_name  # the Lisan task that asked

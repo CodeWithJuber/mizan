@@ -729,6 +729,11 @@ def test_a_personal_agents_model_name_is_never_a_free_local_row(ledger, as_user,
     # person pulled (Wazn's student) is not refused as an unknown price.
     ollama.create("qwen3:4b", 100, "s", hi)
     assert asked == ["llama3.2", "qwen3:4b"]
+    # Ollama's cloud models run, and are billed, elsewhere: an unknown price, refused.
+    for cloud in ("gpt-oss:120b-cloud", "glm-4.6:cloud"):
+        with pytest.raises(BudgetExhausted):
+            ollama.create(cloud, 100, "s", hi)
+    assert asked == ["llama3.2", "qwen3:4b"]
 
 
 # ── admissions at the same moment, and free models ──
