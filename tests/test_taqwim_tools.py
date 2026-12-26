@@ -124,6 +124,8 @@ async def test_an_allowed_write_adds_to_the_local_calendar_with_a_receipt(
     with bind_approvals(ApprovalContext("alice", "chat", mode="auto")):
         denied = await agent._execute_tool_safe("calendar_add_event", params)
         assert denied["declined"] and local_events("alice") == []
+    # The person's next message: in the same run a refused call is not asked again.
+    with bind_approvals(ApprovalContext("alice", "chat", mode="auto")):
         allowed = await agent._execute_tool_safe("calendar_add_event", params)
     assert asked == [("calendar_add_event", params)] * 2
     assert allowed["calendar"] == "MIZAN" and local_events("alice") == ["Visit Nana"]
@@ -161,6 +163,8 @@ async def test_a_caldav_write_happens_only_after_allow(agent, as_alice, monkeypa
     with bind_approvals(ApprovalContext("alice", "chat", mode="auto")):
         await agent._execute_tool_safe("calendar_add_event", params)
         assert sent == []
+    # The person's next message: in the same run a refused call is not asked again.
+    with bind_approvals(ApprovalContext("alice", "chat", mode="auto")):
         done = await agent._execute_tool_safe("calendar_add_event", params)
     [(url, uid, body)] = sent
     assert url == "https://dav.example/cal/" and uid.endswith("@mizan")

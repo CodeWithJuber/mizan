@@ -8,6 +8,7 @@ from agents import steering
 from agents.events import bind_event_sink
 from agents.specialized import create_agent
 from providers import BaseLLMProvider, ContentBlock, LLMResponse
+from security.approvals import ApprovalContext, bind_approvals
 
 
 def test_words_reach_only_the_running_chat_of_their_owner():
@@ -70,7 +71,9 @@ async def test_the_loop_reads_the_words_before_its_next_model_call():
 
     agent._execute_tool_safe = tool
     schemas = [{"name": "bash", "description": "d", "input_schema": {"type": "object"}}]
-    with steering.bind("alice", "s"), bind_event_sink(sink):
+    chat = ApprovalContext("alice", "s", "ask")
+    chat.refused[("bash", "x")] = {"declined": True}
+    with steering.bind("alice", "s"), bind_event_sink(sink), bind_approvals(chat):
         out = [
             c
             async for c in agent._agentic_loop(
@@ -84,6 +87,7 @@ async def test_the_loop_reads_the_words_before_its_next_model_call():
     assert "use port 8080 instead" in last["content"][-1]["text"]
     applied = [p for k, p in events if k == "steer_applied"]
     assert applied and applied[0]["text"] == "use port 8080 instead"
+    assert chat.refused == {}  # the person wrote again: what they refused may be asked anew
     await asyncio.sleep(0)
 
 

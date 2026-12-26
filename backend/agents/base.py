@@ -128,6 +128,7 @@ from response_policy import (
 from security.approvals import (
     EXFILTRATING_READS,
     current_approvals,
+    params_digest,
     request_decision,
     tool_category,
 )
@@ -591,6 +592,23 @@ NO_PROJECT_NOTE = (
     "any, and that opening a project in the workspace or attaching the files would let you "
     "read it; then stop. Do not describe a typical project, structure or template instead."
 )
+# Added while a remote client (an IDE) declared its own tools with a project name.
+CLIENT_PROJECT_NOTE = (
+    "The project {label} is open in the person's own app: read, change and run it with "
+    "the client__ tools, which act there."
+)
+
+
+def _on_server_project(tool_name: str) -> bool:
+    """Whether a tool reads or changes files on the MIZAN server. ``python_exec`` is
+    left out: a calculation needs no project."""
+    from security.approvals import ON_SERVER_FOR_ADMINS
+
+    return tool_name.startswith("workspace_") or (
+        tool_name in ON_SERVER_FOR_ADMINS and tool_name != "python_exec"
+    )
+
+
 # Hermes-style learned skills: an agent saves a task that worked as a skill of its user's.
 SKILL_WRITE_MAX_BYTES = 32 * 1024
 # 'Azm (3:159): a decision the person stated, kept so later chats start from it.
@@ -1498,6 +1516,10 @@ class BaseAgent:
         selected = bound_workspace_id()
         if selected and tool_name == "workspace_create":
             return False
+        if not selected and client_tools.workspace_label() and _on_server_project(tool_name):
+            # The person's project is in their app (client__ tools): these would make or
+            # change another one here, on the server.
+            return False
         if not selected and (not current_user_id() or request_has_role("admin")):
             return True
         if allows_user_workspace_tool(tool_name, self.skill_registry, native_tools=self.tools):
@@ -2256,6 +2278,9 @@ class BaseAgent:
                     # Steering: the person's words sent while this run worked join it now,
                     # after the tool results they arrived during (those stay first).
                     note = steering.note(added)
+                    asked = current_approvals()
+                    if asked is not None:
+                        asked.refused.clear()  # the person may want now what they refused
                     last = messages[-1] if messages else None
                     if (
                         last
@@ -4006,7 +4031,16 @@ class BaseAgent:
                         else "Held for the owner's approval: no one is watching this run",
                         "held_for_approval": held_id,
                     }
-                decision, said = await request_decision(
+                call = (tool_name, params_digest(params))
+                before = approvals.refused.get(call)
+                if before is not None:
+                    return {
+                        **before,
+                        "error": f"{before['error']} This is the same call as before: it was "
+                        "not asked or done. Do not ask for it again; tell the person what "
+                        "was not done.",
+                    }
+                outcome = await request_decision(
                     approvals,
                     tool_name,
                     params,
@@ -4014,14 +4048,25 @@ class BaseAgent:
                     preview=self._approval_preview(tool_name, params),
                     scope=self._approval_scope(tool_name, params),
                 )
+                decision, said = outcome
+                if getattr(outcome, "expired", False):
+                    # No one answered: say so, never that the person declined.
+                    approvals.refused[call] = {
+                        "error": "No one answered the approval in time, so this was not "
+                        "done. Ask again only if the person wants it.",
+                        "declined": True,
+                        "expired": True,
+                    }
+                    return dict(approvals.refused[call])
                 if decision == "deny":
                     # The person's reason is their own words: the agent changes course by it.
-                    return {
+                    approvals.refused[call] = {
                         "error": "The user declined this action"
                         + (f". Their reason: {said}" if said else ""),
                         "declined": True,
                         **({"reason": said} if said else {}),
                     }
+                    return dict(approvals.refused[call])
 
         if _model_directed.get():
             stale = self._unread_change(tool_name, params)
@@ -4485,10 +4530,20 @@ class BaseAgent:
         from perception import basar, qiraah
         from workspace.context import bound_workspace_id
 
+        # A client that declared its own tools reads the person's project itself.
         nothing_bound = not (
-            _workspace_only.get() or bound_workspace_id() or qiraah.current() or basar.current()
+            _workspace_only.get()
+            or bound_workspace_id()
+            or qiraah.current()
+            or basar.current()
+            or client_tools.names()
         )
         no_project_note = f"\n\n{NO_PROJECT_NOTE}" if nothing_bound else ""
+        client_label = client_tools.workspace_label()
+        if client_label and client_tools.names():
+            no_project_note = "\n\n" + CLIENT_PROJECT_NOTE.format(
+                label=json.dumps(client_label, ensure_ascii=False)
+            )
 
         base_prompt = f"""You are {self.name}, a specialized AI agent in the MIZAN (ميزان) system.
 

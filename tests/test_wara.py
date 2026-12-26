@@ -412,6 +412,8 @@ async def test_a_doubtful_package_asks_even_in_auto_mode(gate):
     declined, asked = await answer("deny", context, call)
     assert declined.get("declined") and ran == []
     assert "requests" in asked[0]["reason"]
+    # The person's next message: in the same run a refused call is not asked again.
+    context = ApprovalContext("alice", "chat", "auto", interactive=True)
     allowed, asked = await answer("allow", context, call)
     assert allowed == {"ok": True, "tool": "bash"} and len(ran) == 1
 
@@ -613,6 +615,8 @@ async def test_the_bundled_skills_install_line_asks_even_in_auto_after_always(fe
     declined, asked = await answer("deny", context, call)
     assert declined.get("declined") and ran == []
     assert "curl … | bash" in asked[0]["reason"] and "every mode" in asked[0]["reason"]
+    # The person's next message: in the same run a refused call is not asked again.
+    context = ApprovalContext("alice", "chat", "auto", always={"bash"}, interactive=True)
     allowed, asked = await answer("allow", context, call)
     assert allowed == {"ok": True, "tool": "bash"} and len(ran) == 1 and asked
 
