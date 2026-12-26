@@ -99,7 +99,10 @@ async def test_a_probe_stopped_in_time_leaves_nothing_of_it_running(tmp_path):
 
 
 async def test_a_probe_that_writes_too_much_is_stopped_with_a_reason():
-    ran = await hardware.run_program(python("print('x' * 200000)"), limit=1024)
+    # Bounded: on Python 3.11 waiting for the stopped program hung on its unread output.
+    ran = await asyncio.wait_for(
+        hardware.run_program(python("print('x' * 200000)"), limit=1024), 10
+    )
     assert not ran.ok and "more than 1 KB" in ran.reason
 
 

@@ -196,6 +196,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 - When a person declined a change, held it or pressed Stop during an agent's work on a project, MIZAN still gave the model a repair turn if its checks failed: the model ran again after Stop, and could ask again for the change the person had refused. That work now ends there (`docs/automatic-learning.md`).
+- On Python 3.11, a Cookbook hardware probe that wrote more than its limit hung for good: waiting for the stopped program also waited for its output pipe, which unread output had paused. What is left is now read away first (`backend/cookbook/hardware.py`).
 - A settings page opened from the end of the menu (Hooks, Plugins, Teach MIZAN) no longer opens above the fold looking blank: the menu, taller than the window, scrolled the whole page with it (#114).
 - Any model Ollama serves is free under the spending limits. Only `llama3.2`, `qwen3.8` and `ruh-local` were, so a non-administrator's call to another pulled model (`qwen3:4b`) was refused as an unknown price. Ollama's cloud models (`…-cloud`, `…:cloud`) are billed elsewhere and stay priced as unknown.
 - MIZAN installs on Python 3.11 again: scikit-learn 1.10 needs Python 3.12, so 3.11 takes 1.9. The bundled sense model answers the same on both (96 of 96 classifiers, same labels and probabilities).

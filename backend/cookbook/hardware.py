@@ -27,6 +27,7 @@ from typing import Any
 
 PROBE_SECONDS = 2.0
 PROBE_BYTES = 64 * 1024
+REAP_SECONDS = 2.0  # to read away what a stopped program left in its pipe
 CACHE_SECONDS = 300.0
 GIB = 1024**3
 MIB_PER_GIB = 1024
@@ -76,6 +77,21 @@ def _stop(process: asyncio.subprocess.Process) -> None:
         process.kill()
 
 
+async def _reap(process: asyncio.subprocess.Process, stdout: asyncio.StreamReader) -> None:
+    """Stop the program and wait for it. ``wait()`` also waits for its output pipe to
+    close; output left unread past the reader's buffer pauses that pipe, so its end is
+    never read and Python 3.11 waited forever. What is left is read away first."""
+    _stop(process)
+    with contextlib.suppress(TimeoutError):
+        await asyncio.wait_for(_discard(stdout), REAP_SECONDS)
+    await process.wait()
+
+
+async def _discard(stream: asyncio.StreamReader) -> None:
+    while await stream.read(65536):
+        pass
+
+
 async def _finish(
     stdout: asyncio.StreamReader, process: asyncio.subprocess.Process, limit: int
 ) -> tuple[bytes, int]:
@@ -105,12 +121,10 @@ async def run_program(
     try:
         output, code = await asyncio.wait_for(_finish(process.stdout, process, limit), seconds)
     except TimeoutError:
-        _stop(process)
-        await process.wait()
+        await _reap(process, process.stdout)
         return Ran(False, reason=f"{name} gave no answer within {seconds:g} s")
     except _TooLong:
-        _stop(process)
-        await process.wait()
+        await _reap(process, process.stdout)
         return Ran(False, reason=f"{name} wrote more than {limit // 1024} KB")
     if code != 0:
         return Ran(False, reason=f"{name} exited with status {code}")
