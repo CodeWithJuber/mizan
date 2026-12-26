@@ -101,8 +101,8 @@ describe("the chat's connector menu", () => {
     listing = { ...listing, total: 0, connectors: [] };
     renderWith(<ConnectorMenuPanel chatId="chat-1" />);
     expect(await screen.findByText("You have no connectors yet.")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Add connectors" }).getAttribute("href")).toBe("/settings/connectors?add=1");
-    expect(screen.getByRole("link", { name: "Manage connectors" }).getAttribute("href")).toBe("/settings/connectors");
+    expect(screen.getByRole("link", { name: "Add connectors" }).getAttribute("href")).toBe("/connectors?add=1");
+    expect(screen.getByRole("link", { name: "Manage connectors" }).getAttribute("href")).toBe("/connectors");
   });
 
   it("opens from the + button", async () => {

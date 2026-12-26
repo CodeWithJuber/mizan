@@ -109,7 +109,7 @@ function AccountForm({ onDone, onCancel }: { onDone: () => void; onCancel?: () =
       <p className="text-sm text-muted-foreground">
         This form signs in with an app password. To sign in with Google or Microsoft instead, add the Gmail or
         Outlook connector in{" "}
-        <Link to="/settings/connectors?add=1" className="text-brand underline underline-offset-2">Settings → Connectors</Link>.
+        <Link to="/connectors?add=1" className="text-brand underline underline-offset-2">Connectors</Link>.
         MIZAN tries the login before saving (up to 20 seconds), reads only over encrypted connections, and never shows
         the password again.
       </p>

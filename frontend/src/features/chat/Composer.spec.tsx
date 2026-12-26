@@ -88,8 +88,8 @@ describe("Composer: connectors and the model for the next message", () => {
     fireEvent.click(screen.getByRole("button", { name: "Connectors for this chat" }));
     const panel = await screen.findByRole("dialog", { name: "Connectors in this chat" });
     expect(await within(panel).findByRole("switch", { name: "Use Linear in this chat" })).toBeTruthy();
-    expect(within(panel).getByRole("link", { name: "Add connectors" }).getAttribute("href")).toBe("/settings/connectors?add=1");
-    expect(within(panel).getByRole("link", { name: "Manage connectors" }).getAttribute("href")).toBe("/settings/connectors");
+    expect(within(panel).getByRole("link", { name: "Add connectors" }).getAttribute("href")).toBe("/connectors?add=1");
+    expect(within(panel).getByRole("link", { name: "Manage connectors" }).getAttribute("href")).toBe("/connectors");
   });
 
   it("picks the next message's model from the providers' list in +, not a text box", async () => {

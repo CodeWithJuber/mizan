@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import { openSettingsPage } from "./settings-menu";
 
 // Settings → Phone against the mock API (docs/phone.md): a name, a phone linked by a
 // texted code, contacts, and every text and call with its cost; and a text asked in a
@@ -25,9 +26,9 @@ async function noSeriousViolations(page: Page, scope: string) {
 
 test("a phone is linked by a texted code, and every text and call is listed with its cost", async ({ page }) => {
   await signIn(page);
-  // Reached from the settings menu, on a phone too (the menu scrolls sideways there).
+  // Reached from the settings menu, on a phone too (one picker there).
   await page.goto("/settings/account");
-  await page.getByRole("navigation", { name: "Settings" }).getByRole("link", { name: "Phone", exact: true }).click();
+  await openSettingsPage(page, "Phone");
   await expect(page).toHaveURL(/\/settings\/phone$/);
   await expect(page.getByRole("heading", { name: "Phone", exact: true })).toBeVisible();
   await expect(page.getByText(/A text costs \$0\.0083 a part/)).toBeVisible();

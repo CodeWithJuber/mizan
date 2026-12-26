@@ -67,9 +67,15 @@ go down (`npm run lint` checks it).
 - **Heavy parts load on demand:** CodeMirror, xterm, Sandpack, recharts, Shiki, KaTeX and
   the Writing editor (TipTap) load with the route or answer that needs them; the entry bundle stays under
   `frontend/.size-limit.json`.
-- **Layout:** seven-item sidebar (Chat, Code, Agents, Library, Tasks, Verifier, Settings), a page header with `page-description`, content in
-  `page-body`; chat messages sit in `.chat-message-container` and the composer is centred
-  at `max-w-3xl`.
+- **Layout:** seven-item sidebar (Chat, Code, Agents, Library, Tasks, Connectors, Settings; the
+  Verifier is a tab under Agents). A place's own title is an `h1` in `text-lg sm:text-xl`
+  with the phone's menu button beside it (`PageHeader`, `SectionLayout`, Settings). A page
+  inside a section or Settings draws its title as an `h2` (`PageHeader sub`, or the
+  `page-header` / `page-title` / `page-description` utilities, which match it) with no
+  second line or menu button. Content in `page-body`; chat messages sit in
+  `.chat-message-container` and the composer is centred at `max-w-3xl`.
+- **Settings menu:** groups with sentence-case labels, a menu that scrolls inside itself
+  (never the page), and on a phone one **Settings page** picker in place of the links.
 
 ## Do / Don't
 

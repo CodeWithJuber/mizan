@@ -19,8 +19,8 @@ import { STATUS_META } from "./logic";
 import { Dot } from "./parts";
 import type { ConnectorStatus } from "./types";
 
-export const MANAGE_CONNECTORS = "/settings/connectors";
-export const ADD_CONNECTORS = "/settings/connectors?add=1";
+export const MANAGE_CONNECTORS = "/connectors";
+export const ADD_CONNECTORS = "/connectors?add=1";
 
 export interface ChatConnectorRow {
   id: string;

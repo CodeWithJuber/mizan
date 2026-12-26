@@ -58,7 +58,7 @@ test("the plug beside + switches this chat's connectors, by keyboard too", async
   await plug.click();
   const panel = page.getByRole("dialog", { name: "Connectors in this chat" });
   await expect(panel.getByText("Send the first message, then choose which connectors this chat may use.")).toBeVisible();
-  await expect(panel.getByRole("link", { name: "Add connectors" })).toHaveAttribute("href", "/settings/connectors?add=1");
+  await expect(panel.getByRole("link", { name: "Add connectors" })).toHaveAttribute("href", "/connectors?add=1");
   await page.keyboard.press("Escape");
 
   await send(page, "Hello");
@@ -82,7 +82,7 @@ test("the plug beside + switches this chat's connectors, by keyboard too", async
   await expect(github).not.toBeChecked();
 
   await panel.getByRole("link", { name: "Manage connectors" }).click();
-  await expect(page).toHaveURL(/\/settings\/connectors$/);
+  await expect(page).toHaveURL(/:\d+\/connectors$/);
 });
 
 test("the next message's model is picked from the providers' list in +", async ({ page }) => {

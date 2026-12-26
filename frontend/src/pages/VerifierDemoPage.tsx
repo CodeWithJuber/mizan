@@ -118,8 +118,8 @@ export default function VerifierDemoPage() {
   return (
     <div className="page-body">
       <header className="space-y-1">
-        <h1 className="text-lg font-semibold">Verifier demo</h1>
-        <p className="page-description text-sm text-muted-foreground">
+        <h2 className="page-title">Verifier demo</h2>
+        <p className="page-description">
           One answer, checked claim by claim against pinned evidence. The
           generator never grades itself, and every step lands in a
           tamper-evident trail you can inspect.

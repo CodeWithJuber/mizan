@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import { settled } from "./settled";
 
 // The account screens (docs/accounts.md) against the mock API, on desktop and phone:
 // sign-up by mode with the eight recovery codes, getting back in by code or by mail,
@@ -40,6 +41,7 @@ async function signIn(page: Page, username: string, password = SHARED) {
 
 async function noSeriousViolations(page: Page, include?: string) {
   const builder = new AxeBuilder({ page });
+  await settled(page);
   const scan = await (include ? builder.include(include) : builder).analyze();
   const serious = scan.violations.filter((v) => v.impact === "critical" || v.impact === "serious");
   expect(serious.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`)).toEqual([]);

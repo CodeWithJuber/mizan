@@ -12,7 +12,7 @@ training gap. Automated anchors: `VerifierDemoPage.spec.tsx`,
       (`aria-current="page"`).
 - [ ] Tab through the sidebar: every place shows a visible focus ring.
 
-## Verifier (`/verifier`, sidebar: Verifier)
+## Verifier (`/agents/verifier`, Agents → Verifier; `/verifier` still opens it)
 - [ ] One next action only: "Run verification" (the single gold button).
 - [ ] Before running, the empty state says what will appear and what to press.
 - [ ] The demo is prefilled; running it needs no typing and no account key.

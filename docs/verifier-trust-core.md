@@ -86,7 +86,7 @@ the verdict is correct — that claim belongs to the frozen eval set.
   stays `heuristic`, and an unavailable analyzer yields a labelled
   could-not-verify annotation, never a guessed root.
 - `POST /api/verifier/demo/run` (auth, owner-scoped, 422 with reason)
-  and the `/verifier` page: one next action, verdict first, claims with
+  and the `/agents/verifier` page: one next action, verdict first, claims with
   honesty tags, evidence, morphology, chain status.
 - Sealed mini-eval fixture (`tests/fixtures/verifier_mini_eval.json`,
   10 cases, sha256-frozen in the test) scores the flow against the

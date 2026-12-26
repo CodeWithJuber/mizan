@@ -1,8 +1,8 @@
 /**
  * The title row of a page, with the mobile menu button and page actions.
- * Inside a section (Agents, Library, Tasks) the section already shows
- * the title and the menu button, so `sub` draws only the description and
- * actions.
+ * Inside a section (Agents, Library, Tasks, Settings) the section already shows
+ * its title, the line under it and the menu button, so `sub` draws the page's own
+ * title, description and actions on the surface, as the page-header utility does.
  */
 import type { ReactNode } from "react";
 import { SidebarTrigger } from "@/components/ui/sidebar";
@@ -15,25 +15,31 @@ interface Props {
 }
 
 export function PageHeader({ title, description, actions, sub = false }: Props) {
+  const text = (
+    <div className="min-w-0 flex-1">
+      {title &&
+        (sub ? (
+          <h2 className="text-lg font-semibold tracking-tight">{title}</h2>
+        ) : (
+          <h1 className="truncate text-lg font-semibold tracking-tight sm:text-xl">{title}</h1>
+        ))}
+      {description && <p className="mt-0.5 max-w-prose text-sm text-muted-foreground">{description}</p>}
+    </div>
+  );
+  const buttons = actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>;
   if (sub) {
     return (
-      <div className="flex shrink-0 flex-wrap items-center gap-3 px-4 pt-4 sm:px-6">
-        <div className="min-w-0 flex-1">
-          {title && <h2 className="text-base font-semibold">{title}</h2>}
-          {description && <p className="text-sm text-muted-foreground">{description}</p>}
-        </div>
-        {actions && <div className="flex items-center gap-2">{actions}</div>}
+      <div className="flex shrink-0 flex-wrap items-start gap-3 px-4 pt-5 sm:px-6">
+        {text}
+        {buttons}
       </div>
     );
   }
   return (
     <header className="flex shrink-0 flex-wrap items-center gap-3 border-b px-4 py-3 sm:px-6 sm:py-4">
       <SidebarTrigger className="-ml-1 md:hidden" />
-      <div className="min-w-0 flex-1">
-        <h1 className="truncate text-lg font-semibold tracking-tight sm:text-xl">{title}</h1>
-        {description && <p className="mt-0.5 text-sm text-muted-foreground">{description}</p>}
-      </div>
-      {actions && <div className="flex items-center gap-2">{actions}</div>}
+      {text}
+      {buttons}
     </header>
   );
 }

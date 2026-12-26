@@ -15,7 +15,7 @@ async function signIn(page: Page) {
 
 test("Add connector opens on presets, and a preset fills the form", async ({ page }) => {
   await signIn(page);
-  await page.goto("/settings/connectors");
+  await page.goto("/connectors");
   await expect(page.getByRole("heading", { name: "GitHub" })).toBeVisible();
   await page.getByRole("button", { name: "Add connector", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Add a connector" })).toBeVisible();
@@ -34,7 +34,7 @@ test("Add connector opens on presets, and a preset fills the form", async ({ pag
 
 test("a held tool shows what changed and can be trusted", async ({ page }) => {
   await signIn(page);
-  await page.goto("/settings/connectors");
+  await page.goto("/connectors");
   const github = page.getByRole("article", { name: "GitHub" });
   await expect(github.getByText("What changed", { exact: true })).toBeVisible();
   await github.getByRole("button", { name: "Trust it as it is now" }).click();
@@ -44,7 +44,7 @@ test("a held tool shows what changed and can be trusted", async ({ page }) => {
 
 test("registry entries that can't run here say why", async ({ page }) => {
   await signIn(page);
-  await page.goto("/settings/connectors");
+  await page.goto("/connectors");
   await page.getByRole("button", { name: "Add connector", exact: true }).click();
   await page.getByRole("tab", { name: "Registry" }).click();
   const results = page.getByRole("list", { name: "Registry results" });
@@ -58,7 +58,7 @@ test("registry entries that can't run here say why", async ({ page }) => {
 
 test("the connectors page has no serious accessibility problems and fits a phone", async ({ page }) => {
   await signIn(page);
-  await page.goto("/settings/connectors");
+  await page.goto("/connectors");
   await expect(page.getByRole("heading", { name: "GitHub" })).toBeVisible();
   await page.getByRole("button", { name: "Add connector", exact: true }).click();
   await expect(page.getByRole("list", { name: "Presets" }).getByRole("heading", { name: "Notion" })).toBeVisible();
@@ -74,7 +74,7 @@ test("the connectors page has no serious accessibility problems and fits a phone
 
 test("an outside AG-UI agent is added with headers, never OAuth", async ({ page }) => {
   await signIn(page);
-  await page.goto("/settings/connectors");
+  await page.goto("/connectors");
   await page.getByRole("button", { name: "Add connector", exact: true }).click();
   await page.getByRole("tab", { name: "Custom" }).click();
   await page.getByLabel("Type", { exact: true }).selectOption("agui");
@@ -92,7 +92,7 @@ test("an outside AG-UI agent is added with headers, never OAuth", async ({ page 
 
 test("one search finds your connectors, apps to add and registry servers", async ({ page }) => {
   await signIn(page);
-  await page.goto("/settings/connectors");
+  await page.goto("/connectors");
   const github = page.getByRole("article", { name: "GitHub" });
   // Each card says in plain words what the app lets MIZAN do.
   await expect(github.getByText(/Lets MIZAN look things up/)).toBeVisible();
@@ -120,7 +120,7 @@ test("one search finds your connectors, apps to add and registry servers", async
 test("an API is added from its OpenAPI document and read again", async ({ page }) => {
   await signIn(page);
   // The chat's "Add connectors" link opens the add panel.
-  await page.goto("/settings/connectors?add=1");
+  await page.goto("/connectors?add=1");
   await expect(page.getByRole("heading", { name: "Add a connector" })).toBeVisible();
   await page.getByRole("tab", { name: "API (OpenAPI)" }).click();
   await page.getByLabel("Name", { exact: true }).fill("Pets");
@@ -141,7 +141,7 @@ test("an API is added from its OpenAPI document and read again", async ({ page }
 
 test("the search results and the API form have no serious accessibility problems and fit a phone", async ({ page }) => {
   await signIn(page);
-  await page.goto("/settings/connectors?add=1");
+  await page.goto("/connectors?add=1");
   await page.getByRole("tab", { name: "API (OpenAPI)" }).click();
   await page.getByLabel("Search your connectors and apps").fill("slack");
   await expect(page.getByRole("list", { name: "Apps you can add" }).getByRole("heading", { name: "Slack" })).toBeVisible();

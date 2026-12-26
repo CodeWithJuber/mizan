@@ -78,7 +78,7 @@ describe("InboxPage", () => {
     await screen.findByRole("form", { name: "Add a mail account" });
     expect(screen.getByText(/This form signs in with an app password/)).toBeTruthy();
     // #131: the connector it mentions is one click away, not only named.
-    expect(screen.getByRole("link", { name: "Settings → Connectors" }).getAttribute("href")).toBe("/settings/connectors?add=1");
+    expect(screen.getByRole("link", { name: "Connectors" }).getAttribute("href")).toBe("/connectors?add=1");
     const address = screen.getByLabelText("Email address");
     fireEvent.change(address, { target: { value: "amina@gmail.com" } });
     fireEvent.blur(address);
